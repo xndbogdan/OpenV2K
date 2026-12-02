@@ -464,7 +464,7 @@ fn native_type26_following_runs_after_the_secondary_handoff() {
 }
 
 #[v2k_test_support::retail_test]
-fn native_type26_furniture_first_scan_resolves_height_or_retains_the_missing_prefix() {
+fn native_type26_furniture_first_scan_resolves_height_or_moves_on_at_the_actors_own_height() {
     for furniture_survives in [true, false] {
         let Some((mut session, mut manager, metadata, id)) = fixture() else {
             return;
@@ -500,20 +500,15 @@ fn native_type26_furniture_first_scan_resolves_height_or_retains_the_missing_pre
                 first.outcome
             );
         } else {
+            // 1D30 leaves target Y as allocator residue; the port reads the
+            // actor's own height there instead of stopping.
             assert!(
-                matches!(
-                    first.outcome,
-                    Intro2Type26WorldOutcome::Blocked {
-                        reason: Intro2Type26WorldBlock::Runtime(
-                            "TrashFurniture constructor target Y"
-                        ),
-                        prefix_committed: true,
-                        ..
-                    }
-                ),
+                matches!(first.outcome, Intro2Type26WorldOutcome::Advanced { .. }),
                 "{:?}",
                 first.outcome
             );
+            // The failed scan asks for a new behaviour, so the task is gone.
+            continue;
         }
         let Some(ActorTaskRuntime::TrashFurniture(task)) = manager
             .entity_mut(id)
@@ -524,39 +519,9 @@ fn native_type26_furniture_first_scan_resolves_height_or_retains_the_missing_pre
             panic!("missing furniture task");
         };
         assert_eq!(task.elapsed_ms(), 20);
-        assert_eq!(
-            task.target_y(),
-            if furniture_survives {
-                RetailRuntimeValue::Known(0)
-            } else {
-                RetailRuntimeValue::Unresolved
-            }
-        );
+        assert_eq!(task.target_y(), RetailRuntimeValue::Known(0));
         if furniture_survives {
             assert_eq!(task.target_position_raw(), [0xc100u16 as i16, 0, 0x0d00]);
-        } else {
-            let second = tick(
-                &mut session,
-                &mut manager,
-                first.retained_owner.unwrap(),
-                &mut fx,
-                20_000,
-            );
-            assert!(matches!(
-                second.outcome,
-                Intro2Type26WorldOutcome::Pending { .. }
-            ));
-            assert_eq!(
-                manager
-                    .entity_mut(id)
-                    .unwrap()
-                    .actor_task_state(ActorTaskSlot::Primary),
-                Some(&ActorTaskRuntime::TrashFurniture(task))
-            );
-            assert_eq!(
-                fx.next_shared_retail_random_u16(),
-                WorldFx::new().next_shared_retail_random_u16()
-            );
         }
     }
 }

@@ -523,9 +523,6 @@ fn tick_primary(
             .map(|result| result.requests_reselection())
             .map_err(|error| match error {
                 TrashFurnitureError::Graph => Block::Graph,
-                TrashFurnitureError::UnresolvedTargetY => {
-                    Block::Runtime("TrashFurniture constructor target Y")
-                }
                 TrashFurnitureError::Mover(error) => error,
             })
         }

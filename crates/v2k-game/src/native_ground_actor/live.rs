@@ -482,9 +482,6 @@ fn run_frame<P: NativeGroundActorProfile>(
         .map_err(|error| match error {
             crate::trash_furniture::TrashFurnitureError::Mover(error) => error,
             crate::trash_furniture::TrashFurnitureError::Graph => Block::Graph,
-            crate::trash_furniture::TrashFurnitureError::UnresolvedTargetY => {
-                Block::Runtime("furniture allocator target Y")
-            }
         })?
     } else if matches!(
         entity.actor_task_state(ActorTaskSlot::Primary),
