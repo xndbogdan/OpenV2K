@@ -150,6 +150,8 @@ struct Voice {
     volume: f32,
     /// DirectSound-style normalized pan (-1.0 left, +1.0 right).
     pan: f32,
+    /// Start order: 0x495480 cuts the oldest self-releasing voice.
+    serial: u64,
 }
 
 impl Default for Voice {
@@ -163,6 +165,7 @@ impl Default for Voice {
             looping: false,
             volume: 1.0,
             pan: 0.0,
+            serial: 0,
         }
     }
 }
@@ -171,6 +174,7 @@ impl Default for Voice {
 pub struct SoundMixer {
     sounds: Vec<SoundSample>,
     voices: [Voice; MAX_VOICES],
+    next_serial: u64,
     master_volume: f32,
     channels: usize,
 }
@@ -180,22 +184,25 @@ impl SoundMixer {
         Self {
             sounds,
             voices: std::array::from_fn(|_| Voice::default()),
+            next_serial: 0,
             master_volume: master_volume.clamp(0.0, 1.0),
             channels: usize::from(channels.max(1)),
         }
     }
 
-    /// Find a free voice slot. If all busy, steal first non-looping voice.
+    /// Find a free voice slot. At 24 voices 0x495480 stops the oldest
+    /// self-releasing (one-shot) voice; the caller-owned loops are never cut.
     fn allocate_voice(&mut self) -> Option<usize> {
         // First: find an inactive slot
         if let Some(i) = self.voices.iter().position(|v| !v.active) {
             return Some(i);
         }
-        // Second: steal first non-looping voice
-        if let Some(i) = self.voices.iter().position(|v| !v.looping) {
-            return Some(i);
-        }
-        None
+        self.voices
+            .iter()
+            .enumerate()
+            .filter(|(_, v)| !v.looping)
+            .min_by_key(|(_, v)| v.serial)
+            .map(|(i, _)| i)
     }
 
     /// Play at native rate / full gain (kept for tests and simple callers).
@@ -228,6 +235,7 @@ impl SoundMixer {
             return None;
         }
         let slot = self.allocate_voice()?;
+        self.next_serial += 1;
         let generation = self.voices[slot].generation.wrapping_add(1);
         self.voices[slot] = Voice {
             generation,
@@ -239,6 +247,7 @@ impl SoundMixer {
             looping,
             volume: gain.clamp(0.0, 1.0),
             pan: pan.clamp(-1.0, 1.0),
+            serial: self.next_serial,
         };
         Some(VoiceHandle { slot, generation })
     }
@@ -1059,6 +1068,28 @@ mod tests {
         let slot = mixer.play(0, false).unwrap();
         assert_eq!(slot.slot, 0);
         assert_eq!(mixer.voices[0].pos, 0.0); // freshly allocated
+    }
+
+    #[test]
+    fn voice_stealing_cuts_the_oldest_one_shot_not_the_lowest_slot() {
+        let mut mixer = test_mixer(vec![vec![100; 1000]]);
+        for _ in 0..MAX_VOICES {
+            mixer.play(0, false).unwrap();
+        }
+        // Slot 0 is cut and is now the newest; the next cut is slot 1.
+        assert_eq!(mixer.play(0, false).unwrap().slot, 0);
+        assert_eq!(mixer.play(0, false).unwrap().slot, 1);
+    }
+
+    #[test]
+    fn voice_stealing_keeps_a_loop_and_cuts_the_oldest_one_shot() {
+        let mut mixer = test_mixer(vec![vec![100; 1000]]);
+        mixer.play(0, true).unwrap();
+        for _ in 1..MAX_VOICES {
+            mixer.play(0, false).unwrap();
+        }
+        assert_eq!(mixer.play(0, false).unwrap().slot, 1);
+        assert!(mixer.voices[0].looping && mixer.voices[0].active);
     }
 
     #[test]
