@@ -508,10 +508,9 @@ fn overlay_51_normalize_delta(dx: i32, dy: i32) -> (i32, i32) {
 }
 
 fn overlay_51_q31_perp(component: i32, span: i32, sprite_meta: i32) -> i32 {
+    // `imul; shl eax,1; rcl edx,1` keeps bits 31..62 of the product.
     let product = i64::from(component).wrapping_mul(i64::from(span));
-    let high = (product >> 32) as i32;
-    let sign = if product < 0 { 1 } else { 0 };
-    (high << 1 | sign).wrapping_mul(sprite_meta) >> 8
+    ((product >> 31) as i32).wrapping_mul(sprite_meta) >> 8
 }
 
 /// `FUN_00454C00`: rotate by a Q15 sine and cosine, then scale each axis by
@@ -523,13 +522,13 @@ fn overlay_51_rotate_q15(
     cos_q15: i16,
     sprite_meta: (i32, i32),
 ) -> (i32, i32) {
-    let x_out = ((x.wrapping_mul(i32::from(cos_q15)) >> 15)
-        .wrapping_sub(y.wrapping_mul(i32::from(sin_q15)) >> 15))
-    .wrapping_mul(sprite_meta.0)
+    // Each `>> 15` term is truncated to 16 bits (`movsx`) before the add.
+    let term = |a: i32, b: i16| i32::from((a.wrapping_mul(i32::from(b)) >> 15) as i16);
+    let x_out = (term(x, cos_q15).wrapping_sub(term(y, sin_q15)))
+        .wrapping_mul(sprite_meta.0)
         >> 8;
-    let y_out = ((x.wrapping_mul(i32::from(sin_q15)) >> 15)
-        .wrapping_add(y.wrapping_mul(i32::from(cos_q15)) >> 15))
-    .wrapping_mul(sprite_meta.1)
+    let y_out = (term(x, sin_q15).wrapping_add(term(y, cos_q15)))
+        .wrapping_mul(sprite_meta.1)
         >> 8;
     (x_out, y_out)
 }
@@ -916,6 +915,19 @@ impl Overlay51Backdrop {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ribbon_perp_keeps_bits_31_to_62_of_the_product() {
+        // 0x40000000 * 3 = 0xC0000000: bit 31 set, sign clear. 0454AF0 gives 1.
+        assert_eq!(overlay_51_q31_perp(0x4000_0000, 3, 256), 1);
+        assert_eq!(overlay_51_q31_perp(-0x4000_0000, 3, 256), -2);
+    }
+
+    #[test]
+    fn ribbon_rotate_truncates_each_term_to_sixteen_bits() {
+        // 0x20000 * 0x7FFF >> 15 = 0xFFFC, which 0454C00 sign-extends to -4.
+        assert_eq!(overlay_51_rotate_q15(0x20000, 0, 0, 0x7FFF, (256, 256)), (-4, 0));
+    }
 
     #[test]
     fn backdrop_table_covers_each_overlay_51_tile_once() {
