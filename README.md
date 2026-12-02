@@ -101,6 +101,11 @@ original behavior:
 - **OpenGL draws in full colour:** the original's Hardware renderer draws into a 16-bit buffer,
   which bands gradients and fog. Set `fixes.full_colour` to false in `port-config.json` for that.
 
+**Controllers.** On by default, in the launcher's Controls options:
+
+- **Pause on unplug:** unplugging the controller you are playing with opens the pause menu
+  (`fixes.pad_removal_pause`). The original never pauses.
+
 ## Reverse-engineering notes
 
 [`docs/re/`](docs/re/) holds the reverse-engineering writeups behind the port:

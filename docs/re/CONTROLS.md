@@ -447,6 +447,12 @@ use (Xbox or PlayStation by SDL's pad type), reach the game as events. Session
 replays record them, and `--input-replay` scripts them (`Pad Xbox`, `Pad
 PlayStation`, `Pad:<control>`).
 
+Unplugging the controller in use during play opens the pause menu
+(`fixes.pad_removal_pause`, on by default), unless a key or mouse button was
+pressed since. Not in the level opening, the maps, a menu, a closing or attract
+scene or a network game. Under the PC original layout the retail menus ignore
+joysticks, so a replugged pad cannot continue; the keyboard does.
+
 ### Console vibration
 
 The console's Controls screen has a Vibration function row (0–15, settings

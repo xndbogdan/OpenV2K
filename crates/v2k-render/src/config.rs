@@ -293,6 +293,10 @@ pub struct PortFixes {
     /// 16-bit buffer without dither, which bands gradients and fog.
     #[serde(default = "default_true")]
     pub full_colour: bool,
+    /// Pause when the controller in use is unplugged during play. The PC
+    /// never does; the PlayStation suspends play when its pads go.
+    #[serde(default = "default_true")]
+    pub pad_removal_pause: bool,
 }
 
 impl Default for PortFixes {
@@ -302,6 +306,7 @@ impl Default for PortFixes {
             hidden_trophy_stops_clock: true,
             far_ribbons: true,
             full_colour: true,
+            pad_removal_pause: true,
         }
     }
 }

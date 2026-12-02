@@ -1633,6 +1633,34 @@ fn gameplay_interruption(
     }
 }
 
+/// The port's pause on unplug (`fixes.pad_removal_pause`): the controller in
+/// use went away during play. Not for a player who has since pressed a key or
+/// mouse button, in a network game (the others play on), or in a closing or
+/// attract scene, which a pause press would leave.
+fn removal_pauses(
+    events: &[GameEvent],
+    fix_on: bool,
+    keyboard_last: bool,
+    context: PadContext,
+    network: bool,
+    scene: bool,
+) -> bool {
+    fix_on
+        && !keyboard_last
+        && context == PadContext::Play
+        && !network
+        && !scene
+        && events.iter().any(|event| {
+            matches!(
+                event,
+                GameEvent::PadRemoved {
+                    was_active: true,
+                    ..
+                }
+            )
+        })
+}
+
 /// The progress map's two inputs: S or a pad's save, Space or its continue.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ProgressMapInput {
@@ -3085,6 +3113,8 @@ fn run_game(
     let mut session_player_record_played = false;
     let mut pending_attract: Option<v2k_game::attract_demo::AttractMode> = None;
     let mut attract_intro = false;
+    // The last press was a key or mouse button, not a pad control.
+    let mut keyboard_last = false;
     // Session +290 in phase 4: the next FUN_0044FFA0 leaves for 4D0A30,
     // whose FUN_00453E00 returns to the frontend at once.
     let mut attract_exit = false;
@@ -3524,7 +3554,7 @@ fn run_game(
         ));
         // A pad's binding sets follow the screen, as each retail mode installs
         // its own; its button changes arrive as events, in order.
-        pad_bindings.set_context(if network_pause.is_some() {
+        let screen = if network_pause.is_some() {
             PadContext::PauseMenu
         } else {
             pad_context(
@@ -3534,7 +3564,8 @@ fn run_game(
                     .as_ref()
                     .is_some_and(GameplayRadar::is_fullscreen_open),
             )
-        });
+        };
+        pad_bindings.set_context(screen);
         // FUN_00495940 applies the window's activity (WM_ACTIVATEAPP) once a
         // frame: deactivating (FUN_0044E6A0) raises the suspended flag and
         // pause reason 4 and runs the mode's deactivate hook, reactivating
@@ -3562,9 +3593,24 @@ fn run_game(
         let mut pad_actions = Vec::new();
         let mut pad_releases = Vec::new();
         for event in &events {
-            if let GameEvent::PadButton { button, pressed } = event {
-                pad_bindings.button(*button, *pressed, &mut pad_actions, &mut pad_releases);
+            match event {
+                GameEvent::KeyDown(_) | GameEvent::MouseButtonDown(_) => keyboard_last = true,
+                GameEvent::PadButton { button, pressed } => {
+                    keyboard_last &= !pressed;
+                    pad_bindings.button(*button, *pressed, &mut pad_actions, &mut pad_releases);
+                }
+                _ => {}
             }
+        }
+        if removal_pauses(
+            &events,
+            port_fixes.pad_removal_pause,
+            keyboard_last,
+            screen,
+            network_game.is_some(),
+            closing_scene.is_some(),
+        ) {
+            pad_actions.push(PadAction::Pause);
         }
         // The active pad or joystick, as of this frame's poll.
         let controller = tape.controller(game_window.controller_sample());
@@ -22226,6 +22272,60 @@ mod menu_visual_tests {
             gameplay_interruption(true, &[], &[PadAction::Pause]),
             Some(GameplayInterruption::ReturnToFrontend)
         );
+    }
+
+    #[test]
+    fn unplugging_the_pad_in_use_pauses_play_only() {
+        let removed = |was_active| {
+            [GameEvent::PadRemoved {
+                name: "Pad".into(),
+                was_active,
+            }]
+        };
+        let play = PadContext::Play;
+        assert!(removal_pauses(
+            &removed(true),
+            true,
+            false,
+            play,
+            false,
+            false
+        ));
+        // An idle pad, the fix off, a keyboard player, a network game, a
+        // closing or attract scene, or any screen but play: nothing.
+        for (events, fix_on, keyboard_last, context, network, scene) in [
+            (removed(false), true, false, play, false, false),
+            (removed(true), false, false, play, false, false),
+            (removed(true), true, true, play, false, false),
+            (removed(true), true, false, play, true, false),
+            (removed(true), true, false, play, false, true),
+            (
+                removed(true),
+                true,
+                false,
+                PadContext::Opening,
+                false,
+                false,
+            ),
+            (removed(true), true, false, PadContext::Map, false, false),
+            (
+                removed(true),
+                true,
+                false,
+                PadContext::PauseMenu,
+                false,
+                false,
+            ),
+        ] {
+            assert!(!removal_pauses(
+                &events,
+                fix_on,
+                keyboard_last,
+                context,
+                network,
+                scene
+            ));
+        }
     }
 
     #[test]

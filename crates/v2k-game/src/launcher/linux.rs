@@ -153,6 +153,7 @@ struct Pending {
     fix_trophy: bool,
     fix_ribbons: bool,
     fix_colour: bool,
+    pad_pause: bool,
     skip: bool,
     crash_reports: bool,
 }
@@ -513,6 +514,7 @@ impl Launcher {
             fix_trophy: config.fixes.hidden_trophy_stops_clock,
             fix_ribbons: config.fixes.far_ribbons,
             fix_colour: config.fixes.full_colour,
+            pad_pause: config.fixes.pad_removal_pause,
             skip: self.request.preferences.skip_launcher,
             crash_reports: v2k_game::crash_reports::available()
                 && self.request.preferences.send_crash_reports,
@@ -557,6 +559,7 @@ impl Launcher {
         config.fixes.hidden_trophy_stops_clock = pending.fix_trophy;
         config.fixes.far_ribbons = pending.fix_ribbons;
         config.fixes.full_colour = pending.fix_colour;
+        config.fixes.pad_removal_pause = pending.pad_pause;
         let skip = pending.skip;
         let crash_reports = pending.crash_reports;
         let dir = self
@@ -753,6 +756,10 @@ impl Launcher {
                     ui.end_row();
                 });
                 ui.weak("Gamepads only. Flight sticks always use the PC original.");
+                ui.checkbox(
+                    &mut p.pad_pause,
+                    "Pause when the controller you're playing with is unplugged",
+                );
             });
             group(ui, |ui| {
                 ui.strong("Fixes for retail bugs (off restores retail)");
