@@ -8974,6 +8974,17 @@ fn run_game(
                     }
                 }
 
+                // FUN_00446640 0x446847: a fully submerged craft recharges
+                // weapon 0x1A.
+                if em.player().is_some_and(|player| {
+                    player
+                        .collision
+                        .state_flags_at_0x08
+                        .masked(FULLY_BELOW_SURFACE_STATE_BIT)
+                        == RetailRuntimeValue::Known(FULLY_BELOW_SURFACE_STATE_BIT)
+                }) {
+                    weapon_inventory.recharge_underwater(elapsed_micros);
+                }
                 // FUN_00420A50: each live scientist in the hold repairs the
                 // hull of a craft that is not dying.
                 if !player_hull.dying && !player_death.is_active() && em.player().is_some() {

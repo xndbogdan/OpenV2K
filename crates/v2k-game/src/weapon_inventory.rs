@@ -393,6 +393,10 @@ pub enum AmmoCommit {
     },
 }
 
+/// The weapon `FUN_00446640` recharges while the craft is fully underwater.
+const UNDERWATER_RECHARGE_SELECTOR: u32 = 0x1a;
+const UNDERWATER_RECHARGE_CAP: u32 = 999;
+
 /// Fixed 32-slot retail weapon inventory.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WeaponInventory {
@@ -593,6 +597,20 @@ impl WeaponInventory {
             }
         }
         self.selected_slot
+    }
+
+    /// `FUN_00446640` 0x446847-0x446894: fully submerged, every record of
+    /// selector 0x1A (up to the first empty slot) gains `dt >> 11`, held at
+    /// 999.
+    pub fn recharge_underwater(&mut self, elapsed_micros: u32) {
+        for slot in self.slots.iter_mut().take_while(|slot| !slot.is_empty()) {
+            if slot.selector() == UNDERWATER_RECHARGE_SELECTOR {
+                let count = slot
+                    .stored_resource_count()
+                    .wrapping_add(elapsed_micros >> 11);
+                slot.set_stored_resource_count(count.min(UNDERWATER_RECHARGE_CAP));
+            }
+        }
     }
 
     /// `FUN_00444FA0`'s relocation on a held trigger: when the selected slot
@@ -1000,6 +1018,25 @@ mod tests {
         assert_eq!(inventory.cycle(WeaponCycleDirection::Forward), 1);
         assert_eq!(inventory.cycle(WeaponCycleDirection::Backward), 0);
         assert_eq!(inventory.cycle(WeaponCycleDirection::Backward), 1);
+    }
+
+    #[test]
+    fn selector_1a_recharges_by_nine_per_tick_underwater_up_to_999() {
+        // lab_confirmations.md §3: +9 per 20 ms tick, capped at 999.
+        let mut inventory = WeaponInventory::new();
+        inventory.acquire_weapon(PowerUpPayload {
+            selector: 0x1a,
+            amount: 990,
+        });
+        let count =
+            |inventory: &WeaponInventory| inventory.slot(1).unwrap().stored_resource_count();
+        assert_eq!(inventory.slot(1).unwrap().selector(), 0x1a);
+        inventory.recharge_underwater(20_000);
+        assert_eq!(count(&inventory), 999);
+        inventory.recharge_underwater(20_000);
+        assert_eq!(count(&inventory), 999);
+        // Selector 1's infinite 888 is not selector 0x1A.
+        assert_eq!(inventory.slot(0).unwrap().stored_resource_count(), 888);
     }
 
     #[test]
