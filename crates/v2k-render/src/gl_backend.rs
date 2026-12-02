@@ -4,6 +4,8 @@ mod hw_fill;
 // Not wired yet, like `hw_fill`.
 #[allow(dead_code)]
 mod hw_atlas;
+#[allow(dead_code)]
+mod hw_batch;
 mod sprite_quads;
 use sprite_quads::{camera_facing_corners, model_billboard_fog, SpriteQuad};
 

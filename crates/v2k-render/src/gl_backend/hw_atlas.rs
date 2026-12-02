@@ -74,6 +74,10 @@ impl HwAtlas {
         }
     }
 
+    pub fn pages(&self) -> usize {
+        self.pages.len()
+    }
+
     pub fn page_size(&self, page: usize) -> (u32, u32) {
         (self.pages[page].width, self.pages[page].height)
     }
