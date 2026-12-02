@@ -1090,7 +1090,7 @@ stabilization for native, intrinsic and Free projection. It latches signed
 `abs(X)|abs(Y)` once, then arithmetic-halves both screen coordinates while
 that control is above 8191. Underwater displacement follows the one cap;
 all underwater compatibility paths retain it to match the GL vertex shader.
-Completed pixel-ortho ribbons and hairlines bypass that shader projector,
+Completed pixel-ortho ribbons bypass that shader projector,
 with the scene setting restored afterward. Free retains its supplied float
 camera/lens and never receives a manufactured Q31 viewport. Source-owned
 world model endpoints use the raw path below.
@@ -1165,9 +1165,9 @@ camera projection is still a 3D fill, not `FUN_0047EF10`. `V2000_EDGE_DIAG`
 still accounts the selector. Palette-style `0x02` hairlines use A-pass
 `FUN_00458c60`: two near-table endpoints, the same `DAT_004c5268` LUT on
 their combined outcode, and `LAB_0047a740` which thunks to device `+0x1024`
-(`LAB_0047b360` on the 16-bpp table). Live GL draws those as pixel-ortho
-`GL_LINES`; 3D view-space lines produced full-width cables (a 3D segment
-between two depths is not the constructed screen segment).
+(`LAB_0047b360` on the 16-bpp table). That is the software table. The
+Direct3D table's line slots draw nothing, so OpenGL submits no hairlines; the
+software renderer draws them.
 `V2000_EDGE_FILL_DIAG` / `V2000_EDGE_DIAG` helpers remain in
 `edge_quads`; the live GL path no longer prints per-quad or per-vertex
 fill dumps.

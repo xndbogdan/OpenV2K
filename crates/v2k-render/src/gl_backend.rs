@@ -1728,32 +1728,22 @@ unsafe fn draw_tris_gl(
             report_native_edge_boundaries(stats);
             selection
         });
-    // FUN_0047EF10 / FUN_00458c60 paint constructor pixels. Submit those in
+    // FUN_0047EF10 paints constructor pixels. Submit those in
     // a HUD-style pixel ortho so the fill cannot leave screen space, with
     // window Z matched to the 3D perspective pass.
     if let Some(intr) = edge_intrinsics {
         let draw_quads = LIVE_MODEL_EDGE_QUAD_FILL && !submissions.quads.is_empty();
-        let draw_lines = LIVE_MODEL_EDGE_LINE_FILL && !submissions.lines.is_empty();
-        if draw_quads || draw_lines {
+        // Hardware's line slots draw nothing, so `0x02` hairlines are not
+        // submitted; the software renderer draws them.
+        if draw_quads {
             begin_edge_fill_screen_space(&intr, depth_fade, program, compatibility_program);
-            if draw_quads {
-                submit_edge_quads_gl(
-                    &submissions.quads,
-                    &intr,
-                    depth_fade,
-                    program,
-                    compatibility_program,
-                );
-            }
-            if draw_lines {
-                submit_edge_lines_gl(
-                    &submissions.lines,
-                    &intr,
-                    depth_fade,
-                    program,
-                    compatibility_program,
-                );
-            }
+            submit_edge_quads_gl(
+                &submissions.quads,
+                &intr,
+                depth_fade,
+                program,
+                compatibility_program,
+            );
             end_edge_fill_screen_space(program, compatibility_program, intr.projection_effect);
         }
     }
@@ -1822,10 +1812,6 @@ fn report_native_edge_boundaries(stats: crate::edge_quads::EdgeGateStats) {
 /// triangulation are recovered; the fill paints constructor pixels in a
 /// HUD-style ortho.
 const LIVE_MODEL_EDGE_QUAD_FILL: bool = true;
-
-/// Live `0x02` palette hairlines. `FUN_00458c60` is a 2D screen-space filler;
-/// 3D view-space `GL_LINES` produced full-width cables.
-const LIVE_MODEL_EDGE_LINE_FILL: bool = true;
 
 unsafe fn begin_edge_fill_screen_space(
     intr: &crate::edge_quads::ScreenIntrinsics,
@@ -2011,74 +1997,6 @@ unsafe fn submit_edge_quads_gl(
                 crate::gl::Vertex3f(sx, sy, z);
             }
         }
-        crate::gl::End();
-        crate::gl::DepthMask(crate::gl::TRUE);
-        crate::gl::Disable(crate::gl::BLEND);
-    }
-}
-
-/// `FUN_00458c60` / `LAB_0047a740` palette hairlines: two constructor screen
-/// endpoints as pixel-ortho `GL_LINES`. Untextured; colour comes from
-/// Section-7. View-space 3D lines projected the segment through the camera
-/// frustum and produced full-width cables.
-unsafe fn submit_edge_lines_gl(
-    submissions: &[crate::edge_quads::EdgeLineSubmission],
-    intr: &crate::edge_quads::ScreenIntrinsics,
-    depth_fade: ResolvedModelDepthFade,
-    program: Option<&ModelProgram>,
-    compatibility_program: Option<&CompatibilityProgram>,
-) {
-    if submissions.is_empty() {
-        return;
-    }
-    crate::gl::DepthFunc(crate::gl::LEQUAL);
-    crate::gl::Disable(crate::gl::TEXTURE_2D);
-    crate::gl::Disable(crate::gl::ALPHA_TEST);
-    if let Some(program) = program {
-        crate::gl::Uniform1f(program.textured, 0.0);
-    } else if let Some(program) = compatibility_program {
-        crate::gl::Uniform1f(program.texture_enabled, 0.0);
-    }
-    crate::gl::LineWidth(1.0);
-    for line in submissions {
-        let [start_fade, end_fade] =
-            edge_endpoint_fade_bytes(depth_fade, [line.start_depth_raw, line.end_depth_raw]);
-        let start_z = intr.ortho_fill_z(line.start_depth_raw);
-        let end_z = intr.ortho_fill_z(line.end_depth_raw);
-        let blend = line.material.blend;
-        let opacity = model_face_opacity(blend);
-        match blend {
-            WorldSpriteBlend::Masked => crate::gl::Disable(crate::gl::BLEND),
-            WorldSpriteBlend::Additive => {
-                crate::gl::Enable(crate::gl::BLEND);
-                crate::gl::BlendFunc(crate::gl::ONE, crate::gl::ONE);
-            }
-            WorldSpriteBlend::HalfAdditive => {
-                crate::gl::Enable(crate::gl::BLEND);
-                crate::gl::BlendFunc(crate::gl::ONE, crate::gl::ONE_MINUS_SRC_ALPHA);
-            }
-        }
-        crate::gl::DepthMask(if model_face_writes_depth(blend, false) {
-            crate::gl::TRUE
-        } else {
-            crate::gl::FALSE
-        });
-        let shade_row = f32::from(line.material.flat_shade_row.min(31)) / 31.0;
-        let color = line.material.unlit_color();
-        let alpha = if program.is_some() {
-            shade_row
-        } else {
-            opacity
-        };
-        if let Some(program) = program {
-            crate::gl::Uniform1f(program.opacity, opacity);
-        }
-        crate::gl::Color4f(color[0], color[1], color[2], alpha);
-        crate::gl::Begin(crate::gl::LINES);
-        crate::gl::FogCoordf(f32::from(start_fade) / 255.0);
-        crate::gl::Vertex3f(line.start[0], line.start[1], start_z);
-        crate::gl::FogCoordf(f32::from(end_fade) / 255.0);
-        crate::gl::Vertex3f(line.end[0], line.end[1], end_z);
         crate::gl::End();
         crate::gl::DepthMask(crate::gl::TRUE);
         crate::gl::Disable(crate::gl::BLEND);
