@@ -10,7 +10,7 @@ impl EntityManager {
         id: u32,
         spawn: &EntitySpawn,
         world_flags: u32,
-        completed_world: Option<&mut NativeSaveWorldState<'_>>,
+        completed_world: Option<&mut CompletedWorldState<'_>>,
         type_metadata: &[EntityTypeRuntimeMetadata],
         world_fx: &mut WorldFx,
     ) -> Result<(), String> {
@@ -62,7 +62,7 @@ impl EntityManager {
     fn publish_completed_world_hive_death(
         &mut self,
         id: u32,
-        saved: &mut NativeSaveWorldState<'_>,
+        saved: &mut CompletedWorldState<'_>,
         type_metadata: &[EntityTypeRuntimeMetadata],
         world_fx: &mut WorldFx,
     ) -> Result<(), String> {
@@ -170,7 +170,7 @@ impl EntityManager {
 /// Static targets resolve the private live terrain and the canonical global
 /// model pool. Immediate burns complete before the dynamic walk or next birth.
 fn apply_constructor_static_radial(
-    saved: &mut NativeSaveWorldState<'_>,
+    saved: &mut CompletedWorldState<'_>,
     origin: [i16; 3],
     template: crate::radial_damage::RadialDamageTemplate,
     world_fx: &mut WorldFx,

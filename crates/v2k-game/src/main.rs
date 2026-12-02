@@ -5368,8 +5368,14 @@ fn run_game(
                     state = GameState::ReturningToFrontend;
                     continue 'main_loop;
                 };
-                let mut native_terrain =
-                    native_restore.and_then(|_| session.cache.level_terrain().cloned());
+                // A finished world's Hive death edits the terrain, so a world
+                // whose word has bit 0 set works on a copy too.
+                let world_word_finished = world_control_slot(lid)
+                    .and_then(|slot| player_campaign_progress.control_slot_bits(slot))
+                    .is_some_and(|word| word & 1 != 0);
+                let mut native_terrain = (native_restore.is_some() || world_word_finished)
+                    .then(|| session.cache.level_terrain().cloned())
+                    .flatten();
                 let mut em = {
                     let type_models = session.cache.global_entity_model_table();
                     let type_metadata: Vec<_> = type_models
@@ -5476,6 +5482,21 @@ fn run_game(
                         let exit_marker_bits = world_control_slot(lid)
                             .and_then(|slot| player_campaign_progress.control_slot_bits(slot))
                             .unwrap_or(0);
+                        // A finished world's Hive death needs the terrain copy.
+                        macro_rules! with_completed {
+                            ($request:expr) => {
+                                match native_terrain.as_mut() {
+                                    Some(terrain) => $request.with_completed_world(
+                                        v2k_game::entity::CompletedWorldState {
+                                            terrain,
+                                            resources: &session.cache,
+                                            static_damage: &mut static_damage,
+                                        },
+                                    ),
+                                    None => $request,
+                                }
+                            };
+                        }
                         let construction = match (native_restore, &purpose) {
                             // FUN_00451AF0 in phase 4: the row's craft, at
                             // its arrival lifted by FUN_00451C00.
@@ -5491,10 +5512,10 @@ fn run_game(
                                         sub_e_record: attract_sub_e_record,
                                     }
                                 });
-                                construction.with_attract(
+                                with_completed!(construction.with_attract(
                                     exit_marker_bits,
                                     v2k_game::entity::AttractWorld { craft },
-                                )
+                                ))
                             }
                             (Some(restore), _) => construction.with_native_save(
                                 v2k_game::entity::NativeSaveWorldState {
@@ -5504,8 +5525,11 @@ fn run_game(
                                     static_damage: &mut static_damage,
                                 },
                             ),
-                            (None, _) => construction.with_exit_marker_bits(exit_marker_bits),
+                            (None, _) => {
+                                with_completed!(construction.with_exit_marker_bits(exit_marker_bits))
+                            }
                         };
+
                         v2k_game::entity::EntityManager::from_authored_world(
                             construction,
                             &mut world_fx,

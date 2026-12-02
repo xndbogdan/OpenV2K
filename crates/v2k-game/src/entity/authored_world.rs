@@ -32,11 +32,20 @@ pub enum AuthoredWorldLoadRequest<'a> {
         exit_marker_bits: u32,
         /// A phase-4 world (the attract demo) and its craft.
         attract: Option<super::AttractWorld>,
+        /// The terrain owner a finished world's Hive death edits.
+        completed: Option<CompletedWorldState<'a>>,
     },
     NativeSave {
         world: AuthoredWorldConstruction<'a>,
         saved: NativeSaveWorldState<'a>,
     },
+}
+
+/// What `FUN_0042E440`'s Hive death of a finished world edits.
+pub struct CompletedWorldState<'a> {
+    pub terrain: &'a mut TerrainGrid,
+    pub resources: &'a crate::resource_cache::ResourceCache,
+    pub static_damage: &'a mut crate::static_damage::StaticDamageScheduler,
 }
 
 /// Isolated mutable terrain is committed to the cache only after a successful
@@ -54,6 +63,7 @@ impl<'a> From<AuthoredWorldConstruction<'a>> for AuthoredWorldLoadRequest<'a> {
             world,
             exit_marker_bits: 0,
             attract: None,
+            completed: None,
         }
     }
 }
@@ -65,6 +75,7 @@ impl<'a> AuthoredWorldConstruction<'a> {
             world: self,
             exit_marker_bits,
             attract: None,
+            completed: None,
         }
     }
 
@@ -79,11 +90,23 @@ impl<'a> AuthoredWorldConstruction<'a> {
             world: self,
             exit_marker_bits,
             attract: Some(attract),
+            completed: None,
         }
     }
 
     pub fn with_native_save(self, saved: NativeSaveWorldState<'a>) -> AuthoredWorldLoadRequest<'a> {
         AuthoredWorldLoadRequest::NativeSave { world: self, saved }
+    }
+}
+
+impl<'a> AuthoredWorldLoadRequest<'a> {
+    /// `FUN_0042E570` reads the live world word on every load: a finished
+    /// world's Hive death needs the terrain it edits.
+    pub fn with_completed_world(mut self, state: CompletedWorldState<'a>) -> Self {
+        if let Self::Ordinary { completed, .. } = &mut self {
+            *completed = Some(state);
+        }
+        self
     }
 }
 
@@ -98,7 +121,8 @@ impl EntityManager {
                     world,
                     exit_marker_bits,
                     attract,
-                } => (world, None, None, exit_marker_bits, attract),
+                    completed,
+                } => (world, None, completed, exit_marker_bits, attract),
                 AuthoredWorldLoadRequest::NativeSave { world, saved } => {
                     let exit_marker_bits = saved
                         .restore
@@ -113,13 +137,12 @@ impl EntityManager {
                             pre_health_damage_buffer_raw: saved
                                 .restore
                                 .pre_health_damage_buffer_raw,
-                            current_world_flags: saved
-                                .restore
-                                .campaign
-                                .control_slot_bits(saved.restore.logical_level_id as usize)
-                                .unwrap_or(0),
                         }),
-                        Some(saved),
+                        Some(CompletedWorldState {
+                            terrain: saved.terrain,
+                            resources: saved.resources,
+                            static_damage: saved.static_damage,
+                        }),
                         exit_marker_bits,
                         None,
                     )

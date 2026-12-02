@@ -28,7 +28,7 @@ mod hive_wreck_exit_tests;
 pub use attract_craft::{AttractCraftArrival, AttractWorld};
 pub use authored_world::{
     AuthoredPlayerArrival, AuthoredWorldConstruction, AuthoredWorldLoadRequest,
-    NativeSaveWorldState,
+    CompletedWorldState, NativeSaveWorldState,
 };
 mod campaign_cargo;
 mod campaign_cargo_identity;
@@ -3500,7 +3500,6 @@ struct NativeSavedPlayerConstruction {
     player: crate::save::SavedPlayerState,
     cargo_unlock_raw: u8,
     pre_health_damage_buffer_raw: i32,
-    current_world_flags: u32,
 }
 
 /// Types whose authored record the port publishes through its type's own
@@ -5118,7 +5117,7 @@ impl EntityManager {
         resources: EntityConstructionResources<'_>,
         construction_provenance: LevelEntityConstructionProvenance,
         mut fresh_initial_runtime: Option<(u32, &mut WorldFx)>,
-        mut completed_world: Option<NativeSaveWorldState<'_>>,
+        mut completed_world: Option<CompletedWorldState<'_>>,
     ) -> Result<Self, FreshNewGameEntityConstructionError> {
         let terrain = resources.terrain;
         let retail_first_world = is_retail_first_world(level_desc);
@@ -5126,11 +5125,14 @@ impl EntityManager {
             construction_provenance,
             LevelEntityConstructionProvenance::NativeOrdinary { .. }
         );
+        // 42E570 -> 42E440 reads the live world word on every load: a save,
+        // a campaign warp and a replay alike.
         let restored_world_flags = match construction_provenance {
             LevelEntityConstructionProvenance::NativeOrdinary {
-                restored_player: Some(restore),
+                logical_world_index,
+                exit_marker_bits,
                 ..
-            } => restore.current_world_flags,
+            } if (0..37).contains(&logical_world_index) => exit_marker_bits,
             _ => 0,
         };
         let environment_physics = CommonEnvironmentPhysics::from_level(level_desc);
@@ -5347,7 +5349,7 @@ impl EntityManager {
         spawn: &v2k_formats::levels::EntitySpawn,
         construction: LevelSpawnConstruction<'_, '_>,
         fresh_initial_runtime: &mut Option<(u32, &mut WorldFx)>,
-        completed_world: &mut Option<NativeSaveWorldState<'_>>,
+        completed_world: &mut Option<CompletedWorldState<'_>>,
     ) -> Result<(), FreshNewGameEntityConstructionError> {
         let LevelSpawnConstruction {
             type_metadata,
