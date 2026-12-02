@@ -435,7 +435,9 @@ plugged in, as an SDL game controller when SDL has a mapping and as a plain
 joystick otherwise, and drops it when it is removed. Each frame it reads the
 device used last, or the first attached one until any is used. A button, a
 trigger or a stick pushed past half deflection makes a device the active one,
-and the buttons still held on the previous pad are released.
+and the buttons still held on the previous pad are released. SDL looks for
+devices on its own thread (`SDL_JOYSTICK_THREAD`), so a scan on Windows does
+not hold up a frame.
 
 ### Console vibration
 

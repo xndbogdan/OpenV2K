@@ -482,6 +482,9 @@ impl GameWindow {
         // and X/Y the other way round, and SDL would otherwise follow the
         // print, moving their bottom button to "B".
         sdl2::hint::set("SDL_GAMECONTROLLER_USE_BUTTON_LABELS", "0");
+        // Look for plugged devices on a thread of their own; on Windows the
+        // scan otherwise runs in the event pump and can stall a frame.
+        sdl2::hint::set("SDL_JOYSTICK_THREAD", "1");
         if hidden {
             sdl2::hint::set("SDL_AUDIODRIVER", "dummy");
         }
