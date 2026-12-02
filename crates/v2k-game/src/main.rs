@@ -11404,6 +11404,8 @@ fn run_game(
                     },
                     &mut particle_host,
                 );
+                // 456BD0's countdown ages here, after the particle step.
+                gameplay_notifications.age_meltdown(elapsed_micros);
                 if let Some(started) = pending_hive_death_effects {
                     apply_ordinary_hive_death_burst_and_radial(
                         OrdinaryHiveDeathFrame {
@@ -12912,6 +12914,11 @@ fn run_game(
                 // time, after class-14 has already set the dying bit.
                 let census = em.fun_0042e210_capability_census();
                 gameplay_notifications.set_extra_lives(player_campaign_progress.extra_lives());
+                gameplay_notifications.set_attract(
+                    closing_scene
+                        .as_ref()
+                        .is_some_and(|scene| scene.attract.is_some()),
+                );
                 gameplay_notifications.set_people_left(fun_0042dd10_selector3_rescued(
                     census.cap_0x400,
                     census.cap_0x800,

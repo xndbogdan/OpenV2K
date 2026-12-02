@@ -472,6 +472,7 @@ pub fn apply_prepared_factory_scientist_arrival(
                         remaining_seconds_raw,
                         ..
                     } => {
+                        notifications.publish_meltdown(remaining_seconds_raw);
                         events.push(FactoryActivationLiveEvent::CountdownPublished {
                             remaining_seconds_raw,
                         });
@@ -727,6 +728,7 @@ pub fn apply_prepared_level_one_factory_production_frame(
                         remaining_seconds_raw,
                         ..
                     } => {
+                        notifications.publish_meltdown(remaining_seconds_raw);
                         events.push(FactoryActivationLiveEvent::CountdownPublished {
                             remaining_seconds_raw,
                         });

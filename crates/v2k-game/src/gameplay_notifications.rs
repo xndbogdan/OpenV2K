@@ -24,6 +24,9 @@ pub enum GameplayNotificationPhase {
     NonGameplay,
 }
 
+/// Global string `Meltdown in %d secs`.
+const MELTDOWN_STRING_ID: usize = 0xcc;
+
 /// Direct Section-2 string requested by class-14 `FUN_0040C3A0` at session
 /// byte zero: `FUN_00456900(0xC6, 0)`. Capture `20260817-072421`.
 pub const TYPE9_SESSION_ZERO_CLASS14_TEXT_ID: usize = 0xc6;
@@ -252,6 +255,12 @@ pub struct GameplayNotifications {
     people_left: i32,
     /// Live spare lives (`controller+0x194`), formatter 9's `%d` at draw time.
     extra_lives: u8,
+    /// `FUN_00456BD0`'s countdown (`+0x2C8` seconds, `+0x2CC` age in µs):
+    /// the meltdown line, formatter 11's `%d`.
+    meltdown_secs: i32,
+    meltdown_age_micros: u32,
+    /// Phase 4, the attract demo, draws no meltdown line.
+    attract: bool,
 }
 
 /// Evidence mismatch in one retained Attract-Attention event receipt.
@@ -292,6 +301,32 @@ impl GameplayNotifications {
         self.direct = None;
         self.resource = None;
         self.seen_resource_events = 0;
+        self.meltdown_secs = 0;
+    }
+
+    /// `FUN_00456BD0`: keep the most urgent factory, unless the shown one has
+    /// not been refreshed for a second.
+    pub fn publish_meltdown(&mut self, secs: i32) {
+        if self.meltdown_secs == 0
+            || secs < self.meltdown_secs
+            || self.meltdown_age_micros > 1_000_000
+        {
+            self.meltdown_secs = secs;
+            self.meltdown_age_micros = 0;
+        }
+    }
+
+    /// The in-game update drops a countdown nothing refreshed for two seconds.
+    pub fn age_meltdown(&mut self, elapsed_micros: u32) {
+        if self.meltdown_age_micros < 2_000_000 {
+            self.meltdown_age_micros = self.meltdown_age_micros.saturating_add(elapsed_micros);
+        } else {
+            self.meltdown_secs = 0;
+        }
+    }
+
+    pub fn set_attract(&mut self, attract: bool) {
+        self.attract = attract;
     }
 
     /// 45189C/4518AE: ordinary native Loading (+28E == 0) clears both visible
@@ -301,6 +336,7 @@ impl GameplayNotifications {
     pub fn clear_native_load_slots(&mut self) {
         self.direct = None;
         self.resource = None;
+        self.meltdown_secs = 0;
     }
 
     /// Validate and queue Attract Attention's exact event-`0x10` resource
@@ -471,6 +507,8 @@ impl GameplayNotifications {
     /// Queue `FUN_00419010`'s direct text `0xCF` when the understaffed
     /// countdown runs out, just before its `10C10` on the factory.
     pub fn queue_factory_understaffed(&mut self, retail_tick: i32) {
+        // 419010 publishes what is left (zero) after the kill.
+        self.publish_meltdown(0);
         self.queue_direct(
             crate::factory_production_owner::FACTORY_OWNER_UNDERSTAFFED_DIRECT_TEXT_ID.into(),
             0,
@@ -487,6 +525,8 @@ impl GameplayNotifications {
     /// Queue retail string `0xCE` after repair or a visible staffing clamp
     /// reaches capacity.
     pub fn queue_factory_capacity_staffing(&mut self, retail_tick: i32) {
+        // The delivery that fills a timed factory also clears its countdown.
+        self.publish_meltdown(0);
         self.queue_direct(FACTORY_CAPACITY_STAFFING_TEXT_ID, 0, retail_tick);
     }
 
@@ -788,6 +828,7 @@ impl GameplayNotifications {
                 None,
                 self.people_left,
                 self.extra_lives,
+                self.meltdown_secs,
                 world_ms,
                 retail_tick,
                 cursor_visible,
@@ -827,6 +868,7 @@ impl GameplayNotifications {
                 substitution,
                 self.people_left,
                 self.extra_lives,
+                self.meltdown_secs,
                 elapsed_ms,
                 retail_tick,
                 cursor_visible,
@@ -857,6 +899,37 @@ impl GameplayNotifications {
                 center_x: parsed.center_x,
                 centre_text: parsed.centre_text,
             });
+        }
+        // FUN_00452CB0 0x453013: the meltdown line follows both slots, on the
+        // world clock and without a cursor.
+        if self.meltdown_secs != 0 && !self.attract {
+            if let Some(parsed) = resolve_string(MELTDOWN_STRING_ID).and_then(|raw| {
+                parse_authored_notification(
+                    raw,
+                    None,
+                    self.people_left,
+                    self.extra_lives,
+                    self.meltdown_secs,
+                    world_ms,
+                    retail_tick,
+                    false,
+                )
+            }) {
+                if typewriter_cadence.observe_active_line(parsed.reveal_incomplete, retail_tick) {
+                    presentation.play_typewriter_sound = true;
+                }
+                if !parsed.text.is_empty() {
+                    presentation.lines.push(GameplayNotificationLine {
+                        string_id: MELTDOWN_STRING_ID,
+                        text: parsed.text,
+                        x_percent: parsed.x_percent,
+                        baseline_percent: parsed.baseline_percent,
+                        width_percent: parsed.width_percent,
+                        center_x: parsed.center_x,
+                        centre_text: parsed.centre_text,
+                    });
+                }
+            }
         }
         presentation
     }
@@ -905,6 +978,7 @@ fn parse_authored_notification(
     substitution: Option<&str>,
     people_left: i32,
     extra_lives: u8,
+    meltdown_secs: i32,
     elapsed_ms: i32,
     retail_tick: i32,
     cursor_visible: bool,
@@ -965,6 +1039,10 @@ fn parse_authored_notification(
         }
         9 => {
             formatted_body = body.replacen("%d", &extra_lives.to_string(), 1);
+            formatted_body.as_str()
+        }
+        0xb => {
+            formatted_body = body.replacen("%d", &meltdown_secs.to_string(), 1);
             formatted_body.as_str()
         }
         0xf if fun_00452270_case_e_hides_line(retail_tick) => {
@@ -1549,6 +1627,30 @@ mod tests {
             notifications.direct.unwrap().string_id,
             STICKY_DIRECT_STRING_ID
         );
+    }
+
+    #[test]
+    fn the_meltdown_line_shows_the_most_urgent_countdown_until_it_goes_stale() {
+        const MELTDOWN: &str = "\t<*,0, 11,1, 11>Meltdown in %d secs";
+        let mut notifications = GameplayNotifications::new();
+        let mut cadence = TextTypewriterCadence::default();
+        let mut shown = |notifications: &mut GameplayNotifications| {
+            notifications
+                .presentation(500, &mut cadence, |id| (id == 0xcc).then_some(MELTDOWN))
+                .lines
+                .first()
+                .map(|line| line.text.clone())
+        };
+        assert_eq!(shown(&mut notifications), None);
+        notifications.publish_meltdown(30);
+        notifications.publish_meltdown(40);
+        assert_eq!(
+            shown(&mut notifications).as_deref(),
+            Some("Meltdown in 30 secs")
+        );
+        notifications.age_meltdown(2_000_000);
+        notifications.age_meltdown(1);
+        assert_eq!(shown(&mut notifications), None);
     }
 
     #[test]
