@@ -13951,6 +13951,49 @@ impl EntityManager {
         slots
     }
 
+    /// `FUN_00418640` on the player's hold, once per tick (single player): a
+    /// carried body is set on the craft with its velocity cleared (the Type-46
+    /// slot offsets are all zero), and a row whose body is gone, dying or
+    /// state-zero is dropped without any callback. Rows whose state is not
+    /// resolved or that belong to a peer (the network branch) are left alone.
+    fn pose_player_cargo(&mut self) {
+        let Some(player) = self.player() else {
+            return;
+        };
+        let position_raw = player.position_raw();
+        let Some(ids) = self
+            .player_sub_j_runtime()
+            .map(|runtime| runtime.ordered_entity_ids().to_vec())
+        else {
+            return;
+        };
+        let mut kept = Vec::with_capacity(ids.len());
+        for id in &ids {
+            let Some(index) = self.entities.iter().position(|entity| entity.id == *id) else {
+                continue;
+            };
+            let entity = &self.entities[index];
+            let state = entity.collision.state_flags_at_0x08;
+            if entity.is_network_remote() {
+                kept.push(*id);
+            } else if state.masked(DYING_STATE_BIT) == RetailRuntimeValue::Known(DYING_STATE_BIT) {
+                // Known dying: dropped.
+            } else if is_live_sub_j_profile_row(entity) {
+                self.entities[index].set_motion_raw(position_raw, [0; 3]);
+                kept.push(*id);
+            } else if state.known_mask() == u32::MAX && state.known_value_bits() == 0 {
+                // Known state zero: dropped.
+            } else {
+                kept.push(*id);
+            }
+        }
+        if kept.len() != ids.len() {
+            if let Some(runtime) = self.player_sub_j_runtime_mut() {
+                runtime.commit_stable_compaction(kept);
+            }
+        }
+    }
+
     /// `FUN_00420A50`'s census of the player's hold: live bodies (not dying,
     /// state non-zero) of `entity_type`.
     pub fn player_carried_count_of_type(&self, entity_type: u32) -> u32 {
@@ -14703,6 +14746,8 @@ impl EntityManager {
                 }
             }
         }
+        // 12DA0 runs the Sub-J pose step after the terrain response.
+        self.pose_player_cargo();
         (outcome, contact_result)
     }
 }
@@ -27447,6 +27492,45 @@ mod tests {
             manager.update_cargo_drop_proxies(20_000, &terrain);
         }
         assert_eq!(manager.iter().count(), 3);
+    }
+
+    #[test]
+    fn carried_cargo_is_posed_on_the_craft_and_a_dying_body_is_dropped_from_the_hold() {
+        // 18640 via 12DA0: each row's body takes the carrier's position with
+        // zero velocity; a dying body's row is removed.
+        let mut manager = make_cargo_manager(2);
+        set_entity_position(&mut manager, 1, [10.0, 0.0, 10.0]);
+        for id in 2..=3 {
+            set_entity_position(&mut manager, id, [10.0 + id as f32 * 0.25, 0.0, 10.0]);
+            manager.queue_beam(BeamCommand::Collect);
+            assert!(matches!(
+                manager.tick_beam(81_000),
+                Some(BeamOutcome::Collected { .. })
+            ));
+        }
+        set_entity_position(&mut manager, 1, [20.0, 0.0, 30.0]);
+        let player_raw = manager.player().unwrap().position_raw();
+        manager
+            .entity_mut(2)
+            .unwrap()
+            .set_motion_raw([1, 2, 3], [4, 5, 6]);
+        manager.pose_player_cargo();
+        for id in 2..=3 {
+            let cargo = manager.iter_all().find(|entity| entity.id == id).unwrap();
+            assert_eq!(cargo.position_raw(), player_raw, "cargo {id}");
+            assert_eq!(cargo.velocity_raw(), [0; 3], "cargo {id}");
+        }
+        manager
+            .entity_mut(2)
+            .unwrap()
+            .collision
+            .state_flags_at_0x08
+            .overwrite(DYING_STATE_BIT, DYING_STATE_BIT);
+        manager.pose_player_cargo();
+        assert_eq!(
+            manager.player_sub_j_runtime().unwrap().ordered_entity_ids(),
+            [3]
+        );
     }
 
     #[test]
