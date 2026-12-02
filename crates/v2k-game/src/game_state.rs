@@ -1357,7 +1357,6 @@ impl MenuShell {
                         self.ms_open = 0.0;
                         self.ms_since_list_scroll += ms;
                         self.list_top = 0;
-                        self.list_scroll = 0;
                         MenuPhase::FlyIn { clock: FLY_CLOCK }
                     }
                 } else {
@@ -1444,14 +1443,10 @@ impl MenuShell {
         }
 
         // Settings-list window: FUN_0043C7F0's DCEC0 decay, then retail's
-        // one-row navigation margin.
-        if self.view.layout == MenuLayout::VerticalList {
-            self.list_scroll = scroll_decay_step(self.list_scroll, frame_delta_micros);
-            self.commit_list_window();
-        } else {
-            self.list_top = 0;
-            self.list_scroll = 0;
-        }
+        // one-row navigation margin. Only a decay takes DCEC0 back: a screen
+        // switched to mid-glide starts with what is left of it.
+        self.list_scroll = scroll_decay_step(self.list_scroll, frame_delta_micros);
+        self.commit_list_window();
     }
 
     /// One Klaus actor visit for the frame delta, as retail runs it alone
@@ -1560,7 +1555,6 @@ impl MenuShell {
         if self.engine.push(va) {
             self.ms_open = 0.0;
             self.list_top = 0;
-            self.list_scroll = 0;
             self.refresh(ctx);
         }
     }
@@ -1605,7 +1599,6 @@ impl MenuShell {
         };
         self.ms_open = 0.0;
         self.list_top = 0;
-        self.list_scroll = 0;
         self.rebuild_view(ctx);
         self.commit_list_window();
     }
@@ -1702,7 +1695,6 @@ impl MenuShell {
                 self.ms_open = 0.0;
                 // Non-flying switch shows instantly — reset the list window.
                 self.list_top = 0;
-                self.list_scroll = 0;
             }
         } else if self.view.selected != old_sel
             && self.view.layout == old_view.layout
@@ -1941,7 +1933,6 @@ impl MenuShell {
         self.view = pending.view;
         self.view_map.clear();
         self.list_top = 0;
-        self.list_scroll = 0;
         self.ms_open = 0.0;
     }
 
@@ -1970,7 +1961,6 @@ impl MenuShell {
     fn commit_list_window(&mut self) {
         if self.view.layout != MenuLayout::VerticalList {
             self.list_top = 0;
-            self.list_scroll = 0;
             return;
         }
 
@@ -3039,6 +3029,16 @@ mod tests {
         shell.update(16_667, &mut test_effects(|| 1));
         assert_eq!(shell.ms_open, 16.0);
         assert_eq!(shell.ms_since_list_scroll, 64.0);
+    }
+
+    #[test]
+    fn the_list_scroll_decays_on_every_screen() {
+        let mut shell = presentation_test_shell();
+        shell.view.layout = MenuLayout::Carousel;
+        shell.list_scroll = 200;
+        shell.update(20_000, &mut test_effects(|| 1));
+        assert_eq!(shell.list_scroll, scroll_decay_step(200, 20_000));
+        assert!((1..200).contains(&shell.list_scroll));
     }
 
     #[test]
