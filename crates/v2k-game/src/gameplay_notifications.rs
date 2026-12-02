@@ -38,6 +38,10 @@ pub const CARGO_COLLECTED_HINT_EVENT_ID: u8 = 0;
 /// Deduplicated resource hint selected after a successful player-authored
 /// lethal hit on a target carrying retail state bit `0x01000000`.
 pub const PLAYER_KILL_HINT_EVENT_ID: u8 = 4;
+/// `FUN_00415040`'s filtered-zero feedback: resource event `0x17`, then the
+/// direct text `0xDB`.
+pub const FILTERED_ZERO_HINT_EVENT_ID: u8 = 0x17;
+pub const FILTERED_ZERO_TEXT_ID: usize = 0xdb;
 /// Parameterized direct text used by controller operation `0x33` after a
 /// successful fuel pickup. Its authored body is `%s`; formatter selector 10
 /// resolves the queued argument as another global Section-2 string.
@@ -379,6 +383,13 @@ impl GameplayNotifications {
     /// checked-damage predicates and executable order.
     pub fn queue_player_kill(&mut self, retail_tick: i32) {
         self.queue_resource(PLAYER_KILL_HINT_EVENT_ID, retail_tick);
+    }
+
+    /// `FUN_00415040` after the damage filter returned zero for a player shot
+    /// on a capability-8 target: `FUN_004568B0(0x17)` then `FUN_00456900(0xDB, 0)`.
+    pub fn queue_filtered_zero_feedback(&mut self, retail_tick: i32) {
+        self.queue_resource(FILTERED_ZERO_HINT_EVENT_ID, retail_tick);
+        self.queue_direct(FILTERED_ZERO_TEXT_ID, 0, retail_tick);
     }
 
     /// Queue Main Base callback `FUN_004258A0`'s accepted-conversion resource

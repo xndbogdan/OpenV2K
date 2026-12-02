@@ -485,6 +485,7 @@ fn deliver_entity_impact(
         entities,
         world_fx,
         scheduler,
+        notifications,
         impact,
         retail_tick,
     );

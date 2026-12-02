@@ -154,6 +154,7 @@ pub(crate) fn apply_intro2_type8_particle_hit(
     manager: &mut EntityManager,
     fx: &mut WorldFx,
     scheduler: &mut SpecializedActorTaskScheduler,
+    notifications: &mut crate::gameplay_notifications::GameplayNotifications,
     impact: ParticleEntityImpact,
     tick: u32,
 ) -> Intro2Type8ImpactOutcome {
@@ -168,7 +169,15 @@ pub(crate) fn apply_intro2_type8_particle_hit(
         return Intro2Type8ImpactOutcome::NotApplicable;
     }
     let mut committed = false;
-    let result = run_hit(manager, fx, scheduler, impact, tick, &mut committed);
+    let result = run_hit(
+        manager,
+        fx,
+        scheduler,
+        notifications,
+        impact,
+        tick,
+        &mut committed,
+    );
     match result {
         Ok(result) => Intro2Type8ImpactOutcome::Applied(result),
         Err(reason) => {
@@ -187,6 +196,7 @@ fn run_hit(
     manager: &mut EntityManager,
     fx: &mut WorldFx,
     scheduler: &mut SpecializedActorTaskScheduler,
+    notifications: &mut crate::gameplay_notifications::GameplayNotifications,
     impact: ParticleEntityImpact,
     tick: u32,
     committed: &mut bool,
@@ -273,7 +283,10 @@ fn run_hit(
         LiveActorDamageRequest {
             ratio_numerator: 0,
             ratio_denominator: 0,
-            feedback: None,
+            feedback: Some(crate::live_actor_checked_damage::LiveActorDamageFeedback {
+                notifications,
+                retail_tick: tick,
+            }),
             entity_id: id,
             delivery,
             entry: LiveActorDamageEntry::Checked,

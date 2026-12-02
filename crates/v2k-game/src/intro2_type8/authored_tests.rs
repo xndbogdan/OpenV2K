@@ -150,6 +150,7 @@ fn all_seven_later_authored_workers_publish_move_and_die_through_the_live_schedu
             &mut manager,
             &mut fx,
             &mut scheduler,
+            &mut crate::gameplay_notifications::GameplayNotifications::new(),
             ParticleEntityImpact {
                 no_packet: false,
                 source_particle_class: 38,
@@ -320,6 +321,7 @@ fn all_six_ordinary_type116_workers_publish_move_and_die_through_the_live_schedu
             &mut manager,
             &mut fx,
             &mut scheduler,
+            &mut crate::gameplay_notifications::GameplayNotifications::new(),
             ParticleEntityImpact {
                 no_packet: false,
                 source_particle_class: 38,
@@ -468,6 +470,7 @@ fn ordinary_type90_worker_publishes_moves_hits_and_dies_with_own_sounds() {
         &mut manager,
         &mut fx,
         &mut scheduler,
+        &mut crate::gameplay_notifications::GameplayNotifications::new(),
         ParticleEntityImpact {
             no_packet: false,
             source_particle_class: 38,
@@ -495,6 +498,7 @@ fn ordinary_type90_worker_publishes_moves_hits_and_dies_with_own_sounds() {
         &mut manager,
         &mut fx,
         &mut scheduler,
+        &mut crate::gameplay_notifications::GameplayNotifications::new(),
         ParticleEntityImpact {
             no_packet: false,
             source_particle_class: 38,

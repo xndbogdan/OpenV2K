@@ -272,6 +272,12 @@ pub(crate) fn apply_live_actor_checked_damage_with_split<D, E>(
                     .delivery
                     .filtered_zero_feedback_required(entity.capability_flags)
             {
+                if let Some(feedback) = request.feedback.as_mut() {
+                    feedback
+                        .notifications
+                        .queue_filtered_zero_feedback(feedback.retail_tick as i32);
+                    return Ok(outcome);
+                }
                 return Err(error(
                     Phase::Filter,
                     false,
@@ -833,7 +839,7 @@ mod tests {
     }
 
     #[test]
-    fn live_checked_damage_unchecked_filter_zero_does_not_request_player_feedback() {
+    fn live_checked_damage_filtered_zero_feedback_is_queued_only_for_the_checked_entry() {
         for entry in [
             LiveActorDamageEntry::Checked,
             LiveActorDamageEntry::Unchecked,
@@ -854,13 +860,14 @@ mod tests {
                 req,
                 |_, _, _feedback| panic!("zero filtered damage"),
             );
-            assert_eq!(result.is_ok(), entry == LiveActorDamageEntry::Unchecked);
-            if let Err(error) = result {
-                assert_eq!(error.phase, LiveActorDamagePhase::Filter);
-                assert_eq!(error.reason, LiveActorDamageBlock::PlayerFeedback);
-                assert!(!error.committed_prefix);
+            // 415040 selector 23: 4568B0(0x17) then 456900(0xDB, 0), and the
+            // hit completes with no damage.
+            assert_eq!(result.unwrap().filtered_damage_raw, 0);
+            let mut expected = GameplayNotifications::new();
+            if entry == LiveActorDamageEntry::Checked {
+                expected.queue_filtered_zero_feedback(123);
             }
-            assert_eq!(notifications, GameplayNotifications::new());
+            assert_eq!(notifications, expected);
         }
     }
 

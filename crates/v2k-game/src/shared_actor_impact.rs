@@ -633,6 +633,7 @@ pub fn apply_shared_actor_particle_hit(
                 entities,
                 world_fx,
                 scheduler,
+                notifications,
                 impact,
                 retail_tick,
             ),

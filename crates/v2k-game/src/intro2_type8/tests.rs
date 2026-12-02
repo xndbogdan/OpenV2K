@@ -99,6 +99,7 @@ fn native_type8_primary_and_infected_hits_replace_live_graph_without_fixed_actor
             &mut manager,
             &mut fx,
             &mut scheduler,
+            &mut crate::gameplay_notifications::GameplayNotifications::new(),
             hit(id, infected, false),
             tick,
         );
@@ -140,6 +141,7 @@ fn native_type8_lethal_dragon_hit_and_later_hit_keep_one_class14_task() {
         &mut manager,
         &mut fx,
         &mut scheduler,
+        &mut crate::gameplay_notifications::GameplayNotifications::new(),
         hit(id, false, true),
         3246,
     );
@@ -166,6 +168,7 @@ fn native_type8_lethal_dragon_hit_and_later_hit_keep_one_class14_task() {
         &mut manager,
         &mut fx,
         &mut scheduler,
+        &mut crate::gameplay_notifications::GameplayNotifications::new(),
         hit(id, false, true),
         3247,
     );
