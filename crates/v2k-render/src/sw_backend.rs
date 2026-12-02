@@ -1112,6 +1112,17 @@ impl Renderer for SoftwareRenderer {
         });
     }
 
+    fn draw_globe_rim(
+        &mut self,
+        rim: &[crate::software::GlobeRimPixel],
+        source: [u32; 2],
+        rect: (i32, i32, u32, u32),
+    ) -> bool {
+        self.flush();
+        self.surface.mix_globe_rim(rim, source, rect);
+        true
+    }
+
     fn draw_sprite(&mut self, rgba: &[u8], width: u32, height: u32, x: i32, y: i32) {
         self.draw_rgba_sprite(rgba, width, height, x, y, WorldSpriteBlend::Masked);
     }

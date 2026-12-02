@@ -467,6 +467,7 @@ fn native_hud_submission_keeps_corner_groups_and_clips_aligned_after_fullscreen(
                     rgba: vec![255; (width * height * 4) as usize],
                     width,
                     height,
+                    rim: Vec::new(),
                 },
                 origin: radar.hud_origin,
                 virtual_size: radar.virtual_size,

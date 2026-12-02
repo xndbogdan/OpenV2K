@@ -23,6 +23,7 @@ use v2k_formats::fixed_math::retail_sine_q15;
 use v2k_formats::radar_projection::RadarProjectionTables;
 use v2k_formats::system::PaletteEntry;
 use v2k_formats::terrain::{TerrainCell, TerrainGrid};
+use v2k_render::software::GlobeRimPixel;
 
 use crate::entity::{Entity, EntityManager};
 use crate::entity_collision_state::{RetailRuntimeValue, RetailStateWord};
@@ -53,6 +54,9 @@ pub struct RadarImage {
     pub rgba: Vec<u8>,
     pub width: u32,
     pub height: u32,
+    /// The globe's rim words, for a renderer that can mix them with what is
+    /// under them. `rgba` holds the see-through stand-in for the others.
+    pub rim: Vec<GlobeRimPixel>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -918,6 +922,7 @@ fn project_globe(
     let mut rgba = vec![0_u8; projection.width * projection.height * 4];
     let half_width = projection.half_width();
     let half_height = projection.half_height();
+    let mut rim = Vec::new();
     for sy in 0..projection.height {
         let top = sy < half_height;
         let hy = if top { sy } else { projection.height - 1 - sy };
@@ -965,6 +970,12 @@ fn project_globe(
                         count += 1;
                     }
                 }
+                rim.push(GlobeRimPixel {
+                    x: sx as u16,
+                    y: sy as u16,
+                    samples,
+                    mask,
+                });
                 if count != 0 {
                     out[0] = (sum[0] / count) as u8;
                     out[1] = (sum[1] / count) as u8;
@@ -978,6 +989,7 @@ fn project_globe(
         rgba,
         width: projection.width as u32,
         height: projection.height as u32,
+        rim,
     }
 }
 
@@ -1016,6 +1028,7 @@ fn build_fullscreen_map(
         rgba,
         width: rect.width,
         height: rect.height,
+        rim: Vec::new(),
     }
 }
 
@@ -1147,6 +1160,7 @@ fn grow_for_marker(image: &mut RadarImage, globe: [i32; 2], marker: Marker) {
         rgba,
         width,
         height,
+        rim: std::mem::take(&mut image.rim),
     };
 }
 
@@ -1229,6 +1243,10 @@ fn blend_image_pixel(image: &mut RadarImage, x: i32, y: i32, color: [u8; 4], alp
     if x < 0 || y < 0 || x >= image.width as i32 || y >= image.height as i32 {
         return;
     }
+    // A plotted word replaces whatever the globe left there.
+    image
+        .rim
+        .retain(|pixel| [i32::from(pixel.x), i32::from(pixel.y)] != [x, y]);
     let offset = (y as usize * image.width as usize + x as usize) * 4;
     let source_alpha = u32::from(alpha);
     let destination_alpha = u32::from(image.rgba[offset + 3]);
@@ -2026,6 +2044,7 @@ mod tests {
             rgba: vec![0; 3 * 3 * 4],
             width: 3,
             height: 3,
+            rim: Vec::new(),
         };
         plot_marker(
             &mut image,
@@ -2048,6 +2067,7 @@ mod tests {
             rgba: vec![0; 3 * 3 * 4],
             width: 3,
             height: 3,
+            rim: Vec::new(),
         };
         let marker = Marker {
             x: 3,
@@ -2073,6 +2093,7 @@ mod tests {
             rgba: [rgb565_to_rgba(0x07e0); 9].concat(),
             width: 3,
             height: 3,
+            rim: Vec::new(),
         };
         plot_marker(
             &mut image,

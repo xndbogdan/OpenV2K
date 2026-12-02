@@ -1264,6 +1264,19 @@ pub trait Renderer {
         let _ = id;
     }
 
+    /// Draw the radar globe's rim over the framebuffer, `source` scaled to
+    /// `rect` (`x, y, width, height`). False where the renderer cannot read
+    /// its own pixels back; the caller then leaves the rim to its sprite.
+    fn draw_globe_rim(
+        &mut self,
+        rim: &[crate::software::GlobeRimPixel],
+        source: [u32; 2],
+        rect: (i32, i32, u32, u32),
+    ) -> bool {
+        let _ = (rim, source, rect);
+        false
+    }
+
     /// Render a 2D sprite overlay (RGBA data).
     fn draw_sprite(&mut self, rgba: &[u8], width: u32, height: u32, x: i32, y: i32);
 

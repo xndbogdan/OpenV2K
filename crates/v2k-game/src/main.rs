@@ -16363,15 +16363,17 @@ fn draw_gameplay_radar(renderer: &mut dyn v2k_render::Renderer, frame: &RadarHud
         frame.image.height,
         mapping,
     );
-    let scaled = scale_rgba(
-        &frame.image.rgba,
-        frame.image.width,
-        frame.image.height,
-        width,
-        height,
-    );
     renderer.begin_scene(RenderScene::Menu);
     renderer.set_sprite_clip(None);
+    let mut rgba = frame.image.rgba.clone();
+    let source = [frame.image.width, frame.image.height];
+    if renderer.draw_globe_rim(&frame.image.rim, source, (x, y, width, height)) {
+        for pixel in &frame.image.rim {
+            let at = usize::from(pixel.y) * source[0] as usize + usize::from(pixel.x);
+            rgba[at * 4 + 3] = 0;
+        }
+    }
+    let scaled = scale_rgba(&rgba, source[0], source[1], width, height);
     renderer.draw_sprite(&scaled, width, height, x, y);
 }
 

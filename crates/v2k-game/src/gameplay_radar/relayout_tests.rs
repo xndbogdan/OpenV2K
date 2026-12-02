@@ -128,6 +128,7 @@ fn incompatible_radar_layout_is_rejected_before_cached_frame_or_presenter_mutati
             width: 96,
             height: 96,
             rgba: vec![0; 96 * 96 * 4],
+            rim: Vec::new(),
         },
         origin: layout.hud_origin,
         virtual_size: layout.virtual_size,
