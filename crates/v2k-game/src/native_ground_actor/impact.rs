@@ -243,10 +243,12 @@ fn run<P: NativeGroundActorProfile>(
                 if matches!(
                     style.frame_address,
                     // Retail4C7930 and 4C7738: +20/+24/+28 all 40C690.
+                    // Class15 4C76F0 (Trash Buildings) likewise: all three 40C690.
                     // Class5 variant1 at 4C7978 instead has all three null;
                     // it is not the ordinary native Class5 task graph.
                     0x004C_7930
                         | 0x004C_7738
+                        | 0x004C_76F0
                         | 0x004C_79C0
                         | 0x004C_7BB8
                         | 0x004C_7C00
