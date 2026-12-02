@@ -10124,8 +10124,18 @@ impl EntityManager {
         accepted_damage_raw: i32,
         request: CheckedProjectileDamageRequest,
     ) -> CheckedProjectileDamageOutcome {
+        // 41BEB0 holds a locked Hive's health at 1e9 and never relocks one that
+        // has become vulnerable, so a lethal hit on a vulnerable Hive kills it
+        // whether or not an objective hostile has returned.
+        let vulnerable = self.entities[target_index]
+            .authored_radial_emitter
+            .as_ref()
+            .is_some_and(|emitter| {
+                emitter.controller_state() == crate::entity_emitters::HIVE_CONTROLLER_VULNERABLE
+            });
         match objective_hostile_present(self.iter()) {
             Ok(false) => {}
+            Ok(true) if vulnerable => {}
             Ok(true) | Err(_) => {
                 return CheckedProjectileDamageOutcome::Unresolved {
                     target_id,
@@ -20029,6 +20039,48 @@ mod tests {
         assert_eq!(manager.entities[0].model_index, before_model);
         assert_eq!(manager.entities[0].current_behavior_context, before_style);
         assert_eq!(hive_wreck_contact_origin(&manager.entities[0]), None);
+    }
+
+    #[test]
+    fn lethal_hit_kills_a_vulnerable_hive_while_an_objective_hostile_remains() {
+        let mut manager =
+            checked_damage_manager(&[crate::hive_controller::HIVE_ENTITY_TYPE], 1_800);
+        manager.entities[0].collision.state_flags_at_0x08.overwrite(
+            ACTIVE_MODEL_SLOT_HIGH_STATE_BIT,
+            ACTIVE_MODEL_SLOT_HIGH_STATE_BIT,
+        );
+        manager.entities[0].model_index = Some(341);
+        let program = behavior_program(46).unwrap();
+        let mut header = [0u8; 24];
+        header[..4].copy_from_slice(&10_000_u32.to_le_bytes());
+        header[4..8].copy_from_slice(&5_000_u32.to_le_bytes());
+        let mut emitter =
+            crate::entity_emitters::AuthoredRadialEmitterController::from_authored_spawn(
+                program,
+                Some([0; 10]),
+                Some(&v2k_formats::levels::EntityAnimation {
+                    header,
+                    frames: Vec::new(),
+                }),
+                Some([1, 0]),
+            )
+            .unwrap();
+        emitter.enter_vulnerable();
+        manager.entities[0].authored_radial_emitter = Some(emitter);
+        let mut hostile = Entity::unresolved_port_entity(17, EntityKind::Unknown(17), 17);
+        hostile.capability_flags = crate::hive_controller::OBJECTIVE_CAPABILITY_BIT;
+        hostile.collision.state_flags_at_0x08 =
+            RetailStateWord::exact(crate::hive_controller::OBJECTIVE_STATE_BIT);
+        manager.append_entity_for_test(hostile);
+
+        let outcome = manager.apply_audited_base_factory_projectile_damage(
+            1,
+            primary_damage_request(crate::damage::PRIMARY_PROJECTILE_DAMAGE_PACKET, 97_200),
+        );
+        assert!(
+            matches!(outcome, CheckedProjectileDamageOutcome::HiveDeathStarted(_)),
+            "{outcome:?}"
+        );
     }
 
     #[test]
