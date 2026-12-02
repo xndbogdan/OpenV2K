@@ -388,7 +388,17 @@ impl GameplayNotifications {
     /// `FUN_00415040` after the damage filter returned zero for a player shot
     /// on a capability-8 target: `FUN_004568B0(0x17)` then `FUN_00456900(0xDB, 0)`.
     pub fn queue_filtered_zero_feedback(&mut self, retail_tick: i32) {
+        self.queue_filtered_zero_hint(retail_tick);
+        self.queue_filtered_zero_text(retail_tick);
+    }
+
+    /// The first half of that pair: `FUN_004568B0(0x17)`.
+    pub fn queue_filtered_zero_hint(&mut self, retail_tick: i32) {
         self.queue_resource(FILTERED_ZERO_HINT_EVENT_ID, retail_tick);
+    }
+
+    /// The second half: `FUN_00456900(0xDB, 0)`, direct text with no sound.
+    pub fn queue_filtered_zero_text(&mut self, retail_tick: i32) {
         self.queue_direct(FILTERED_ZERO_TEXT_ID, 0, retail_tick);
     }
 

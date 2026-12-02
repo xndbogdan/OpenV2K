@@ -195,7 +195,7 @@ Single-slot message at `g_rng_state+0x2C0` (3 × int32: `[string_id, sub_param, 
 | 0xD6 | Damage event |
 | 0xD9 | **Suppressed** (never displayed) |
 | 0xDA | Player killed by beam-in entity |
-| 0xDB | Vehicle destroyed (collision) |
+| 0xDB | Zero-damage feedback (`FUN_00415040`, with hint 0x17; no sound) |
 | 0xDC | "Your fuel tanks are full" |
 | 0xDD | "Your ship has no damage" |
 | 0xDE | Generic lethal-entity branch (requires entity byte `+0x64 & 0x20`) |
