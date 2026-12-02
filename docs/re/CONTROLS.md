@@ -442,6 +442,11 @@ reading only records where it rests. SDL looks for
 devices on its own thread (`SDL_JOYSTICK_THREAD`), so a scan on Windows does
 not hold up a frame.
 
+Plugging a controller in or out after start-up, and a change of the pad in
+use (Xbox or PlayStation by SDL's pad type), reach the game as events. Session
+replays record them, and `--input-replay` scripts them (`Pad Xbox`, `Pad
+PlayStation`, `Pad:<control>`).
+
 ### Console vibration
 
 The console's Controls screen has a Vibration function row (0–15, settings

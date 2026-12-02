@@ -46,6 +46,14 @@ pub enum PadButton {
     LeftStickRight,
 }
 
+/// Whose button names a pad carries. SDL names every pad's controls by
+/// position; only the words differ.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PadFamily {
+    Xbox,
+    PlayStation,
+}
+
 /// A trigger counts as pressed past XInput's `XINPUT_GAMEPAD_TRIGGER_THRESHOLD`
 /// (30 of 255), scaled to SDL's `0..=32767`.
 pub const TRIGGER_PRESS: i16 = 3855;

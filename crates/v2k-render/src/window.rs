@@ -15,8 +15,8 @@ use crate::config::DisplayModes;
 mod display;
 mod pad;
 pub use display::{apply_display, display_modes};
-pub use pad::PadButton;
 use pad::{pad_button, Routing};
+pub use pad::{PadButton, PadFamily};
 
 /// Make this process per-monitor DPI aware, so windows, display modes and
 /// the desktop are measured in physical pixels, as games are. Call it before
@@ -87,6 +87,19 @@ pub enum GameEvent {
     PadButton {
         button: PadButton,
         pressed: bool,
+    },
+    /// A controller was plugged in after start-up.
+    PadConnected {
+        name: String,
+    },
+    /// A controller went away; `was_active` if it was the one in use.
+    PadRemoved {
+        name: String,
+        was_active: bool,
+    },
+    /// Another pad became the active one.
+    PadInUse {
+        family: PadFamily,
     },
     FocusLost,
     FocusGained,
@@ -172,21 +185,28 @@ const PAD_BUTTONS: [Button; 10] = [
 ];
 
 enum OpenController {
-    Pad(GameController),
+    Pad(GameController, PadFamily),
     Joystick(Joystick),
 }
 
 impl OpenController {
     fn instance_id(&self) -> u32 {
         match self {
-            Self::Pad(pad) => pad.instance_id(),
+            Self::Pad(pad, _) => pad.instance_id(),
             Self::Joystick(joystick) => joystick.instance_id(),
+        }
+    }
+
+    fn name(&self) -> String {
+        match self {
+            Self::Pad(pad, _) => pad.name(),
+            Self::Joystick(joystick) => joystick.name(),
         }
     }
 
     fn sample(&self) -> ControllerSample {
         match self {
-            Self::Pad(pad) => ControllerSample::Pad(PadSnapshot {
+            Self::Pad(pad, _) => ControllerSample::Pad(PadSnapshot {
                 left_x: pad.axis(Axis::LeftX),
                 left_y: pad.axis(Axis::LeftY),
                 right_x: pad.axis(Axis::RightX),
@@ -215,6 +235,8 @@ struct Controllers {
     joysticks: JoystickSubsystem,
     open: Vec<OpenController>,
     routing: Routing,
+    /// The first poll is over: devices opened from here on were plugged in.
+    started: bool,
     /// The small-motor state last sent, and when.
     motor: Option<(bool, Instant)>,
 }
@@ -267,6 +289,7 @@ impl Controllers {
             joysticks: sdl.joystick()?,
             open: Vec::new(),
             routing: Routing::default(),
+            started: false,
             motor: None,
         })
     }
@@ -291,10 +314,9 @@ impl Controllers {
         events: &mut Vec<GameEvent>,
     ) {
         if let Some(button) = pad_button(button) {
-            let mut changes = Vec::new();
-            self.routing
-                .button(instance_id, button, pressed, &mut changes);
-            emit(changes, events);
+            self.route(events, |routing, changes| {
+                routing.button(instance_id, button, pressed, changes)
+            });
         }
     }
 
@@ -305,17 +327,41 @@ impl Controllers {
         value: i16,
         events: &mut Vec<GameEvent>,
     ) {
+        self.route(events, |routing, changes| {
+            routing.axis(instance_id, axis, value, changes)
+        });
+    }
+
+    /// Route one device input, announcing a change of active pad first.
+    fn route(
+        &mut self,
+        events: &mut Vec<GameEvent>,
+        input: impl FnOnce(&mut Routing, &mut Vec<pad::Change>),
+    ) {
+        let before = self.routing.active();
         let mut changes = Vec::new();
-        self.routing.axis(instance_id, axis, value, &mut changes);
+        input(&mut self.routing, &mut changes);
+        let active = self.routing.active();
+        if active != before {
+            let family = self.open.iter().find_map(|open| match open {
+                OpenController::Pad(_, family) if Some(open.instance_id()) == active => {
+                    Some(*family)
+                }
+                _ => None,
+            });
+            if let Some(family) = family {
+                events.push(GameEvent::PadInUse { family });
+            }
+        }
         emit(changes, events);
     }
 
     /// A plain joystick has no pad buttons; using it only makes it active.
     fn joystick_used(&mut self, instance_id: u32, events: &mut Vec<GameEvent>) {
         if self.is_joystick(instance_id) {
-            let mut changes = Vec::new();
-            self.routing.joystick_used(instance_id, &mut changes);
-            emit(changes, events);
+            self.route(events, |routing, changes| {
+                routing.joystick_used(instance_id, changes)
+            });
         }
     }
 
@@ -328,10 +374,9 @@ impl Controllers {
         events: &mut Vec<GameEvent>,
     ) {
         if self.is_joystick(instance_id) {
-            let mut changes = Vec::new();
-            self.routing
-                .joystick_axis(instance_id, axis, value, &mut changes);
-            emit(changes, events);
+            self.route(events, |routing, changes| {
+                routing.joystick_axis(instance_id, axis, value, changes)
+            });
         }
     }
 
@@ -357,7 +402,7 @@ impl Controllers {
         }
         self.motor = Some((on, now));
         let active = self.sampled().map(OpenController::instance_id);
-        if let Some(OpenController::Pad(pad)) = self
+        if let Some(OpenController::Pad(pad, _)) = self
             .open
             .iter_mut()
             .find(|open| Some(open.instance_id()) == active)
@@ -369,11 +414,11 @@ impl Controllers {
 
     /// Open device `index` once; SDL announces every device present at
     /// start-up the same way as a later hot-plug.
-    fn attach(&mut self, index: u32) {
+    fn attach(&mut self, index: u32, events: &mut Vec<GameEvent>) {
         let device = if self.pads.is_game_controller(index) {
             self.pads
                 .open(index)
-                .map(OpenController::Pad)
+                .map(|pad| OpenController::Pad(pad, pad_family(index)))
                 .map_err(|e| e.to_string())
         } else {
             self.joysticks
@@ -388,6 +433,11 @@ impl Controllers {
                     .iter()
                     .all(|open| open.instance_id() != device.instance_id())
                 {
+                    if self.started {
+                        events.push(GameEvent::PadConnected {
+                            name: device.name(),
+                        });
+                    }
                     self.open.push(device);
                 }
             }
@@ -396,10 +446,31 @@ impl Controllers {
     }
 
     fn detach(&mut self, instance_id: u32, events: &mut Vec<GameEvent>) {
+        let was_active = self.routing.active() == Some(instance_id);
         let mut changes = Vec::new();
         self.routing.removed(instance_id, &mut changes);
         emit(changes, events);
-        self.open.retain(|open| open.instance_id() != instance_id);
+        if let Some(index) = self
+            .open
+            .iter()
+            .position(|open| open.instance_id() == instance_id)
+        {
+            let name = self.open.remove(index).name();
+            events.push(GameEvent::PadRemoved { name, was_active });
+        }
+    }
+}
+
+/// The family of device `index` by SDL's pad type; unknown pads read as Xbox,
+/// the layout SDL's names follow.
+fn pad_family(index: u32) -> PadFamily {
+    use sdl2::sys::SDL_GameControllerType as Type;
+    // SAFETY: SDL answers "unknown" for an index it does not have.
+    match unsafe { sdl2::sys::SDL_GameControllerTypeForIndex(index as i32) } {
+        Type::SDL_CONTROLLER_TYPE_PS3
+        | Type::SDL_CONTROLLER_TYPE_PS4
+        | Type::SDL_CONTROLLER_TYPE_PS5 => PadFamily::PlayStation,
+        _ => PadFamily::Xbox,
     }
 }
 
@@ -480,17 +551,23 @@ pub struct KeyEventTimes {
 impl GameWindow {
     /// Initialize SDL2. Call this before creating a window or renderer.
     pub fn new() -> Result<Self, String> {
-        Self::create(false)
+        Self::create(false, true)
     }
 
     /// For unattended test runs: game windows stay hidden, nothing plays on
     /// the speakers and no attached controller is read, so only scripted
     /// input reaches the game.
     pub fn new_hidden() -> Result<Self, String> {
-        Self::create(true)
+        Self::create(true, false)
     }
 
-    fn create(hidden: bool) -> Result<Self, String> {
+    /// `new_hidden`, but reading controllers, for the virtual-joystick test.
+    #[doc(hidden)]
+    pub fn new_hidden_with_controllers() -> Result<Self, String> {
+        Self::create(true, true)
+    }
+
+    fn create(hidden: bool, read_controllers: bool) -> Result<Self, String> {
         // Physical pixels throughout (see `declare_dpi_awareness`); window
         // sizes stay unscaled pixels too.
         sdl2::hint::set("SDL_WINDOWS_DPI_AWARENESS", "permonitorv2");
@@ -507,7 +584,7 @@ impl GameWindow {
         let sdl = sdl2::init()?;
         let video = sdl.video()?;
         // Controllers are optional: the keyboard and mouse still play.
-        let controllers = (!hidden)
+        let controllers = read_controllers
             .then(|| {
                 Controllers::new(&sdl)
                     .map_err(|error| eprintln!("Controller support unavailable: {error}"))
@@ -738,7 +815,7 @@ impl GameWindow {
                 }
                 Event::JoyDeviceAdded { which, .. } => {
                     if let Some(controllers) = self.controllers.as_mut() {
-                        controllers.attach(which);
+                        controllers.attach(which, &mut events);
                     }
                 }
                 Event::JoyDeviceRemoved { which, .. } => {
@@ -780,6 +857,9 @@ impl GameWindow {
                 }
                 _ => {}
             }
+        }
+        if let Some(controllers) = self.controllers.as_mut() {
+            controllers.started = true;
         }
         events
     }
