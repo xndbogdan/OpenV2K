@@ -591,7 +591,10 @@ fn ray_point_at(ray: TargetterRay, parameter: i32) -> [i16; 3] {
         let parameter_squared = parameter.wrapping_mul(parameter);
         let drop =
             (i64::from(parameter_squared) * i64::from(TARGETTER_BALLISTIC_GRAVITY_RAW)) >> 31;
-        point[1] = point[1].wrapping_sub(drop as i16);
+        // 0x44D28A/0x44D572/0x44D716: the word height minus the 32-bit drop,
+        // stored as -0x7FFF when it falls below that, else truncated to a word.
+        let height = i32::from(point[1]).wrapping_sub(drop as i32);
+        point[1] = if height < -0x7FFF { -0x7FFF } else { height as i16 };
     }
     point
 }
@@ -950,6 +953,17 @@ mod tests {
         let point = ray_point_at(ray, 500);
         let drop = ((500_i64 * 500 * i64::from(TARGETTER_BALLISTIC_GRAVITY_RAW)) >> 31) as i16;
         assert_eq!(point, [0, 1_000_i16.wrapping_sub(drop), 2_000]);
+    }
+
+    #[test]
+    fn ballistic_height_floors_at_minus_0x7fff_instead_of_wrapping() {
+        let ray = TargetterRay {
+            origin_raw: [0; 3],
+            velocity_raw: [0; 3],
+            trajectory: TargetterTrajectory::Ballistic,
+        };
+        // Drop FixMul(0x180000, 8000^2) is far past a word: retail stores -0x7FFF.
+        assert_eq!(ray_point_at(ray, 8000)[1], -0x7FFF);
     }
 
     #[test]
