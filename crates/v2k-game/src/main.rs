@@ -3776,6 +3776,33 @@ fn run_game(
                             world_projection.apply_to(&mut camera, renderer.viewport_size());
                             redraw_paused_world |= menu_is_paused;
                         }
+                        // The address prompt stands in for DirectPlay's dialog,
+                        // which types what the layout produces.
+                        GameEvent::Text(c)
+                            if shell.engine.current_va() == Some(menu_data::ADDRESS_PROMPT)
+                                && !shell.is_transitioning()
+                                && !shell.is_suspended() =>
+                        {
+                            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':') {
+                                network_address.push(c.to_ascii_lowercase());
+                                // shortcut: the prompt keeps 40 characters, enough
+                                // for a host name or an address with its port.
+                                network_address.truncate(40);
+                                let ctx = MenuCtx {
+                                    cache: &session.cache,
+                                    config: &config,
+                                    saves: Some(&save_manager),
+                                    display_modes: &display_modes,
+                                };
+                                shell.set_rows(
+                                    menu_data::ADDRESS_PROMPT,
+                                    1,
+                                    1,
+                                    &[network_address.clone()],
+                                    &ctx,
+                                );
+                            }
+                        }
                         GameEvent::KeyDown(kc) => {
                             keys_down.insert(*kc);
                             let shift = keys_down.contains(&Keycode::LShift)
@@ -3869,7 +3896,6 @@ fn run_game(
                                     saves: Some(&save_manager),
                                     display_modes: &display_modes,
                                 };
-                                let name = kc.name();
                                 match *kc {
                                     Keycode::Return | Keycode::KpEnter => {
                                         match v2k_game::network::transport::SearchTarget::parse(
@@ -3891,14 +3917,6 @@ fn run_game(
                                     }
                                     Keycode::Backspace => {
                                         network_address.pop();
-                                    }
-                                    Keycode::Semicolon => network_address.push(':'),
-                                    _ if name.len() == 1
-                                        && name.chars().all(|c| {
-                                            c.is_ascii_alphanumeric() || c == '.' || c == '-'
-                                        }) =>
-                                    {
-                                        network_address.push_str(&name.to_ascii_lowercase());
                                     }
                                     _ => {}
                                 }

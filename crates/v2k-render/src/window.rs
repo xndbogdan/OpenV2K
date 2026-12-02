@@ -66,6 +66,10 @@ pub enum GameEvent {
     Resize(u32, u32),
     KeyDown(Keycode),
     KeyUp(Keycode),
+    /// A character the keyboard layout produced. Controls follow the key's
+    /// position (`physical_keycode`); typed text follows the layout, as the
+    /// Windows dialog the game hands text entry to does.
+    Text(char),
     /// Relative motion, reported only while the pointer is captured.
     MouseMotion {
         xrel: i32,
@@ -656,6 +660,11 @@ impl GameWindow {
                 } if self.primary_window_id.get() == Some(window_id) || kc == Keycode::F12 => {
                     self.key_times.events_ms.push(timestamp);
                     events.push(GameEvent::KeyDown(physical_keycode(scancode, kc)));
+                }
+                Event::TextInput {
+                    window_id, text, ..
+                } if self.primary_window_id.get() == Some(window_id) => {
+                    events.extend(text.chars().map(GameEvent::Text));
                 }
                 Event::KeyUp {
                     timestamp,

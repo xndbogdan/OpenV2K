@@ -206,6 +206,8 @@ pub enum ReplayEntry {
         pressed: bool,
         offset_us: u32,
     },
+    /// A character the keyboard layout typed.
+    Text(char),
     MouseMotion {
         x: i32,
         y: i32,
@@ -387,6 +389,7 @@ impl SessionRecorder {
                 key.into_i32(),
                 key.name()
             ),
+            ReplayEntry::Text(c) => format!("u {}", u32::from(*c)),
             ReplayEntry::MouseMotion { x, y } => format!("m {x} {y}"),
             ReplayEntry::MouseButton { button, pressed } => {
                 format!("b {} {}", u8::from(*pressed), *button as u8)
@@ -576,6 +579,7 @@ fn parse_entry(tag: &str, rest: &str) -> Option<ReplayEntry> {
             pressed: flag(fields.next())?,
             button: MouseButton::from_ll(number(fields.next())?),
         },
+        "u" => ReplayEntry::Text(char::from_u32(number(fields.next())?)?),
         "w" => ReplayEntry::MouseWheel(number(fields.next())?),
         "p" => {
             let pressed = flag(fields.next())?;
@@ -777,6 +781,7 @@ impl Tape {
                         } else {
                             GameEvent::MouseButtonUp(button)
                         }),
+                        ReplayEntry::Text(c) => events.push(GameEvent::Text(c)),
                         ReplayEntry::MouseWheel(y) => events.push(GameEvent::MouseWheel { y }),
                         ReplayEntry::PadButton { button, pressed } => {
                             events.push(GameEvent::PadButton { button, pressed })
@@ -821,6 +826,7 @@ impl Tape {
                         button,
                         pressed: false,
                     },
+                    GameEvent::Text(c) => ReplayEntry::Text(c),
                     GameEvent::MouseWheel { y } => ReplayEntry::MouseWheel(y),
                     GameEvent::PadButton { button, pressed } => {
                         ReplayEntry::PadButton { button, pressed }
@@ -1218,6 +1224,7 @@ mod tests {
                 pressed: true,
                 offset_us: 4_321,
             },
+            ReplayEntry::Text('é'),
             ReplayEntry::MouseMotion { x: -3, y: 7 },
             ReplayEntry::MouseButton {
                 button: MouseButton::Right,
@@ -1268,7 +1275,7 @@ mod tests {
         assert_eq!(replay.display, Some((1280, 960)));
         let mut expected = entries;
         // The repeated pad reading is not written again.
-        expected.remove(17);
+        expected.remove(18);
         assert_eq!(replay.entries, expected);
     }
 
