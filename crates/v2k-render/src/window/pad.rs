@@ -56,8 +56,9 @@ pub const TRIGGER_RELEASE: i16 = TRIGGER_PRESS / 2;
 /// below three eighths.
 pub const STICK_PRESS: i16 = 0x4000;
 pub const STICK_RELEASE: i16 = 0x3000;
-/// Analog motion this large makes its pad the active one even when it
-/// presses nothing.
+/// Pushing an axis this far makes its device the active one even when it
+/// presses nothing. It counts again only after coming back below
+/// `STICK_RELEASE` (a trigger: `TRIGGER_RELEASE`).
 pub const ACTIVITY: i16 = 0x4000;
 
 /// SDL's named button as a positional pad button. The Guide button belongs
@@ -142,14 +143,6 @@ fn hysteresis(pressed: bool, value: i16, press: i16, release: i16) -> bool {
     }
 }
 
-/// Whether motion on `axis` is deliberate enough to choose this pad.
-pub fn is_activity(axis: Axis, value: i16) -> bool {
-    match axis {
-        Axis::TriggerLeft | Axis::TriggerRight => value >= TRIGGER_PRESS,
-        _ => value.unsigned_abs() >= ACTIVITY as u16,
-    }
-}
-
 /// Which open device the game reads, and the pad buttons it has reported
 /// pressed. The device used last becomes active; the buttons still held on
 /// the previous one are released first, so every press has its release.
@@ -158,6 +151,8 @@ pub struct Routing {
     active: Option<u32>,
     held: Vec<PadButton>,
     latches: HashMap<u32, AnalogLatches>,
+    /// Whether each device's axis was last read as pushed.
+    pushed: HashMap<(u32, u8), bool>,
 }
 
 /// One routed change: a pad button of the active device.
@@ -204,17 +199,47 @@ impl Routing {
         }
     }
 
+    /// Whether this reading is a fresh push. A lever or pedal left at an
+    /// end must not take over again and again, so only the change counts;
+    /// an axis's first reading just records where it rests (SDL sends the
+    /// value it first saw ahead of the first change).
+    fn fresh_push(&mut self, key: (u32, u8), value: i16, press: i16, release: i16) -> bool {
+        match self.pushed.get_mut(&key) {
+            Some(pushed) => {
+                let was = *pushed;
+                *pushed = hysteresis(was, value, press, release);
+                !was && *pushed
+            }
+            None => {
+                self.pushed.insert(key, value >= press);
+                false
+            }
+        }
+    }
+
     /// A pad's axis: triggers and the left stick's directions are buttons,
-    /// and deliberate motion of any axis makes the pad active.
+    /// and a fresh push of any axis makes the pad active.
     pub fn axis(&mut self, device: u32, axis: Axis, value: i16, out: &mut Vec<Change>) {
         let changes = self.latches.entry(device).or_default().update(axis, value);
-        if is_activity(axis, value) {
+        let (value, press, release) = match axis {
+            Axis::TriggerLeft | Axis::TriggerRight => (value, TRIGGER_PRESS, TRIGGER_RELEASE),
+            _ => (value.saturating_abs(), ACTIVITY, STICK_RELEASE),
+        };
+        if self.fresh_push((device, axis as u8), value, press, release) {
             self.activate(device, out);
         }
         if self.active == Some(device) {
             for (button, pressed) in changes {
                 self.report(button, pressed, out);
             }
+        }
+    }
+
+    /// A plain joystick's axis: a fresh push makes it active.
+    pub fn joystick_axis(&mut self, device: u32, axis: u8, value: i16, out: &mut Vec<Change>) {
+        let value = value.saturating_abs();
+        if self.fresh_push((device, axis), value, ACTIVITY, STICK_RELEASE) {
+            self.activate(device, out);
         }
     }
 
@@ -230,6 +255,7 @@ impl Routing {
             self.active = None;
         }
         self.latches.remove(&device);
+        self.pushed.retain(|&(other, _), _| other != device);
     }
 }
 
@@ -317,11 +343,41 @@ mod tests {
         assert!(out.is_empty());
 
         // Deliberate stick motion takes over too, and reports its direction.
+        routing.axis(1, Axis::LeftY, 0, &mut out);
         routing.axis(1, Axis::LeftY, i16::MIN, &mut out);
         assert_eq!(
             out,
             vec![(PadButton::East, false), (PadButton::LeftStickUp, true)]
         );
+    }
+
+    #[test]
+    fn an_axis_resting_at_an_end_takes_over_only_when_pushed_afresh() {
+        let mut routing = Routing::default();
+        let mut out = Vec::new();
+        routing.button(1, PadButton::South, true, &mut out);
+
+        // A throttle lever (joystick 2) and a pad's trigger (3) rest at an
+        // end and jitter there.
+        for value in [i16::MAX, i16::MAX - 600, i16::MAX] {
+            routing.joystick_axis(2, 2, value, &mut out);
+            routing.axis(3, Axis::TriggerRight, value, &mut out);
+        }
+        assert_eq!(routing.active(), Some(1));
+
+        // Back through the middle, then pushed to the other end.
+        routing.joystick_axis(2, 2, 0, &mut out);
+        assert_eq!(routing.active(), Some(1));
+        routing.joystick_axis(2, 2, i16::MIN, &mut out);
+        assert_eq!(routing.active(), Some(2));
+
+        // Pad 1 takes it back; the lever still held at the end stays quiet,
+        // also when it wobbles around the threshold.
+        routing.button(1, PadButton::South, true, &mut out);
+        for value in [i16::MIN, -ACTIVITY + 1, -ACTIVITY] {
+            routing.joystick_axis(2, 2, value, &mut out);
+        }
+        assert_eq!(routing.active(), Some(1));
     }
 
     #[test]
@@ -359,8 +415,5 @@ mod tests {
         assert_eq!(pad_button(Button::Y), Some(PadButton::North));
         assert_eq!(pad_button(Button::Guide), None);
         assert_eq!(pad_button(Button::Paddle1), None);
-        assert!(is_activity(Axis::RightY, -ACTIVITY));
-        assert!(!is_activity(Axis::RightY, ACTIVITY - 1));
-        assert!(is_activity(Axis::TriggerLeft, TRIGGER_PRESS));
     }
 }

@@ -433,9 +433,12 @@ shows it is not traced.
 The port opens every device SDL announces, at start-up and when one is
 plugged in, as an SDL game controller when SDL has a mapping and as a plain
 joystick otherwise, and drops it when it is removed. Each frame it reads the
-device used last, or the first attached one until any is used. A button, a
-trigger or a stick pushed past half deflection makes a device the active one,
-and the buttons still held on the previous pad are released. SDL looks for
+device used last, or the first attached one until any is used. A button, or a
+trigger or axis freshly pushed (a stick past half deflection), makes a device
+the active one, and the buttons still held on the previous pad are released.
+A lever or pedal resting at an end does not count, however it jitters: an
+axis counts again only after coming back below three eighths, and its first
+reading only records where it rests. SDL looks for
 devices on its own thread (`SDL_JOYSTICK_THREAD`), so a scan on Windows does
 not hold up a frame.
 

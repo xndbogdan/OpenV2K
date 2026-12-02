@@ -319,6 +319,22 @@ impl Controllers {
         }
     }
 
+    /// SDL reports a pad's raw axes here too; `pad_axis_moved` has those.
+    fn joystick_axis_moved(
+        &mut self,
+        instance_id: u32,
+        axis: u8,
+        value: i16,
+        events: &mut Vec<GameEvent>,
+    ) {
+        if self.is_joystick(instance_id) {
+            let mut changes = Vec::new();
+            self.routing
+                .joystick_axis(instance_id, axis, value, &mut changes);
+            emit(changes, events);
+        }
+    }
+
     /// The active device, else the first attached one.
     fn sampled(&self) -> Option<&OpenController> {
         self.routing
@@ -752,11 +768,14 @@ impl GameWindow {
                         controllers.joystick_used(which, &mut events);
                     }
                 }
-                Event::JoyAxisMotion { which, value, .. }
-                    if value.unsigned_abs() >= pad::ACTIVITY as u16 =>
-                {
+                Event::JoyAxisMotion {
+                    which,
+                    axis_idx,
+                    value,
+                    ..
+                } => {
                     if let Some(controllers) = self.controllers.as_mut() {
-                        controllers.joystick_used(which, &mut events);
+                        controllers.joystick_axis_moved(which, axis_idx, value, &mut events);
                     }
                 }
                 _ => {}
