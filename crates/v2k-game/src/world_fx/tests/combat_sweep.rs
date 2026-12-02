@@ -591,3 +591,78 @@ fn descriptor_constructor_applies_signed_word_bias_before_classification() {
     );
     assert!(!particle.pending_destruction);
 }
+
+fn spawn_dry(fx: &mut WorldFx, class: u8, position: [i16; 3], velocity: [i16; 3]) {
+    fx.materialize_descriptor_particle_request(
+        DescriptorParticleRequest {
+            source_class: class,
+            position_raw: position,
+            velocity_raw: velocity,
+            owner: Some(ParticleOwnerAtBirth {
+                entity_id: 7,
+                entity_type: 46,
+            }),
+            suppresses_impact_damage: false,
+        },
+        ParticleEnvironment::Dry,
+        0,
+    )
+    .unwrap();
+}
+
+#[test]
+fn vortex_and_death_scatter_hit_actors_with_their_own_packets_in_a_live_update() {
+    for (class, dwords) in [
+        (89, [2, 4, 4500, 2000, 46, 7]),
+        (37, [2, 0, 3000, 0, 46, 7]),
+    ] {
+        let mut fx = WorldFx::new();
+        spawn_dry(&mut fx, class, [0x400, 0x300, 0x500], [0; 3]);
+        let pool = solid_sphere_pool(100);
+        let entities = [collision_entity(9, [4.0, 3.0, 5.0], 80)];
+        let outcome = fx.update(ParticleUpdateRequest::dry(0, 0).with_callbacks(
+            ParticleCallbackContext {
+                owner_motions: &[],
+                collision: Some(ParticleCollisionContext {
+                    entities: &entities,
+                    model_pool: &pool,
+                }),
+            },
+        ));
+        assert_eq!(outcome.entity_impacts.len(), 1, "class {class}");
+        let impact = outcome.entity_impacts[0];
+        assert_eq!(impact.source_particle_class, class);
+        assert_eq!(
+            impact.damage_delivery_record().unwrap().raw_dwords(),
+            dwords
+        );
+    }
+}
+
+#[test]
+fn power_up_debris_and_death_scatter_fall_and_trail_smoke_in_a_live_update() {
+    for (class, puff) in [(94, 31), (95, 31), (37, 36)] {
+        let mut fx = WorldFx::new();
+        spawn_dry(&mut fx, class, [0x400, 0x3000, 0x500], [0, 0, 0]);
+        fx.update(ParticleUpdateRequest::dry(125_000, 1));
+        let falling = fx
+            .particles
+            .slots
+            .iter()
+            .flatten()
+            .find(|p| p.source_class == class)
+            .unwrap();
+        assert!(
+            world_velocity_component_to_raw(falling.velocity[1]) < 0,
+            "class {class} takes gravity"
+        );
+        assert!(
+            fx.particles
+                .slots
+                .iter()
+                .flatten()
+                .any(|p| p.source_class == puff),
+            "class {class} leaves a class-{puff} puff"
+        );
+    }
+}

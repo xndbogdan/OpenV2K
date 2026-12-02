@@ -108,6 +108,10 @@ const CLEANSING_LANDSCAPE_SURFACE_CALLBACK_VA: u32 = 0x0043_E1A0;
 const PLAYER_SURFACE_PROBE_CALLBACK_VA: u32 = 0x0043_E8A0;
 const DOWNWASH_DEBRIS_UPDATE_CALLBACK_VA: u32 = 0x0044_23C0;
 const BALLISTIC_TRAIL_UPDATE_CALLBACK_VA: u32 = 0x0043_ECD0;
+/// Destroyed power-up debris (classes 94/95): smoke trail and half gravity.
+const POWER_UP_DEBRIS_UPDATE_CALLBACK_VA: u32 = 0x0043_ED80;
+/// Death-scatter debris (class 37): puff trail, gravity, then 0x43E230.
+const DEATH_SCATTER_UPDATE_CALLBACK_VA: u32 = 0x0043_F4B0;
 const BALLISTIC_SURFACE_CALLBACK_VA: u32 = 0x0043_E4F0;
 const BALLISTIC_ENTITY_CALLBACK_VA: u32 = 0x0043_F590;
 const BALLISTIC_DAMAGE_PACKET_VA: u32 = 0x004C_C000;
@@ -5601,6 +5605,26 @@ fn uses_downwash_debris_update_callback(source_class: u8) -> bool {
 fn uses_ballistic_trail_update_callback(source_class: u8) -> bool {
     particle_descriptor(source_class)
         .is_some_and(|descriptor| descriptor.raw_u32(0x14) == BALLISTIC_TRAIL_UPDATE_CALLBACK_VA)
+}
+
+fn uses_power_up_debris_update_callback(source_class: u8) -> bool {
+    particle_descriptor(source_class)
+        .is_some_and(|descriptor| descriptor.raw_u32(0x14) == POWER_UP_DEBRIS_UPDATE_CALLBACK_VA)
+}
+
+fn uses_death_scatter_update_callback(source_class: u8) -> bool {
+    particle_descriptor(source_class)
+        .is_some_and(|descriptor| descriptor.raw_u32(0x14) == DEATH_SCATTER_UPDATE_CALLBACK_VA)
+}
+
+/// Class 37 runs the mode-1 E230 surface response inside a mode-3 visit
+/// (after the F590/F800 sweeps).
+fn uses_death_scatter_surface_callback(source_class: u8) -> bool {
+    uses_death_scatter_update_callback(source_class)
+        && particle_descriptor(source_class).is_some_and(|descriptor| {
+            descriptor.raw_byte(0x0e) == 3
+                && descriptor.raw_u32(0x18) == MODE_ONE_SURFACE_CALLBACK_VA
+        })
 }
 
 fn uses_ballistic_surface_callback(source_class: u8) -> bool {

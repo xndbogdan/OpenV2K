@@ -177,6 +177,12 @@ pub const TURRET_BOLT_DAMAGE_PACKET: DamagePacket = DamagePacket {
     amounts_raw: [3000, 1000],
 };
 
+/// Death-scatter debris class 37's F590/F800 packet at retail `0x004CC018`.
+pub const CLASS37_DEATH_SCATTER_DAMAGE_PACKET: DamagePacket = DamagePacket {
+    channels: [2, 0],
+    amounts_raw: [3000, 0],
+};
+
 /// Aquatic Plasma Vortex class 89's F590/F800 packet at retail `0x004CC120`.
 pub const CLASS89_VORTEX_DAMAGE_PACKET: DamagePacket = DamagePacket {
     channels: [2, 4],

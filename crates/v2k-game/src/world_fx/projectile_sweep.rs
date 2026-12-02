@@ -7,9 +7,10 @@
 
 use super::*;
 use crate::damage::{
-    CLASS49_TURRET_BOLT_DAMAGE_PACKET, CLASS56_TURRET_BOLT_DAMAGE_PACKET,
-    CLASS68_STATIC_ROUTE_DAMAGE_PACKET, CLASS89_VORTEX_DAMAGE_PACKET,
-    DRAGON_FIREBALL_DAMAGE_PACKET, TURRET_BOLT_DAMAGE_PACKET, TYPE_47_PROJECTILE_DAMAGE_PACKET,
+    CLASS37_DEATH_SCATTER_DAMAGE_PACKET, CLASS49_TURRET_BOLT_DAMAGE_PACKET,
+    CLASS56_TURRET_BOLT_DAMAGE_PACKET, CLASS68_STATIC_ROUTE_DAMAGE_PACKET,
+    CLASS89_VORTEX_DAMAGE_PACKET, DRAGON_FIREBALL_DAMAGE_PACKET, TURRET_BOLT_DAMAGE_PACKET,
+    TYPE_47_PROJECTILE_DAMAGE_PACKET,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -18,6 +19,8 @@ pub(super) enum ProjectileModelSweepProgram {
     DragonFireball,
     /// Aquatic Plasma Vortex: surface 0x441C40, packet 0x4CC120.
     AquaticVortex,
+    /// Death-scatter debris: surface 0x43E230, packet 0x4CC018.
+    DeathScatter,
     TurretBolt {
         packet: DamagePacket,
     },
@@ -65,6 +68,7 @@ impl ProjectileModelSweepProgram {
         match (class, descriptor.raw_u32(0x18), descriptor.raw_u32(0x20)) {
             (38, 0x0044_1B70, 0x004C_C048) => Some(Self::DragonFireball),
             (89, 0x0044_1C40, 0x004C_C120) => Some(Self::AquaticVortex),
+            (37, 0x0043_E230, 0x004C_C018) => Some(Self::DeathScatter),
             (49 | 80, 0x0044_1C90, 0x004C_C078) => Some(Self::TurretBolt {
                 packet: CLASS49_TURRET_BOLT_DAMAGE_PACKET,
             }),
@@ -83,6 +87,7 @@ impl ProjectileModelSweepProgram {
             Self::BallisticScatter => BALLISTIC_PARTICLE_DAMAGE_PACKET,
             Self::DragonFireball => DRAGON_FIREBALL_DAMAGE_PACKET,
             Self::AquaticVortex => CLASS89_VORTEX_DAMAGE_PACKET,
+            Self::DeathScatter => CLASS37_DEATH_SCATTER_DAMAGE_PACKET,
             Self::TurretBolt { packet } => packet,
             Self::StaticRoute { packet, .. } => packet,
         }

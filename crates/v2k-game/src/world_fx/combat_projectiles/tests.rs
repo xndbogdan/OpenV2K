@@ -289,6 +289,104 @@ fn vortex_441c40_bounces_with_half_the_fall_speed_and_ignores_water() {
 }
 
 #[test]
+fn power_up_debris_43ed80_puffs_smoke_and_takes_half_gravity() {
+    assert!(uses_power_up_debris_update_callback(94));
+    assert!(uses_power_up_debris_update_callback(95));
+    for (environment, y, puff_class) in [
+        (ParticleEnvironment::Dry, 1000, 31),
+        (ParticleEnvironment::FlatWater { sea_level: 0.0 }, 1000, 31),
+        (ParticleEnvironment::FlatWater { sea_level: 0.0 }, 0, 42),
+        (ParticleEnvironment::FlatWater { sea_level: 0.0 }, -500, 42),
+    ] {
+        for class in [94, 95] {
+            let mut fx = WorldFx::new();
+            let slot = particle(&mut fx, class, [100, y, 200], [300, 400, -500], environment);
+            let mut value = fx.particles.slots[slot].unwrap();
+            fx.update_power_up_debris(slot, &mut value, 125_000, birth(environment));
+            // (125000 * 0x300000) >> 31 = 183; half of it is 91.
+            assert_eq!(
+                value.velocity.map(world_velocity_component_to_raw),
+                [300, 400 - 91, -500]
+            );
+            let puffs: Vec<_> = fx
+                .particles
+                .slots
+                .iter()
+                .flatten()
+                .filter(|p| p.source_class == 31 || p.source_class == 42)
+                .collect();
+            assert_eq!(
+                puffs.len(),
+                1,
+                "a pass inside the 4CB500 quantum puffs once"
+            );
+            assert_eq!(puffs[0].source_class, puff_class);
+            assert_eq!(world_position_to_raw(puffs[0].position)[0], 100);
+        }
+    }
+}
+
+#[test]
+fn power_up_debris_43ed80_backfills_while_time_remains_after_each_quantum_back_step() {
+    for (delta, puffs) in [(805_696, 1), (805_697, 3), (1_611_392, 3), (1_611_393, 4)] {
+        let mut fx = WorldFx::new();
+        fx.frame_pacing.count_scale_q16 = 65_536;
+        let slot = particle(
+            &mut fx,
+            94,
+            [100, 1000, 200],
+            [1000, 0, -1000],
+            ParticleEnvironment::Dry,
+        );
+        let mut value = fx.particles.slots[slot].unwrap();
+        fx.update_power_up_debris(slot, &mut value, delta, birth(ParticleEnvironment::Dry));
+        let mut xs: Vec<_> = fx
+            .particles
+            .slots
+            .iter()
+            .flatten()
+            .filter(|p| p.source_class == 31)
+            .map(|p| world_position_to_raw(p.position)[0])
+            .collect();
+        xs.sort();
+        // (1000 * (805696 >> 5)) >> 15 = 768 per back-step.
+        let expected: Vec<i16> = (0..puffs).map(|k| 100 - 768 * k as i16).rev().collect();
+        assert_eq!(xs, expected);
+    }
+}
+
+#[test]
+fn death_scatter_43f4b0_puffs_class_36_and_takes_full_or_half_gravity() {
+    assert!(uses_death_scatter_update_callback(37));
+    assert!(uses_death_scatter_surface_callback(37));
+    for (environment, y, expected) in [
+        (ParticleEnvironment::Dry, 1000, 400 - 183),
+        (
+            ParticleEnvironment::FlatWater { sea_level: 0.0 },
+            -1000,
+            400 - 91,
+        ),
+    ] {
+        let mut fx = WorldFx::new();
+        let slot = particle(&mut fx, 37, [100, y, 200], [300, 400, -500], environment);
+        let mut value = fx.particles.slots[slot].unwrap();
+        fx.update_death_scatter(slot, &mut value, 125_000, birth(environment));
+        assert_eq!(
+            value.velocity.map(world_velocity_component_to_raw),
+            [300, expected, -500]
+        );
+        let puffs = fx
+            .particles
+            .slots
+            .iter()
+            .flatten()
+            .filter(|p| p.source_class == 36)
+            .count();
+        assert_eq!(puffs, 1);
+    }
+}
+
+#[test]
 fn combat_motion_discards_each_fraction_and_wraps_signed_words() {
     for pair in [
         TurretBoltPair::Class49,

@@ -601,6 +601,8 @@ impl WorldFx {
             || shell
             || weather_fall
             || uses_wind_trail_update_callback(particle.source_class)
+            || uses_power_up_debris_update_callback(particle.source_class)
+            || uses_death_scatter_update_callback(particle.source_class)
         {
             integrate_particle_words(&mut particle, elapsed_micros);
         } else {
@@ -729,6 +731,12 @@ impl WorldFx {
                     }
                 }
             }
+        } else if uses_power_up_debris_update_callback(particle.source_class) {
+            self.particles.slots[slot] = Some(particle);
+            self.update_power_up_debris(slot, &mut particle, elapsed_micros, birth_context);
+        } else if uses_death_scatter_update_callback(particle.source_class) {
+            self.particles.slots[slot] = Some(particle);
+            self.update_death_scatter(slot, &mut particle, elapsed_micros, birth_context);
         } else if uses_gravity_update_callback(particle.source_class) {
             // FUN_0043F260 applies ordinary gravity above water and half
             // gravity while the particle sphere is fully submerged. Its
@@ -1249,7 +1257,9 @@ impl WorldFx {
             }
         }
 
-        if uses_mode_one_surface_callback(particle.source_class) {
+        if uses_mode_one_surface_callback(particle.source_class)
+            || uses_death_scatter_surface_callback(particle.source_class)
+        {
             if let Some(context) = terrain_context {
                 if !self.dispatch_mode_one_surface_collision(
                     slot,

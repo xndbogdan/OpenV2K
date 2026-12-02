@@ -294,6 +294,107 @@ impl WorldFx {
         }
     }
 
+    /// 43ED80 and 43F4B0 share this puff walk: one puff at the current
+    /// position, then, only when the pass outlasts the 4CB500 quantum, one
+    /// more per quantum walking back along the path (step velocity*(q>>5)>>15).
+    fn emit_backfilled_puffs(
+        &mut self,
+        particle: &WorldParticle,
+        elapsed_micros: u32,
+        birth: ParticleBirthContext<'_>,
+        class_at: impl Fn([i16; 3]) -> u8,
+    ) {
+        let budget = 5_000_000_i32 - 64 * self.frame_pacing.count_scale_q16 as i32;
+        let velocity = particle
+            .velocity
+            .map(|v| world_velocity_component_to_raw(v) as i16);
+        let step = velocity.map(|v| ((i32::from(v) * (budget >> 5)) >> 15) as i16);
+        let mut position = world_position_to_raw(particle.position);
+        let mut remaining = elapsed_micros as i32;
+        let puff = |fx: &mut Self, position: [i16; 3]| {
+            fx.materialize_descriptor_particle_request(
+                DescriptorParticleRequest {
+                    source_class: class_at(position),
+                    position_raw: position,
+                    velocity_raw: [0; 3],
+                    owner: Some(ParticleOwnerAtBirth {
+                        entity_id: 0,
+                        entity_type: 0,
+                    }),
+                    suppresses_impact_damage: particle.suppresses_impact_damage,
+                },
+                birth.environment,
+                birth.retail_tick,
+            );
+        };
+        puff(self, position);
+        if remaining > budget {
+            loop {
+                for axis in 0..3 {
+                    position[axis] = position[axis].wrapping_sub(step[axis]);
+                }
+                puff(self, position);
+                remaining -= budget;
+                if remaining <= 0 {
+                    break;
+                }
+            }
+        }
+    }
+
+    /// Subtract `gravity` (a signed word) from raw Y velocity.
+    fn pull_down(particle: &mut WorldParticle, gravity: i16) {
+        let vertical =
+            (world_velocity_component_to_raw(particle.velocity[1]) as i16).wrapping_sub(gravity);
+        particle.velocity[1] = raw_velocity_to_world([0, i32::from(vertical), 0])[1];
+    }
+
+    /// FUN_0043ED80 (classes 94/95): a smoke puff (4417E0: class 42 at or
+    /// below the flat sea plane, else 31), then half of the pass's gravity word.
+    pub(super) fn update_power_up_debris(
+        &mut self,
+        slot: usize,
+        particle: &mut WorldParticle,
+        elapsed_micros: u32,
+        birth: ParticleBirthContext<'_>,
+    ) {
+        let sea = flat_sea_raw(birth.environment);
+        self.emit_backfilled_puffs(particle, elapsed_micros, birth, |position| {
+            if sea.is_some_and(|sea| position[1] <= sea) {
+                42
+            } else {
+                31
+            }
+        });
+        Self::pull_down(
+            particle,
+            (((i64::from(elapsed_micros) * 0x30_0000) >> 31) as i16) >> 1,
+        );
+        self.particles.slots[slot] = Some(*particle);
+    }
+
+    /// FUN_0043F4B0 (class 37): a class-36 puff per visit, then F260 gravity,
+    /// halved while the sphere is fully submerged.
+    pub(super) fn update_death_scatter(
+        &mut self,
+        slot: usize,
+        particle: &mut WorldParticle,
+        elapsed_micros: u32,
+        birth: ParticleBirthContext<'_>,
+    ) {
+        self.emit_backfilled_puffs(particle, elapsed_micros, birth, |_| 36);
+        let gravity = ((i64::from(elapsed_micros) * 0x30_0000) >> 31) as i16;
+        Self::pull_down(
+            particle,
+            if particle.water_state == 0 {
+                gravity >> 1
+            } else {
+                gravity
+            },
+        );
+        self.particles.slots[slot] = Some(*particle);
+    }
+
     fn relink_combat_projectile(&mut self, slot: usize, particle: &mut WorldParticle, class: u8) {
         // F030/41C90 share 42420's list operation but retain all velocity
         // words. 42420 itself has a different, zero-velocity contract.
