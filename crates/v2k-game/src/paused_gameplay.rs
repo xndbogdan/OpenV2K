@@ -105,7 +105,10 @@ impl PausedGameplayScene {
             let _ = draw_gameplay_world(
                 renderer,
                 GameplayWorldFrame {
-                    cache: draw.cache,
+                    state: GameplayWorldState::Frozen {
+                        cache: draw.cache,
+                        player_hull: draw.hull,
+                    },
                     face_colors: draw.colors,
                     em: frozen.entities,
                     camera: draw.camera,
@@ -128,7 +131,6 @@ impl PausedGameplayScene {
                     frame_us: 0,
                     entity_weapon_error_reported: &mut entity_weapon_error_reported,
                     player_craft: draw.craft,
-                    player_hull: draw.hull,
                     player_shield: GameplayWorldShield::Frozen(
                         draw.overlay
                             .presentation

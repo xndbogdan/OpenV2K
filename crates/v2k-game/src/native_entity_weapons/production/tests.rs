@@ -450,3 +450,92 @@ fn guided_missile_rolls_climbs_takes_a_target_ahead_and_dies_after_15_s() {
         .wrapper_flags(primary)
         .is_none());
 }
+
+/// `FUN_004104B0`'s tail: past fifteen live mines, the walk from the newest
+/// kills the rest through `FUN_00410C10`, so the oldest go and the doomed
+/// are killed newest first.
+#[v2k_test_support::retail_test]
+fn mines_past_fifteen_are_killed_oldest_last_in_walk_order() {
+    let (mut session, mut manager, mut fx, first) = weapon(EntityWeaponKind::ProximityMine);
+    let player = manager.player().unwrap().id;
+    let mut scheduler =
+        crate::specialized_actor_task_production::SpecializedActorTaskScheduler::new();
+    scheduler.register_native_weapon(&manager, first).unwrap();
+    let mut ids = vec![first.entity_id()];
+    for n in 1..18i32 {
+        let owner = manager
+            .construct_entity_weapon(
+                EntityWeaponConstructionRequest {
+                    kind: EntityWeaponKind::ProximityMine,
+                    source_actor_id: player,
+                    position_raw: [
+                        (-30_000 + 12_000 * (n % 5)) as i16,
+                        10_000,
+                        (-24_000 + 12_000 * (n / 5)) as i16,
+                    ],
+                    velocity_raw: [0, 0, 0],
+                    rotation_raw: [0; 3],
+                },
+                &session.cache,
+                &mut fx,
+                0,
+            )
+            .unwrap();
+        scheduler.register_native_weapon(&manager, owner).unwrap();
+        ids.push(owner.entity_id());
+    }
+    let mut static_damage = crate::static_damage::StaticDamageScheduler::new();
+    let mut notifications = crate::gameplay_notifications::GameplayNotifications::default();
+    let mut hull = crate::player_hull::PlayerHull::default();
+    // Radial blasts may take other actors with them; only the mines matter.
+    let doomed = |manager: &EntityManager| -> Vec<u32> {
+        manager
+            .pending_actor_deferred_destroy_ids()
+            .iter()
+            .copied()
+            .filter(|id| ids.contains(id))
+            .collect()
+    };
+    let mut cull = |manager: &mut EntityManager| {
+        crate::class49_terminal::cull_proximity_mines(
+            crate::class49_terminal::ProximityMineCapFrame {
+                entities: manager,
+                resources: &mut session.cache,
+                world_fx: &mut fx,
+                static_damage: &mut static_damage,
+                notifications: &mut notifications,
+                retail_tick: 1,
+                scheduler: &mut scheduler,
+                player_hull: &mut hull,
+                extra_lives: RetailRuntimeValue::Unresolved,
+            },
+        )
+        .unwrap()
+    };
+    // The newest body is dying, so it is not counted: seventeen live mines
+    // leave two doomed, the second-oldest killed first.
+    let newest = *ids.last().unwrap();
+    manager
+        .entity_mut(newest)
+        .unwrap()
+        .collision
+        .state_flags_at_0x08
+        .overwrite(
+            crate::entity_collision_state::DYING_STATE_BIT,
+            crate::entity_collision_state::DYING_STATE_BIT,
+        );
+    cull(&mut manager);
+    assert_eq!(doomed(&manager), [ids[1], ids[0]]);
+    // Revived, it counts again: sixteen live, so the oldest survivor goes.
+    manager
+        .entity_mut(newest)
+        .unwrap()
+        .collision
+        .state_flags_at_0x08
+        .overwrite(crate::entity_collision_state::DYING_STATE_BIT, 0);
+    cull(&mut manager);
+    assert_eq!(doomed(&manager), [ids[1], ids[0], ids[2]]);
+    assert!(ids[3..]
+        .iter()
+        .all(|id| manager.is_live_proximity_mine(*id)));
+}

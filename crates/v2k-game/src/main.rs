@@ -561,9 +561,45 @@ struct EntityWeaponDrawOrigins {
     blocked: bool,
 }
 
-struct EntityWeaponPresentationFrame<'a> {
+/// What a live gameplay draw may change: `FUN_004104B0`'s mine cull kills
+/// inside the birth call, which is inside the draw.
+struct WeaponBirthEnv<'a> {
+    cache: &'a mut v2k_game::resource_cache::ResourceCache,
+    static_damage: &'a mut StaticDamageScheduler,
+    notifications: &'a mut v2k_game::gameplay_notifications::GameplayNotifications,
+    player_hull: &'a mut PlayerHull,
+    extra_lives: RetailRuntimeValue<u8>,
+}
+
+/// The world a gameplay draw reads: a frozen redraw reads shared state and
+/// births nothing, a live one may also run deaths.
+enum GameplayWorldState<'a> {
+    Frozen {
+        cache: &'a v2k_game::resource_cache::ResourceCache,
+        player_hull: &'a PlayerHull,
+    },
+    Live(WeaponBirthEnv<'a>),
+}
+
+impl GameplayWorldState<'_> {
+    fn cache(&self) -> &v2k_game::resource_cache::ResourceCache {
+        match self {
+            Self::Frozen { cache, .. } => cache,
+            Self::Live(env) => env.cache,
+        }
+    }
+
+    fn player_hull(&self) -> &PlayerHull {
+        match self {
+            Self::Frozen { player_hull, .. } => player_hull,
+            Self::Live(env) => env.player_hull,
+        }
+    }
+}
+
+struct EntityWeaponPresentationFrame<'a, 'w> {
     entities: &'a mut EntityManager,
-    cache: &'a v2k_game::resource_cache::ResourceCache,
+    world: &'a mut GameplayWorldState<'w>,
     world_fx: &'a mut WorldFx,
     actor_tasks: &'a mut SpecializedActorTaskScheduler,
     retail_tick: u32,
@@ -572,12 +608,13 @@ struct EntityWeaponPresentationFrame<'a> {
 }
 
 fn publish_player_shots(
-    frame: EntityWeaponPresentationFrame<'_>,
+    frame: EntityWeaponPresentationFrame<'_, '_>,
     pending: &mut Vec<PendingPlayerShot>,
     origins: &EntityWeaponDrawOrigins,
 ) {
     let sea_level = frame
-        .cache
+        .world
+        .cache()
         .terrain()
         .and_then(|terrain| terrain.water_enabled().then(|| terrain.sea_level_world_y()));
     for shot in std::mem::take(pending) {
@@ -653,7 +690,7 @@ fn publish_player_shots(
             };
             match frame.entities.construct_entity_weapon(
                 request,
-                frame.cache,
+                frame.world.cache(),
                 frame.world_fx,
                 frame.retail_tick,
             ) {
@@ -666,6 +703,32 @@ fn publish_player_shots(
                             "Native {kind:?} body {} task publication blocked: {reason:?}",
                             owner.entity_id()
                         );
+                    }
+                    // The tail of 4104B0: construct, register, cull, then
+                    // the caller's particles.
+                    if kind == EntityWeaponKind::ProximityMine {
+                        match &mut *frame.world {
+                            GameplayWorldState::Live(env) => {
+                                if let Err(block) = v2k_game::class49_terminal::cull_proximity_mines(
+                                    v2k_game::class49_terminal::ProximityMineCapFrame {
+                                        entities: frame.entities,
+                                        resources: env.cache,
+                                        world_fx: frame.world_fx,
+                                        static_damage: env.static_damage,
+                                        notifications: env.notifications,
+                                        retail_tick: frame.retail_tick,
+                                        scheduler: frame.actor_tasks,
+                                        player_hull: env.player_hull,
+                                        extra_lives: env.extra_lives,
+                                    },
+                                ) {
+                                    eprintln!("Proximity mine cull stopped: {block:?}");
+                                }
+                            }
+                            GameplayWorldState::Frozen { .. } => {
+                                eprintln!("Proximity mine cull skipped: frozen draw")
+                            }
+                        }
                     }
                 }
                 Err(reason) if !*frame.error_reported => {
@@ -7413,7 +7476,15 @@ fn run_game(
                     draw_gameplay_world(
                         &mut *renderer,
                         GameplayWorldFrame {
-                            cache: &session.cache,
+                            state: GameplayWorldState::Live(WeaponBirthEnv {
+                                cache: &mut session.cache,
+                                static_damage: &mut static_damage,
+                                notifications: &mut gameplay_notifications,
+                                player_hull: &mut player_hull,
+                                extra_lives: RetailRuntimeValue::Known(
+                                    player_campaign_progress.extra_lives(),
+                                ),
+                            }),
                             face_colors: &face_colors,
                             em,
                             camera: &camera,
@@ -7436,7 +7507,6 @@ fn run_game(
                             frame_us: 0,
                             entity_weapon_error_reported: &mut native_entity_weapon_error_reported,
                             player_craft: &player_craft,
-                            player_hull: &player_hull,
                             player_shield: GameplayWorldShield::Live(&mut player_shield),
                             particles: GameplayWorldParticles::Live,
                             player_death: &player_death,
@@ -12692,7 +12762,15 @@ fn run_game(
                 gameplay_overlay_frame.presentation = Some(draw_gameplay_world(
                     &mut *renderer,
                     GameplayWorldFrame {
-                        cache: &session.cache,
+                        state: GameplayWorldState::Live(WeaponBirthEnv {
+                            cache: &mut session.cache,
+                            static_damage: &mut static_damage,
+                            notifications: &mut gameplay_notifications,
+                            player_hull: &mut player_hull,
+                            extra_lives: RetailRuntimeValue::Known(
+                                player_campaign_progress.extra_lives(),
+                            ),
+                        }),
                         face_colors: &face_colors,
                         em,
                         camera: &camera,
@@ -12723,7 +12801,6 @@ fn run_game(
                         frame_us: elapsed_micros,
                         entity_weapon_error_reported: &mut native_entity_weapon_error_reported,
                         player_craft: &player_craft,
-                        player_hull: &player_hull,
                         player_shield: GameplayWorldShield::Live(&mut player_shield),
                         particles: GameplayWorldParticles::Live,
                         player_death: &player_death,
@@ -13418,7 +13495,7 @@ struct GameplayWorldPresentation {
 }
 
 struct GameplayWorldFrame<'a> {
-    cache: &'a v2k_game::resource_cache::ResourceCache,
+    state: GameplayWorldState<'a>,
     face_colors: &'a v2k_game::model_color::ModelMaterialCache,
     em: &'a mut v2k_game::entity::EntityManager,
     camera: &'a Camera,
@@ -13441,7 +13518,6 @@ struct GameplayWorldFrame<'a> {
     frame_us: u32,
     entity_weapon_error_reported: &'a mut bool,
     player_craft: &'a PlayerCraft,
-    player_hull: &'a PlayerHull,
     player_shield: GameplayWorldShield<'a>,
     particles: GameplayWorldParticles<'a>,
     player_death: &'a PlayerDeathLifecycle,
@@ -13518,7 +13594,7 @@ fn draw_gameplay_world(
     frame: GameplayWorldFrame<'_>,
 ) -> GameplayWorldPresentation {
     let GameplayWorldFrame {
-        cache,
+        mut state,
         face_colors,
         em,
         camera,
@@ -13541,7 +13617,6 @@ fn draw_gameplay_world(
         frame_us,
         entity_weapon_error_reported,
         player_craft,
-        player_hull,
         player_shield,
         particles,
         player_death,
@@ -13550,6 +13625,7 @@ fn draw_gameplay_world(
         elapsed_micros,
         targetter,
     } = frame;
+    let cache = state.cache();
 
     let mut presented_shield = None;
     // Render
@@ -13666,6 +13742,10 @@ fn draw_gameplay_world(
         world_model_shade_shift(player.position, cache.terrain(), Some(terrain_lights))
     });
     while let Some(entity_id) = actor_cursor {
+        // A mine's birth can run deaths in the draw, so the shared reads are
+        // taken afresh from the state after each one.
+        let cache = state.cache();
+        let player_hull = state.player_hull();
         if Some(entity_id) == player_entity_id {
             // The live craft uses its morph/fan child policy. The authored
             // dying flag switches type 46 to model slot 1 (play 4ded), whose
@@ -13738,7 +13818,7 @@ fn draw_gameplay_world(
                         publish_player_shots(
                             EntityWeaponPresentationFrame {
                                 entities: em,
-                                cache,
+                                world: &mut state,
                                 world_fx,
                                 actor_tasks: specialized_actor_tasks,
                                 retail_tick,
@@ -13749,6 +13829,8 @@ fn draw_gameplay_world(
                             &origins,
                         );
                     }
+                    let cache = state.cache();
+                    let player_hull = state.player_hull();
                     if resolved.is_some() {
                         presented_shield = match player_shield
                             .take()
@@ -13819,6 +13901,7 @@ fn draw_gameplay_world(
                 }
             }
         }
+        let cache = state.cache();
         let relation_origin_raw = em
             .iter_all()
             .find(|entity| entity.id == entity_id)
@@ -14108,6 +14191,7 @@ fn draw_gameplay_world(
                 em.apply_sub_m_product_marker_write(write);
             }
         }
+        let cache = state.cache();
         let environment = TerrainCollisionContext::from_current_level_cache(cache)
             .map_or(ParticleEnvironment::Dry, ParticleEnvironment::Terrain);
         if let Some(drain) = v2k_game::intro2_projectiles::drain_intro2_projectile_source(
@@ -14139,7 +14223,7 @@ fn draw_gameplay_world(
         publish_player_shots(
             EntityWeaponPresentationFrame {
                 entities: em,
-                cache,
+                world: &mut state,
                 world_fx,
                 actor_tasks: specialized_actor_tasks,
                 retail_tick,
@@ -14150,6 +14234,7 @@ fn draw_gameplay_world(
             &EntityWeaponDrawOrigins::default(),
         );
     }
+    let cache = state.cache();
 
     // 53760 -> 53A60 -> 536A0: callbacks and each FIFO precede the
     // single destructive particle draw gate, including this frame's births.
