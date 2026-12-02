@@ -278,6 +278,7 @@ use crate::main_base_type9_component::FIRST_WORLD_TYPE9_PAIR_CALLBACK_ADDRESS;
 use crate::main_base_type9_component::{
     commit_type9_main_base_component, validate_type9_main_base_component,
 };
+use crate::native_model_frame::NativeModelFrame;
 use crate::ordinary_type47_death_live::{
     publish_fresh_level_one_type47_standard_death, Type47StandardDeathOutcome,
     TYPE47_COMMON_DYING_ENTITY_TYPE,
@@ -882,8 +883,8 @@ pub enum BaseFactoryProgressionEvent {
     ModelEffectStage {
         target_id: u32,
         model_index: usize,
-        model_origin_raw: [i16; 3],
-        heading: f32,
+        /// The walk's root: the stored matrix (+0x0C) at the position.
+        frame: NativeModelFrame,
         effect: ProgressiveModelEffect,
     },
     /// Stage 32 re-enters `FUN_00410C10`. The callback no longer clears the
@@ -2573,6 +2574,19 @@ impl Entity {
     /// rather than rebuilding the matrix from angle words on demand.
     pub fn physical_body_basis_q31(&self) -> RetailRuntimeValue<Type9BodyBasis> {
         self.physical_body_basis_q31
+    }
+
+    /// `FUN_00419C90` hands the effect walk the stored matrix, tilt and all;
+    /// the angle words stand in only where no writer has run.
+    pub fn effect_walk_frame(&self) -> NativeModelFrame {
+        let basis = match self.physical_body_basis_q31 {
+            RetailRuntimeValue::Known(basis) => basis,
+            RetailRuntimeValue::Unresolved => {
+                let [heading, pitch, roll] = self.rotation_heading_pitch_roll_raw();
+                Type9BodyBasis::from_angle_words(heading, pitch, roll)
+            }
+        };
+        NativeModelFrame::world(self.position_raw(), basis)
     }
 
     /// Atomically commit entity `+0xA2/+0xA4/+0xA6` in contiguous storage order.
@@ -10320,14 +10334,13 @@ impl EntityManager {
 
             runtime.progressive_death = advance.state;
             entity.base_factory_runtime = RetailRuntimeValue::Known(Some(runtime));
-            let model_origin_raw = entity.position_raw();
             if let Some(model_index) = model_index {
+                let frame = entity.effect_walk_frame();
                 events.extend(advance.effects.into_iter().map(|effect| {
                     BaseFactoryProgressionEvent::ModelEffectStage {
                         target_id: entity.id,
                         model_index,
-                        model_origin_raw,
-                        heading: entity.heading,
+                        frame: frame.clone(),
                         effect,
                     }
                 }));
@@ -10376,7 +10389,7 @@ impl EntityManager {
                 debug_assert!(selected.is_some());
                 events.push(BaseFactoryProgressionEvent::TerminalDeath {
                     target_id: entity.id,
-                    target_position_raw: model_origin_raw,
+                    target_position_raw: entity.position_raw(),
                     death_sound_id,
                     full_frame_sequence_requested: crate::intro2_type66::is_working_factory_type(
                         entity.entity_type,

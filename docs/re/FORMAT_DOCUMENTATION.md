@@ -485,6 +485,11 @@ also runs slot bytes equal to `0x30` as mount steps (model 15, `testcros`).
 `every_shipped_collision_program_walks_including_mount_ops` walks every
 program of every world biome both ways.
 
+The staged-effect walk is whole-number: its root is the entity's stored 3x3
+matrix and position (`FUN_00419C90`), each Q31 product is shifted on its own,
+points come from the intrinsic table's `+0x78` handlers (tf13 `FUN_0046EB60`
+pins Y to `-0x7FFF`), and the explosion takes each coordinate's low word.
+
 Each primitive is tested by the query's table: one table per query shape, one
 entry per primitive. The Targetter's probe uses the point and sphere tables
 (`FUN_0044D950`).

@@ -48,7 +48,7 @@ use sdl2::mouse::MouseButton;
 use v2k_formats::anim_sound::SoundPool;
 use v2k_formats::avi::AviPlayer;
 use v2k_formats::fixed_math::retail_sine_q15;
-use v2k_formats::models::{AnimVars, StagedEffectRequest};
+use v2k_formats::models::AnimVars;
 use v2k_game::actor_standard_death_live::Type17CommonDyingPublicationOutcome;
 use v2k_game::campaign_failure::{
     CampaignCasualtyFrame, CampaignSelectorCursor, CampaignSelectorEntry, CampaignSelectorStep,
@@ -18371,8 +18371,7 @@ fn advance_base_factory_progression(
             BaseFactoryProgressionEvent::ModelEffectStage {
                 target_id,
                 model_index,
-                model_origin_raw,
-                heading,
+                frame,
                 effect,
             } => {
                 let Some(model) = cache.global_model(model_index) else {
@@ -18386,8 +18385,7 @@ fn advance_base_factory_progression(
                     log!("Base/factory effect entity {target_id} missing from frame snapshot");
                     continue;
                 };
-                let request = base_factory_staged_effect_request(model_origin_raw, heading);
-                let points = match model.staged_effect_points_raw(request, anim_vars, cache) {
+                let points = match model.staged_effect_points_raw(&frame, anim_vars, cache) {
                     Ok(points) => points,
                     Err(error) => {
                         log!(
@@ -18404,15 +18402,10 @@ fn advance_base_factory_progression(
                     if !accepted {
                         continue;
                     }
-                    let position_raw = point
-                        .center_raw
-                        .map(|component| (component.round() as i32) as i16);
-                    lights.push(
-                        world_fx.emit_common_explosion_bundle_raw(
-                            position_raw,
-                            point.scatter_radius_raw,
-                        ),
-                    );
+                    lights.push(world_fx.emit_common_explosion_bundle_raw(
+                        point.center_raw,
+                        point.scatter_radius_raw,
+                    ));
                 }
             }
             BaseFactoryProgressionEvent::TerminalDeath {
@@ -18447,17 +18440,6 @@ fn advance_base_factory_progression(
         explosion_lights: lights,
         terminal_abort_origin,
         full_frame_sequence_requested,
-    }
-}
-
-fn base_factory_staged_effect_request(
-    model_origin_raw: [i16; 3],
-    heading: f32,
-) -> StagedEffectRequest {
-    let orientation = non_player_model_orientation(heading);
-    StagedEffectRequest {
-        model_to_output_basis: orientation.map(|row| row.map(f64::from)),
-        model_origin_raw: model_origin_raw.map(f64::from),
     }
 }
 
@@ -22857,27 +22839,6 @@ mod menu_visual_tests {
             non_player_entity_orientation(heading, RetailRuntimeValue::Unresolved),
             non_player_model_orientation(heading)
         );
-    }
-
-    #[test]
-    fn staged_effect_request_uses_the_same_wrapped_entity_basis() {
-        let request = base_factory_staged_effect_request([123, -456, 789], 0.0);
-        assert_eq!(request.model_origin_raw, [123.0, -456.0, 789.0]);
-        let local_forward = [
-            request.model_to_output_basis[0][2],
-            request.model_to_output_basis[1][2],
-            request.model_to_output_basis[2][2],
-        ];
-        assert!((local_forward[0] - 1.0).abs() < 1.0e-6);
-        assert!(local_forward[1].abs() < 1.0e-6);
-        assert!(local_forward[2].abs() < 1.0e-6);
-
-        let quarter =
-            base_factory_staged_effect_request([-32_000, 7, 32_000], std::f32::consts::FRAC_PI_2);
-        assert_eq!(quarter.model_origin_raw, [-32_000.0, 7.0, 32_000.0]);
-        assert!((quarter.model_to_output_basis[0][0] - 1.0).abs() < 1.0e-6);
-        assert!((quarter.model_to_output_basis[1][1] - 1.0).abs() < 1.0e-6);
-        assert!((quarter.model_to_output_basis[2][2] - 1.0).abs() < 1.0e-6);
     }
 
     #[test]

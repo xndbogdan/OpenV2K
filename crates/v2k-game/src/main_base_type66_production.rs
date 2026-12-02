@@ -5,7 +5,7 @@
 //! resource/model check completes before the wrapper elapsed prefix, private
 //! under-attack latch, shared RNG, or live factory state can change.
 
-use v2k_formats::models::{StagedEffectError, StagedEffectPoint, StagedEffectRequest};
+use v2k_formats::models::{StagedEffectError, StagedEffectPoint};
 
 use crate::actor_task_dispatcher::{ActorTaskRuntime, ActorTaskRuntimeFamily};
 use crate::actor_task_owner::{ActorTaskSlot, ActorTaskVisit, ActorTaskWrapperFlags};
@@ -36,7 +36,7 @@ use crate::main_base_type66_abort::{
     LEVEL_ONE_TYPE66_INITIAL_HEALTH_RAW, LEVEL_ONE_TYPE66_MASS_RAW, LEVEL_ONE_TYPE66_SPAWN_INDEX,
     LEVEL_ONE_TYPE66_STATUS_DESCRIPTOR,
 };
-use crate::player_active_contact::candidate_pair_orientation;
+use crate::native_model_frame::NativeModelFrame;
 use crate::resource_cache::ResourceCache;
 use crate::type17_impact_reselection::evaluate_under_attack;
 use crate::world_fx::{TerrainExplosionLight, WorldFx};
@@ -606,17 +606,14 @@ fn prepare_type66_frame(
                 },
             ));
         };
-        let RetailRuntimeValue::Known(orientation) = candidate_pair_orientation(entity) else {
+        let RetailRuntimeValue::Known(basis) = entity.physical_body_basis_q31() else {
             return Err(Type66AdmissionFailure::Blocked(
                 MainBaseType66ProductionBlock::OrientationUnresolved,
             ));
         };
         model
             .staged_effect_points_raw(
-                StagedEffectRequest {
-                    model_to_output_basis: orientation.map(|row| row.map(f64::from)),
-                    model_origin_raw: entity.position_raw().map(f64::from),
-                },
+                &NativeModelFrame::world(entity.position_raw(), basis),
                 &anim_vars,
                 frame.resources,
             )
@@ -839,11 +836,8 @@ fn run_prepared_type66_frame(
                                 continue;
                             }
                             accepted_effect_points += 1;
-                            let position_raw = point
-                                .center_raw
-                                .map(|component| (component.round() as i32) as i16);
                             explosion_lights.push(world_fx.emit_common_explosion_bundle_raw(
-                                position_raw,
+                                point.center_raw,
                                 point.scatter_radius_raw,
                             ));
                         }

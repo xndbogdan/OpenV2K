@@ -558,34 +558,28 @@ pub enum ModelCollisionError {
     },
 }
 
-/// Root transform used while collecting the authored model-effect points
-/// consumed by the Main Base / Working Factory staged-destruction callback.
-///
-/// Both fields use raw model/gameplay coordinates. Child-model transforms from
-/// collision opcode `0x05` are composed into this transform before their
-/// points are returned.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct StagedEffectRequest {
-    /// Row-major model-to-output basis.
-    pub model_to_output_basis: [[f64; 3]; 3],
-    /// Root model origin in the requested output frame.
-    pub model_origin_raw: [f64; 3],
-}
-
-impl Default for StagedEffectRequest {
-    fn default() -> Self {
-        Self {
-            model_to_output_basis: IDENTITY3,
-            model_origin_raw: [0.0; 3],
-        }
-    }
+/// One node's integer frame for the staged-effect walk. Retail builds every
+/// point in whole numbers, each Q31 product truncated on its own, so the walk
+/// takes the engine's native slot resolver rather than the float one.
+pub trait StagedEffectFrame: Sized {
+    /// This node's point for a slot, in the root's frame.
+    fn point(&self, model: &ModelEntry, vars: &AnimVars, slot: u16) -> Option<[i32; 3]>;
+    /// The op-`0x05` child: origin at `attach_slot`, importing `linked_slots`.
+    fn child(
+        &self,
+        model: &ModelEntry,
+        vars: &AnimVars,
+        attach_slot: u16,
+        linked_slots: &[u16],
+        basis: &ModelNativeInstanceFrame,
+    ) -> Option<Self>;
 }
 
 /// One opcode-`0x8E` candidate visited by retail `FUN_00419D90`.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StagedEffectPoint {
-    /// Resolved and transformed center in the request's raw output frame.
-    pub center_raw: [f64; 3],
+    /// The low words of the point, as retail hands them to the explosion.
+    pub center_raw: [i16; 3],
     /// Low word of the opcode's radius dword, used by retail as the random
     /// effect-scatter radius.
     pub scatter_radius_raw: u16,
@@ -2293,13 +2287,11 @@ struct StagedEffectInterpreter<'a, P: CollisionModelPool + ?Sized> {
 
 impl<P: CollisionModelPool + ?Sized> StagedEffectInterpreter<'_, P> {
     #[allow(clippy::too_many_arguments)]
-    fn run(
+    fn run<F: StagedEffectFrame>(
         &self,
         model: &ModelEntry,
-        model_to_output_basis: [[f64; 3]; 3],
-        model_origin: [f64; 3],
+        frame: &F,
         vars: &AnimVars,
-        linked: Option<&LinkedModelSlots>,
         depth: u8,
         output: &mut Vec<StagedEffectPoint>,
     ) -> std::result::Result<(), StagedEffectError> {
@@ -2313,7 +2305,7 @@ impl<P: CollisionModelPool + ?Sized> StagedEffectInterpreter<'_, P> {
         let program = &model.collision_program;
         let mut pc = 0usize;
         // This context's mount basis (ctx+0xC4), written by 0x30.
-        let mut mount: Option<[[f64; 3]; 3]> = None;
+        let mut mount = Vec::new();
         while pc < program.len() {
             let opcode = program[pc];
             match opcode {
@@ -2331,14 +2323,11 @@ impl<P: CollisionModelPool + ?Sized> StagedEffectInterpreter<'_, P> {
                     if next > program.len() {
                         return Err(StagedEffectError::Truncated { pc, opcode });
                     }
-                    let center = resolve_collision_slot(model, slot, vars, linked)
+                    let center = frame
+                        .point(model, vars, slot)
                         .ok_or(StagedEffectError::UnresolvedSlot { pc, slot })?;
                     output.push(StagedEffectPoint {
-                        center_raw: transform_collision_point(
-                            model_to_output_basis,
-                            model_origin,
-                            center,
-                        ),
+                        center_raw: center.map(|word| word as i16),
                         scatter_radius_raw: radius as u16,
                         source_slot: slot,
                     });
@@ -2409,54 +2398,40 @@ impl<P: CollisionModelPool + ?Sized> StagedEffectInterpreter<'_, P> {
                         return Err(StagedEffectError::Truncated { pc, opcode });
                     }
                     // Code 6 copies the mount basis an earlier 0x30 wrote.
-                    let child_local_basis = if orientation_code & 7 == 6 {
-                        transpose_basis(
-                            mount.ok_or(StagedEffectError::UnsupportedOpcode { pc, opcode })?,
-                        )
+                    let basis = if orientation_code & 7 != 6 {
+                        ModelNativeInstanceFrame::Parent(orientation_code)
+                    } else if mount.is_empty() {
+                        return Err(StagedEffectError::UnsupportedOpcode { pc, opcode });
                     } else {
-                        transpose_basis(permute_negate(&IDENTITY3, orientation_code))
+                        ModelNativeInstanceFrame::Mount(mount.clone())
                     };
                     let child = self.pool.collision_model(child_id).ok_or(
                         StagedEffectError::MissingChild {
                             global_id: child_id,
                         },
                     )?;
-                    let attach_pos = resolve_collision_slot(model, attach_slot, vars, linked)
-                        .ok_or(StagedEffectError::UnresolvedSlot {
-                            pc,
-                            slot: attach_slot,
-                        })?;
-                    let child_origin =
-                        transform_collision_point(model_to_output_basis, model_origin, attach_pos);
-                    let child_basis = mat3_mul_f64(model_to_output_basis, child_local_basis);
                     let remap_slots = (payload + 6..next)
                         .step_by(2)
                         .filter_map(|offset| collision_u16(program, offset))
                         .collect::<Vec<_>>();
-                    let child_linked = build_collision_child_links(
-                        model,
-                        linked,
-                        &remap_slots,
-                        vars,
-                        attach_pos,
-                        child_local_basis,
-                    );
-                    self.run(
-                        child,
-                        child_basis,
-                        child_origin,
-                        vars,
-                        Some(&child_linked),
-                        depth + 1,
-                        output,
-                    )?;
+                    let child_frame = frame
+                        .child(model, vars, attach_slot, &remap_slots, &basis)
+                        .ok_or(StagedEffectError::UnresolvedSlot {
+                            pc,
+                            slot: attach_slot,
+                        })?;
+                    self.run(child, &child_frame, vars, depth + 1, output)?;
                     pc = next;
                 }
 
                 // FUN_00419D90's case 0x30 is FUN_0046AF20's.
                 0x30 => {
-                    pc = collision_mount_op(program, pc, vars, &mut mount)
-                        .ok_or(StagedEffectError::Truncated { pc, opcode })?;
+                    pc = collision_mount_op(program, pc, vars, |command| match command {
+                        ModelNativeMountCommand::Rotate { .. } if mount.is_empty() => {}
+                        ModelNativeMountCommand::Rotate { .. } => mount.push(command),
+                        _ => mount = vec![command],
+                    })
+                    .ok_or(StagedEffectError::Truncated { pc, opcode })?;
                 }
                 // 0x31 (a mount from three slots) occurs in no shipped program.
                 // Its two 64-bit edge normalizations call FUN_004577D0 (the
@@ -2919,8 +2894,18 @@ where
 
             // Mount basis (`collision_mount_op`).
             0x30 => {
-                pc = collision_mount_op(program, pc, vars, &mut mount)
-                    .ok_or(ModelCollisionError::Truncated { pc, opcode })?;
+                pc = collision_mount_op(program, pc, vars, |command| match command {
+                    ModelNativeMountCommand::Parent(code) => {
+                        mount = Some(permute_negate(&IDENTITY3, code))
+                    }
+                    ModelNativeMountCommand::Rotate { axis, angle } => {
+                        if let Some(basis) = mount.as_mut() {
+                            rotate_mount_basis(basis, axis, angle);
+                        }
+                    }
+                    _ => {}
+                })
+                .ok_or(ModelCollisionError::Truncated { pc, opcode })?;
             }
 
             // Collision-only child model. Payload order differs from the
@@ -3146,7 +3131,7 @@ fn collision_mount_op(
     program: &[u8],
     pc: usize,
     vars: &AnimVars,
-    mount: &mut Option<[[f64; 3]; 3]>,
+    mut apply: impl FnMut(ModelNativeMountCommand),
 ) -> Option<usize> {
     let payload = collision_align2(pc);
     let byte = |offset: usize| program.get(payload + offset).copied();
@@ -3154,14 +3139,15 @@ fn collision_mount_op(
         let angle = collision_u16(program, payload + at + 1)?;
         let code = byte(at + 3)?;
         if permutes {
-            *mount = Some(permute_negate(&IDENTITY3, ((code as i8) >> 2) as u16));
+            apply(ModelNativeMountCommand::Parent(((code as i8) >> 2) as u16));
             if angle == 0 {
                 return Some(());
             }
         }
-        if let Some(basis) = mount.as_mut() {
-            rotate_mount_basis(basis, u16::from(code & 3), decode_value(angle, vars));
-        }
+        apply(ModelNativeMountCommand::Rotate {
+            axis: u16::from(code & 3),
+            angle: decode_value(angle, vars),
+        });
         Some(())
     };
     step(1, byte(1)? != 0)?;
@@ -3528,29 +3514,22 @@ impl ModelEntry {
     /// Collect the authored staged-destruction effect points from this
     /// model's Section-8 collision program.
     ///
-    /// This reproduces the collision-program subset walked by
+    /// `frame` is the root node's integer frame (the entity's stored matrix
+    /// and position). This reproduces the collision-program subset walked by
     /// `FUN_00419D90`: every opcode-`0x8E` sphere is returned in traversal
     /// order, opcode-`0x95` branch operands are skipped linearly, opcode
     /// `0x8F` boxes are ignored, and opcode-`0x05` child models are traversed
     /// with their authored attachment, orientation, and linked-slot remaps.
     /// Unsupported opcodes and malformed child recursion remain explicit
     /// errors rather than silently changing the effect layout.
-    pub fn staged_effect_points_raw<P: CollisionModelPool + ?Sized>(
+    pub fn staged_effect_points_raw<F: StagedEffectFrame, P: CollisionModelPool + ?Sized>(
         &self,
-        request: StagedEffectRequest,
+        frame: &F,
         vars: &AnimVars,
         pool: &P,
     ) -> std::result::Result<Vec<StagedEffectPoint>, StagedEffectError> {
         let mut output = Vec::new();
-        StagedEffectInterpreter { pool }.run(
-            self,
-            request.model_to_output_basis,
-            request.model_origin_raw,
-            vars,
-            None,
-            0,
-            &mut output,
-        )?;
+        StagedEffectInterpreter { pool }.run(self, frame, vars, 0, &mut output)?;
         Ok(output)
     }
 
@@ -4871,7 +4850,7 @@ mod tests {
     /// X 100 lands at parent Y 100. A lone turn leaves the mount unknown, which
     /// stops only the code-6 child that reads it.
     #[test]
-    fn mount_op_orients_code6_children_in_both_walkers() {
+    fn mount_op_orients_code6_children_in_the_collision_walk() {
         let parent = collision_entry(
             vec![[0, 0, 0, 0]],
             vec![
@@ -4884,13 +4863,6 @@ mod tests {
         );
         let mut pool = vec![parent, child];
         let vars = AnimVars::default();
-        let points = pool[0]
-            .staged_effect_points_raw(StagedEffectRequest::default(), &vars, &pool)
-            .unwrap();
-        assert_eq!(points.len(), 1);
-        let center = points[0].center_raw.map(|v| v.round());
-        assert_eq!(center, [0.0, 100.0, 0.0]);
-
         let sphere = |pool: &Vec<ModelEntry>, at: [f64; 3]| {
             pool[0]
                 .collide_sphere_raw(at, 5, &vars, pool)
@@ -5170,6 +5142,27 @@ mod tests {
             .is_none());
     }
 
+    /// The walk's cursor alone: plain records, every child at the root.
+    struct RawFrame;
+
+    impl StagedEffectFrame for RawFrame {
+        fn point(&self, model: &ModelEntry, _: &AnimVars, slot: u16) -> Option<[i32; 3]> {
+            let [_, x, y, z] = *model.records.get(usize::from(slot >> 1))?;
+            Some([x, y, z].map(i32::from))
+        }
+
+        fn child(
+            &self,
+            _: &ModelEntry,
+            _: &AnimVars,
+            _: u16,
+            _: &[u16],
+            _: &ModelNativeInstanceFrame,
+        ) -> Option<Self> {
+            Some(RawFrame)
+        }
+    }
+
     #[test]
     fn staged_effect_walk_is_linear_and_ignores_boxes() {
         let mut program = vec![0u8; 39];
@@ -5192,71 +5185,20 @@ mod tests {
 
         let model = collision_entry(vec![[0, 10, 20, 30], [0, 40, 50, 60]], program);
         let points = model
-            .staged_effect_points_raw(
-                StagedEffectRequest {
-                    model_to_output_basis: [[0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]],
-                    model_origin_raw: [1_000.0, 2_000.0, 3_000.0],
-                },
-                &AnimVars::default(),
-                &(),
-            )
+            .staged_effect_points_raw(&RawFrame, &AnimVars::default(), &())
             .unwrap();
 
         assert_eq!(
             points,
             [
                 StagedEffectPoint {
-                    center_raw: [1_030.0, 2_020.0, 2_990.0],
+                    center_raw: [10, 20, 30],
                     scatter_radius_raw: 1_234,
                     source_slot: 0,
                 },
                 StagedEffectPoint {
-                    center_raw: [1_060.0, 2_050.0, 2_960.0],
+                    center_raw: [40, 50, 60],
                     scatter_radius_raw: 77,
-                    source_slot: 2,
-                },
-            ]
-        );
-    }
-
-    #[test]
-    fn staged_effect_child_composes_orientation_and_linked_slot_remaps() {
-        let parent = collision_entry(
-            vec![[0, 100, 10, 20], [0, 130, 40, 50]],
-            vec![0x05, 0, 1, 0, 0x10, 0, 10, 0, 0, 0, 2, 0, 0x88],
-        );
-        let child = collision_entry(
-            vec![[11, 1, 0, 0], [0, 10, 20, 30]],
-            vec![
-                0x8E, 0, 0, 0, 20, 0, 0, 0, 0, 0, 0x8E, 0, 30, 0, 0, 0, 2, 0, 0x88,
-            ],
-        );
-        let pool = vec![parent, child];
-        let points = pool[0]
-            .staged_effect_points_raw(
-                StagedEffectRequest {
-                    model_to_output_basis: [[0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]],
-                    model_origin_raw: [1_000.0, 2_000.0, 3_000.0],
-                },
-                &AnimVars::default(),
-                &pool,
-            )
-            .unwrap();
-
-        assert_eq!(
-            points,
-            [
-                // Child slot 0 imports remap index 1, so it lands exactly on
-                // parent slot 2 after the child and root transforms compose.
-                StagedEffectPoint {
-                    center_raw: [1_050.0, 2_040.0, 2_870.0],
-                    scatter_radius_raw: 20,
-                    source_slot: 0,
-                },
-                // The authored 0x10 child orientation negates local Y.
-                StagedEffectPoint {
-                    center_raw: [1_050.0, 1_990.0, 2_890.0],
-                    scatter_radius_raw: 30,
                     source_slot: 2,
                 },
             ]
@@ -5283,10 +5225,10 @@ mod tests {
         let model = collision_entry(vec![[0, 10, 20, 30]], program);
         assert_eq!(
             model
-                .staged_effect_points_raw(StagedEffectRequest::default(), &AnimVars::default(), &())
+                .staged_effect_points_raw(&RawFrame, &AnimVars::default(), &())
                 .unwrap(),
             [StagedEffectPoint {
-                center_raw: [10.0, 20.0, 30.0],
+                center_raw: [10, 20, 30],
                 scatter_radius_raw: 77,
                 source_slot: 0
             }]
@@ -5298,11 +5240,7 @@ mod tests {
             let model = collision_entry(Vec::new(), truncated);
             assert_eq!(
                 model
-                    .staged_effect_points_raw(
-                        StagedEffectRequest::default(),
-                        &AnimVars::default(),
-                        &()
-                    )
+                    .staged_effect_points_raw(&RawFrame, &AnimVars::default(), &())
                     .unwrap_err(),
                 StagedEffectError::Truncated { pc: 0, opcode }
             );
@@ -5314,11 +5252,7 @@ mod tests {
         let unsupported = collision_entry(Vec::new(), vec![0x31]);
         assert_eq!(
             unsupported
-                .staged_effect_points_raw(
-                    StagedEffectRequest::default(),
-                    &AnimVars::default(),
-                    &(),
-                )
+                .staged_effect_points_raw(&RawFrame, &AnimVars::default(), &(),)
                 .unwrap_err(),
             StagedEffectError::UnsupportedOpcode {
                 pc: 0,
@@ -5334,11 +5268,7 @@ mod tests {
         let truncated_pool = vec![parent, truncated_child];
         assert_eq!(
             truncated_pool[0]
-                .staged_effect_points_raw(
-                    StagedEffectRequest::default(),
-                    &AnimVars::default(),
-                    &truncated_pool,
-                )
+                .staged_effect_points_raw(&RawFrame, &AnimVars::default(), &truncated_pool,)
                 .unwrap_err(),
             StagedEffectError::Truncated {
                 pc: 0,
@@ -5353,11 +5283,7 @@ mod tests {
         let recursive_pool = vec![recursive];
         assert_eq!(
             recursive_pool[0]
-                .staged_effect_points_raw(
-                    StagedEffectRequest::default(),
-                    &AnimVars::default(),
-                    &recursive_pool,
-                )
+                .staged_effect_points_raw(&RawFrame, &AnimVars::default(), &recursive_pool,)
                 .unwrap_err(),
             StagedEffectError::RecursionLimit
         );

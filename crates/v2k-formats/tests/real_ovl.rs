@@ -181,7 +181,25 @@ impl v2k_formats::models::CollisionModelPool for Level3ModelPool<'_> {
 
 #[v2k_test_support::retail_test]
 fn section8_first_world_base_and_factory_staged_effect_points_match_retail_walk() {
-    use v2k_formats::models::{AnimVars, StagedEffectRequest};
+    use v2k_formats::models::{AnimVars, ModelEntry, ModelNativeInstanceFrame, StagedEffectFrame};
+
+    // Radii and visit order only; the points are the engine frame's.
+    struct Origin;
+    impl StagedEffectFrame for Origin {
+        fn point(&self, _: &ModelEntry, _: &AnimVars, _: u16) -> Option<[i32; 3]> {
+            Some([0; 3])
+        }
+        fn child(
+            &self,
+            _: &ModelEntry,
+            _: &AnimVars,
+            _: u16,
+            _: &[u16],
+            _: &ModelNativeInstanceFrame,
+        ) -> Option<Self> {
+            Some(Origin)
+        }
+    }
 
     let ovl = load_ovl("1X3XX.OVL");
     let models = v2k_formats::sections::parse_models(&ovl).unwrap();
@@ -205,7 +223,7 @@ fn section8_first_world_base_and_factory_staged_effect_points_match_retail_walk(
             .find(|model| model.name.as_deref() == Some(name))
             .unwrap_or_else(|| panic!("missing {name}"));
         let points = model
-            .staged_effect_points_raw(StagedEffectRequest::default(), &AnimVars::default(), &pool)
+            .staged_effect_points_raw(&Origin, &AnimVars::default(), &pool)
             .unwrap_or_else(|error| panic!("{name} staged-effect walk failed: {error:?}"));
 
         assert_eq!(

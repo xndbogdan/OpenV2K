@@ -1,4 +1,5 @@
 use super::*;
+use crate::native_model_frame::NativeModelFrame;
 use crate::{
     actor_task_dispatcher::ActorTaskRuntime,
     actor_task_owner::{ActorTaskId, ActorTaskSlot, ActorTaskVisit, PreparedActorTask},
@@ -428,12 +429,7 @@ fn dispatch_model_effect(
     };
     let points = model
         .staged_effect_points_raw(
-            v2k_formats::models::StagedEffectRequest {
-                model_to_output_basis: basis
-                    .orientation_world_from_model()
-                    .map(|row| row.map(f64::from)),
-                model_origin_raw: entity.position_raw().map(f64::from),
-            },
+            &NativeModelFrame::world(entity.position_raw(), basis),
             &entity.presentation_anim_vars(frame.retail_tick),
             frame.resources,
         )
@@ -443,12 +439,9 @@ fn dispatch_model_effect(
             || i32::from(frame.world_fx.next_shared_retail_random_u16() & 0xff) < threshold
         {
             lights.push(
-                frame.world_fx.emit_common_explosion_bundle_raw(
-                    point
-                        .center_raw
-                        .map(|component| (component.round() as i32) as i16),
-                    point.scatter_radius_raw,
-                ),
+                frame
+                    .world_fx
+                    .emit_common_explosion_bundle_raw(point.center_raw, point.scatter_radius_raw),
             );
         }
     }

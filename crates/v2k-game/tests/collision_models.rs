@@ -397,7 +397,11 @@ fn canonical_spider_pen_keeps_intrinsic_collision_slots_and_authored_damage() {
 /// code-6 children copy the mount it writes.
 #[v2k_test_support::retail_test]
 fn every_shipped_collision_program_walks_including_mount_ops() {
-    use v2k_formats::models::{ModelCollisionError, StagedEffectError, StagedEffectRequest};
+    use v2k_formats::models::{ModelCollisionError, StagedEffectError};
+    use v2k_game::common_mover::type9_attitude::Type9BodyBasis;
+    use v2k_game::native_model_frame::NativeModelFrame;
+
+    let level = NativeModelFrame::world([0; 3], Type9BodyBasis::from_angle_words(0, 0, 0));
     let dir = v2k_test_support::retail_dir();
     let vars = AnimVars::default();
     let mut with_mount_op = std::collections::BTreeSet::new();
@@ -422,9 +426,12 @@ fn every_shipped_collision_program_walks_including_mount_ops() {
                 }
                 _ => {}
             }
-            match model.staged_effect_points_raw(StagedEffectRequest::default(), &vars, cache) {
+            match model.staged_effect_points_raw(&level, &vars, cache) {
                 Err(StagedEffectError::UnsupportedOpcode { pc, opcode }) => {
                     panic!("model {id}: staged opcode {opcode:#x} at {pc} unported")
+                }
+                Err(error @ StagedEffectError::UnresolvedSlot { .. }) => {
+                    panic!("model {id}: {error:?}")
                 }
                 _ => {}
             }
