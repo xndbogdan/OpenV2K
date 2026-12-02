@@ -1121,21 +1121,60 @@ fn plot_marker(image: &mut RadarImage, marker: Marker) {
     if marker.shape & 1 == 0 {
         return;
     }
-    for (dx, dy, alpha) in [
-        (1, 0, 128),
-        (-1, 0, 128),
-        (0, 1, 128),
-        (0, -1, 128),
-        (1, 1, 64),
-        (1, -1, 64),
-        (-1, 1, 64),
-        (-1, -1, 64),
+    for (dx, dy, quarter) in [
+        (1, 0, false),
+        (-1, 0, false),
+        (0, 1, false),
+        (0, -1, false),
+        (1, 1, true),
+        (1, -1, true),
+        (-1, 1, true),
+        (-1, -1, true),
     ] {
-        blend_image_pixel(image, marker.x + dx, marker.y + dy, marker.color, alpha);
+        blend_halo_pixel(image, marker.x + dx, marker.y + dy, marker.color, quarter);
     }
 }
 
-/// One halo pixel: an even blend (`FUN_0044B6F0`) or a quarter (`FUN_0044B810`).
+fn rgba_to_rgb565(color: [u8; 4]) -> u16 {
+    (u16::from(color[0] >> 3) << 11) | (u16::from(color[1] >> 2) << 5) | u16::from(color[2] >> 3)
+}
+
+/// One halo pixel on the RGB565 word, as `FUN_0044B6F0` (half) and
+/// `FUN_0044B810` (quarter) do it: each channel's top five bits are kept in
+/// `& 0xf8` lanes, averaged with the surface's weight (3/4 for the pixel
+/// under a diagonal), and the green low bit is dropped.
+fn blend_halo_pixel(image: &mut RadarImage, x: i32, y: i32, color: [u8; 4], quarter: bool) {
+    if x < 0 || y < 0 || x >= image.width as i32 || y >= image.height as i32 {
+        return;
+    }
+    let offset = (y as usize * image.width as usize + x as usize) * 4;
+    let under = u32::from(rgba_to_rgb565([
+        image.rgba[offset],
+        image.rgba[offset + 1],
+        image.rgba[offset + 2],
+        255,
+    ]));
+    let new = u32::from(rgba_to_rgb565(color));
+    let lane = |under: u32, new: u32| {
+        if quarter {
+            (new + 3 * under) >> 2 & 0xf8
+        } else {
+            (under + new) >> 1 & 0xf8
+        }
+    };
+    let red = lane(under >> 8 & 0xf8, new >> 8 & 0xf8);
+    let green = lane(under >> 3 & 0xf8, new >> 3 & 0xf8);
+    let blue = lane(under << 3 & 0xf8, new << 3 & 0xf8);
+    let word = ((red << 8) | (green << 3) | (blue >> 3)) as u16;
+    let rgba = rgb565_to_rgba(word);
+    image.rgba[offset..offset + 3].copy_from_slice(&rgba[..3]);
+    // A word of zero is the surface's empty pixel; any other word is opaque.
+    if word != 0 {
+        image.rgba[offset + 3] = 255;
+    }
+}
+
+/// The centre pixel: a plain composite, which at alpha 255 is a copy.
 fn blend_image_pixel(image: &mut RadarImage, x: i32, y: i32, color: [u8; 4], alpha: u8) {
     if x < 0 || y < 0 || x >= image.width as i32 || y >= image.height as i32 {
         return;
@@ -1926,7 +1965,34 @@ mod tests {
             },
         );
         assert_eq!(image.rgba[(1 * 3 + 1) * 4 + 3], 0);
-        assert_eq!(image.rgba[(1 * 3 + 2) * 4 + 3], 128);
-        assert_eq!(image.rgba[3], 64);
+        assert_eq!(image.rgba[(1 * 3 + 2) * 4 + 3], 255);
+        assert_eq!(image.rgba[3], 255);
+    }
+
+    #[test]
+    fn halo_pixels_blend_on_the_rgb565_word_like_44b6f0_and_44b810() {
+        // Red 0xF800 over a surface word of 0x07E0 (pure green).
+        let mut image = RadarImage {
+            rgba: [rgb565_to_rgba(0x07e0); 9].concat(),
+            width: 3,
+            height: 3,
+        };
+        plot_marker(
+            &mut image,
+            Marker {
+                x: 1,
+                y: 1,
+                color: rgb565_to_rgba(0xf800),
+                shape: 3,
+            },
+        );
+        let word = |x: usize, y: usize| {
+            let at = (y * 3 + x) * 4;
+            rgba_to_rgb565([image.rgba[at], image.rgba[at + 1], image.rgba[at + 2], 255])
+        };
+        // Half: r (0xf8+0)>>1 &0xf8 = 0x78, g (0+0xf8)>>1 &0xf8 = 0x78 (low bit dropped).
+        assert_eq!(word(2, 1), (0x78 << 8) | (0x78 << 3));
+        // Quarter: r 0xf8>>2 &0xf8 = 0x38, g 3*0xf8>>2 &0xf8 = 0xb8.
+        assert_eq!(word(0, 0), (0x38 << 8) | (0xb8 << 3));
     }
 }
