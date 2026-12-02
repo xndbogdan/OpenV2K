@@ -398,7 +398,7 @@ pub enum AmmoCommit {
 pub struct WeaponInventory {
     slots: [WeaponDescriptor; WEAPON_SLOT_COUNT],
     selected_slot: usize,
-    last_fired_slot: usize,
+    fire_slot_seen: usize,
 }
 
 impl WeaponInventory {
@@ -409,7 +409,7 @@ impl WeaponInventory {
         Self {
             slots,
             selected_slot: 0,
-            last_fired_slot: 0,
+            fire_slot_seen: 0,
         }
     }
 
@@ -427,7 +427,7 @@ impl WeaponInventory {
     /// `+0x196`) and the slot `FUN_00444FA0` compares with (`+0x5A8`).
     pub fn clear_network_selection(&mut self) {
         self.selected_slot = 0;
-        self.last_fired_slot = 0;
+        self.fire_slot_seen = 0;
     }
 
     /// Restore 32 inventory slots from the 0x248-byte native retail save state
@@ -471,7 +471,7 @@ impl WeaponInventory {
         Some(Self {
             slots,
             selected_slot,
-            last_fired_slot: selected_slot,
+            fire_slot_seen: selected_slot,
         })
     }
 
@@ -509,9 +509,9 @@ impl WeaponInventory {
         self.selected_slot
     }
 
-    /// Slot whose ammunition was most recently committed successfully.
-    pub const fn last_fired_slot(&self) -> usize {
-        self.last_fired_slot
+    /// Controller `+0x5A8`: the slot `FUN_00444FA0` last saw selected.
+    pub const fn fire_slot_seen(&self) -> usize {
+        self.fire_slot_seen
     }
 
     /// Descriptor currently selected for firing and HUD presentation.
@@ -595,6 +595,26 @@ impl WeaponInventory {
         self.selected_slot
     }
 
+    /// `FUN_00444FA0`'s relocation on a held trigger: when the selected slot
+    /// is not the one it last saw (`+0x5A8`), the selected record is swapped
+    /// with its successor until the next record is empty, so the weapon about
+    /// to fire ends last and the selection and `+0x5A8` follow it. Returns
+    /// whether the list moved (the callback word is then to be re-read).
+    /// The caller guarantees no pending possession replacement (`+0x6C`).
+    pub fn relocate_selected_to_tail_on_fire(&mut self) -> bool {
+        if self.selected_slot == self.fire_slot_seen {
+            return false;
+        }
+        let mut index = self.selected_slot;
+        while index + 1 < WEAPON_SLOT_COUNT && !self.slots[index + 1].is_empty() {
+            self.slots.swap(index, index + 1);
+            index += 1;
+        }
+        self.selected_slot = index;
+        self.fire_slot_seen = index;
+        true
+    }
+
     /// Consume one finite round, or acknowledge an infinite-ammo fire.
     ///
     /// `FUN_00444FA0` calls `FUN_00445290` only after a successful shot leaves
@@ -607,7 +627,6 @@ impl WeaponInventory {
         let slot = self.selected_slot;
         let selector = self.slots[slot].selector();
         if self.slots[slot].commit_round() {
-            self.last_fired_slot = slot;
             let remaining = self.slots[slot].ammunition();
             let automatic_successor_slot = if remaining == Ammunition::Finite(0) {
                 self.first_usable_successor_slot(selector)
@@ -834,7 +853,7 @@ mod tests {
 
         assert_eq!(inventory.occupied_slot_count(), 1);
         assert_eq!(inventory.selected_slot(), 0);
-        assert_eq!(inventory.last_fired_slot(), 0);
+        assert_eq!(inventory.fire_slot_seen(), 0);
         assert_eq!(descriptor.raw(), &DEFAULT_WEAPON_DESCRIPTOR_RAW);
         assert_eq!(descriptor.selector(), 1);
         assert_eq!(descriptor.stored_resource_count(), 888);
@@ -984,6 +1003,32 @@ mod tests {
     }
 
     #[test]
+    fn firing_moves_the_selected_weapon_to_the_tail_once_per_selection() {
+        // lab_confirmations5.md §3d: the picked weapon is relocated on the
+        // first held-trigger visit; Next from the tail wraps to the head.
+        let mut inventory = WeaponInventory::new();
+        inventory.acquire_weapon(selector_two(5));
+        inventory.acquire_weapon(PowerUpPayload {
+            selector: FACTORY_LEVEL_ONE_WEAPON_SELECTOR,
+            amount: 50,
+        });
+        let selectors = |inventory: &WeaponInventory| -> Vec<u32> {
+            (0..4)
+                .map(|slot| inventory.slot(slot).unwrap().selector())
+                .collect()
+        };
+        assert_eq!(selectors(&inventory)[..3], [1, 2, 0x12]);
+        inventory.cycle(WeaponCycleDirection::Backward);
+        assert_eq!(inventory.selected_slot(), 1);
+        assert!(inventory.relocate_selected_to_tail_on_fire());
+        assert_eq!(selectors(&inventory)[..3], [1, 0x12, 2]);
+        assert_eq!(inventory.selected_slot(), 2);
+        assert_eq!(inventory.fire_slot_seen(), 2);
+        assert!(!inventory.relocate_selected_to_tail_on_fire(), "once");
+        assert_eq!(inventory.cycle(WeaponCycleDirection::Forward), 0);
+    }
+
+    #[test]
     fn ammo_commit_preserves_infinite_and_decrements_finite_to_empty() {
         let mut inventory = WeaponInventory::new();
         assert_eq!(
@@ -1007,7 +1052,11 @@ mod tests {
                 automatic_successor_slot: None,
             }
         );
-        assert_eq!(inventory.last_fired_slot(), 1);
+        assert_eq!(
+            inventory.fire_slot_seen(),
+            0,
+            "only the fire visit moves +0x5A8"
+        );
         assert_eq!(
             inventory.commit_selected_round(),
             AmmoCommit::Fired {

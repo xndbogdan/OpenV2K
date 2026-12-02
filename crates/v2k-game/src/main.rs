@@ -9907,6 +9907,15 @@ fn run_game(
                     source_b: fire_allowed && mouse_buttons_down.contains(&MouseButton::Right),
                 };
                 // Passive Player runs no weapon (FUN_00424E70 is Player Control's).
+                if em.player().is_some() && !possessed_at_entry {
+                    // FUN_00444FA0: a held trigger moves the selected weapon to
+                    // the list's tail once per selection change.
+                    if primary_trigger.held()
+                        && weapon_inventory.relocate_selected_to_tail_on_fire()
+                    {
+                        sync_player_weapon_callback(&mut player_craft, &weapon_inventory);
+                    }
+                }
                 if let Some(player) = em.player().filter(|_| !possessed_at_entry) {
                     let origin = player.position;
                     let descriptor = *weapon_inventory.selected_descriptor();
