@@ -247,31 +247,52 @@ impl SpecializedActorTaskScheduler {
             retained,
             SpecializedActorTaskOwner::NativeWeapon(owner),
         );
-        let result = tick_entity_weapon(
-            manager,
-            owner,
-            EntityWeaponTickFrame {
-                resources,
-                world_fx,
-                elapsed_micros,
-                retail_tick,
-            },
-            |manager, resources, world_fx, id| {
-                run_class49_standard_death(
-                    Class49TerminalFrame {
-                        entities: manager,
-                        resources,
-                        world_fx,
-                        static_damage,
-                        notifications,
-                        retail_tick,
-                        world: world.class49_world(self),
-                    },
-                    id,
-                )
-                .map(|_| ())
-            },
-        );
+        // FUN_004104B0 0x410AB3 kills the oldest mines at a newer one's birth,
+        // through the same 410C10 -> class49 death; the visit takes it here.
+        let over_cap = kind == EntityWeaponKind::ProximityMine
+            && manager.proximity_mine_over_live_cap(entity_id);
+        let result = if over_cap {
+            run_class49_standard_death(
+                Class49TerminalFrame {
+                    entities: manager,
+                    resources,
+                    world_fx,
+                    static_damage,
+                    notifications,
+                    retail_tick,
+                    world: world.class49_world(self),
+                },
+                entity_id,
+            )
+            .map(|_| EntityWeaponTickOutcome::Terminal)
+            .map_err(EntityWeaponTickError::Terminal)
+        } else {
+            tick_entity_weapon(
+                manager,
+                owner,
+                EntityWeaponTickFrame {
+                    resources,
+                    world_fx,
+                    elapsed_micros,
+                    retail_tick,
+                },
+                |manager, resources, world_fx, id| {
+                    run_class49_standard_death(
+                        Class49TerminalFrame {
+                            entities: manager,
+                            resources,
+                            world_fx,
+                            static_damage,
+                            notifications,
+                            retail_tick,
+                            world: world.class49_world(self),
+                        },
+                        id,
+                    )
+                    .map(|_| ())
+                },
+            )
+        };
 
         if result.is_err() {
             // Validation may fail after the scheduler/task prefix has already
