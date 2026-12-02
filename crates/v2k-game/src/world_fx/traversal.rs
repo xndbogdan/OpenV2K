@@ -619,6 +619,7 @@ impl WorldFx {
             particle.position,
             radius,
             retail_tick,
+            particle.on_screen,
         );
         // The generic integrator runs before the class callback. Above
         // sea, class 0x10 then applies full gravity with no damping.

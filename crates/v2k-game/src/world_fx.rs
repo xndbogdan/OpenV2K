@@ -4300,7 +4300,7 @@ impl WorldFx {
     ) -> bool {
         if particle.step_start_water_state == 2
             && particle.water_state < 2
-            && displaced_water_surface(context, particle.position, retail_tick).is_some()
+            && particle_water_level(context, particle, retail_tick).is_some()
         {
             let material_code = nearest_material_code(context.terrain, particle.position);
             let selector = context.water_response_selectors[usize::from(material_code)];
@@ -4397,7 +4397,7 @@ impl WorldFx {
     ) -> bool {
         if particle.step_start_water_state == 2 && particle.water_state < 2 {
             if let Some(surface_y) =
-                displaced_water_surface(context, particle.position, birth_context.retail_tick)
+                particle_water_level(context, particle, birth_context.retail_tick)
             {
                 let position_raw = world_position_to_raw(particle.position);
                 let material_code =
@@ -4585,7 +4585,7 @@ impl WorldFx {
     ) -> bool {
         if particle.step_start_water_state == 2 && particle.water_state < 2 {
             if let Some(surface_y) =
-                displaced_water_surface(context, particle.position, birth_context.retail_tick)
+                particle_water_level(context, particle, birth_context.retail_tick)
             {
                 let material_code = nearest_material_code(context.terrain, particle.position);
                 let selector = context.water_response_selectors[usize::from(material_code)];
@@ -4692,7 +4692,7 @@ impl WorldFx {
         // the endpoint terrain test and may invoke E230 a second time.
         if particle.step_start_water_state == 2 && particle.water_state < 2 {
             if let Some(surface_y) =
-                displaced_water_surface(context, particle.position, birth_context.retail_tick)
+                particle_water_level(context, particle, birth_context.retail_tick)
             {
                 let material_code = nearest_material_code(context.terrain, particle.position);
                 let selector = context.water_response_selectors[usize::from(material_code)];
@@ -5444,6 +5444,7 @@ fn initialize_particle_water_state(
         particle.position,
         radius,
         retail_tick,
+        particle.on_screen,
     );
     particle.step_start_water_state = particle.water_state;
     particle.water_state_initialized = true;
@@ -5524,6 +5525,8 @@ fn coarse_particle_ground_response_y(terrain: &TerrainGrid, position: [f32; 3]) 
     f32::from(surface_raw) / 256.0
 }
 
+/// The wave over submerged cells, for the water tests.
+#[cfg(test)]
 fn displaced_water_surface(
     context: TerrainCollisionContext<'_>,
     position: [f32; 3],
@@ -5550,19 +5553,85 @@ fn displaced_water_surface(
     )
 }
 
+/// `FUN_00440120`'s classification: the state (0 under, 1 crossing, 2 above)
+/// and the water level it hands the contact callback, in raw units. A
+/// particle the last draw saw on screen (`+0x1D` bit `0x10`) meets the wave,
+/// outside a `0x200` band round the sea level and over cells below it; any
+/// other meets the flat sea. `None` where the world has no water.
+fn particle_water(
+    terrain: &TerrainGrid,
+    position: [f32; 3],
+    radius: f32,
+    retail_tick: u32,
+    on_screen: bool,
+) -> Option<(u8, i32)> {
+    if !terrain.water_enabled() {
+        return None;
+    }
+    let [x, y, z] = world_position_to_raw(position);
+    let radius = (radius * 256.0).round() as i32;
+    let (top, bottom) = (i32::from(y) + radius, i32::from(y) - radius);
+    let sea = i32::from(terrain.sea_level_raw());
+    if !on_screen {
+        let state = if top < sea {
+            0
+        } else {
+            1 + u8::from(bottom > sea)
+        };
+        return Some((state, sea));
+    }
+    if top + 0x200 < sea {
+        return Some((0, sea));
+    }
+    let ground = coarse_terrain_height_raw(terrain, x, z);
+    if bottom - 0x200 > sea || i32::from(ground) >= sea {
+        return Some((2, sea));
+    }
+    let level = i32::from(wave_surface_raw(
+        x,
+        z,
+        retail_tick as i32,
+        terrain.sea_level_raw(),
+        ground,
+    ));
+    let state = if bottom > level {
+        2
+    } else {
+        u8::from(top >= level)
+    };
+    Some((state, level))
+}
+
+/// The water level under a particle as the same traversal classified it.
+fn particle_water_level(
+    context: TerrainCollisionContext<'_>,
+    particle: &WorldParticle,
+    retail_tick: u32,
+) -> Option<f32> {
+    let radius = f32::from(particle.collision_radius_raw) / 256.0;
+    particle_water(
+        context.terrain,
+        particle.position,
+        radius,
+        retail_tick,
+        particle.on_screen,
+    )
+    .map(|(_, level)| level as f32 / 256.0)
+}
+
 fn classify_particle_water(
     terrain_context: Option<TerrainCollisionContext<'_>>,
     flat_sea_level: Option<f32>,
     position: [f32; 3],
     radius: f32,
     retail_tick: u32,
+    on_screen: bool,
 ) -> u8 {
-    let surface = if let Some(context) = terrain_context {
-        displaced_water_surface(context, position, retail_tick)
-    } else {
-        flat_sea_level
-    };
-    let Some(surface_y) = surface else {
+    if let Some(context) = terrain_context {
+        return particle_water(context.terrain, position, radius, retail_tick, on_screen)
+            .map_or(2, |(state, _)| state);
+    }
+    let Some(surface_y) = flat_sea_level else {
         return 2;
     };
     if position[1] + radius < surface_y {
@@ -5973,9 +6042,7 @@ fn detect_primary_collision(
         }
 
         if particle.step_start_water_state == 2 && particle.water_state < 2 {
-            if let Some(surface_y) =
-                displaced_water_surface(context, particle.position, retail_tick)
-            {
+            if let Some(surface_y) = particle_water_level(context, particle, retail_tick) {
                 let position_world = particle.position;
                 let material_code = nearest_material_code(context.terrain, position_world);
                 let response_selector =
@@ -10699,8 +10766,8 @@ mod tests {
             [surface, next_surface].into_iter().find_map(|edge| {
                 let raw = [40 * 256, ((edge * 256.).round() as i16).wrapping_add(radius_raw), 72 * 256];
                 let position = raw_position_to_world(raw);
-                let birth_state = classify_particle_water(Some(context), None, position, radius, tick);
-                let next_state = classify_particle_water(Some(context), None, position, radius, tick + 1);
+                let birth_state = classify_particle_water(Some(context), None, position, radius, tick, true);
+                let next_state = classify_particle_water(Some(context), None, position, radius, tick + 1, true);
                 (birth_state != next_state).then_some((tick, raw, birth_state, next_state))
             })
         }).expect("the displaced surface crosses a signed-word class51 sphere edge between adjacent ticks");
@@ -10724,6 +10791,32 @@ mod tests {
         assert_eq!(particle.step_start_water_state, birth_state);
         assert_eq!(particle.water_state, next_state);
         assert_ne!(particle.step_start_water_state, particle.water_state);
+    }
+
+    #[test]
+    fn an_off_screen_particle_meets_the_flat_sea_and_an_on_screen_one_the_wave() {
+        let mut terrain = flat_terrain(-128, 0);
+        terrain.header[0] = 0;
+        let context = TerrainCollisionContext {
+            terrain: &terrain,
+            terrain_objects: None,
+            ground_response_selectors: [0; 8],
+            water_response_selectors: [0; 8],
+        };
+        let (tick, wave) = (0..100_u32)
+            .map(|tick| {
+                let wave = displaced_water_surface(context, [40., 0., 72.], tick);
+                (tick, wave.unwrap())
+            })
+            .find(|(_, wave)| wave.abs() > 0.1)
+            .expect("the wave leaves the flat sea");
+        // Halfway between the flat sea and the wave.
+        let position = [40., wave * 0.5, 72.];
+        let classify =
+            |on_screen| classify_particle_water(Some(context), None, position, 0., tick, on_screen);
+        let flat = if wave > 0. { 2 } else { 0 };
+        assert_eq!(classify(false), flat);
+        assert_eq!(classify(true), 2 - flat);
     }
 
     #[test]
@@ -12285,6 +12378,7 @@ mod tests {
                     [x, y, z],
                     radius,
                     previous_tick,
+                    true,
                 );
                 let birth_state = classify_particle_water(
                     Some(context),
@@ -12292,6 +12386,7 @@ mod tests {
                     [x, y, z],
                     radius,
                     retail_tick,
+                    true,
                 );
                 (y > 0.0 && previous_state != birth_state).then_some((
                     previous_tick,

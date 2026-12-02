@@ -37,9 +37,7 @@ impl WorldFx {
             return false;
         };
         if particle.step_start_water_state == 2 && particle.water_state < 2 {
-            if let Some(surface_y) =
-                displaced_water_surface(context, particle.position, retail_tick)
-            {
+            if let Some(surface_y) = particle_water_level(context, &particle, retail_tick) {
                 let material = nearest_material_code(context.terrain, particle.position);
                 if self.apply_shell_surface_response(
                     slot,

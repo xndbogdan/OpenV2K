@@ -505,9 +505,7 @@ impl WorldFx {
         birth: ParticleBirthContext<'_>,
     ) -> CombatSurfaceOutcome {
         if particle.step_start_water_state == 2 && particle.water_state < 2 {
-            if let Some(surface) =
-                displaced_water_surface(context, particle.position, birth.retail_tick)
-            {
+            if let Some(surface) = particle_water_level(context, particle, birth.retail_tick) {
                 let material = nearest_material_code(context.terrain, particle.position);
                 let selector = context.water_response_selectors[usize::from(material)];
                 let result = self.apply_combat_projectile_surface(

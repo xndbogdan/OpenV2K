@@ -45,7 +45,7 @@ impl WorldFx {
     ) -> bool {
         if particle.step_start_water_state == 2 && particle.water_state < 2 {
             if let Some(surface_y) =
-                displaced_water_surface(context, particle.position, birth_context.retail_tick)
+                particle_water_level(context, particle, birth_context.retail_tick)
             {
                 let material_code = nearest_material_code(context.terrain, particle.position);
                 let selector = context.water_response_selectors[usize::from(material_code)];

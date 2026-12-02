@@ -216,7 +216,8 @@ fn particle_live_host_later_slots_observe_synchronous_terrain_and_owner_writes()
     let mut fx = WorldFx::new();
     let watched = descriptor_test_particle(
         PRIMARY_MUZZLE_PARTICLE_CLASS,
-        [20.0, -4.0, 20.0],
+        // Inside the 0x200 band round the sea, where the ground decides.
+        [20.0, -1.5, 20.0],
         [0; 3],
         Some(7),
     );
@@ -236,7 +237,8 @@ fn particle_live_host_later_slots_observe_synchronous_terrain_and_owner_writes()
             Some(0.0),
             watched.position,
             f32::from(watched.collision_radius_raw) / 256.0,
-            1
+            1,
+            watched.on_screen
         ),
         0
     );
@@ -251,7 +253,7 @@ fn particle_live_host_later_slots_observe_synchronous_terrain_and_owner_writes()
     assert_eq!(outcome.entity_impacts.len(), 1);
     assert!(fx.particles.slots[parent_slot].is_none());
     let watched = fx.particles.slots[watched_slot].unwrap();
-    assert_eq!(watched.position, [20.0, -4.0, 20.0]);
+    assert_eq!(watched.position, [20.0, -1.5, 20.0]);
     assert_eq!(watched.velocity, [7.0, 8.0, 9.0]);
     assert_eq!(
         watched.water_state, 2,
