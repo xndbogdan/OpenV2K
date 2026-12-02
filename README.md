@@ -105,6 +105,8 @@ original behavior:
 
 - **Pause on unplug:** unplugging the controller you are playing with opens the pause menu
   (`fixes.pad_removal_pause`). The original never pauses.
+- **Connection message:** a short line says when a controller is plugged in or out
+  (`fixes.pad_notice`).
 
 ## Reverse-engineering notes
 

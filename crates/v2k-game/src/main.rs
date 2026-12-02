@@ -14,6 +14,7 @@ mod launcher;
 mod launcher_startup;
 mod live_display;
 mod network_play;
+mod pad_notice;
 mod play;
 use network_play::{advance_network_world, NetworkWorldFrame};
 mod probe;
@@ -3350,6 +3351,8 @@ fn run_game(
         }};
     }
 
+    let mut pad_notice = pad_notice::PadNotice::new(port_fixes.pad_notice);
+
     'main_loop: loop {
         renderer.set_bilinear_filtering(config.bilinear_filtering);
         renderer.set_full_colour(port_fixes.full_colour);
@@ -3602,6 +3605,7 @@ fn run_game(
                 _ => {}
             }
         }
+        pad_notice.update(&events, u64::from(frame_delta_micros));
         if removal_pauses(
             &events,
             port_fixes.pad_removal_pause,
@@ -4725,6 +4729,7 @@ fn run_game(
                             retail_tick,
                             paused_world_frame.as_ref(),
                             random,
+                            &pad_notice,
                         )
                     });
                 } else if begin_intro {
@@ -4751,6 +4756,7 @@ fn run_game(
                             &billboard_frame,
                             retail_tick,
                             random,
+                            &pad_notice,
                         )
                     });
                     shell.end_cold_entry(retail_tick);
@@ -7845,6 +7851,7 @@ fn run_game(
                                             retail_tick,
                                             paused_world_frame.as_ref(),
                                             random,
+                                            &pad_notice,
                                         )
                                     });
                                     state = GameState::Paused { shell };
@@ -7958,6 +7965,7 @@ fn run_game(
                                 },
                             );
                         }
+                        pad_notice.draw(&mut *renderer, menu_fonts.as_ref());
                         renderer.present();
                     }
                     match switch {
@@ -8045,6 +8053,7 @@ fn run_game(
                         renderer.begin_scene(RenderScene::Menu);
                         renderer.clear(0.0, 0.0, 0.0);
                     }
+                    pad_notice.draw(&mut *renderer, menu_fonts.as_ref());
                     renderer.present();
                     continue 'main_loop;
                 }
@@ -8097,6 +8106,7 @@ fn run_game(
                             },
                             &mut || world_fx.next_shared_retail_random_u16(),
                         );
+                        pad_notice.draw(&mut *renderer, menu_fonts.as_ref());
                         renderer.present();
                         continue 'main_loop;
                     }
@@ -8394,7 +8404,8 @@ fn run_game(
                         }
                         mouse_buttons_down.clear();
                         paused_world_frame = renderer.capture_frame(FrameCaptureSource::Presented);
-                        paused_world_redraw_pending = resized_before_pause;
+                        paused_world_redraw_pending =
+                            resized_before_pause || pad_notice.on_screen();
                         paused_gameplay_scene = entity_manager.as_ref().map(|entities| {
                             PausedGameplayScene::capture(
                                 v2k_game::frozen_world_presentation::FrozenWorldPresentationSource {
@@ -13159,9 +13170,11 @@ fn run_game(
                             retail_tick,
                             world.as_ref(),
                             random,
+                            &pad_notice,
                         )
                     });
                 } else {
+                    pad_notice.draw(&mut *renderer, menu_fonts.as_ref());
                     renderer.present();
                 }
             }
@@ -17544,6 +17557,7 @@ fn render_menu(
     billboard: &BillboardRenderFrame,
     retail_tick: u32,
     random: &dyn Fn() -> u16,
+    notice: &pad_notice::PadNotice,
 ) {
     render_menu_scene(
         renderer,
@@ -17558,6 +17572,7 @@ fn render_menu(
         MenuPresentation::Frontend,
         None,
         random,
+        notice,
     );
 }
 
@@ -17573,6 +17588,7 @@ fn render_pause_menu(
     retail_tick: u32,
     frozen_world: Option<&CapturedFrame>,
     random: &dyn Fn() -> u16,
+    notice: &pad_notice::PadNotice,
 ) {
     render_menu_scene(
         renderer,
@@ -17587,6 +17603,7 @@ fn render_pause_menu(
         MenuPresentation::GameplayPause,
         frozen_world,
         random,
+        notice,
     );
 }
 
@@ -17604,6 +17621,7 @@ fn render_menu_scene(
     presentation: MenuPresentation,
     frozen_world: Option<&CapturedFrame>,
     random: &dyn Fn() -> u16,
+    notice: &pad_notice::PadNotice,
 ) {
     renderer.begin_scene(RenderScene::Menu);
     debug_assert_eq!(
@@ -17626,6 +17644,7 @@ fn render_menu_scene(
 
     let Some(menu) = shell.render_view() else {
         if presentation.uses_frozen_world() {
+            notice.draw(renderer, fonts);
             renderer.present();
             return;
         }
@@ -17669,6 +17688,7 @@ fn render_menu_scene(
         if shell.frontend_branding_visible() {
             draw_menu_branding(renderer, system_strings, menu_resources, vw, vh);
         }
+        notice.draw(renderer, fonts);
         renderer.present();
         return;
     };
@@ -17721,6 +17741,7 @@ fn render_menu_scene(
         ),
     }
 
+    notice.draw(renderer, fonts);
     renderer.present();
 }
 

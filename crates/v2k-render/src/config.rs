@@ -297,6 +297,9 @@ pub struct PortFixes {
     /// never does; the PlayStation suspends play when its pads go.
     #[serde(default = "default_true")]
     pub pad_removal_pause: bool,
+    /// Say when a controller is plugged in or out. The original is silent.
+    #[serde(default = "default_true")]
+    pub pad_notice: bool,
 }
 
 impl Default for PortFixes {
@@ -307,6 +310,7 @@ impl Default for PortFixes {
             far_ribbons: true,
             full_colour: true,
             pad_removal_pause: true,
+            pad_notice: true,
         }
     }
 }

@@ -58,6 +58,11 @@ pub struct MenuFont {
 }
 
 impl MenuFont {
+    /// Whether the font has `c` itself, not just its stand-in.
+    pub fn has_glyph(&self, c: char) -> bool {
+        self.glyphs.get(c as usize).is_some_and(Option::is_some)
+    }
+
     pub fn glyph(&self, c: char) -> Option<&Glyph> {
         let idx = c as usize;
         let g = if idx < self.glyphs.len() {

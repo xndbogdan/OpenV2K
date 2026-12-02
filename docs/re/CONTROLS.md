@@ -453,6 +453,11 @@ pressed since. Not in the level opening, the maps, a menu, a closing or attract
 scene or a network game. Under the PC original layout the retail menus ignore
 joysticks, so a replugged pad cannot continue; the keyboard does.
 
+Plugging a controller in or out also shows one line at the top of the screen
+for 2.5 s (`fixes.pad_notice`, on by default): the device's name where the
+menu font can write it, else "Controller connected". It shows in play, the
+menus and the maps, not over the movie, cinematics or loading cards.
+
 ### Console vibration
 
 The console's Controls screen has a Vibration function row (0–15, settings

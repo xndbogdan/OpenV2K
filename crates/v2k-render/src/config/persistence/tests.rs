@@ -423,7 +423,7 @@ fn port_fixes_are_on_by_default_and_saved_beside_the_native_words() {
     )
     .unwrap();
     assert!(!off.fixes.full_colour);
-    assert!(off.fixes.pad_removal_pause);
+    assert!(off.fixes.pad_removal_pause && off.fixes.pad_notice);
 }
 
 #[test]

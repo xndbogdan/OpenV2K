@@ -154,6 +154,7 @@ struct Pending {
     fix_ribbons: bool,
     fix_colour: bool,
     pad_pause: bool,
+    pad_notice: bool,
     skip: bool,
     crash_reports: bool,
 }
@@ -515,6 +516,7 @@ impl Launcher {
             fix_ribbons: config.fixes.far_ribbons,
             fix_colour: config.fixes.full_colour,
             pad_pause: config.fixes.pad_removal_pause,
+            pad_notice: config.fixes.pad_notice,
             skip: self.request.preferences.skip_launcher,
             crash_reports: v2k_game::crash_reports::available()
                 && self.request.preferences.send_crash_reports,
@@ -560,6 +562,7 @@ impl Launcher {
         config.fixes.far_ribbons = pending.fix_ribbons;
         config.fixes.full_colour = pending.fix_colour;
         config.fixes.pad_removal_pause = pending.pad_pause;
+        config.fixes.pad_notice = pending.pad_notice;
         let skip = pending.skip;
         let crash_reports = pending.crash_reports;
         let dir = self
@@ -759,6 +762,10 @@ impl Launcher {
                 ui.checkbox(
                     &mut p.pad_pause,
                     "Pause when the controller you're playing with is unplugged",
+                );
+                ui.checkbox(
+                    &mut p.pad_notice,
+                    "Show a message when a controller is plugged in or out",
                 );
             });
             group(ui, |ui| {

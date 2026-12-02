@@ -93,6 +93,7 @@ const ID_FIX_TROPHY: usize = 214;
 const ID_FIX_RIBBONS: usize = 215;
 const ID_FIX_COLOUR: usize = 216;
 const ID_PAD_PAUSE: usize = 217;
+const ID_PAD_NOTICE: usize = 218;
 const WORKER_TIMER: usize = 1;
 const HEADER_TIMER: usize = 2;
 
@@ -130,6 +131,7 @@ struct OptionControls {
     fix_ribbons: Handle,
     fix_colour: Handle,
     pad_pause: Handle,
+    pad_notice: Handle,
     skip: Handle,
     crash_reports: Handle,
     save: Handle,
@@ -1513,6 +1515,15 @@ impl WindowState {
             512,
             config.fixes.pad_removal_pause,
         );
+        let pad_notice = self.checkbox(
+            window,
+            "Show a message when a controller is plugged in or &out",
+            ID_PAD_NOTICE,
+            24,
+            418,
+            512,
+            config.fixes.pad_notice,
+        );
         // Fixes for retail bugs: on by default; off restores retail.
         self.group(
             window,
@@ -1628,6 +1639,7 @@ impl WindowState {
             fix_ribbons,
             fix_colour,
             pad_pause,
+            pad_notice,
             skip,
             crash_reports,
             save,
@@ -1721,6 +1733,7 @@ impl WindowState {
         config.fixes.far_ribbons = checked(controls.fix_ribbons);
         config.fixes.full_colour = checked(controls.fix_colour);
         config.fixes.pad_removal_pause = checked(controls.pad_pause);
+        config.fixes.pad_notice = checked(controls.pad_notice);
         let skip = checked(controls.skip);
         let crash_reports = checked(controls.crash_reports);
         if let Err(error) = config.try_save(&self.root) {
