@@ -760,7 +760,13 @@ impl WorldFx {
                     METEOR_TRAIL_CLASS
                 };
             inline_trail = Some((particle.position, trail_class));
-            particle.velocity[1] -= METEOR_SCATTER_GRAVITY_WORLD_PER_SEC2 * dt_secs;
+            // It ends in 0x43F260(p, submerged, n): half gravity when fully below.
+            let gravity = if particle.water_state == 0 {
+                METEOR_SCATTER_GRAVITY_WORLD_PER_SEC2 * 0.5
+            } else {
+                METEOR_SCATTER_GRAVITY_WORLD_PER_SEC2
+            };
+            particle.velocity[1] -= gravity * dt_secs;
         } else if uses_wind_trail_update_callback(particle.source_class) {
             // FUN_0043F290 -> FUN_0044F0C0 (mass 5) after the word
             // integration: the world's wind, or its plain drag.

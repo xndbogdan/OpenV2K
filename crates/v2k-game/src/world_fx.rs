@@ -9273,6 +9273,25 @@ mod tests {
     }
 
     #[test]
+    fn ballistic_scatter_falls_at_half_gravity_while_fully_submerged() {
+        // 0x43ECD0 ends in 0x43F260(p, submerged, n): half gravity below the sea.
+        let fall = |y: f32| {
+            let spawn =
+                single_descriptor_particle_burst([0.0, y, 0.0], 16, [0, 0, 0], None).particles[0];
+            let mut particle = world_particle([0.0, y, 0.0], spawn);
+            particle.velocity = [0.0; 3];
+            let mut fx = WorldFx::new();
+            fx.particles.test_allocate(particle);
+            fx.last_retail_tick = Some(0);
+            fx.update(ParticleUpdateRequest::flat_water(20_000, 1, 0.0));
+            fx.test_particles_in_virgin_birth_order()[0].velocity[1]
+        };
+        let dt = 0.02;
+        assert!((fall(40.0) + METEOR_SCATTER_GRAVITY_WORLD_PER_SEC2 * dt).abs() < 1.0e-6);
+        assert!((fall(-40.0) + METEOR_SCATTER_GRAVITY_WORLD_PER_SEC2 * 0.5 * dt).abs() < 1.0e-6);
+    }
+
+    #[test]
     fn submerged_downwash_debris_skips_4423c0_gravity_and_bounce() {
         let spawn =
             single_descriptor_particle_burst([0.0, -8.0, 0.0], 60, [0, 256, 0], None).particles[0];
