@@ -26,6 +26,37 @@ fn plasma_fire_event(selector: u8, origin_y: f32) -> PrimaryFireEvent {
 }
 
 #[test]
+fn seedpods_birth_the_class_50_carrier_instead_of_panicking() {
+    // G43: the firing gate rejected the class-50 hit slot (0x441FA0).
+    let mut inventory = WeaponInventory::new();
+    inventory.acquire_weapon(PowerUpPayload::from_runtime_word(0x6410));
+    let profile = fire_profile_from_descriptor(inventory.selected_descriptor()).unwrap();
+    let event = PrimaryWeapon::new().update_with_profile(
+        Duration::ZERO,
+        PrimaryTriggerInput {
+            source_a: true,
+            source_b: false,
+        },
+        primary_geometry(2.0, [0.0; 3]),
+        profile,
+        PrimaryShotBudget::Limited(1),
+    )[0];
+    let mut fx = WorldFx::new();
+    fx.queue_primary_fire_batch(&[event], None);
+    fx.process_pending();
+    let pods: Vec<_> = fx
+        .test_particles_in_virgin_birth_order()
+        .into_iter()
+        .filter(|particle| particle.source_class == 50)
+        .collect();
+    assert_eq!(pods.len(), 1);
+    assert_eq!(pods[0].owner_id, Some(7));    // The carrier flies through its own update callback without a panic.
+    for tick in 1..=30 {
+        fx.update(ParticleUpdateRequest::dry(20_000, tick));
+    }
+}
+
+#[test]
 fn player_plasma_fire_selects_each_410b0_water_pair_before_first_update() {
     for (selector, airborne, submerged) in [(0x0c, 49, 80), (0x0d, 56, 82), (0x0e, 55, 81)] {
         for (origin_y, water, expected) in [

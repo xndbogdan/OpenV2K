@@ -505,7 +505,12 @@ fn is_emitted_primary_projectile(source_class: u8) -> bool {
     particle_descriptor(source_class).is_some_and(|descriptor| {
         matches!(
             descriptor.raw_u32(0x1c),
-            FUN_0043F590_HIT_VA | FUN_0043F6E0_HIT_VA | FUN_0043F780_HIT_VA | FUN_0043F7C0_HIT_VA
+            FUN_0043F590_HIT_VA
+                | FUN_0043F6E0_HIT_VA
+                | FUN_0043F780_HIT_VA
+                | FUN_0043F7C0_HIT_VA
+                // Seedpods' class-50 carrier (selector 0x10).
+                | 0x0044_1FA0
         )
     })
 }
