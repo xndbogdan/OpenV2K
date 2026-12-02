@@ -941,11 +941,14 @@ impl GameplayHud {
 
         if self.weapon_selected_index != roster.selected_index {
             if self.weapon_selected_selector != selected.selector {
-                self.weapon_carousel_offset_y = retail_weapon_selection_offset(
-                    self.weapon_selected_index,
-                    roster.selected_index,
-                    spacing_y,
-                );
+                // FUN_004292B0 adds the change to what is left of the slide.
+                self.weapon_carousel_offset_y =
+                    self.weapon_carousel_offset_y
+                        .wrapping_add(retail_weapon_selection_offset(
+                            self.weapon_selected_index,
+                            roster.selected_index,
+                            spacing_y,
+                        ));
                 self.weapon_selected_selector = selected.selector;
             }
             self.weapon_selected_index = roster.selected_index;
@@ -1003,33 +1006,31 @@ fn weapon_carousel_frames(
 
     let transition_percent = selected_offset_y.unsigned_abs().saturating_mul(3).min(100);
     let mut frames = Vec::with_capacity(if selected_offset_y == 0 { 1 } else { 2 });
-    if roster.weapons.len() > 1 {
-        let neighbor = if selected_offset_y < 0 {
-            Some((
-                (roster.selected_index + 1) % roster.weapons.len(),
-                selected_offset_y.wrapping_add(layout.weapon_spacing.y),
-            ))
-        } else if selected_offset_y > 0 {
-            Some((
-                if roster.selected_index == 0 {
-                    roster.weapons.len() - 1
-                } else {
-                    roster.selected_index - 1
-                },
-                selected_offset_y.wrapping_sub(layout.weapon_spacing.y),
-            ))
-        } else {
-            None
-        };
-        if let Some((index, offset_y)) = neighbor {
-            frames.push(weapon_frame(
-                layout,
-                roster.weapons[index],
-                offset_y,
-                transition_percent,
-                spin_raw,
-            ));
-        }
+    let neighbor = if selected_offset_y < 0 {
+        Some((
+            (roster.selected_index + 1) % roster.weapons.len(),
+            selected_offset_y.wrapping_add(layout.weapon_spacing.y),
+        ))
+    } else if selected_offset_y > 0 {
+        Some((
+            if roster.selected_index == 0 {
+                roster.weapons.len() - 1
+            } else {
+                roster.selected_index - 1
+            },
+            selected_offset_y.wrapping_sub(layout.weapon_spacing.y),
+        ))
+    } else {
+        None
+    };
+    if let Some((index, offset_y)) = neighbor {
+        frames.push(weapon_frame(
+            layout,
+            roster.weapons[index],
+            offset_y,
+            transition_percent,
+            spin_raw,
+        ));
     }
     frames.push(weapon_frame(
         layout,
@@ -1798,7 +1799,8 @@ mod tests {
             &[],
             TimeTrophyRuntime::default(),
         );
-        assert_eq!(hud.weapon_carousel_offset_y(), -14);
+        // Switched back mid-slide: 14 left plus -20, then one easing step.
+        assert_eq!(hud.weapon_carousel_offset_y(), -4);
         assert_eq!(
             backward
                 .weapons
@@ -1809,7 +1811,28 @@ mod tests {
                     weapon.sprite_size_percent_raw,
                 ))
                 .collect::<Vec<_>>(),
-            [(2, 6, 42), (1, -14, 58)]
+            [(2, 16, 12), (1, -4, 88)]
+        );
+
+        // One weapon left mid-slide: the neighbour is that same weapon.
+        let alone = hud.frame(
+            &resources,
+            layout,
+            FUEL_FULL_RAW,
+            HULL_FULL_RAW,
+            0,
+            0,
+            &initial_roster,
+            &[],
+            TimeTrophyRuntime::default(),
+        );
+        assert_eq!(
+            alone
+                .weapons
+                .iter()
+                .map(|weapon| weapon.selector)
+                .collect::<Vec<_>>(),
+            [1, 1]
         );
     }
 
