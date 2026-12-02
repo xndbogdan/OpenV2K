@@ -278,12 +278,19 @@ pub struct PortFixes {
     /// 125-fps cap every 8-ms frame lands on zero and C and D do nothing.
     #[serde(default = "default_true")]
     pub beam_commands: bool,
+    /// Picking up the hidden trophy stops and hides a running time-trophy
+    /// clock, and a world loaded with that trophy already taken starts with
+    /// the clock stopped. Retail (`FUN_0042E570`, `FUN_00445A90`) keeps the
+    /// clock running either way, so it can still run out.
+    #[serde(default = "default_true")]
+    pub hidden_trophy_stops_clock: bool,
 }
 
 impl Default for PortFixes {
     fn default() -> Self {
         Self {
             beam_commands: true,
+            hidden_trophy_stops_clock: true,
         }
     }
 }

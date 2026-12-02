@@ -384,7 +384,10 @@ fn port_fixes_are_on_by_default_and_saved_beside_the_native_words() {
     for beam_commands in [false, true] {
         let dir = Directory::new();
         let mut config = GameConfig {
-            fixes: PortFixes { beam_commands },
+            fixes: PortFixes {
+                beam_commands,
+                ..PortFixes::default()
+            },
             ..GameConfig::default()
         };
         let mut written = None;

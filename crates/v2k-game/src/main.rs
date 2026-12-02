@@ -709,6 +709,9 @@ struct MainBaseAbortBridgeState {
     /// Non-retryable witness for a transaction that rolled back cleanly and
     /// selected the former bounded compatibility body instead.
     compatibility_fallback_actor: Option<MainBaseAbortActorLease>,
+    /// `PortFixes::hidden_trophy_stops_clock` off: the hidden trophy never
+    /// stops the time-trophy clock, as in retail.
+    retail_hidden_trophy_clock: bool,
     controller: Option<MainBaseAbortControllerStorage>,
 }
 
@@ -729,15 +732,20 @@ impl MainBaseAbortBridgeState {
         load_generation: NonZeroU64,
         level: &v2k_formats::levels::LevelDescriptor,
         progress: &mut PlayerCampaignProgress,
+        retail_hidden_trophy_clock: bool,
     ) -> Result<TimeTrophyLoadOutcome, CampaignControlSlotError> {
-        let (controller, time_trophy_load) = MainBaseAbortControllerStorage::from_loaded_level(
+        let (mut controller, time_trophy_load) = MainBaseAbortControllerStorage::from_loaded_level(
             load_generation,
             level,
             self.active,
             progress,
         )?;
+        if retail_hidden_trophy_clock {
+            controller.restore_retail_hidden_trophy_clock();
+        }
         *self = Self {
             controller: Some(controller),
+            retail_hidden_trophy_clock,
             ..Self::default()
         };
         Ok(time_trophy_load)
@@ -788,6 +796,9 @@ impl MainBaseAbortBridgeState {
     }
 
     fn stop_time_trophy_countdown_for_hidden_pickup(&mut self) {
+        if self.retail_hidden_trophy_clock {
+            return;
+        }
         if let Some(controller) = self.controller.as_mut() {
             controller.stop_time_trophy_countdown_for_hidden_pickup();
         }
@@ -5212,6 +5223,7 @@ fn run_game(
                             next_world_control_load_generation,
                             descriptor,
                             &mut player_campaign_progress,
+                            !port_fixes.hidden_trophy_stops_clock,
                         )
                         .expect("validated world control slot initializes campaign state");
                     time_trophy_load_reward = time_trophy_load.reward;
@@ -20998,8 +21010,41 @@ mod active_pair_scope_tests {
         let mut progress = PlayerCampaignProgress::new();
         progress.set_current_control_slot(Some(1));
         state
-            .bind_loaded_world(NonZeroU64::new(generation).unwrap(), &level, &mut progress)
+            .bind_loaded_world(
+                NonZeroU64::new(generation).unwrap(),
+                &level,
+                &mut progress,
+                false,
+            )
             .unwrap();
+    }
+
+    #[test]
+    fn hidden_trophy_pickup_stops_the_clock_unless_the_retail_clock_is_selected() {
+        let mut data = vec![0u8; 0xD0];
+        data[0x5C..0x60].copy_from_slice(&270u32.to_le_bytes());
+        let level = v2k_formats::levels::parse_level(&data).unwrap();
+        for (retail_clock, running_after_pickup) in [(false, false), (true, true)] {
+            let mut progress = PlayerCampaignProgress::new();
+            progress.set_current_control_slot(Some(1));
+            let mut state = MainBaseAbortBridgeState::default();
+            state
+                .bind_loaded_world(
+                    NonZeroU64::new(40).unwrap(),
+                    &level,
+                    &mut progress,
+                    retail_clock,
+                )
+                .unwrap();
+            state.stop_time_trophy_countdown_for_hidden_pickup();
+            let running = state
+                .controller
+                .as_ref()
+                .unwrap()
+                .time_trophy_runtime()
+                .countdown_active();
+            assert_eq!(running, running_after_pickup, "retail clock {retail_clock}");
+        }
     }
 
     #[test]
