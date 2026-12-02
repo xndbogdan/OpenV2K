@@ -1635,6 +1635,14 @@ fn gameplay_interruption(
     }
 }
 
+/// A plain joystick sends no pad events; a button held on it is its press.
+fn joystick_button_held(sample: Option<v2k_render::ControllerSample>) -> bool {
+    matches!(
+        sample,
+        Some(v2k_render::ControllerSample::Joystick { buttons: 1.., .. })
+    )
+}
+
 /// The port's pause on unplug (`fixes.pad_removal_pause`): the controller in
 /// use went away during play. Not for a player who has since pressed a key or
 /// mouse button, in a network game (the others play on), or in a closing or
@@ -3621,6 +3629,7 @@ fn run_game(
         }
         // The active pad or joystick, as of this frame's poll.
         let controller = tape.controller(game_window.controller_sample());
+        keyboard_last &= !joystick_button_held(controller);
         // The network pause's menu keys replace the craft's (0x4C45B0).
         let joystick = controller
             .filter(|_| network_pause.is_none())
@@ -22307,6 +22316,14 @@ mod menu_visual_tests {
                 was_active,
             }]
         };
+        let stick = |buttons| {
+            Some(v2k_render::ControllerSample::Joystick {
+                axes: [0; 6],
+                buttons,
+            })
+        };
+        assert!(joystick_button_held(stick(2)));
+        assert!(!joystick_button_held(stick(0)) && !joystick_button_held(None));
         let play = PadContext::Play;
         assert!(removal_pauses(
             &removed(true),
