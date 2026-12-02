@@ -220,17 +220,28 @@ impl OwnedMaterial {
 pub struct MaterialStore {
     slots: Vec<Option<OwnedMaterial>>,
     free: Vec<MaterialId>,
+    /// Per slot, which insert bound it; a copy of the texels elsewhere is
+    /// stale once this changes.
+    serials: Vec<u32>,
+    inserted: u32,
 }
 
 impl MaterialStore {
     pub fn insert(&mut self, material: OwnedMaterial) -> MaterialId {
+        self.inserted = self.inserted.wrapping_add(1);
         if let Some(id) = self.free.pop() {
             self.slots[id as usize] = Some(material);
+            self.serials[id as usize] = self.inserted;
             id
         } else {
             self.slots.push(Some(material));
+            self.serials.push(self.inserted);
             (self.slots.len() - 1) as MaterialId
         }
+    }
+
+    pub fn serial(&self, id: MaterialId) -> u32 {
+        self.serials.get(id as usize).copied().unwrap_or(0)
     }
 
     pub fn remove(&mut self, id: MaterialId) -> Option<OwnedMaterial> {

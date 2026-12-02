@@ -599,17 +599,10 @@ pub fn hardware_texture(
 ) -> Option<Vec<u16>> {
     // The loader's 555 -> 565 form (green's low bit stays clear).
     let load = |word: u16| ((word & 0x7FE0) << 1) | (word & 0x1F);
-    let convert = |word: u16, key: bool| {
-        if flags & 1 != 0 && key {
-            return 0;
-        }
-        let word = if flags & 8 != 0 { word << 1 } else { word };
-        0x8000 | ((word & 0xFFC0) >> 1) | (word & 0x1F)
-    };
-    let inner: Vec<u16> = match texels {
+    let inner: Vec<(u16, bool)> = match texels {
         HardwareTexels::Rgb555(words) => words
             .iter()
-            .map(|&word| convert(load(word), load(word) == 0))
+            .map(|&word| (load(word), load(word) == 0))
             .collect(),
         HardwareTexels::Indexed { indices, palette } => {
             let row = if flags & 4 != 0 { 28 * 16 } else { 0 };
@@ -617,20 +610,41 @@ pub fn hardware_texture(
                 .iter()
                 .map(|&index| {
                     let word = *palette.get(row + usize::from(index))?;
-                    Some(convert(load(word), index == 0))
+                    Some((load(word), index == 0))
                 })
                 .collect::<Option<_>>()?
         }
     };
-    if width == 0 || height == 0 || inner.len() < width * height {
+    if inner.len() < width * height {
         return None;
     }
+    hardware_image(flags, (width, height), |x, y| inner[y * width + x])
+}
+
+/// The converters from the loader's display-format words on: `texel` gives a
+/// texel's RGB565 word and whether flag 1 keys it out. The caller has chosen
+/// the palette row. `None` for an empty image.
+pub fn hardware_image(
+    flags: u32,
+    (width, height): (usize, usize),
+    texel: impl Fn(usize, usize) -> (u16, bool),
+) -> Option<Vec<u16>> {
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let convert = |(word, key): (u16, bool)| {
+        if flags & 1 != 0 && key {
+            return 0;
+        }
+        let word = if flags & 8 != 0 { word << 1 } else { word };
+        0x8000 | ((word & 0xFFC0) >> 1) | (word & 0x1F)
+    };
     Some(
         (0..height + 2)
             .flat_map(|y| {
                 let y = y.saturating_sub(1).min(height - 1);
-                let inner = &inner;
-                (0..width + 2).map(move |x| inner[y * width + x.saturating_sub(1).min(width - 1)])
+                let texel = &texel;
+                (0..width + 2).map(move |x| convert(texel(x.saturating_sub(1).min(width - 1), y)))
             })
             .collect(),
     )
