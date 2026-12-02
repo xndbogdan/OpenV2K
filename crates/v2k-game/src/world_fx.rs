@@ -6253,13 +6253,12 @@ fn primary_entity_impact_burst(position: [f32; 3], sea_level: Option<f32>) -> Pa
     }
 }
 
-/// Packed `DAT_004CD4B8` dword `* 2` for X/Y, independent wrapping `Z * 2`.
+/// `FUN_00441850` case 0x36 (0x44191A-0x441966): `vy` is zeroed once and never
+/// stored; only X and Z are the table entry's words doubled (16-bit wrap).
 fn fun_00441850_class_54_direction_velocity(direction: [i16; 3]) -> [i32; 3] {
-    let packed = u32::from(direction[0] as u16) | (u32::from(direction[1] as u16) << 16);
-    let doubled = packed.wrapping_mul(2);
     [
-        i32::from(doubled as i16),
-        i32::from((doubled >> 16) as i16),
+        i32::from(direction[0].wrapping_mul(2)),
+        0,
         i32::from(direction[2].wrapping_mul(2)),
     ]
 }
@@ -11206,6 +11205,17 @@ mod tests {
             ]
         );
         fx.particles.assert_valid_topology();
+    }
+
+    #[test]
+    fn class_54_debris_flies_flat_with_doubled_x_and_z() {
+        // lab_confirmations3.md §2: vy is 0 on all 16 debris.
+        for direction in RETAIL_DIRECTION_TABLE_RAW {
+            let velocity = fun_00441850_class_54_direction_velocity(direction);
+            assert_eq!(velocity[1], 0);
+            assert_eq!(velocity[0], i32::from(direction[0].wrapping_mul(2)));
+            assert_eq!(velocity[2], i32::from(direction[2].wrapping_mul(2)));
+        }
     }
 
     #[test]
