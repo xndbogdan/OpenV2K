@@ -1,3 +1,6 @@
+// The painter path drains into this; not wired yet (P100).
+#[allow(dead_code)]
+mod hw_fill;
 mod sprite_quads;
 use sprite_quads::{camera_facing_corners, model_billboard_fog, SpriteQuad};
 
