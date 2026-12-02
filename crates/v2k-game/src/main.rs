@@ -12925,7 +12925,12 @@ fn run_game(
                 ));
 
                 if config.hud || closing_scene.is_some() {
-                    if has_player && player_hull.health_raw > 0 && !overlay_51_results {
+                    if status_orb_drawn(
+                        config.hud,
+                        has_player,
+                        player_hull.health_raw,
+                        overlay_51_results,
+                    ) {
                         if let (Some(resources), Some(layout)) =
                             (gameplay_hud_resources.as_ref(), gameplay_hud_layout)
                         {
@@ -21506,9 +21511,22 @@ mod static_damage_presentation_tests {
     }
 }
 
+/// `FUN_004292B0` returns unless the HUD setting is on (0x4293EF), which
+/// `FUN_004515E0` turns off for the attract demo, and without a live player.
+fn status_orb_drawn(hud: bool, has_player: bool, hull_raw: i32, results_replace_hud: bool) -> bool {
+    hud && has_player && hull_raw > 0 && !results_replace_hud
+}
+
 #[cfg(test)]
 mod menu_visual_tests {
     use super::*;
+
+    #[test]
+    fn the_status_orb_needs_the_hud_setting() {
+        assert!(status_orb_drawn(true, true, 1, false));
+        // The attract demo: a live player, the setting off.
+        assert!(!status_orb_drawn(false, true, 1, false));
+    }
 
     #[test]
     fn loading_label_uses_the_even_twenty_tick_half_period() {
