@@ -94,6 +94,7 @@ const ID_FIX_RIBBONS: usize = 215;
 const ID_FIX_COLOUR: usize = 216;
 const ID_PAD_PAUSE: usize = 217;
 const ID_PAD_NOTICE: usize = 218;
+const ID_PAD_PROMPTS: usize = 219;
 const WORKER_TIMER: usize = 1;
 const HEADER_TIMER: usize = 2;
 
@@ -132,6 +133,7 @@ struct OptionControls {
     fix_colour: Handle,
     pad_pause: Handle,
     pad_notice: Handle,
+    pad_prompts: Handle,
     skip: Handle,
     crash_reports: Handle,
     save: Handle,
@@ -1524,6 +1526,15 @@ impl WindowState {
             512,
             config.fixes.pad_notice,
         );
+        let pad_prompts = self.checkbox(
+            window,
+            "Show controller &buttons in on-screen prompts while you use one",
+            ID_PAD_PROMPTS,
+            24,
+            442,
+            512,
+            config.fixes.pad_prompts,
+        );
         // Fixes for retail bugs: on by default; off restores retail.
         self.group(
             window,
@@ -1640,6 +1651,7 @@ impl WindowState {
             fix_colour,
             pad_pause,
             pad_notice,
+            pad_prompts,
             skip,
             crash_reports,
             save,
@@ -1734,6 +1746,7 @@ impl WindowState {
         config.fixes.full_colour = checked(controls.fix_colour);
         config.fixes.pad_removal_pause = checked(controls.pad_pause);
         config.fixes.pad_notice = checked(controls.pad_notice);
+        config.fixes.pad_prompts = checked(controls.pad_prompts);
         let skip = checked(controls.skip);
         let crash_reports = checked(controls.crash_reports);
         if let Err(error) = config.try_save(&self.root) {

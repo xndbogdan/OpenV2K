@@ -15,6 +15,7 @@ mod launcher_startup;
 mod live_display;
 mod network_play;
 mod pad_notice;
+mod pad_prompts;
 mod play;
 use network_play::{advance_network_world, NetworkWorldFrame};
 mod probe;
@@ -3352,6 +3353,7 @@ fn run_game(
     }
 
     let mut pad_notice = pad_notice::PadNotice::new(port_fixes.pad_notice);
+    let mut pad_prompts = pad_prompts::PadPrompts::new(port_fixes.pad_prompts);
 
     'main_loop: loop {
         renderer.set_bilinear_filtering(config.bilinear_filtering);
@@ -3606,6 +3608,7 @@ fn run_game(
             }
         }
         pad_notice.update(&events, u64::from(frame_delta_micros));
+        pad_prompts.update(&events);
         if removal_pauses(
             &events,
             port_fixes.pad_removal_pause,
@@ -7942,9 +7945,10 @@ fn run_game(
                                     &player_campaign_progress,
                                     world_complete_results.age_ms(),
                                 );
-                                if let Some(prompt) = world_complete_results
+                                if let Some(mut prompt) = world_complete_results
                                     .continue_prompt_line(|id| session.cache.global_string(id))
                                 {
+                                    pad_prompts.reword(&mut prompt.text, pad_bindings.layout());
                                     draw_gameplay_notifications(
                                         &mut *renderer,
                                         fonts,

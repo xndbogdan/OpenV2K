@@ -300,6 +300,9 @@ pub struct PortFixes {
     /// Say when a controller is plugged in or out. The original is silent.
     #[serde(default = "default_true")]
     pub pad_notice: bool,
+    /// Name pad buttons in prompts after a pad press. The PC names keys.
+    #[serde(default = "default_true")]
+    pub pad_prompts: bool,
 }
 
 impl Default for PortFixes {
@@ -311,6 +314,7 @@ impl Default for PortFixes {
             full_colour: true,
             pad_removal_pause: true,
             pad_notice: true,
+            pad_prompts: true,
         }
     }
 }

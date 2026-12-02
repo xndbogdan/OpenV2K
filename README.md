@@ -107,6 +107,8 @@ original behavior:
   (`fixes.pad_removal_pause`). The original never pauses.
 - **Connection message:** a short line says when a controller is plugged in or out
   (`fixes.pad_notice`).
+- **Button names:** after a pad press, the save/continue prompt under the progress map names
+  pad buttons instead of keys (`fixes.pad_prompts`).
 
 ## Reverse-engineering notes
 

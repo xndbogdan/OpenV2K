@@ -329,9 +329,14 @@ flag on the console, one with a callback on the PC.
 | Full-screen map (`0x004C4730`) | M, ESCAPE, SPACE, ENTER, A or `/` close | Cross or Select closes |
 | Craft (`0x004C4120`) | the keymap above; mouse and joystick in slots 1, 2, 13 and 14 | configuration 0 below |
 
-The screen text names only keyboard keys: the menu help line
-`<Enter> select, <Escape> back`, the briefing's
-`Press S to Save, Space to Continue`, and `Press Fire`.
+The screen text names only keyboard keys: `Press S to Save, Space to
+Continue` (global string 25, under the progress map) and `Press Fire`. The
+string table also has `<Enter> select, <Escape> back` (id 19), but no PC menu
+row names it and no code reads its slot. After a pad press the port names the
+pad's buttons in string 25 (`fixes.pad_prompts`, on by default; not under the
+PC original layout, where the pad does nothing there): `Press Y to Save, A to
+Continue`, or `Press Triangle to Save, Cross to Continue` on a PlayStation
+pad.
 
 ### In-play callbacks
 

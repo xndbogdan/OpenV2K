@@ -155,6 +155,7 @@ struct Pending {
     fix_colour: bool,
     pad_pause: bool,
     pad_notice: bool,
+    pad_prompts: bool,
     skip: bool,
     crash_reports: bool,
 }
@@ -517,6 +518,7 @@ impl Launcher {
             fix_colour: config.fixes.full_colour,
             pad_pause: config.fixes.pad_removal_pause,
             pad_notice: config.fixes.pad_notice,
+            pad_prompts: config.fixes.pad_prompts,
             skip: self.request.preferences.skip_launcher,
             crash_reports: v2k_game::crash_reports::available()
                 && self.request.preferences.send_crash_reports,
@@ -563,6 +565,7 @@ impl Launcher {
         config.fixes.full_colour = pending.fix_colour;
         config.fixes.pad_removal_pause = pending.pad_pause;
         config.fixes.pad_notice = pending.pad_notice;
+        config.fixes.pad_prompts = pending.pad_prompts;
         let skip = pending.skip;
         let crash_reports = pending.crash_reports;
         let dir = self
@@ -766,6 +769,10 @@ impl Launcher {
                 ui.checkbox(
                     &mut p.pad_notice,
                     "Show a message when a controller is plugged in or out",
+                );
+                ui.checkbox(
+                    &mut p.pad_prompts,
+                    "Show controller buttons in on-screen prompts while you use one",
                 );
             });
             group(ui, |ui| {
