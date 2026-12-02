@@ -8896,6 +8896,71 @@ fn run_game(
                             }
                             has_player = em.player().is_some();
                         }
+                        PlayerDeathTick::ExpiredNow { .. }
+                            if world_arrival_pose.is_some()
+                                && player_campaign_progress.extra_lives() > 0 =>
+                        {
+                            // FUN_0044FFA0 -> FUN_00450980 with a spare craft:
+                            // the same, still-damaged world gets a new craft at
+                            // the level-entry arrival (session +0x38). Mode and
+                            // fuel stay with the controller, hull is 40000, the
+                            // weapons are the session's.
+                            let metadata = session
+                                .cache
+                                .global_entity_type(46)
+                                .map(EntityTypeRuntimeMetadata::from_section12);
+                            let entry = world_arrival_pose.expect("guarded above");
+                            if let Err(reason) = v2k_game::player_respawn::respawn_player_at_entry(
+                                em,
+                                &mut player_campaign_progress,
+                                metadata.as_ref(),
+                                entry,
+                                session.cache.terrain(),
+                                &mut world_fx,
+                            ) {
+                                eprintln!("Respawn blocked: {reason:?}");
+                            }
+                            let hover_target = em
+                                .player()
+                                .and_then(|player| match player.sub_a_propulsion_runtime {
+                                    RetailRuntimeValue::Known(Some(sub_a)) => {
+                                        match sub_a.target_speed_raw() {
+                                            RetailRuntimeValue::Known(target) => Some(target),
+                                            _ => None,
+                                        }
+                                    }
+                                    _ => None,
+                                })
+                                .unwrap_or_else(|| player_craft.hover_target_speed_raw());
+                            player_craft = player_craft.campaign_world_replacement(
+                                player_craft.hover_physics(),
+                                hover_target,
+                            );
+                            player_hull = player_hull.campaign_world_replacement(
+                                session
+                                    .cache
+                                    .global_entity_type(46)
+                                    .map(HullDamageProfile::from_type_record)
+                                    .unwrap_or(PLAYER_TYPE_46_HULL_PROFILE),
+                            );
+                            em.sync_player_hull_collision_state(&player_hull);
+                            player_death = PlayerDeathLifecycle::default();
+                            player_shield =
+                                v2k_game::player_shield::PlayerShieldPresentation::default();
+                            player_model_id = session
+                                .cache
+                                .global_model_by_name("player4")
+                                .map(|(id, _)| id);
+                            sync_player_weapon_callback(&mut player_craft, &weapon_inventory);
+                            if let Some(player) = em.player() {
+                                targetter.rebind_owner(player.id);
+                                if player_capabilities.has_targetter() && !targetter.is_active() {
+                                    targetter.install();
+                                }
+                            }
+                            has_player = em.player().is_some();
+                            chase_mode = has_player;
+                        }
                         PlayerDeathTick::ExpiredNow { .. } => {
                             // Expiry runs the Dying bounce style's +00, FUN_00447AC0, which
                             // advances to the next frame; its initializer removes the wreck.

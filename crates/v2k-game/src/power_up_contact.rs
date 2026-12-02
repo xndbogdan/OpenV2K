@@ -123,6 +123,17 @@ impl PlayerCampaignProgress {
         self.extra_lives
     }
 
+    /// `FUN_00450980`'s `+0x158 = max(lives - 1, 0)` (rec +0x120 is the lives
+    /// byte `FUN_0044FFA0` tests at 0x44FFA0's respawn arm). Returns whether a
+    /// spare craft was spent: with none, the game returns to the frontend.
+    pub fn spend_extra_life(&mut self) -> bool {
+        if self.extra_lives == 0 {
+            return false;
+        }
+        self.extra_lives -= 1;
+        true
+    }
+
     pub const fn trophy_count(&self) -> u8 {
         self.trophy_count
     }

@@ -242,6 +242,7 @@ pub mod player_active_contact;
 pub mod player_contact_style;
 pub mod player_fan_audio;
 pub mod player_hull;
+pub mod player_respawn;
 pub mod player_shield;
 pub mod player_surface_contact;
 pub mod playing_particle_host;
