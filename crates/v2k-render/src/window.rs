@@ -4,7 +4,7 @@ use std::time::Instant;
 use sdl2::controller::{Axis, Button, GameController};
 use sdl2::event::Event;
 use sdl2::joystick::Joystick;
-use sdl2::keyboard::Keycode;
+use sdl2::keyboard::{Keycode, Scancode};
 use sdl2::mouse::{MouseButton, MouseWheelDirection};
 use sdl2::Sdl;
 use sdl2::VideoSubsystem;
@@ -216,6 +216,38 @@ struct Controllers {
 }
 
 /// Each routed change as the game's pad event.
+/// The key a physical position has on a US keyboard. V2000 reads the
+/// keyboard through DirectInput (`GetDeviceState`, binding rows hold DIK scan
+/// codes), so a binding is a position whatever the Windows layout: A stays on
+/// the key left of S on an AZERTY keyboard. Keys that carry the same meaning
+/// in every layout keep SDL's own keycode.
+fn physical_keycode(scancode: Option<Scancode>, layout_keycode: Keycode) -> Keycode {
+    let Some(scancode) = scancode else {
+        return layout_keycode;
+    };
+    let code = scancode as i32;
+    let us = match code {
+        // A..Z, then 1..9 and 0.
+        4..=29 => 97 + (code - 4),
+        30..=38 => 49 + (code - 30),
+        39 => 48,
+        // - = [ ] \ ; ' ` , . /
+        45 => 45,
+        46 => 61,
+        47 => 91,
+        48 => 93,
+        49 => 92,
+        51 => 59,
+        52 => 39,
+        53 => 96,
+        54 => 44,
+        55 => 46,
+        56 => 47,
+        _ => return layout_keycode,
+    };
+    Keycode::from_i32(us).unwrap_or(layout_keycode)
+}
+
 fn emit(changes: Vec<pad::Change>, events: &mut Vec<GameEvent>) {
     events.extend(
         changes
@@ -618,21 +650,23 @@ impl GameWindow {
                     timestamp,
                     window_id,
                     keycode: Some(kc),
+                    scancode,
                     repeat: false,
                     ..
                 } if self.primary_window_id.get() == Some(window_id) || kc == Keycode::F12 => {
                     self.key_times.events_ms.push(timestamp);
-                    events.push(GameEvent::KeyDown(kc));
+                    events.push(GameEvent::KeyDown(physical_keycode(scancode, kc)));
                 }
                 Event::KeyUp {
                     timestamp,
                     window_id,
                     keycode: Some(kc),
+                    scancode,
                     repeat: false,
                     ..
                 } if self.primary_window_id.get() == Some(window_id) => {
                     self.key_times.events_ms.push(timestamp);
-                    events.push(GameEvent::KeyUp(kc));
+                    events.push(GameEvent::KeyUp(physical_keycode(scancode, kc)));
                 }
                 Event::MouseMotion {
                     window_id,
@@ -806,6 +840,28 @@ fn app_icon_rgba() -> Option<(u32, u32, Vec<u8>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keys_follow_their_physical_position_not_the_layout() {
+        // AZERTY: the key left of S reports A's letter 'q' to SDL.
+        assert_eq!(physical_keycode(Some(Scancode::A), Keycode::Q), Keycode::A);
+        assert_eq!(physical_keycode(Some(Scancode::Q), Keycode::A), Keycode::Q);
+        // Punctuation and digits move the same way.
+        assert_eq!(
+            physical_keycode(Some(Scancode::Comma), Keycode::Semicolon),
+            Keycode::Comma
+        );
+        assert_eq!(
+            physical_keycode(Some(Scancode::Num1), Keycode::Ampersand),
+            Keycode::Num1
+        );
+        // Layout-free keys and an unknown position keep SDL's keycode.
+        assert_eq!(
+            physical_keycode(Some(Scancode::LCtrl), Keycode::LCtrl),
+            Keycode::LCtrl
+        );
+        assert_eq!(physical_keycode(None, Keycode::Q), Keycode::Q);
+    }
 
     #[test]
     fn pointer_is_captured_only_in_focused_gameplay() {
