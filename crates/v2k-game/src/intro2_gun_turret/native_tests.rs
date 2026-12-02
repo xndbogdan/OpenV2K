@@ -213,9 +213,11 @@ fn native_type102_reselection_replaces_wrapper_preserving_components_and_infecte
         old_task
     );
     assert_eq!(entity.intro2_gun_turret_runtime, Some(retained));
+    // 0x408DF0 saves the type record's capability (0x44), not the infected
+    // entity's 0x48, so a cure restores the enemy-free word.
     assert!(
         matches!(entity.actor_task_state(ActorTaskSlot::Tertiary),Some(ActorTaskRuntime::Intro2GunTurret(state))
-        if *state == task::GunTurretTaskState::from_408df0(0x48,[i16::MIN,1234],false))
+        if *state == task::GunTurretTaskState::from_408df0(0x44,[i16::MIN,1234],false))
     );
 }
 

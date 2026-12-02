@@ -84,6 +84,7 @@ impl GunTurretHost for Type107Turret {
 /// capability 0x1004 for 8, then state |= 0x100, the Tertiary task, |= 0x28.
 pub(super) fn publish_class29(
     entity: &mut Entity,
+    normal_capability: u32,
     selection: BehaviorSelection,
     context: BehaviorContextRuntime,
 ) -> bool {
@@ -99,7 +100,7 @@ pub(super) fn publish_class29(
     entity.actor_tasks.clear_slot(ActorTaskSlot::Secondary);
     entity.actor_tasks.clear_slot(ActorTaskSlot::Primary);
     let state = GunTurretTaskState::from_408df0(
-        entity.capability_flags,
+        normal_capability,
         outputs,
         Type107Turret::gravity_lead(entity),
     );
