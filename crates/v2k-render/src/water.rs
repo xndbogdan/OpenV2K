@@ -128,25 +128,15 @@ pub const SHORELINE_FRAME_COUNT: u32 = 5;
 /// GPU-resident shoreline frame set for one level: the 5 shape sprites packed
 /// into a single texture, plus each frame's UV sub-rect (u0, v0, u1, v1).
 ///
-/// The indexed shader preserves the source texel and supplies alpha 0.5: the
-/// engine's water span function computes `dst = texel + dst/2`, which is
-/// exactly `BlendFunc(ONE, ONE_MINUS_SRC_ALPHA)` with source alpha 0.5. The
-/// RGBA fallback stores the same alpha directly. Palette index zero is the
-/// transparent dry portion of partial shoreline tiles; the full-water tile
-/// is solid and retains index zero as authored surface detail.
+/// Retail's water span is `dst = texel + dst/2`: the backend blends it with
+/// alpha 0.5 over the converter's doubled texels. Palette index zero is the
+/// transparent dry part of the partial tiles.
 #[derive(Debug)]
 pub struct WaterFrames {
-    /// Brightest-shade RGBA strip used by the fixed-function fallback.
+    /// Strip of the 5 shapes as Direct3D textures, borders included.
     pub texture: TextureId,
-    /// Raw palette indices for the exact indexed water shader.
-    pub index_texture: TextureId,
-    /// 16 × (5*32) frame-major Section-3 palette rows.
-    pub palette_texture: TextureId,
     /// Per-shape UV rect in the packed texture, half-texel inset.
     pub frame_uvs: [[f32; 4]; 5],
-    /// Per-shape approximation of palette shade rows 0..=7 relative to the
-    /// brightest decoded row. Used by the fixed-function shoreline pass.
-    pub shade_scales: [[f32; 8]; 5],
     /// Section-6 mapping from water shade input 0..7 to palette row 0..31.
     pub shade_rows: [u8; 8],
     /// The water pass traverses the same per-level bounded scan as terrain.
@@ -155,20 +145,12 @@ pub struct WaterFrames {
 }
 
 impl WaterFrames {
-    pub fn shade_scale(&self, frame: u8, shade: u8) -> f32 {
-        self.shade_scales
-            .get(frame as usize)
-            .and_then(|scales| scales.get(shade.min(7) as usize))
-            .copied()
-            .unwrap_or(1.0)
-    }
-
     pub fn palette_shade(&self, shade: u8) -> u8 {
         self.shade_rows[shade.min(7) as usize]
     }
 
-    pub fn textures(&self) -> [TextureId; 3] {
-        [self.texture, self.index_texture, self.palette_texture]
+    pub fn textures(&self) -> [TextureId; 1] {
+        [self.texture]
     }
 }
 

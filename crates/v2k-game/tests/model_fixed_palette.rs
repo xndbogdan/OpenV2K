@@ -12,9 +12,13 @@ struct TextureUploads {
     rgba: Vec<Vec<u8>>,
     dimensions: Vec<(u32, u32)>,
     indexed: Vec<Vec<u8>>,
+    hardware: bool,
 }
 
 impl Renderer for TextureUploads {
+    fn hardware_textures(&self) -> bool {
+        self.hardware
+    }
     fn backend_name(&self) -> &str {
         "texture uploads"
     }
@@ -140,6 +144,23 @@ fn palette_fixture() -> ResourceCache {
         level: None,
         linkage: None,
     }])
+}
+
+/// The record's flags (not its size word) pick the palette row of the
+/// Direct3D texture.
+#[test]
+fn hardware_uploads_bake_the_row_the_record_flags_select() {
+    let cache = palette_fixture();
+    let materials = ModelMaterialCache::new();
+    let mut uploads = TextureUploads {
+        hardware: true,
+        ..Default::default()
+    };
+    for id in [0, 1] {
+        materials.sprite_texture(&cache, &mut uploads, id).unwrap();
+    }
+    // Flags 0 read palette row 0, flag 4 reads row 28.
+    assert_eq!(uploads.rgba, [[248, 0, 0, 255], [0, 248, 0, 255]]);
 }
 
 #[test]

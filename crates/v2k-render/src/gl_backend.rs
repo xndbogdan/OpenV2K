@@ -1,5 +1,3 @@
-use std::collections::HashMap;
-
 mod sprite_quads;
 use sprite_quads::{camera_facing_corners, model_billboard_fog, SpriteQuad};
 
@@ -14,16 +12,16 @@ use v2k_formats::terrain::{TerrainGrid, GRID_SIZE};
 
 use crate::camera::Camera;
 use crate::config::ScalingMode;
-use crate::model_fog::{model_fog_pass, palette_fog_shade, PaletteFogPass};
+use crate::hardware::{grey, hardware_textured_vertex};
+use crate::model_fog::{model_fog_pass, PaletteFogPass};
 use crate::model_near::{face_admitted, vertex_admission, world_view_depth};
 use crate::projection::{retail_underwater_offset_table, ProjectionEffect};
 use crate::renderer::{
-    CapturedFrame, ExternalFrameMode, FaceMaterial, FrameCaptureSource, IndexedModelTexture,
-    ModelBillboardDraw, ModelDepthFade, ModelDepthPolicy, ModelDraw, ModelNearClip,
-    ModelOverlayKind, ModelSurfaceResolution, OverlayDepthPolicy, RenderScene, RenderViewport,
-    Renderer, SpriteFog, TextureId, ViewPinMode, WorldSprite, WorldSpriteBlend,
-    WorldSurfaceProjection, EXTERNAL_FRAME_SELECTORS, FRONTEND_MODEL_UNITS_PER_VIEW,
-    HALF_ADDITIVE_ALPHA,
+    CapturedFrame, ExternalFrameMode, FaceMaterial, FrameCaptureSource, ModelBillboardDraw,
+    ModelDepthFade, ModelDepthPolicy, ModelDraw, ModelNearClip, ModelOverlayKind,
+    ModelSurfaceResolution, OverlayDepthPolicy, RenderScene, RenderViewport, Renderer, SpriteFog,
+    TextureId, ViewPinMode, WorldSprite, WorldSpriteBlend, WorldSurfaceProjection,
+    EXTERNAL_FRAME_SELECTORS, FRONTEND_MODEL_UNITS_PER_VIEW, HALF_ADDITIVE_ALPHA,
 };
 use crate::terrain_footprint::{TerrainFootprint, TerrainScan};
 
@@ -80,33 +78,18 @@ struct ProjectionUniforms {
 
 struct ModelProgram {
     id: u32,
-    index_sampler: i32,
-    palette_sampler: i32,
-    mode: i32,
-    mask_zero: i32,
+    texture_sampler: i32,
+    textured: i32,
     opacity: i32,
-    palette_fog: i32,
     gouraud_solid: i32,
     solid_tint: i32,
     solid_emissive: i32,
-    blend_mode: i32,
     fog_enabled: i32,
     fog_near: i32,
     fog_far: i32,
     fog_color: i32,
     use_explicit_fog_coord: i32,
     projection: ProjectionUniforms,
-}
-
-#[derive(Debug, Clone, Copy)]
-struct IndexedModelTextures {
-    index: TextureId,
-    palette: TextureId,
-    /// Fixed-function copies for the palette-base and flag-0x04 flat fills,
-    /// in MODEL_FLAT_SHADE_ROWS order. Lit faces keep the public brightest-row
-    /// fallback for its Section-6 RGB modulation.
-    flat_rows: [Option<TextureId>; 2],
-    transparent_zero: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -292,8 +275,7 @@ fn overlay_sprite_filter(scaling_mode: ScalingMode, blend: OverlaySpriteBlend) -
 
 struct TerrainProgram {
     id: u32,
-    index_sampler: i32,
-    palette_sampler: i32,
+    texture_sampler: i32,
     fog_enabled: i32,
     fog_near: i32,
     fog_far: i32,
@@ -303,8 +285,7 @@ struct TerrainProgram {
 
 struct WaterProgram {
     id: u32,
-    index_sampler: i32,
-    palette_sampler: i32,
+    texture_sampler: i32,
     fog_enabled: i32,
     fog_near: i32,
     fog_far: i32,
@@ -407,7 +388,6 @@ unsafe fn create_model_program() -> Result<ModelProgram, String> {
     const VERTEX_HEAD: &str = r#"#version 120
 varying vec3 affine_uvq;
 varying vec4 affine_colorq;
-varying vec2 affine_shadeq;
 varying vec2 affine_fogq;
 uniform float fog_enabled;
 uniform float fog_near;
@@ -429,7 +409,6 @@ void main() {
     float w = gl_Position.w;
     affine_uvq = vec3(gl_MultiTexCoord0.xy * w, w);
     affine_colorq = vec4(gl_Color.rgb * w, w);
-    affine_shadeq = vec2(gl_Color.a * w, w);
     float fog_amount = fog_enabled * (
         use_explicit_fog_coord > 0.5
             ? clamp(gl_FogCoord, 0.0, 1.0)
@@ -439,20 +418,15 @@ void main() {
 }
 "#;
     const FRAGMENT: &str = r#"#version 120
-uniform sampler2D index_tex;
-uniform sampler2D palette_tex;
-uniform float mode;
-uniform float mask_zero;
+uniform sampler2D diffuse_tex;
+uniform float textured;
 uniform float opacity;
-uniform float palette_fog;
 uniform float gouraud_solid;
 uniform vec3 solid_tint;
 uniform vec3 solid_emissive;
-uniform float blend_mode;
 uniform vec3 fog_color;
 varying vec3 affine_uvq;
 varying vec4 affine_colorq;
-varying vec2 affine_shadeq;
 varying vec2 affine_fogq;
 void main() {
     vec3 tint = affine_colorq.xyz / affine_colorq.w;
@@ -473,49 +447,14 @@ void main() {
         gl_FragColor = vec4(min(rgb * solid_tint + solid_emissive, vec3(1.0)), opacity);
         return;
     }
-    vec3 source;
-    if (mode < 0.5) {
-        source = tint;
-    } else {
-        vec2 uv = affine_uvq.xy / affine_uvq.z;
-        vec4 texel = texture2D(index_tex, uv);
-        if (mode < 1.5) {
-            float index = floor(texel.r * 255.0 + 0.5);
-            if (mask_zero > 0.5 && index < 0.5) discard;
-            float shade = clamp((affine_shadeq.x / affine_shadeq.y) * 31.0, 0.0, 31.0);
-            // FUN_00478510 starts at +0.5 and adds signed pseudo-noise before
-            // truncation. Select adjacent authored rows without temporal
-            // flicker, matching the indexed terrain/water shaders.
-            float row_dither = fract(sin(dot(floor(gl_FragCoord.xy), vec2(12.9898, 78.233))) * 43758.5453);
-            float shade_row = min(floor(shade + row_dither), 31.0);
-            source = texture2D(
-                palette_tex,
-                vec2((index + 0.5) / 16.0, (shade_row + 0.5) / 32.0)
-            ).rgb * tint;
-        } else {
-            if (texel.a < 0.5) discard;
-            source = texel.rgb * tint;
-        }
+    vec4 source = vec4(tint, 1.0);
+    if (textured > 0.5) {
+        // Direct3D modulates the texel with the vertex colour; no alpha test.
+        source *= texture2D(diffuse_tex, affine_uvq.xy / affine_uvq.z);
+        if (source.a == 0.0) discard;
     }
     float fog_amount = clamp(affine_fogq.x / affine_fogq.y, 0.0, 1.0);
-    if (palette_fog > 0.5) {
-        // 47C7C0/47F060/47F480 fade the shade accumulator BEFORE the
-        // authored palette lookup. 479B90 keeps destination/2 and saturates
-        // doubled source + fog before halving; 47A540 never adds fog colour.
-        // RGB float arithmetic approximates the native packed-channel masks
-        // and 16-bin fog LUT, retaining their compositing order.
-        vec3 fog_term = fog_color * fog_amount;
-        if (blend_mode > 1.5) {
-            source = min(source * 2.0 + fog_term, vec3(1.0)) * 0.5;
-        } else if (blend_mode < 0.5) {
-            source = min(source + fog_term, vec3(1.0));
-        }
-    } else {
-        // Direct RGB textures/solids retain their existing fallback. The
-        // indexed palette-fog equations do not establish their fillers.
-        source = mix(source, fog_color, fog_amount);
-    }
-    gl_FragColor = vec4(source, opacity);
+    gl_FragColor = vec4(mix(source.rgb, fog_color, fog_amount), source.a * opacity);
 }
 "#;
     let vertex_source = [VERTEX_HEAD, RETAIL_PROJECTION_GLSL, VERTEX_BODY].concat();
@@ -548,16 +487,12 @@ void main() {
     let uniform = |name: &[u8]| crate::gl::GetUniformLocation(id, name.as_ptr() as *const _);
     Ok(ModelProgram {
         id,
-        index_sampler: uniform(b"index_tex\0"),
-        palette_sampler: uniform(b"palette_tex\0"),
-        mode: uniform(b"mode\0"),
-        mask_zero: uniform(b"mask_zero\0"),
+        texture_sampler: uniform(b"diffuse_tex\0"),
+        textured: uniform(b"textured\0"),
         opacity: uniform(b"opacity\0"),
-        palette_fog: uniform(b"palette_fog\0"),
         gouraud_solid: uniform(b"gouraud_solid\0"),
         solid_tint: uniform(b"solid_tint\0"),
         solid_emissive: uniform(b"solid_emissive\0"),
-        blend_mode: uniform(b"blend_mode\0"),
         fog_enabled: uniform(b"fog_enabled\0"),
         fog_near: uniform(b"fog_near\0"),
         fog_far: uniform(b"fog_far\0"),
@@ -572,7 +507,6 @@ unsafe fn create_terrain_program() -> Result<TerrainProgram, String> {
 varying vec3 affine_uvq;
 varying vec2 affine_shadeq;
 varying vec2 affine_fogq;
-varying float frame_id;
 uniform float fog_enabled;
 uniform float fog_near;
 uniform float fog_far;
@@ -594,36 +528,19 @@ void main() {
     // Retail computes one 0..255 fog byte per projected vertex, then the
     // software filler interpolates that byte affinely across the polygon.
     affine_fogq = vec2(fog_amount * w, w);
-    frame_id = gl_Color.g;
 }
 "#;
     const FRAGMENT: &str = r#"#version 120
-uniform sampler2D index_tex;
-uniform sampler2D palette_tex;
-uniform float fog_enabled;
-uniform float fog_near;
-uniform float fog_far;
+uniform sampler2D diffuse_tex;
 uniform vec3 fog_color;
 varying vec3 affine_uvq;
 varying vec2 affine_shadeq;
 varying vec2 affine_fogq;
-varying float frame_id;
 void main() {
-    vec2 uv = affine_uvq.xy / affine_uvq.z;
-    float shade = clamp((affine_shadeq.x / affine_shadeq.y) * 31.0, 0.0, 31.0);
-    float frame = floor(frame_id * 119.0 + 0.5);
-    float index = floor(texture2D(index_tex, uv).r * 255.0 + 0.5);
-    // FUN_00478510 starts each interpolated row at +0.5 and adds signed
-    // pseudo-noise in [-0.5,+0.5) before truncation. This stable screen-space
-    // hash is the GL equivalent: unbiased stochastic selection between the
-    // two adjacent authored shade rows without temporal flicker.
-    float row_dither = fract(sin(dot(floor(gl_FragCoord.xy), vec2(12.9898, 78.233))) * 43758.5453);
-    float shade_row = min(floor(shade + row_dither), 31.0);
-    float px = (index + 0.5) / 16.0;
-    vec4 color = texture2D(palette_tex, vec2(px, (frame * 32.0 + shade_row + 0.5) / 3840.0));
+    vec4 texel = texture2D(diffuse_tex, affine_uvq.xy / affine_uvq.z);
+    float grey = affine_shadeq.x / affine_shadeq.y;
     float fog_amount = clamp(affine_fogq.x / affine_fogq.y, 0.0, 1.0);
-    color.rgb = mix(color.rgb, fog_color, fog_amount);
-    gl_FragColor = vec4(color.rgb, 1.0);
+    gl_FragColor = vec4(mix(texel.rgb * grey, fog_color, fog_amount), 1.0);
 }
 "#;
     let vertex_source = [VERTEX_HEAD, RETAIL_PROJECTION_GLSL, VERTEX_BODY].concat();
@@ -656,8 +573,7 @@ void main() {
     let uniform = |name: &[u8]| crate::gl::GetUniformLocation(id, name.as_ptr() as *const _);
     Ok(TerrainProgram {
         id,
-        index_sampler: uniform(b"index_tex\0"),
-        palette_sampler: uniform(b"palette_tex\0"),
+        texture_sampler: uniform(b"diffuse_tex\0"),
         fog_enabled: uniform(b"fog_enabled\0"),
         fog_near: uniform(b"fog_near\0"),
         fog_far: uniform(b"fog_far\0"),
@@ -671,7 +587,6 @@ unsafe fn create_water_program() -> Result<WaterProgram, String> {
 varying vec3 affine_uvq;
 varying vec2 affine_shadeq;
 varying vec2 affine_fogq;
-varying float frame_id;
 uniform float fog_enabled;
 uniform float fog_near;
 uniform float fog_far;
@@ -691,40 +606,21 @@ void main() {
         1.0
     );
     affine_fogq = vec2(fog_amount * w, w);
-    frame_id = gl_Color.g;
 }
 "#;
     const FRAGMENT: &str = r#"#version 120
-uniform sampler2D index_tex;
-uniform sampler2D palette_tex;
-uniform float fog_enabled;
-uniform float fog_near;
-uniform float fog_far;
+uniform sampler2D diffuse_tex;
 uniform vec3 fog_color;
 varying vec3 affine_uvq;
 varying vec2 affine_shadeq;
 varying vec2 affine_fogq;
-varying float frame_id;
 void main() {
-    vec2 uv = affine_uvq.xy / affine_uvq.z;
-    vec4 indexed_texel = texture2D(index_tex, uv);
-    if (indexed_texel.a < 0.5) discard;
-    float index = floor(indexed_texel.r * 255.0 + 0.5);
-    float shade = clamp((affine_shadeq.x / affine_shadeq.y) * 31.0, 0.0, 31.0);
-    float row_dither = fract(sin(dot(floor(gl_FragCoord.xy), vec2(12.9898, 78.233))) * 43758.5453);
-    float shade_row = min(floor(shade + row_dither), 31.0);
-    float frame = floor(frame_id * 4.0 + 0.5);
-    vec3 source = texture2D(
-        palette_tex,
-        vec2((index + 0.5) / 16.0, (frame * 32.0 + shade_row + 0.5) / 160.0)
-    ).rgb;
+    vec4 texel = texture2D(diffuse_tex, affine_uvq.xy / affine_uvq.z);
+    if (texel.a == 0.0) discard;
+    float grey = affine_shadeq.x / affine_shadeq.y;
     float fog_amount = clamp(affine_fogq.x / affine_fogq.y, 0.0, 1.0);
-    // Retail water contributes a full palette texel plus half the destination.
-    // At the terminal plane the premultiplied source must therefore become
-    // half the fog colour, so compositing over already-fogged terrain remains
-    // exactly the fog colour instead of brightening it twice.
-    source = mix(source, fog_color * 0.5, fog_amount);
-    gl_FragColor = vec4(source, 0.5);
+    // The texels arrive doubled; SRCALPHA 0.5 gives retail's texel + dst/2.
+    gl_FragColor = vec4(mix(texel.rgb * grey, fog_color, fog_amount), texel.a * 0.5);
 }
 "#;
     let vertex_source = [VERTEX_HEAD, RETAIL_PROJECTION_GLSL, VERTEX_BODY].concat();
@@ -757,8 +653,7 @@ void main() {
     let uniform = |name: &[u8]| crate::gl::GetUniformLocation(id, name.as_ptr() as *const _);
     Ok(WaterProgram {
         id,
-        index_sampler: uniform(b"index_tex\0"),
-        palette_sampler: uniform(b"palette_tex\0"),
+        texture_sampler: uniform(b"diffuse_tex\0"),
         fog_enabled: uniform(b"fog_enabled\0"),
         fog_near: uniform(b"fog_near\0"),
         fog_far: uniform(b"fog_far\0"),
@@ -910,6 +805,18 @@ fn infection_quad_vertices(
 
 fn scene_uses_world_fog(scene: RenderScene, configured: bool) -> bool {
     scene == RenderScene::World && configured
+}
+
+/// 0x4AA390: MAG and MIN are LINEAR with Bilinear on, else NEAREST.
+unsafe fn filter_texture(id: u32, bilinear: bool) {
+    let filter = if bilinear {
+        crate::gl::LINEAR
+    } else {
+        crate::gl::NEAREST
+    } as i32;
+    crate::gl::BindTexture(crate::gl::TEXTURE_2D, id);
+    crate::gl::TexParameteri(crate::gl::TEXTURE_2D, crate::gl::TEXTURE_MIN_FILTER, filter);
+    crate::gl::TexParameteri(crate::gl::TEXTURE_2D, crate::gl::TEXTURE_MAG_FILTER, filter);
 }
 
 fn flip_rgba_rows(rgba: &mut [u8], width: u32, height: u32) {
@@ -1359,7 +1266,6 @@ unsafe fn draw_tris_gl(
     camera_basis: [[f32; 3]; 3],
     program: Option<&ModelProgram>,
     compatibility_program: Option<&CompatibilityProgram>,
-    indexed_textures: &HashMap<u32, IndexedModelTextures>,
     fog_near: f32,
     fog_far: f32,
     fog_color: [f32; 3],
@@ -1421,8 +1327,7 @@ unsafe fn draw_tris_gl(
         crate::gl::Disable(crate::gl::ALPHA_TEST);
         crate::gl::UseProgram(program.id);
         crate::gl::Uniform1f(program.gouraud_solid, 0.0);
-        crate::gl::Uniform1i(program.index_sampler, 0);
-        crate::gl::Uniform1i(program.palette_sampler, 1);
+        crate::gl::Uniform1i(program.texture_sampler, 0);
         crate::gl::Uniform1f(
             program.fog_enabled,
             if depth_fade.enabled { 1.0 } else { 0.0 },
@@ -1549,13 +1454,7 @@ unsafe fn draw_tris_gl(
         }
         let material = face_materials.get(tri_idx);
         let textured = material.and_then(|material| material.texture);
-        let indexed = textured.and_then(|texture| indexed_textures.get(&texture.0));
         let corner_fades = tri.map(|index| vertex_fade_bytes[index as usize]);
-        let palette_pass = if indexed.is_some() {
-            node_fog_pass
-        } else {
-            PaletteFogPass::Near
-        };
         // CameraFacing retains its legacy mixed-support underlay. WorldSurface
         // does not invent a type-based depth-write policy: FUN_0045A4E0 runs
         // the callback and then submits the original face opcode/material.
@@ -1661,17 +1560,9 @@ unsafe fn draw_tris_gl(
             None
         };
 
-        match blend {
-            WorldSpriteBlend::Masked => crate::gl::Disable(crate::gl::BLEND),
-            WorldSpriteBlend::Additive => {
-                crate::gl::Enable(crate::gl::BLEND);
-                crate::gl::BlendFunc(crate::gl::ONE, crate::gl::ONE);
-            }
-            WorldSpriteBlend::HalfAdditive => {
-                crate::gl::Enable(crate::gl::BLEND);
-                crate::gl::BlendFunc(crate::gl::ONE, crate::gl::ONE_MINUS_SRC_ALPHA);
-            }
-        }
+        set_face_blend(blend, textured.is_some());
+        // A fogged additive texture fades in its vertex colour instead.
+        let fades_in_colour = textured.is_some() && blend == WorldSpriteBlend::Additive;
         crate::gl::DepthMask(if model_face_writes_depth(blend, view_pin_underlay) {
             crate::gl::TRUE
         } else {
@@ -1697,55 +1588,29 @@ unsafe fn draw_tris_gl(
                     emissive[2],
                 );
             }
-            crate::gl::Uniform1f(program.palette_fog, palette_pass.shader_enabled());
-            crate::gl::Uniform1f(program.blend_mode, model_blend_uniform(blend));
             crate::gl::Uniform1f(
                 program.use_explicit_fog_coord,
-                if indexed.is_some() { 1.0 } else { 0.0 },
+                if textured.is_some() { 1.0 } else { 0.0 },
+            );
+            crate::gl::Uniform1f(
+                program.fog_enabled,
+                if depth_fade.enabled && !fades_in_colour {
+                    1.0
+                } else {
+                    0.0
+                },
             );
             crate::gl::Disable(crate::gl::ALPHA_TEST);
-            if let Some(indexed) = indexed {
-                crate::gl::Uniform1f(program.mode, 1.0);
-                crate::gl::Uniform1f(
-                    program.mask_zero,
-                    if indexed.transparent_zero { 1.0 } else { 0.0 },
-                );
-                crate::gl::ActiveTexture(crate::gl::TEXTURE0);
-                crate::gl::Enable(crate::gl::TEXTURE_2D);
-                crate::gl::BindTexture(crate::gl::TEXTURE_2D, indexed.index.0);
-                crate::gl::ActiveTexture(crate::gl::TEXTURE1);
-                crate::gl::Enable(crate::gl::TEXTURE_2D);
-                crate::gl::BindTexture(crate::gl::TEXTURE_2D, indexed.palette.0);
-                crate::gl::ActiveTexture(crate::gl::TEXTURE0);
-            } else if let Some(texture) = textured {
-                crate::gl::Uniform1f(program.mode, 2.0);
-                crate::gl::Uniform1f(program.mask_zero, 0.0);
-                crate::gl::ActiveTexture(crate::gl::TEXTURE0);
-                crate::gl::Enable(crate::gl::TEXTURE_2D);
-                crate::gl::BindTexture(crate::gl::TEXTURE_2D, texture.0);
-            } else {
-                crate::gl::Uniform1f(program.mode, 0.0);
-                crate::gl::Uniform1f(program.mask_zero, 0.0);
-            }
+            bind_model_texture(program, textured);
         } else if let Some(texture) = textured {
             if let Some(program) = compatibility_program {
                 crate::gl::Uniform1f(program.texture_enabled, 1.0);
             }
-            let texture = fixed_function_model_texture(
-                texture,
-                indexed,
-                shading,
-                material
-                    .map(|material| material.flat_shade_row)
-                    .unwrap_or(31),
-            );
             crate::gl::Enable(crate::gl::TEXTURE_2D);
             crate::gl::BindTexture(crate::gl::TEXTURE_2D, texture.0);
-            // RGBA fallbacks already encode the source record's bit-0 zero-key
-            // policy in their alpha channel. Alpha testing prevents keyed
-            // texels from writing depth; bit-0-clear index zero remains opaque.
+            // Fully keyed texels write no depth.
             crate::gl::Enable(crate::gl::ALPHA_TEST);
-            crate::gl::AlphaFunc(crate::gl::GREATER, 0.5);
+            crate::gl::AlphaFunc(crate::gl::GREATER, 0.0);
         } else {
             if let Some(program) = compatibility_program {
                 crate::gl::Uniform1f(program.texture_enabled, 0.0);
@@ -1758,7 +1623,7 @@ unsafe fn draw_tris_gl(
             // Without the model shader, use packed corner RGB. This retains
             // colour composition but fixed GL interpolates already packed
             // values; only the shader performs native fragment quantization.
-            let enabled = depth_fade.enabled && gouraud_channels.is_none();
+            let enabled = depth_fade.enabled && gouraud_channels.is_none() && !fades_in_colour;
             if let Some(program) = compatibility_program {
                 crate::gl::Uniform1f(program.fog_enabled, if enabled { 1.0 } else { 0.0 });
             } else if enabled {
@@ -1790,23 +1655,8 @@ unsafe fn draw_tris_gl(
                     ]
                 })
                 .unwrap_or([1.0; 3]);
-            let shade_row = model_face_palette_row(
-                shading,
-                shade.map(|entry| entry.shade_level),
-                material
-                    .map(|material| material.flat_shade_row)
-                    .unwrap_or(31),
-            );
-            let shade_row =
-                palette_fog_shade(shading, shade_row, palette_pass, corner_fades[corner]) / 31.0;
-            // Indexed textures consume the exact Section-6 palette row in
-            // the shader. Uniform solids use the packed palette-plus-light
-            // filler. Gouraud solids carry unpacked RGB to their own span;
-            // direct-RGB texture fallbacks retain their existing modulation.
-            // The fixed fallback can only modulate its brightest-row texture,
-            // so use that same authored RGB value rather than inventing a
-            // second lighting curve.
-            let apply_rgb_shade = textured.is_none() || (program.is_none() && indexed.is_some());
+            // Uniform solids use the packed palette-plus-light filler.
+            // Gouraud solids carry unpacked RGB to their own span.
             let uniform_solid = if shading == ModelFaceShading::FlatLit && textured.is_none() {
                 material
                     .zip(shade)
@@ -1816,7 +1666,7 @@ unsafe fn draw_tris_gl(
             };
             let lit = if let Some(color) = uniform_solid {
                 color
-            } else if apply_rgb_shade {
+            } else if textured.is_none() {
                 [
                     base[0] * shade_rgb[0],
                     base[1] * shade_rgb[1],
@@ -1831,7 +1681,13 @@ unsafe fn draw_tris_gl(
                 emissive
             };
             crate::gl::FogCoordf(f32::from(corner_fades[corner]) / 255.0);
-            let color = if let Some(channels) = gouraud_channels {
+            let color = if textured.is_some() {
+                let row = (shading != ModelFaceShading::Flat)
+                    .then(|| shade.map_or(31, |entry| entry.shade_level));
+                let fog = depth_fade.enabled.then(|| corner_fades[corner]);
+                let vertex = hardware_textured_vertex(hardware_flags(blend), row, fog);
+                lit.map(|channel| channel * f32::from(vertex.grey) / 255.0)
+            } else if let Some(channels) = gouraud_channels {
                 if program.is_some() {
                     channels[corner].map(|value| value / 1024.0)
                 } else {
@@ -1846,16 +1702,7 @@ unsafe fn draw_tris_gl(
             } else {
                 std::array::from_fn(|axis| (lit[axis] + add[axis]).min(1.0))
             };
-            crate::gl::Color4f(
-                color[0],
-                color[1],
-                color[2],
-                if program.is_some() {
-                    shade_row
-                } else {
-                    opacity
-                },
-            );
+            crate::gl::Color4f(color[0], color[1], color[2], opacity);
             if textured.is_some() {
                 let uv = face_uvs
                     .get(tri_idx)
@@ -1882,36 +1729,14 @@ unsafe fn draw_tris_gl(
         // raises its illuminated channels. Reusing the texture also preserves
         // palette-index-zero holes in wings, ribs and teeth.
         if textured.is_some() && emissive.iter().any(|&channel| channel > 0.0) {
-            if let Some(program) = program {
-                crate::gl::Uniform1f(
-                    program.blend_mode,
-                    model_blend_uniform(WorldSpriteBlend::Additive),
-                );
-            }
             crate::gl::Enable(crate::gl::BLEND);
             crate::gl::BlendFunc(crate::gl::ONE, crate::gl::ONE);
             crate::gl::DepthFunc(crate::gl::LEQUAL);
             crate::gl::DepthMask(crate::gl::FALSE);
             crate::gl::Begin(crate::gl::TRIANGLES);
             for (corner, &idx) in tri.iter().enumerate() {
-                let interpolated = shades[corner].map(|entry| entry.shade_level);
-                let shade_row = model_face_palette_row(
-                    shading,
-                    interpolated,
-                    material
-                        .map(|material| material.flat_shade_row)
-                        .unwrap_or(31),
-                );
-                let shade_row =
-                    palette_fog_shade(shading, shade_row, palette_pass, corner_fades[corner])
-                        / 31.0;
                 crate::gl::FogCoordf(f32::from(corner_fades[corner]) / 255.0);
-                crate::gl::Color4f(
-                    emissive[0],
-                    emissive[1],
-                    emissive[2],
-                    if program.is_some() { shade_row } else { 1.0 },
-                );
+                crate::gl::Color4f(emissive[0], emissive[1], emissive[2], 1.0);
                 let uv = face_uvs
                     .get(tri_idx)
                     .map(|uvs| uvs[corner])
@@ -2029,7 +1854,6 @@ unsafe fn draw_tris_gl(
                     depth_fade,
                     program,
                     compatibility_program,
-                    indexed_textures,
                 );
             }
             if draw_lines {
@@ -2238,7 +2062,6 @@ unsafe fn submit_edge_quads_gl(
     depth_fade: ResolvedModelDepthFade,
     program: Option<&ModelProgram>,
     compatibility_program: Option<&CompatibilityProgram>,
-    indexed_textures: &HashMap<u32, IndexedModelTextures>,
 ) {
     if submissions.is_empty() {
         return;
@@ -2254,75 +2077,25 @@ unsafe fn submit_edge_quads_gl(
         let material = quad.material;
         let blend = material.blend;
         let opacity = model_face_opacity(blend);
-        match blend {
-            WorldSpriteBlend::Masked => crate::gl::Disable(crate::gl::BLEND),
-            WorldSpriteBlend::Additive => {
-                crate::gl::Enable(crate::gl::BLEND);
-                crate::gl::BlendFunc(crate::gl::ONE, crate::gl::ONE);
-            }
-            WorldSpriteBlend::HalfAdditive => {
-                crate::gl::Enable(crate::gl::BLEND);
-                crate::gl::BlendFunc(crate::gl::ONE, crate::gl::ONE_MINUS_SRC_ALPHA);
-            }
-        }
+        set_face_blend(blend, material.texture.is_some());
         crate::gl::DepthMask(if model_face_writes_depth(blend, false) {
             crate::gl::TRUE
         } else {
             crate::gl::FALSE
         });
         let textured = material.texture;
-        let indexed = textured.and_then(|texture| indexed_textures.get(&texture.0));
-        let palette_pass = if indexed.is_some() {
-            if depth_fade.enabled {
-                PaletteFogPass::Far
-            } else {
-                PaletteFogPass::Near
-            }
-        } else {
-            PaletteFogPass::Near
-        };
         if let Some(program) = program {
             crate::gl::Uniform1f(program.opacity, opacity);
-            crate::gl::Uniform1f(program.palette_fog, palette_pass.shader_enabled());
-            crate::gl::Uniform1f(program.blend_mode, model_blend_uniform(blend));
             crate::gl::Disable(crate::gl::ALPHA_TEST);
-            if let Some(indexed) = indexed {
-                crate::gl::Uniform1f(program.mode, 1.0);
-                crate::gl::Uniform1f(
-                    program.mask_zero,
-                    if indexed.transparent_zero { 1.0 } else { 0.0 },
-                );
-                crate::gl::ActiveTexture(crate::gl::TEXTURE0);
-                crate::gl::Enable(crate::gl::TEXTURE_2D);
-                crate::gl::BindTexture(crate::gl::TEXTURE_2D, indexed.index.0);
-                crate::gl::ActiveTexture(crate::gl::TEXTURE1);
-                crate::gl::Enable(crate::gl::TEXTURE_2D);
-                crate::gl::BindTexture(crate::gl::TEXTURE_2D, indexed.palette.0);
-                crate::gl::ActiveTexture(crate::gl::TEXTURE0);
-            } else if let Some(texture) = textured {
-                crate::gl::Uniform1f(program.mode, 2.0);
-                crate::gl::Uniform1f(program.mask_zero, 0.0);
-                crate::gl::ActiveTexture(crate::gl::TEXTURE0);
-                crate::gl::Enable(crate::gl::TEXTURE_2D);
-                crate::gl::BindTexture(crate::gl::TEXTURE_2D, texture.0);
-            } else {
-                crate::gl::Uniform1f(program.mode, 0.0);
-                crate::gl::Uniform1f(program.mask_zero, 0.0);
-            }
+            bind_model_texture(program, textured);
         } else if let Some(texture) = textured {
             if let Some(program) = compatibility_program {
                 crate::gl::Uniform1f(program.texture_enabled, 1.0);
             }
-            let texture = fixed_function_model_texture(
-                texture,
-                indexed,
-                ModelFaceShading::Flat,
-                material.flat_shade_row,
-            );
             crate::gl::Enable(crate::gl::TEXTURE_2D);
             crate::gl::BindTexture(crate::gl::TEXTURE_2D, texture.0);
             crate::gl::Enable(crate::gl::ALPHA_TEST);
-            crate::gl::AlphaFunc(crate::gl::GREATER, 0.5);
+            crate::gl::AlphaFunc(crate::gl::GREATER, 0.0);
         } else {
             if let Some(program) = compatibility_program {
                 crate::gl::Uniform1f(program.texture_enabled, 0.0);
@@ -2337,17 +2110,11 @@ unsafe fn submit_edge_quads_gl(
             for corner_index in tri {
                 let uv = crate::edge_quads::EDGE_QUAD_UVS[corner_index];
                 crate::gl::FogCoordf(f32::from(fade_bytes[corner_index]) / 255.0);
-                let alpha = if program.is_some() {
-                    palette_fog_shade(
-                        ModelFaceShading::Flat,
-                        material.flat_shade_row,
-                        palette_pass,
-                        fade_bytes[corner_index],
-                    ) / 31.0
-                } else {
-                    opacity
-                };
-                crate::gl::Color4f(color[0], color[1], color[2], alpha);
+                let fog =
+                    (textured.is_some() && depth_fade.enabled).then(|| fade_bytes[corner_index]);
+                let vertex = hardware_textured_vertex(hardware_flags(blend), None, fog);
+                let color = color.map(|channel| channel * f32::from(vertex.grey) / 255.0);
+                crate::gl::Color4f(color[0], color[1], color[2], opacity);
                 if textured.is_some() {
                     crate::gl::TexCoord2f(uv[0], uv[1]);
                 }
@@ -2379,9 +2146,7 @@ unsafe fn submit_edge_lines_gl(
     crate::gl::Disable(crate::gl::TEXTURE_2D);
     crate::gl::Disable(crate::gl::ALPHA_TEST);
     if let Some(program) = program {
-        crate::gl::Uniform1f(program.mode, 0.0);
-        crate::gl::Uniform1f(program.mask_zero, 0.0);
-        crate::gl::Uniform1f(program.palette_fog, 0.0);
+        crate::gl::Uniform1f(program.textured, 0.0);
     } else if let Some(program) = compatibility_program {
         crate::gl::Uniform1f(program.texture_enabled, 0.0);
     }
@@ -2494,7 +2259,9 @@ pub struct GlRenderer {
     world_model_fog: Option<crate::renderer::WorldModelFog>,
     active_scene: RenderScene,
     world_fog_color: [f32; 3],
-    indexed_model_textures: HashMap<u32, IndexedModelTextures>,
+    /// Textures from `create_hardware_texture`, filtered by the option.
+    hardware_texture_ids: std::collections::HashSet<u32>,
+    bilinear: bool,
     projection_effect: ProjectionEffect,
     scene_projection_authority: crate::projection::SceneProjectionAuthority,
     model_program: Option<ModelProgram>,
@@ -2542,7 +2309,7 @@ impl GlRenderer {
 
         let model_program = match unsafe { create_model_program() } {
             Ok(program) => {
-                eprintln!("Indexed affine model shader active");
+                eprintln!("Affine model shader active");
                 Some(program)
             }
             Err(error) => {
@@ -2552,7 +2319,7 @@ impl GlRenderer {
         };
         let terrain_program = match unsafe { create_terrain_program() } {
             Ok(program) => {
-                eprintln!("Indexed affine terrain shader active");
+                eprintln!("Affine terrain shader active");
                 Some(program)
             }
             Err(error) => {
@@ -2562,7 +2329,7 @@ impl GlRenderer {
         };
         let water_program = match unsafe { create_water_program() } {
             Ok(program) => {
-                eprintln!("Indexed affine water shader active");
+                eprintln!("Affine water shader active");
                 Some(program)
             }
             Err(error) => {
@@ -2619,7 +2386,8 @@ impl GlRenderer {
             world_model_fog: None,
             active_scene: RenderScene::World,
             world_fog_color: [0.0; 3],
-            indexed_model_textures: HashMap::new(),
+            hardware_texture_ids: Default::default(),
+            bilinear: true,
             projection_effect: ProjectionEffect::None,
             scene_projection_authority: crate::projection::SceneProjectionAuthority::default(),
             model_program,
@@ -2993,42 +2761,33 @@ impl GlRenderer {
                     c10.terrain_type & 7,
                 ])
             });
-            let (col00, col10, col01, col11) =
-                if let (Some(frames), Some((tile, _))) = (frames, tile) {
-                    let start = terrain.darkness_start_world_y();
-                    let range = terrain.darkness_range();
-                    let tint = |cell: &v2k_formats::terrain::TerrainCell, x, z| {
-                        let shade = crate::terrain_tiles::vertex_shade(
-                            cell.terrain_type,
-                            cell.height,
-                            lights.map(|lights| lights.sample(x, z)).unwrap_or(0),
-                            start,
-                            range,
-                        );
-                        if self.terrain_program.is_some() {
-                            [
-                                frames.palette_shade(shade) as f32 / 31.0,
-                                tile.frame as f32 / 119.0,
-                                0.0,
-                            ]
-                        } else {
-                            [frames.shade_scale(tile.frame, shade); 3]
-                        }
-                    };
-                    (
-                        tint(c00, world_x, world_z),
-                        tint(c10, world_x, world_z + 1),
-                        tint(c01, world_x + 1, world_z),
-                        tint(c11, world_x + 1, world_z + 1),
-                    )
-                } else {
-                    (
-                        color_for(c00),
-                        color_for(c10),
-                        color_for(c01),
-                        color_for(c11),
-                    )
+            let (col00, col10, col01, col11) = if let (Some(frames), Some(_)) = (frames, tile) {
+                let start = terrain.darkness_start_world_y();
+                let range = terrain.darkness_range();
+                let tint = |cell: &v2k_formats::terrain::TerrainCell, x, z| {
+                    let shade = crate::terrain_tiles::vertex_shade(
+                        cell.terrain_type,
+                        cell.height,
+                        lights.map(|lights| lights.sample(x, z)).unwrap_or(0),
+                        start,
+                        range,
+                    );
+                    [grey(frames.palette_shade(shade)); 3]
                 };
+                (
+                    tint(c00, world_x, world_z),
+                    tint(c10, world_x, world_z + 1),
+                    tint(c01, world_x + 1, world_z),
+                    tint(c11, world_x + 1, world_z + 1),
+                )
+            } else {
+                (
+                    color_for(c00),
+                    color_for(c10),
+                    color_for(c01),
+                    color_for(c11),
+                )
+            };
             let uv_for = |corner: usize| -> [f32; 2] {
                 let Some((tile, rect)) = tile else {
                     return [0.0, 0.0];
@@ -3142,12 +2901,11 @@ impl GlRenderer {
             }
 
             if let Some(frames) = frames {
-                crate::gl::BlendFunc(crate::gl::ONE, crate::gl::ONE_MINUS_SRC_ALPHA);
+                crate::gl::BlendFunc(crate::gl::SRC_ALPHA, crate::gl::ONE_MINUS_SRC_ALPHA);
                 crate::gl::Enable(crate::gl::TEXTURE_2D);
                 if let Some(program) = &self.water_program {
                     crate::gl::UseProgram(program.id);
-                    crate::gl::Uniform1i(program.index_sampler, 0);
-                    crate::gl::Uniform1i(program.palette_sampler, 1);
+                    crate::gl::Uniform1i(program.texture_sampler, 0);
                     crate::gl::Uniform1f(
                         program.fog_enabled,
                         if self.world_fog_enabled { 1.0 } else { 0.0 },
@@ -3161,10 +2919,7 @@ impl GlRenderer {
                         self.world_fog_color[2],
                     );
                     crate::gl::ActiveTexture(crate::gl::TEXTURE0);
-                    crate::gl::BindTexture(crate::gl::TEXTURE_2D, frames.index_texture.0);
-                    crate::gl::ActiveTexture(crate::gl::TEXTURE1);
-                    crate::gl::Enable(crate::gl::TEXTURE_2D);
-                    crate::gl::BindTexture(crate::gl::TEXTURE_2D, frames.palette_texture.0);
+                    crate::gl::BindTexture(crate::gl::TEXTURE_2D, frames.texture.0);
                     crate::gl::ActiveTexture(crate::gl::TEXTURE0);
                 } else {
                     crate::gl::BindTexture(crate::gl::TEXTURE_2D, frames.texture.0);
@@ -3687,14 +3442,6 @@ fn billboard_writes_depth(blend: WorldSpriteBlend) -> bool {
     blend == WorldSpriteBlend::Masked
 }
 
-fn model_blend_uniform(blend: WorldSpriteBlend) -> f32 {
-    match blend {
-        WorldSpriteBlend::Masked => 0.0,
-        WorldSpriteBlend::Additive => 1.0,
-        WorldSpriteBlend::HalfAdditive => 2.0,
-    }
-}
-
 fn model_face_opacity(blend: WorldSpriteBlend) -> f32 {
     if blend == WorldSpriteBlend::HalfAdditive {
         HALF_ADDITIVE_ALPHA
@@ -3703,79 +3450,43 @@ fn model_face_opacity(blend: WorldSpriteBlend) -> f32 {
     }
 }
 
-fn model_face_palette_row(
-    shading: ModelFaceShading,
-    interpolated: Option<u8>,
-    flat_shade_row: u8,
-) -> u8 {
-    match shading {
-        ModelFaceShading::FlatLit | ModelFaceShading::Gouraud => interpolated.unwrap_or(31).min(31),
-        ModelFaceShading::Flat => flat_shade_row.min(31),
+/// The material flags a textured face's blend stands for.
+fn hardware_flags(blend: WorldSpriteBlend) -> u32 {
+    match blend {
+        WorldSpriteBlend::Masked => 0,
+        WorldSpriteBlend::Additive => 0x10,
+        WorldSpriteBlend::HalfAdditive => 0x08,
     }
 }
 
-const MODEL_FIXED_SHADE_ROW: u8 = 28;
-const MODEL_FLAT_SHADE_ROWS: [u8; 2] = [0, MODEL_FIXED_SHADE_ROW];
-const MODEL_PALETTE_ROWS: usize = 32;
-const MODEL_PALETTE_COLORS: usize = 16;
-const RGBA_CHANNELS: usize = 4;
-
-/// Decode one indexed model shade row for the fixed-function fallback.
-///
-/// The public fallback supplied by the game is deliberately row 31 because
-/// The lit fixed-function paths modulate that row with Section-6 RGB.
-/// OpenGL's model shader performs the row lookup at draw time, but a driver
-/// without that shader needs RGBA copies for default/flag-0x04 flat faces.
-/// Keep the source entry's bit-0 zero-key policy while deriving each copy
-/// from the same indices and
-/// complete palette used by the shader.
-fn indexed_model_rgba_at_row(
-    indices: &[u8],
-    palette_rgba: &[u8],
-    pixel_count: usize,
-    row: u8,
-    transparent_zero: bool,
-) -> Option<Vec<u8>> {
-    let indices = indices.get(..pixel_count)?;
-    let row = usize::from(row);
-    if row >= MODEL_PALETTE_ROWS {
-        return None;
-    }
-    let row_bytes = MODEL_PALETTE_COLORS * RGBA_CHANNELS;
-    let row_start = row.checked_mul(row_bytes)?;
-    let palette_row = palette_rgba.get(row_start..row_start.checked_add(row_bytes)?)?;
-
-    let mut rgba = Vec::with_capacity(pixel_count * RGBA_CHANNELS);
-    for &index in indices {
-        if transparent_zero && index == 0 {
-            rgba.extend_from_slice(&[0; RGBA_CHANNELS]);
-            continue;
+/// Textured faces blend as Direct3D does (SRCALPHA/INVSRCALPHA, additive
+/// ONE/ONE, so the keyed and half texels carry their own alpha); solids keep
+/// their material's blend.
+unsafe fn set_face_blend(blend: WorldSpriteBlend, textured: bool) {
+    let source = match blend {
+        WorldSpriteBlend::Masked if !textured => {
+            crate::gl::Disable(crate::gl::BLEND);
+            return;
         }
-        let color_start = usize::from(index).checked_mul(RGBA_CHANNELS)?;
-        rgba.extend_from_slice(
-            palette_row.get(color_start..color_start.checked_add(RGBA_CHANNELS)?)?,
-        );
-    }
-    Some(rgba)
+        WorldSpriteBlend::Additive => {
+            crate::gl::Enable(crate::gl::BLEND);
+            crate::gl::BlendFunc(crate::gl::ONE, crate::gl::ONE);
+            return;
+        }
+        WorldSpriteBlend::HalfAdditive if !textured => crate::gl::ONE,
+        _ => crate::gl::SRC_ALPHA,
+    };
+    crate::gl::Enable(crate::gl::BLEND);
+    crate::gl::BlendFunc(source, crate::gl::ONE_MINUS_SRC_ALPHA);
 }
 
-fn fixed_function_model_texture(
-    fallback: TextureId,
-    indexed: Option<&IndexedModelTextures>,
-    shading: ModelFaceShading,
-    flat_shade_row: u8,
-) -> TextureId {
-    if shading == ModelFaceShading::Flat {
-        if let Some(slot) = MODEL_FLAT_SHADE_ROWS
-            .iter()
-            .position(|&row| row == flat_shade_row)
-        {
-            return indexed
-                .and_then(|textures| textures.flat_rows[slot])
-                .unwrap_or(fallback);
-        }
+unsafe fn bind_model_texture(program: &ModelProgram, texture: Option<TextureId>) {
+    crate::gl::Uniform1f(program.textured, if texture.is_some() { 1.0 } else { 0.0 });
+    if let Some(texture) = texture {
+        crate::gl::ActiveTexture(crate::gl::TEXTURE0);
+        crate::gl::Enable(crate::gl::TEXTURE_2D);
+        crate::gl::BindTexture(crate::gl::TEXTURE_2D, texture.0);
     }
-    fallback
 }
 
 fn model_face_writes_depth(blend: WorldSpriteBlend, view_pin_underlay: bool) -> bool {
@@ -4111,8 +3822,7 @@ impl Renderer for GlRenderer {
                 crate::gl::Enable(crate::gl::TEXTURE_2D);
                 if let Some(program) = &self.terrain_program {
                     crate::gl::UseProgram(program.id);
-                    crate::gl::Uniform1i(program.index_sampler, 0);
-                    crate::gl::Uniform1i(program.palette_sampler, 1);
+                    crate::gl::Uniform1i(program.texture_sampler, 0);
                     crate::gl::Uniform1f(
                         program.fog_enabled,
                         if self.world_fog_enabled { 1.0 } else { 0.0 },
@@ -4126,11 +3836,7 @@ impl Renderer for GlRenderer {
                         self.world_fog_color[2],
                     );
                     crate::gl::ActiveTexture(crate::gl::TEXTURE0);
-                    crate::gl::BindTexture(crate::gl::TEXTURE_2D, frames.index_texture.0);
-                    crate::gl::ActiveTexture(crate::gl::TEXTURE1);
-                    crate::gl::Enable(crate::gl::TEXTURE_2D);
-                    crate::gl::BindTexture(crate::gl::TEXTURE_2D, frames.palette_texture.0);
-                    crate::gl::ActiveTexture(crate::gl::TEXTURE0);
+                    crate::gl::BindTexture(crate::gl::TEXTURE_2D, frames.texture.0);
                 } else {
                     if let Some(program) = compatibility_program {
                         crate::gl::Disable(crate::gl::FOG);
@@ -4195,7 +3901,9 @@ impl Renderer for GlRenderer {
                     crate::gl::Enable(crate::gl::TEXTURE_2D);
                     crate::gl::BindTexture(crate::gl::TEXTURE_2D, frames.infection_texture.0);
                     crate::gl::Enable(crate::gl::ALPHA_TEST);
-                    crate::gl::AlphaFunc(crate::gl::GREATER, 0.5);
+                    crate::gl::AlphaFunc(crate::gl::GREATER, 0.0);
+                    crate::gl::Enable(crate::gl::BLEND);
+                    crate::gl::BlendFunc(crate::gl::SRC_ALPHA, crate::gl::ONE_MINUS_SRC_ALPHA);
                     crate::gl::DepthFunc(crate::gl::LEQUAL);
                     // The software renderer emits the infection shape directly
                     // after its base quad. Separate GL programs are not
@@ -4255,6 +3963,7 @@ impl Renderer for GlRenderer {
                     // renderer baseline after the coplanar infection overlay.
                     crate::gl::DepthFunc(crate::gl::LEQUAL);
                     crate::gl::Disable(crate::gl::ALPHA_TEST);
+                    crate::gl::Disable(crate::gl::BLEND);
                 }
             }
 
@@ -4317,10 +4026,8 @@ impl Renderer for GlRenderer {
         };
 
         // Emit triangles. Vertex format: x,y,z, r,g,b,a, u,v (9 floats).
-        // Vertex color carries either the exact palette row/frame ids for the
-        // shader or a scalar brightness for the RGBA fallback.
+        // Textured vertex colour is Direct3D's grey for the shade row.
         let textured = frames.is_some();
-        let indexed_water = textured && self.water_program.is_some();
         let fog_enabled = self.world_fog_enabled;
         let fog_color = self.world_fog_color;
         let verts = &mut self.water_vertices;
@@ -4345,20 +4052,11 @@ impl Renderer for GlRenderer {
                 .unwrap_or(0);
             crate::water::vertex_shade(wave_y, previous_wave_y, light)
         };
-        let push = |verts: &mut Vec<f32>,
-                    x: f32,
-                    y: f32,
-                    z: f32,
-                    u: f32,
-                    v: f32,
-                    shade: f32,
-                    frame: f32| {
-            if indexed_water {
-                verts.extend_from_slice(&[x, y, z, shade, frame, 0.0, 1.0, u, v]);
-            } else if textured {
-                let vis = 1.0 - fade_at(x, z);
-                let b = shade * vis;
-                verts.extend_from_slice(&[x, y, z, b, b, b, vis, u, v]);
+        let push = |verts: &mut Vec<f32>, x: f32, y: f32, z: f32, u: f32, v: f32, shade: f32| {
+            if textured {
+                // Alpha 0.5 is retail's `src + dst/2` for the fallback; the
+                // water program sets its own.
+                verts.extend_from_slice(&[x, y, z, shade, shade, shade, 0.5, u, v]);
             } else {
                 let b = shade;
                 let fade = fade_at(x, z);
@@ -4422,17 +4120,11 @@ impl Renderer for GlRenderer {
                 shade_at(world_x + 1, world_z + 1),
                 shade_at(world_x + 1, world_z),
             ];
-            let frame = crate::water::SHORE_TABLE[code].frame;
             let shade_values = shades.map(|shade| {
                 frames.map_or((shade as f32 + 1.0) / 8.0, |frames| {
-                    if indexed_water {
-                        frames.palette_shade(shade) as f32 / 31.0
-                    } else {
-                        frames.shade_scale(frame, shade)
-                    }
+                    crate::hardware::grey(frames.palette_shade(shade))
                 })
             });
-            let frame_value = frame as f32 / 4.0;
             // Two triangles split along the c0-c2 diagonal.
             for &c in &[0usize, 1, 2, 0, 2, 3] {
                 push(
@@ -4443,7 +4135,6 @@ impl Renderer for GlRenderer {
                     uv[c][0],
                     uv[c][1],
                     shade_values[c],
-                    frame_value,
                 );
             }
         }
@@ -4517,7 +4208,6 @@ impl Renderer for GlRenderer {
                 self.cam_view_basis,
                 self.model_program.as_ref(),
                 compatibility_program,
-                &self.indexed_model_textures,
                 self.fog_near,
                 self.view_distance,
                 self.world_fog_color,
@@ -4700,98 +4390,33 @@ impl Renderer for GlRenderer {
         self.upload_persistent_texture(rgba, width, height)
     }
 
-    fn create_indexed_model_texture(
+    fn hardware_textures(&self) -> bool {
+        true
+    }
+
+    fn create_hardware_texture(
         &mut self,
-        texture: IndexedModelTexture<'_>,
+        rgba: &[u8],
+        width: u32,
+        height: u32,
     ) -> Option<TextureId> {
-        let pixel_count = texture.width as usize * texture.height as usize;
-        if texture.indices.len() < pixel_count
-            || texture.palette_rgba.len() < 32 * 16 * 4
-            || texture.fallback_rgba.len() < pixel_count * 4
-        {
-            return None;
-        }
+        let id = self.upload_persistent_texture(rgba, width, height)?;
+        self.hardware_texture_ids.insert(id.0);
+        unsafe { filter_texture(id.0, self.bilinear) };
+        Some(id)
+    }
 
-        // FUN_004782B0 reads the palette base, or adds 0x380 for flag04.
-        // Shaderless drivers need both fixed rows; lit faces retain their
-        // brightest-row fallback and separate Section-6 RGB modulation.
-        let flat_rgba = if self.model_program.is_none() {
-            Some(
-                MODEL_FLAT_SHADE_ROWS
-                    .iter()
-                    .map(|&row| {
-                        indexed_model_rgba_at_row(
-                            texture.indices,
-                            texture.palette_rgba,
-                            pixel_count,
-                            row,
-                            texture.transparent_zero,
-                        )
-                    })
-                    .collect::<Option<Vec<_>>>()?,
-            )
-        } else {
-            None
-        };
-
-        let fallback =
-            self.upload_persistent_texture(texture.fallback_rgba, texture.width, texture.height)?;
-        let mut flat_rows = [None; 2];
-        if let Some(rows) = flat_rgba {
-            for (slot, rgba) in rows.iter().enumerate() {
-                let Some(row_texture) =
-                    self.upload_persistent_texture(rgba, texture.width, texture.height)
-                else {
-                    for texture in flat_rows.into_iter().flatten() {
-                        self.delete_persistent_texture(texture);
-                    }
-                    self.delete_persistent_texture(fallback);
-                    return None;
-                };
-                flat_rows[slot] = Some(row_texture);
+    fn set_bilinear_filtering(&mut self, on: bool) {
+        if self.bilinear != on {
+            self.bilinear = on;
+            for &id in &self.hardware_texture_ids {
+                unsafe { filter_texture(id, on) };
             }
         }
-        let mut index_rgba = Vec::with_capacity(pixel_count * 4);
-        for &index in texture.indices.iter().take(pixel_count) {
-            index_rgba.extend_from_slice(&[index, 0, 0, 255]);
-        }
-        let Some(index) =
-            self.upload_persistent_texture(&index_rgba, texture.width, texture.height)
-        else {
-            for row_texture in flat_rows.into_iter().flatten() {
-                self.delete_persistent_texture(row_texture);
-            }
-            self.delete_persistent_texture(fallback);
-            return None;
-        };
-        let Some(palette) = self.upload_persistent_texture(texture.palette_rgba, 16, 32) else {
-            self.delete_persistent_texture(index);
-            for row_texture in flat_rows.into_iter().flatten() {
-                self.delete_persistent_texture(row_texture);
-            }
-            self.delete_persistent_texture(fallback);
-            return None;
-        };
-        self.indexed_model_textures.insert(
-            fallback.0,
-            IndexedModelTextures {
-                index,
-                palette,
-                flat_rows,
-                transparent_zero: texture.transparent_zero,
-            },
-        );
-        Some(fallback)
     }
 
     fn destroy_texture(&mut self, id: TextureId) {
-        if let Some(indexed) = self.indexed_model_textures.remove(&id.0) {
-            self.delete_persistent_texture(indexed.index);
-            self.delete_persistent_texture(indexed.palette);
-            for row_texture in indexed.flat_rows.into_iter().flatten() {
-                self.delete_persistent_texture(row_texture);
-            }
-        }
+        self.hardware_texture_ids.remove(&id.0);
         self.delete_persistent_texture(id);
     }
 
@@ -5142,9 +4767,8 @@ mod tests {
     use super::{
         apply_external_frame_operands, authored_face_plane_visible, billboard_writes_depth, dot3,
         edge_endpoint_fade_bytes, edge_endpoint_world, edge_quad_fade_bytes,
-        fixed_function_fog_far, fixed_function_model_texture, flat_lit_palette_color,
-        flip_rgba_rows, indexed_model_rgba_at_row, infection_corner_mask, infection_quad_vertices,
-        model_face_opacity, model_face_palette_row, model_face_shades, model_face_writes_depth,
+        fixed_function_fog_far, flat_lit_palette_color, flip_rgba_rows, infection_corner_mask,
+        infection_quad_vertices, model_face_opacity, model_face_shades, model_face_writes_depth,
         model_lighting_normals, overlay_sprite_filter, painter_group_window_depth,
         perspective_ndc_depth, resolve_model_depth_fade, retail_flat_lit_rgb565,
         retail_model_shade_index, retail_model_shade_raw, retail_view_pin_vertex,
@@ -5153,8 +4777,7 @@ mod tests {
         view_light_normal, view_pin_triangle_is_color_underlay,
         view_pin_triangle_is_world_surface_decal, view_pin_triangle_needs_coplanar_depth,
         view_pin_triangle_visible, world_point_as_raw_local, world_sprite_draw_order,
-        IndexedModelTextures, OverlaySpriteBlend, SurfaceVertexSource, MODEL_FIXED_SHADE_ROW,
-        RETAIL_VIEW_PIN_Y,
+        OverlaySpriteBlend, SurfaceVertexSource, RETAIL_VIEW_PIN_Y,
     };
     use crate::config::ScalingMode;
     use crate::renderer::{
@@ -6232,27 +5855,6 @@ mod tests {
     }
 
     #[test]
-    fn face_families_select_fixed_or_normal_derived_palette_rows() {
-        assert_eq!(model_face_palette_row(ModelFaceShading::Flat, None, 28), 28);
-        assert_eq!(
-            model_face_palette_row(ModelFaceShading::Flat, Some(7), 31),
-            31
-        );
-        assert_eq!(
-            model_face_palette_row(ModelFaceShading::FlatLit, Some(7), 28),
-            7
-        );
-        assert_eq!(
-            model_face_palette_row(ModelFaceShading::Gouraud, Some(7), 28),
-            7
-        );
-        assert_eq!(
-            model_face_palette_row(ModelFaceShading::Gouraud, None, 28),
-            31
-        );
-    }
-
-    #[test]
     fn lit_flat_faces_keep_one_light_normal_and_zero_references_stay_zero() {
         let normal = [0.0, 0.0, 1.0];
         let corners = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]];
@@ -6311,76 +5913,6 @@ mod tests {
         material.palette_rgb555 = None;
         assert_eq!(material.unlit_color(), material.color);
         assert!(flat_lit_palette_color(&material, &shade).is_none());
-    }
-
-    #[test]
-    fn fixed_model_row_decode_preserves_palette_and_zero_key_policy() {
-        let mut palette = vec![0u8; 32 * 16 * 4];
-        let color_offset = |row: usize, color: usize| (row * 16 + color) * 4;
-        palette[color_offset(28, 0)..color_offset(28, 0) + 4].copy_from_slice(&[10, 20, 30, 255]);
-        palette[color_offset(28, 1)..color_offset(28, 1) + 4].copy_from_slice(&[40, 50, 60, 254]);
-        palette[color_offset(28, 15)..color_offset(28, 15) + 4].copy_from_slice(&[70, 80, 90, 253]);
-
-        let indices = [0, 1, 15];
-        assert_eq!(
-            indexed_model_rgba_at_row(&indices, &palette, 3, 28, true).unwrap(),
-            [0, 0, 0, 0, 40, 50, 60, 254, 70, 80, 90, 253]
-        );
-        assert_eq!(
-            indexed_model_rgba_at_row(&indices, &palette, 3, 28, false).unwrap(),
-            [10, 20, 30, 255, 40, 50, 60, 254, 70, 80, 90, 253]
-        );
-        assert!(indexed_model_rgba_at_row(&[16], &palette, 1, 28, false).is_none());
-    }
-
-    #[test]
-    fn fixed_function_uses_authored_flat_rows_and_keeps_gouraud_fallback() {
-        let fallback = TextureId(1);
-        let indexed = IndexedModelTextures {
-            index: TextureId(2),
-            palette: TextureId(3),
-            flat_rows: [Some(TextureId(5)), Some(TextureId(4))],
-            transparent_zero: true,
-        };
-        assert_eq!(
-            fixed_function_model_texture(
-                fallback,
-                Some(&indexed),
-                ModelFaceShading::Flat,
-                MODEL_FIXED_SHADE_ROW,
-            ),
-            TextureId(4)
-        );
-        assert_eq!(
-            fixed_function_model_texture(fallback, Some(&indexed), ModelFaceShading::FlatLit, 28),
-            fallback
-        );
-        assert_eq!(
-            fixed_function_model_texture(fallback, Some(&indexed), ModelFaceShading::Flat, 0),
-            TextureId(5)
-        );
-        assert_eq!(
-            fixed_function_model_texture(fallback, Some(&indexed), ModelFaceShading::Flat, 31,),
-            fallback
-        );
-        assert_eq!(
-            fixed_function_model_texture(
-                fallback,
-                Some(&indexed),
-                ModelFaceShading::Gouraud,
-                MODEL_FIXED_SHADE_ROW,
-            ),
-            fallback
-        );
-        assert_eq!(
-            fixed_function_model_texture(
-                fallback,
-                None,
-                ModelFaceShading::Flat,
-                MODEL_FIXED_SHADE_ROW,
-            ),
-            fallback
-        );
     }
 
     #[test]

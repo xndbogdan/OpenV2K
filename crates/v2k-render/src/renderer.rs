@@ -1206,6 +1206,25 @@ pub trait Renderer {
         self.create_texture(rgba, width, height)
     }
 
+    /// Whether textured geometry takes retail's Direct3D textures
+    /// (`v2k_formats::sprites::hardware_texture`), as OpenGL does.
+    fn hardware_textures(&self) -> bool {
+        false
+    }
+
+    /// Upload one of them: bilinear while the option is on, clamped.
+    fn create_hardware_texture(
+        &mut self,
+        rgba: &[u8],
+        width: u32,
+        height: u32,
+    ) -> Option<TextureId> {
+        self.create_texture(rgba, width, height)
+    }
+
+    /// The Bilinear Filtering option.
+    fn set_bilinear_filtering(&mut self, _on: bool) {}
+
     /// Upload a shaded indexed model texture. Backends without an indexed
     /// model shader retain the brightest-row RGBA fallback.
     fn create_indexed_model_texture(

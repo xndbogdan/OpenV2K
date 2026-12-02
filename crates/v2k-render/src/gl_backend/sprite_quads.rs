@@ -100,33 +100,19 @@ impl GlRenderer {
             crate::gl::Disable(crate::gl::CULL_FACE);
             if let Some(program) = &self.model_program {
                 crate::gl::UseProgram(program.id);
-                crate::gl::Uniform1i(program.index_sampler, 0);
-                crate::gl::Uniform1i(program.palette_sampler, 1);
+                crate::gl::Uniform1i(program.texture_sampler, 0);
                 crate::gl::Uniform1f(program.gouraud_solid, 0.0);
                 crate::gl::Uniform1f(program.use_explicit_fog_coord, 1.0);
             }
             for quad in quads {
                 let material = quad.material;
-                let (pass, fade_byte) = match quad.fog {
-                    SpriteFog::Near => (PaletteFogPass::Near, 0),
-                    SpriteFog::Far { fade_byte } => (PaletteFogPass::Far, fade_byte),
+                let fade_byte = match quad.fog {
+                    SpriteFog::Near => 0,
+                    SpriteFog::Far { fade_byte } => fade_byte,
                 };
                 let fade_amount = f32::from(fade_byte) / 255.0;
-                let indexed = material
-                    .texture
-                    .and_then(|id| self.indexed_model_textures.get(&id.0));
                 let blend = material.blend;
-                match blend {
-                    WorldSpriteBlend::Masked => crate::gl::Disable(crate::gl::BLEND),
-                    WorldSpriteBlend::Additive => {
-                        crate::gl::Enable(crate::gl::BLEND);
-                        crate::gl::BlendFunc(crate::gl::ONE, crate::gl::ONE);
-                    }
-                    WorldSpriteBlend::HalfAdditive => {
-                        crate::gl::Enable(crate::gl::BLEND);
-                        crate::gl::BlendFunc(crate::gl::ONE, crate::gl::ONE_MINUS_SRC_ALPHA);
-                    }
-                }
+                set_face_blend(blend, material.texture.is_some());
                 crate::gl::DepthMask(if billboard_writes_depth(blend) {
                     crate::gl::TRUE
                 } else {
@@ -136,30 +122,15 @@ impl GlRenderer {
                 for (channel, emissive) in color.iter_mut().zip(material.emissive) {
                     *channel = (*channel + emissive).min(1.0);
                 }
-                // Indexed textures use the authored palette below. Direct-RGB
-                // textures and shaderless drivers keep an explicit RGB fallback;
-                // additive source attenuation must never add the fog colour.
-                let palette_shader = indexed.is_some() && self.model_program.is_some();
-                let rgb_fog = !palette_shader && blend != WorldSpriteBlend::Additive;
-                if !palette_shader && blend == WorldSpriteBlend::Additive {
+                // Direct3D: the unshaded textured slots. An additive source
+                // fades in its colour and never takes the fog colour.
+                let rgb_fog = blend != WorldSpriteBlend::Additive;
+                if !rgb_fog {
                     color = color.map(|value| value * (1.0 - fade_amount));
                 }
-                let alpha;
                 if let Some(program) = &self.model_program {
                     crate::gl::Uniform1f(program.opacity, quad.opacity);
-                    crate::gl::Uniform1f(
-                        program.palette_fog,
-                        if palette_shader {
-                            pass.shader_enabled()
-                        } else {
-                            0.0
-                        },
-                    );
-                    crate::gl::Uniform1f(program.blend_mode, model_blend_uniform(blend));
-                    crate::gl::Uniform1f(
-                        program.fog_enabled,
-                        if palette_shader || rgb_fog { 1.0 } else { 0.0 },
-                    );
+                    crate::gl::Uniform1f(program.fog_enabled, if rgb_fog { 1.0 } else { 0.0 });
                     crate::gl::Uniform3f(
                         program.fog_color,
                         quad.fog_color[0],
@@ -167,41 +138,10 @@ impl GlRenderer {
                         quad.fog_color[2],
                     );
                     crate::gl::Disable(crate::gl::ALPHA_TEST);
-                    if let Some(indexed) = indexed {
-                        crate::gl::Uniform1f(program.mode, 1.0);
-                        crate::gl::Uniform1f(
-                            program.mask_zero,
-                            if indexed.transparent_zero { 1.0 } else { 0.0 },
-                        );
-                        crate::gl::ActiveTexture(crate::gl::TEXTURE0);
-                        crate::gl::Enable(crate::gl::TEXTURE_2D);
-                        crate::gl::BindTexture(crate::gl::TEXTURE_2D, indexed.index.0);
-                        crate::gl::ActiveTexture(crate::gl::TEXTURE1);
-                        crate::gl::Enable(crate::gl::TEXTURE_2D);
-                        crate::gl::BindTexture(crate::gl::TEXTURE_2D, indexed.palette.0);
-                        crate::gl::ActiveTexture(crate::gl::TEXTURE0);
-                    } else {
-                        crate::gl::ActiveTexture(crate::gl::TEXTURE1);
+                    bind_model_texture(program, material.texture);
+                    if material.texture.is_none() {
                         crate::gl::Disable(crate::gl::TEXTURE_2D);
-                        crate::gl::ActiveTexture(crate::gl::TEXTURE0);
-                        crate::gl::Uniform1f(program.mask_zero, 0.0);
-                        crate::gl::Uniform1f(
-                            program.mode,
-                            if material.texture.is_some() { 2.0 } else { 0.0 },
-                        );
-                        if let Some(texture) = material.texture {
-                            crate::gl::Enable(crate::gl::TEXTURE_2D);
-                            crate::gl::BindTexture(crate::gl::TEXTURE_2D, texture.0);
-                        } else {
-                            crate::gl::Disable(crate::gl::TEXTURE_2D);
-                        }
                     }
-                    alpha = palette_fog_shade(
-                        ModelFaceShading::Flat,
-                        material.flat_shade_row,
-                        pass,
-                        fade_byte,
-                    ) / 31.0;
                 } else {
                     if let Some(program) = &self.compatibility_program {
                         activate_compatibility_program(
@@ -228,34 +168,16 @@ impl GlRenderer {
                         }
                     }
                     if let Some(texture) = material.texture {
-                        let row = if pass == PaletteFogPass::Far {
-                            28
-                        } else {
-                            material.flat_shade_row
-                        };
-                        let texture = fixed_function_model_texture(
-                            texture,
-                            indexed,
-                            ModelFaceShading::Flat,
-                            row,
-                        );
                         crate::gl::Enable(crate::gl::TEXTURE_2D);
                         crate::gl::BindTexture(crate::gl::TEXTURE_2D, texture.0);
                         crate::gl::Enable(crate::gl::ALPHA_TEST);
-                        crate::gl::AlphaFunc(
-                            crate::gl::GREATER,
-                            if blend == WorldSpriteBlend::HalfAdditive {
-                                0.0
-                            } else {
-                                0.5
-                            },
-                        );
+                        crate::gl::AlphaFunc(crate::gl::GREATER, 0.0);
                     } else {
                         crate::gl::Disable(crate::gl::TEXTURE_2D);
                         crate::gl::Disable(crate::gl::ALPHA_TEST);
                     }
-                    alpha = quad.opacity;
                 }
+                let alpha = quad.opacity;
                 crate::gl::FogCoordf(fade_amount);
                 crate::gl::Color4f(color[0], color[1], color[2], alpha);
                 crate::gl::Begin(crate::gl::QUADS);

@@ -205,8 +205,8 @@ pub struct GameConfig {
     /// Modern/native, preserved 4:3, or legacy stretched presentation.
     #[serde(default)]
     pub scaling: ScalingMode,
-    /// Persisted value of retail's inert Bilinear Filtering menu option.
-    /// The software renderer never consumed it; world textures stay point sampled.
+    /// Retail's Bilinear Filtering option. Only the Direct3D ("Hardware")
+    /// renderer reads it, so here it filters OpenGL; software is point sampled.
     #[serde(default = "default_true")]
     pub bilinear_filtering: bool,
 

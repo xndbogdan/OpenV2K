@@ -1,4 +1,4 @@
-# Direct3D fill table (unused)
+# Direct3D fill table (the "Hardware" renderer)
 
 `FUN_00480D10` binds Graph2D's 43 fill slots (`+0x101C..+0x10C4`) from a mode
 descriptor. Bits per pixel must be 16, and the descriptor's table word selects
@@ -9,8 +9,11 @@ Direct3D table. Any other combination fails with error `0x802`.
 bits per pixel from byte `+0x0C`, the table from byte `+0x0D`. It also passes
 whether that byte is 1 to the surface setup, `FUN_004A8920`. Retail's four
 records (320x240, 640x480, 800x600 and 1024x768, in `1X2XX.OVL`) all hold 16
-and 0. Retail V2000 therefore never installs this table: it is FGDK code
-compiled into the executable. The port does not implement it.
+and 0 on disk, but the table byte is not final: with the Renderer option on
+Hardware (the default), `FUN_0042D2A0` copies the options into the record
+before the mode is set, so retail does install this table. The software
+raster is the fallback if that fails. The port's OpenGL backend follows its
+textures and vertex colours.
 
 ## Device
 
@@ -90,8 +93,8 @@ it from its DirectDraw surface (`FUN_004A9EB0`, `FUN_004A9DC0`).
 
 ## Omitted from the progress report
 
-Since retail never installs the table, the progress report omits the 59
-functions only it reaches. They are a forward closure from every function
+The progress report omits the 59 functions only this table reaches (the port
+reproduces its output, not its code). They are a forward closure from every function
 that two dead sites name: the table-1 branch of `FUN_00480D10`
 (`00480D99..00480FAB`) and the block of `FUN_004A8920` that creates the
 Direct3D device and viewport (`FUN_004AA390`, `004A8B6C..004A8C0C`), which

@@ -188,20 +188,14 @@ impl InfectionTerrainAnimation {
 /// orientation for each four-corner material combination.
 #[derive(Debug)]
 pub struct TerrainFrames {
-    /// Brightest-shade RGBA atlas used by the fixed-function fallback.
+    /// Atlas of the 120 tiles as Direct3D textures, borders included.
     pub texture: TextureId,
-    /// Raw palette-index atlas (index stored in the red channel).
-    pub index_texture: TextureId,
-    /// 16 × (120*32) palette lookup texture: frame-major, then shade row.
-    pub palette_texture: TextureId,
     /// Fixed-shade-row-28 RGBA infection shapes at terrain base +120..124.
     /// Frames 0..3 are zero-keyed; frame 4 is the authored opaque full tile.
     pub infection_texture: TextureId,
     pub infection_frame_uvs: [[f32; 4]; INFECTION_FRAME_COUNT],
     pub frame_uvs: Vec<[f32; 4]>,
     pub lookup: Vec<TerrainTile>,
-    /// Per-frame scalar approximation retained for the fixed-function fallback.
-    pub shade_scales: Vec<[f32; 8]>,
     /// Section-6 primary table: terrain/water shade input 0..7 maps to these
     /// actual 0..31 rows in each Section-3 shade palette.
     pub shade_rows: [u8; 8],
@@ -255,25 +249,12 @@ impl TerrainFrames {
         Some((tile, uv))
     }
 
-    pub fn shade_scale(&self, frame: u8, shade: u8) -> f32 {
-        self.shade_scales
-            .get(frame as usize)
-            .and_then(|scales| scales.get(shade.min(7) as usize))
-            .copied()
-            .unwrap_or(1.0)
-    }
-
     pub fn palette_shade(&self, shade: u8) -> u8 {
         self.shade_rows[shade.min(7) as usize]
     }
 
-    pub fn textures(&self) -> [TextureId; 4] {
-        [
-            self.texture,
-            self.index_texture,
-            self.palette_texture,
-            self.infection_texture,
-        ]
+    pub fn textures(&self) -> [TextureId; 2] {
+        [self.texture, self.infection_texture]
     }
 }
 

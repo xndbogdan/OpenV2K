@@ -186,6 +186,48 @@ impl SpriteAtlas {
         })
     }
 
+    /// Retail's Direct3D texture of a record: its size and the ARGB1555
+    /// image with the border ([`hardware_texture`]).
+    pub fn hardware_texture(&self, entry: &SpriteEntry) -> Result<(u16, u16, Vec<u16>)> {
+        let rect = self.rect_for(entry)?;
+        let (width, height) = self.rect_dimensions(entry, rect)?;
+        let words = |bytes: &[u8]| -> Vec<u16> {
+            bytes
+                .chunks_exact(2)
+                .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+                .collect()
+        };
+        let size = (usize::from(width), usize::from(height));
+        // The record's flag byte; `entry.flags` is its size word.
+        let flags = u32::from(entry.pal_size & 0xFF);
+        let image = if entry.texel_format() == SpriteTexelFormat::Rgb555 {
+            let mut texels = Vec::with_capacity(size.0 * size.1);
+            for y in 0..size.1 {
+                let start =
+                    (usize::from(rect.y_start) + y) * ATLAS_STRIDE + usize::from(rect.x_start);
+                texels.extend(words(&self.atlas[start..start + usize::from(rect.width)]));
+            }
+            hardware_texture(flags, size, HardwareTexels::Rgb555(&texels))
+        } else {
+            let indices = self.decode_indices(entry)?.indices;
+            let palette = words(
+                self.entry_data
+                    .get(entry.pal_offset as usize..)
+                    .unwrap_or_default(),
+            );
+            hardware_texture(
+                flags,
+                size,
+                HardwareTexels::Indexed {
+                    indices: &indices,
+                    palette: &palette,
+                },
+            )
+        };
+        let image = image.ok_or_else(|| V2kError::section(3, "sprite palette is truncated"))?;
+        Ok((width, height, image))
+    }
+
     /// The record/palette block as display-format words, the form retail's
     /// loader leaves palettes in (`((p & 0x7FE0) << 1) | (p & 0x1F)`).
     /// A record's palette starts at word `pal_offset / 2`; software fillers
@@ -535,6 +577,63 @@ fn parse_pixel_rects(data: &[u8], start: usize) -> Result<Vec<PixelRect>> {
     }
 
     Ok(rects)
+}
+
+/// A record's texels and, for indexed art, its on-disk palette words.
+pub enum HardwareTexels<'a> {
+    Rgb555(&'a [u16]),
+    Indexed {
+        indices: &'a [u8],
+        palette: &'a [u16],
+    },
+}
+
+/// Retail's Direct3D texture converters (table 0x4D5F88): ARGB1555 with the
+/// duplicated one-texel border, `(width + 2) x (height + 2)`. Flag 4 takes
+/// palette row 28, flag 1 keys index 0 (raw: black) out and flag 8 doubles
+/// the pre-halved half-additive texels. `None` if the palette is too short.
+pub fn hardware_texture(
+    flags: u32,
+    (width, height): (usize, usize),
+    texels: HardwareTexels<'_>,
+) -> Option<Vec<u16>> {
+    // The loader's 555 -> 565 form (green's low bit stays clear).
+    let load = |word: u16| ((word & 0x7FE0) << 1) | (word & 0x1F);
+    let convert = |word: u16, key: bool| {
+        if flags & 1 != 0 && key {
+            return 0;
+        }
+        let word = if flags & 8 != 0 { word << 1 } else { word };
+        0x8000 | ((word & 0xFFC0) >> 1) | (word & 0x1F)
+    };
+    let inner: Vec<u16> = match texels {
+        HardwareTexels::Rgb555(words) => words
+            .iter()
+            .map(|&word| convert(load(word), load(word) == 0))
+            .collect(),
+        HardwareTexels::Indexed { indices, palette } => {
+            let row = if flags & 4 != 0 { 28 * 16 } else { 0 };
+            indices
+                .iter()
+                .map(|&index| {
+                    let word = *palette.get(row + usize::from(index))?;
+                    Some(convert(load(word), index == 0))
+                })
+                .collect::<Option<_>>()?
+        }
+    };
+    if width == 0 || height == 0 || inner.len() < width * height {
+        return None;
+    }
+    Some(
+        (0..height + 2)
+            .flat_map(|y| {
+                let y = y.saturating_sub(1).min(height - 1);
+                let inner = &inner;
+                (0..width + 2).map(move |x| inner[y * width + x.saturating_sub(1).min(width - 1)])
+            })
+            .collect(),
+    )
 }
 
 #[cfg(test)]
