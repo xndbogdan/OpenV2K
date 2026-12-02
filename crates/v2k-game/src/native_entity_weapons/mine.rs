@@ -34,23 +34,6 @@ pub const MINE_MODEL_ID: u16 = 241;
 pub const MINE_FALLING_STYLE_ADDRESS: u32 = 0x004c_8548;
 /// Class34 style 1, initializer `40B0B0`.
 pub const MINE_ARMED_STYLE_ADDRESS: u32 = 0x004c_8590;
-/// `FUN_004104B0` (0x410AB3): after a type-48 body is linked, the walk from
-/// the newest keeps this many live (not dying) mines and kills every older one.
-pub const MINE_LIVE_CAP: usize = 15;
-
-/// The live mines past the cap, from `(id, dying)` of every type-48 body,
-/// oldest first.
-pub fn mines_over_live_cap(
-    mines_oldest_first: impl DoubleEndedIterator<Item = (u32, bool)>,
-) -> Vec<u32> {
-    mines_oldest_first
-        .rev()
-        .filter(|&(_, dying)| !dying)
-        .skip(MINE_LIVE_CAP)
-        .map(|(id, _)| id)
-        .collect()
-}
-
 /// `406BA0` takes its tag once the clearance is at most this.
 pub const MINE_ARMING_CLEARANCE_RAW: i32 = 299;
 
@@ -161,19 +144,6 @@ pub fn step_armed_mine_words(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn sixteenth_mine_kills_the_oldest_and_dying_ones_do_not_count() {
-        // lab_confirmations.md §2: 18 mines leave mines 3..17 alive.
-        let mines: Vec<(u32, bool)> = (0..18).map(|id| (id, false)).collect();
-        assert!(mines_over_live_cap(mines[..15].iter().copied()).is_empty());
-        assert_eq!(mines_over_live_cap(mines[..16].iter().copied()), [0]);
-        assert_eq!(mines_over_live_cap(mines.iter().copied()), [2, 1, 0]);
-        // A dying mine is neither counted nor killed again.
-        let mut with_dying = mines[..16].to_vec();
-        with_dying[3].1 = true;
-        assert!(mines_over_live_cap(with_dying.into_iter()).is_empty());
-    }
 
     #[test]
     fn falling_turns_eases_and_tags_within_300_of_ground_or_sea() {

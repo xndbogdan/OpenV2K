@@ -13949,25 +13949,6 @@ impl EntityManager {
         slots
     }
 
-    /// `FUN_004104B0`'s mine cap: whether this mine is older than the newest
-    /// 15 live type-48 bodies and so is killed by the next one's birth.
-    pub fn proximity_mine_over_live_cap(&self, entity_id: u32) -> bool {
-        use crate::native_entity_weapons::mine::{mines_over_live_cap, MINE_ENTITY_TYPE};
-        mines_over_live_cap(
-            self.entities
-                .iter()
-                .filter(|entity| entity.entity_type == MINE_ENTITY_TYPE)
-                .map(|entity| {
-                    (
-                        entity.id,
-                        entity.collision.state_flags_at_0x08.masked(DYING_STATE_BIT)
-                            != RetailRuntimeValue::Known(0),
-                    )
-                }),
-        )
-        .contains(&entity_id)
-    }
-
     /// `FUN_00420A50`'s census of the player's hold: live bodies (not dying,
     /// state non-zero) of `entity_type`.
     pub fn player_carried_count_of_type(&self, entity_type: u32) -> u32 {
