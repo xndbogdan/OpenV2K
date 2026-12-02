@@ -128,7 +128,10 @@ impl SoftwareRenderer {
             viewport,
             surface,
             raster,
-            scene: SceneQueue::new([viewport.logical_width, viewport.logical_height]),
+            scene: SceneQueue::new(
+                [viewport.logical_width, viewport.logical_height],
+                crate::software::WORLD_ARENA_BYTES,
+            ),
             sprite_clip: None,
             frame_dump: std::env::var_os("V2K_SOFTWARE_FRAME_DUMP").map(|directory| FrameDump {
                 directory: directory.into(),

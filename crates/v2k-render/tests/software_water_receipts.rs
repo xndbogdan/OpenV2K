@@ -146,6 +146,7 @@ fn run_case(case: &Value, sprites: &Value) -> Result<(), String> {
         centre: pair("centre"),
         fade: std::array::from_fn(|i| fade[i] as i32),
         wet_clock: None,
+        screen: v2k_render::projection::ScreenFit::RETAIL,
     };
     let lead = ground_lead(axes[2][1]);
     if i64::from(lead) != number(case, "lead") {

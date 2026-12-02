@@ -7,7 +7,9 @@ use v2k_formats::system::PaletteEntry;
 use v2k_formats::terrain::{TerrainGrid, WaterAnimation};
 
 use crate::camera::Camera;
-use crate::projection::{NativeViewportWords, ProjectionEffect, SceneProjectionAuthority};
+use crate::projection::{
+    NativeViewportWords, ProjectionEffect, SceneProjectionAuthority, ScreenFit,
+};
 use crate::renderer::{ModelDepthPolicy, RenderScene, TextureId, WorldModelFog};
 use crate::software::particle::ParticleScene;
 use crate::software::store::{rgb565, MaterialStore, OwnedMaterial};
@@ -15,9 +17,7 @@ use crate::software::terrain::{
     draw_ground, ground_lead, GroundMaterial, GroundProjection, GroundScene,
 };
 use crate::software::water::{draw_water, WaterScene};
-use crate::software::{
-    material_flags, FillSlot, MaterialId, PrimitiveQueue, QueueError, WORLD_ARENA_BYTES,
-};
+use crate::software::{material_flags, FillSlot, MaterialId, PrimitiveQueue, QueueError};
 use crate::sw_model::{
     prepare_model_billboards, prepare_model_body, queue_world_sprites, DerivedMaterials,
     ModelMaterials, ModelScene,
@@ -48,6 +48,9 @@ struct FloatLens {
 pub(crate) struct SceneQueue {
     /// The drawing surface's size, for scenes without a native lens.
     pub(crate) size: [u32; 2],
+    /// `PortFixes::far_ribbons`; retail's wrapping words until a backend
+    /// asks for the fix.
+    pub(crate) drop_wrapped_ribbons: bool,
     queue: PrimitiveQueue,
     /// Bound materials; persistent textures use their [`TextureId`] value.
     pub(crate) materials: MaterialStore,
@@ -111,10 +114,12 @@ impl ModelMaterials for BackendMaterials<'_> {
 }
 
 impl SceneQueue {
-    pub(crate) fn new(size: [u32; 2]) -> Self {
+    /// `arena` is retail's [`WORLD_ARENA_BYTES`] unless the screen is wider.
+    pub(crate) fn new(size: [u32; 2], arena: usize) -> Self {
         Self {
             size,
-            queue: PrimitiveQueue::new(WORLD_ARENA_BYTES).expect("world arena size"),
+            drop_wrapped_ribbons: false,
+            queue: PrimitiveQueue::new(arena).expect("world arena size"),
             materials: MaterialStore::default(),
             queued: false,
             scene: RenderScene::Menu,
@@ -257,7 +262,7 @@ impl SceneQueue {
         self.water = Some(WaterInputs {
             light: Box::new(*light),
             light_origin,
-            rows: frames.scan_columns,
+            rows: lens.fit().rows(frames.scan_columns),
             points,
             shade_words: native.shade_words,
             shore_base: native.tile_base + crate::water::SHORELINE_BASE_OFFSET,
@@ -296,7 +301,7 @@ impl SceneQueue {
             shade_words: native.shade_words,
             fog_colour,
             cap_colour: native.cap_colour,
-            rows: frames.scan_columns,
+            rows: lens.fit().rows(frames.scan_columns),
             points,
             light,
             light_origin,
@@ -640,10 +645,18 @@ impl SceneQueue {
             bounds: lens.viewport_pixels().map(|value| value as u32),
             centre: lens.centre_pixels(),
             fade,
+            screen: self.screen_fit(lens.fit()),
             wet_clock: match self.effect {
                 ProjectionEffect::RetailUnderwater { tick } => Some(tick as u32),
                 ProjectionEffect::None => None,
             },
+        }
+    }
+
+    fn screen_fit(&self, lens: ScreenFit) -> ScreenFit {
+        ScreenFit {
+            drop_wrapped_ribbons: self.drop_wrapped_ribbons,
+            ..lens
         }
     }
 
@@ -694,6 +707,7 @@ impl SceneQueue {
                 bounds: viewport.map(|value| value as u32),
                 centre: lens.centre_pixels(),
                 fade: [0, i32::MAX, i32::MAX],
+                screen: self.screen_fit(lens.fit()),
                 wet_clock,
             });
         }
@@ -710,6 +724,7 @@ impl SceneQueue {
                 (height * 0.5 * (1.0 + camera.offset[1])) as i32,
             ],
             fade: [0, i32::MAX, i32::MAX],
+            screen: self.screen_fit(ScreenFit::RETAIL),
             wet_clock,
         })
     }

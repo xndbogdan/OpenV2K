@@ -1080,6 +1080,7 @@ impl PreparedNode {
             centre: [320, 240],
             fade: [0, i32::MAX, i32::MAX],
             wet_clock: None,
+            screen: crate::projection::ScreenFit::RETAIL,
         };
         let mut corners = Vec::new();
         let mut colours = Vec::new();

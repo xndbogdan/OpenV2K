@@ -166,6 +166,7 @@ fn run_case(case: &Value, fixture: &Value) -> Result<(), String> {
         centre: pair(&lens_words["centre"]),
         fade: [0, i32::MAX, i32::MAX],
         wet_clock: None,
+        screen: v2k_render::projection::ScreenFit::RETAIL,
     };
     let mut queue = PrimitiveQueue::with_base(
         number(fixture, "arena_bytes") as usize,

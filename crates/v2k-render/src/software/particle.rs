@@ -103,6 +103,8 @@ pub fn queue_particle(
     if depth >= scene.far {
         return Ok(false);
     }
+    // Retail's one-pixel minimum, on this screen.
+    let least = projection.screen.pixels(1).max(1);
     let size = |dimension: u16, focal: i32| -> i32 {
         ((u32::from(dimension).wrapping_mul(particle.scale as u32) as i32) >> 8)
             .wrapping_mul(focal)
@@ -112,8 +114,8 @@ pub fn queue_particle(
     let mut half_width = size(particle.sprite.width, projection.focal[0]);
     let mut half_height = size(particle.sprite.height, projection.focal[1]);
     if particle.flags & 8 != 0 {
-        half_width = half_width.max(1);
-        half_height = half_height.max(1);
+        half_width = half_width.max(least);
+        half_height = half_height.max(least);
     }
     let reaches = |half: i32, at: i32, extent: i32| {
         (half.wrapping_add(at) as u32) < (extent.wrapping_add(half.wrapping_mul(2)) as u32)
@@ -175,8 +177,9 @@ fn queue_shadow(
         .wrapping_mul(u32::from(shadow.size))
         .wrapping_mul(i32::from(particle.frame_size as i16) as u32) as i32;
     let mut half = product.checked_div(depth).unwrap_or(0) >> 9;
-    if half == 0 {
-        half = 1;
+    let least = scene.projection.screen.pixels(1).max(1);
+    if (0..least).contains(&half) {
+        half = least;
     }
     let near = depth < scene.fog_near;
     let (slot, bytes) = if near {

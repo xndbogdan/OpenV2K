@@ -74,10 +74,42 @@ pub struct NativeViewportWords {
 /// these integer values by rounding a GL projection matrix.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NativeScreenProjection {
+    fit: ScreenFit,
     focal_pixels: [i32; 2],
     centre_pixels: [i32; 2],
     viewport_pixels: [i32; 2],
     pub effect: ProjectionEffect,
+}
+
+/// How the screen a queue is built for differs from retail's: the producers
+/// scale their pixel constants and widen their ground scan by it. Retail's
+/// own screens are [`ScreenFit::RETAIL`], where every word is retail's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScreenFit {
+    /// Screen pixels per authored pixel, Q16.
+    pub pixel_q16: i32,
+    /// The view's width over a 4:3 view of the same height, Q16.
+    pub width_q16: i32,
+    /// `PortFixes::far_ribbons`, for the edge quads the queue builds.
+    pub drop_wrapped_ribbons: bool,
+}
+
+impl ScreenFit {
+    pub const RETAIL: Self = Self {
+        pixel_q16: 0x1_0000,
+        width_q16: 0x1_0000,
+        drop_wrapped_ribbons: false,
+    };
+
+    /// A pixel count of retail's screen on this one.
+    pub fn pixels(self, retail: i32) -> i32 {
+        ((i64::from(retail) * i64::from(self.pixel_q16)) >> 16) as i32
+    }
+
+    /// The ground's rows, which run left to right, over this view's width.
+    pub fn rows(self, retail: u32) -> u32 {
+        (u64::from(retail) * self.width_q16.max(0x1_0000) as u64).div_ceil(0x1_0000) as u32
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,7 +135,17 @@ impl NativeScreenProjection {
             centre_pixels,
             viewport_pixels,
             effect,
+            fit: ScreenFit::RETAIL,
         })
+    }
+
+    /// The same lens over a screen that is not retail's own.
+    pub fn with_fit(self, fit: ScreenFit) -> Self {
+        Self { fit, ..self }
+    }
+
+    pub fn fit(self) -> ScreenFit {
+        self.fit
     }
 
     pub fn viewport_pixels(self) -> [i32; 2] {

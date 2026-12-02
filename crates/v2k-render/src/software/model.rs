@@ -529,7 +529,7 @@ pub fn construct_edge(
                 b.screen,
                 (hx, hy),
                 (u32::from(width), u32::from(height)),
-                false,
+                lens.screen.drop_wrapped_ribbons,
             ) else {
                 return Ok(());
             };
