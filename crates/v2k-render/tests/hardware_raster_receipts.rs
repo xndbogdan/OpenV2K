@@ -6,7 +6,7 @@
 
 use serde_json::Value;
 use v2k_formats::sprites::{hardware_texture, HardwareTexels};
-use v2k_render::hardware::{hardware_textured_vertex, HARDWARE_GREY};
+use v2k_render::hardware::{hardware_solid_color, hardware_textured_vertex, HARDWARE_GREY};
 
 fn cases(fixture: &str) -> Vec<Value> {
     serde_json::from_str::<Value>(fixture).unwrap()["cases"]
@@ -126,4 +126,50 @@ fn textured_vertices_match_the_retail_fill_slots() {
         }
     }
     assert!(checked > 900, "{checked}");
+}
+
+#[test]
+fn untextured_vertices_match_the_retail_fill_slots() {
+    let mut checked = 0;
+    for case in cases(include_str!("fixtures/hardware_raster/vertices.json")) {
+        let kind = case["kind"].as_str().unwrap();
+        if kind.starts_with("textured") || kind.starts_with("mapped") {
+            continue;
+        }
+        // Top five bits of each channel of an RGB565 packet word.
+        let channels = |word: u64| {
+            [(word >> 11) << 3, ((word >> 6) & 31) << 3, (word & 31) << 3].map(|v| v as u8)
+        };
+        let base = channels(case["colour_word"].as_u64().unwrap());
+        let to = channels(case["fog_word"].as_u64().unwrap());
+        let alpha: u64 = if case["half"].as_bool().unwrap() {
+            0x80
+        } else {
+            0xFF
+        };
+        let lit = !matches!(kind, "flat" | "fog");
+        for corner in 0..case["diffuse"].as_array().unwrap().len() {
+            let light = if matches!(kind, "tinted" | "lit_fog") {
+                0
+            } else {
+                corner
+            };
+            let row = lit.then(|| (case["light"][light].as_u64().unwrap() >> 24) as u8);
+            let fade = case["fog"][corner].as_u64().unwrap() as u8;
+            let fog = kind.ends_with("fog").then_some((fade, to));
+            let [r, g, b] = hardware_solid_color(base, row, fog).map(u64::from);
+            let fog_alpha = fog.map_or(255, |(fade, _)| u64::from(255 - fade));
+            assert_eq!(
+                (alpha << 24 | r << 16 | g << 8 | b, fog_alpha << 24),
+                (
+                    case["diffuse"][corner].as_u64().unwrap(),
+                    case["specular"][corner].as_u64().unwrap(),
+                ),
+                "{kind} slot {} corner {corner}",
+                case["slot"]
+            );
+            checked += 1;
+        }
+    }
+    assert!(checked > 400, "{checked}");
 }

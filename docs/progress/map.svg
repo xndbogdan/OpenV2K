@@ -1,10 +1,11 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="596" viewBox="0 0 1200 596" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="12">
 <rect width="1200" height="596" fill="#0d1117"/>
 <text x="8" y="18" fill="#e6edf3" font-size="13">V2000: 2,403 retail functions, one square each, grouped by owning RE note</text>
-<text x="8" y="36" fill="#8b949e">1,478 validated, 280 ported, 645 skipped</text>
+<text x="8" y="36" fill="#8b949e">1,478 validated, 279 ported, 1 not looked into, 645 skipped</text>
 <rect x="8" y="44" width="8" height="8" fill="#388bfd"/><text x="22" y="52" fill="#8b949e" font-size="11">validated against retail</text>
 <rect x="192" y="44" width="8" height="8" fill="#2ea043"/><text x="206" y="52" fill="#8b949e" font-size="11">ported (referenced by port code)</text>
-<rect x="424" y="44" width="8" height="8" fill="#8e3b46"/><text x="438" y="52" fill="#8b949e" font-size="11">skipped (status.csv not-needed)</text>
+<rect x="424" y="44" width="8" height="8" fill="#30363d"/><text x="438" y="52" fill="#8b949e" font-size="11">not looked into</text>
+<rect x="554" y="44" width="8" height="8" fill="#8e3b46"/><text x="568" y="52" fill="#8b949e" font-size="11">skipped (status.csv not-needed)</text>
 <g><title>Platform: 30/32 validated</title>
 <text x="8" y="71" fill="#8b949e" font-size="9">Platform</text>
 <rect x="8" y="74" width="8" height="8" fill="#8e3b46"/>
@@ -1669,7 +1670,7 @@
 <rect x="416" y="330" width="8" height="8" fill="#8e3b46"/>
 <rect x="426" y="330" width="8" height="8" fill="#8e3b46"/>
 <rect x="436" y="330" width="8" height="8" fill="#8e3b46"/>
-<rect x="446" y="330" width="8" height="8" fill="#2ea043"/>
+<rect x="446" y="330" width="8" height="8" fill="#30363d"/>
 <rect x="326" y="340" width="8" height="8" fill="#8e3b46"/>
 <rect x="336" y="340" width="8" height="8" fill="#388bfd"/>
 <rect x="346" y="340" width="8" height="8" fill="#8e3b46"/>

@@ -12,7 +12,7 @@ use v2k_formats::terrain::{TerrainGrid, GRID_SIZE};
 
 use crate::camera::Camera;
 use crate::config::ScalingMode;
-use crate::hardware::{grey, hardware_textured_vertex};
+use crate::hardware::{grey, hardware_solid_color, hardware_textured_vertex};
 use crate::model_fog::{model_fog_pass, PaletteFogPass};
 use crate::model_near::{face_admitted, vertex_admission, world_view_depth};
 use crate::projection::{retail_underwater_offset_table, ProjectionEffect};
@@ -81,9 +81,6 @@ struct ModelProgram {
     texture_sampler: i32,
     textured: i32,
     opacity: i32,
-    gouraud_solid: i32,
-    solid_tint: i32,
-    solid_emissive: i32,
     fog_enabled: i32,
     fog_near: i32,
     fog_far: i32,
@@ -421,32 +418,12 @@ void main() {
 uniform sampler2D diffuse_tex;
 uniform float textured;
 uniform float opacity;
-uniform float gouraud_solid;
-uniform vec3 solid_tint;
-uniform vec3 solid_emissive;
 uniform vec3 fog_color;
 varying vec3 affine_uvq;
 varying vec4 affine_colorq;
 varying vec2 affine_fogq;
 void main() {
     vec3 tint = affine_colorq.xyz / affine_colorq.w;
-    if (gouraud_solid > 0.5) {
-        // A/B23/24 interpolate unpacked channel accumulators, then 474220
-        // packs them with RGB565 shifts 7/2/4 and WORD addition. gl_Color
-        // transports channel/1024, keeping its components in [0,1].
-        vec3 channels = floor(mod(floor(tint * 1024.0), 4096.0) / 16.0) * 16.0;
-        // `packed` is a reserved GLSL word; strict compilers (Mesa) reject it.
-        float rgb565 = mod(channels.r * 128.0 + channels.g * 4.0 + channels.b / 16.0, 65536.0);
-        vec3 rgb = vec3(
-            floor(rgb565 / 2048.0) * 8.0,
-            floor(mod(rgb565, 2048.0) / 32.0) * 4.0,
-            mod(rgb565, 32.0) * 8.0
-        ) / 255.0;
-        // The far initializer already composed base, light and fog. Applying
-        // the ordinary RGB fog mix here would fog these solids twice.
-        gl_FragColor = vec4(min(rgb * solid_tint + solid_emissive, vec3(1.0)), opacity);
-        return;
-    }
     vec4 source = vec4(tint, 1.0);
     if (textured > 0.5) {
         // Direct3D modulates the texel with the vertex colour; no alpha test.
@@ -490,9 +467,6 @@ void main() {
         texture_sampler: uniform(b"diffuse_tex\0"),
         textured: uniform(b"textured\0"),
         opacity: uniform(b"opacity\0"),
-        gouraud_solid: uniform(b"gouraud_solid\0"),
-        solid_tint: uniform(b"solid_tint\0"),
-        solid_emissive: uniform(b"solid_emissive\0"),
         fog_enabled: uniform(b"fog_enabled\0"),
         fog_near: uniform(b"fog_near\0"),
         fog_far: uniform(b"fog_far\0"),
@@ -1086,29 +1060,33 @@ pub(crate) fn transform_model_light_normal(
     }
 }
 
-/// Solid 43/44 fills add a packed light value to the relocated Section-7
-/// word (FUN_00473C00), rather than multiplying its RGB. Use the RGB565
-/// display layout observed in the accepted DirectDraw framebuffer trace.
-fn retail_flat_lit_rgb565(palette_rgb555: u16, shade_rgb: [u8; 3]) -> [u8; 3] {
-    // FUN_004AA2E0 moves the five source bits into the display's high bits;
-    // green's new low bit starts clear. FUN_004A8920 installs filler shifts
-    // 7/2/4 for RGB565, so a light byte of 128 contributes 64, not 128.
-    let base = ((palette_rgb555 & 0x7fe0) << 1) | (palette_rgb555 & 0x001f);
-    let [r, g, b] = shade_rgb.map(|component| u16::from(component & 0xf0));
-    let light = (r << 7) | (g << 2) | (b >> 4);
-    let packed = base.wrapping_add(light);
-    [
-        ((packed >> 11) as u8) << 3,
-        (((packed >> 5) & 0x3f) as u8) << 2,
-        ((packed & 0x1f) as u8) << 3,
-    ]
-}
-
-fn flat_lit_palette_color(material: &FaceMaterial, shade: &FogGradientEntry) -> Option<[f32; 3]> {
-    let rgb = retail_flat_lit_rgb565(material.palette_rgb555?, [shade.r, shade.g, shade.b]);
-    Some(std::array::from_fn(|axis| {
-        rgb[axis] as f32 / 255.0 * material.color[axis]
-    }))
+/// Colour of one corner of an untextured face
+/// ([`hardware_solid_color`]); a flat unfogged face keeps its own colour.
+fn solid_corner_color(
+    material: &FaceMaterial,
+    shading: ModelFaceShading,
+    shade: Option<&FogGradientEntry>,
+    fog: Option<(u8, [f32; 3])>,
+) -> [f32; 3] {
+    let row = shade
+        .filter(|_| shading != ModelFaceShading::Flat)
+        .map(|entry| entry.shade_level);
+    if row.is_none() && fog.is_none() {
+        return material.unlit_color();
+    }
+    let (base, tint) = match material.palette_rgb555 {
+        Some(palette) => {
+            let [r, g, b, _] = v2k_formats::palette::decode_rgb555(palette);
+            ([r, g, b], material.color)
+        }
+        None => (material.color.map(|value| (value * 248.0) as u8), [1.0; 3]),
+    };
+    let fog = fog.map(|(fade, colour)| {
+        let channels = colour.map(|value| (value.clamp(0.0, 1.0) * 255.0).round() as u8 & 0xF8);
+        (fade, channels)
+    });
+    let rgb = hardware_solid_color(base, row, fog);
+    std::array::from_fn(|axis| f32::from(rgb[axis]) / 255.0 * tint[axis])
 }
 
 /// Callback-resolved model vertices, shared by every backend: raw-local
@@ -1326,7 +1304,6 @@ unsafe fn draw_tris_gl(
         crate::gl::Disable(crate::gl::FOG);
         crate::gl::Disable(crate::gl::ALPHA_TEST);
         crate::gl::UseProgram(program.id);
-        crate::gl::Uniform1f(program.gouraud_solid, 0.0);
         crate::gl::Uniform1i(program.texture_sampler, 0);
         crate::gl::Uniform1f(
             program.fog_enabled,
@@ -1539,30 +1516,11 @@ unsafe fn draw_tris_gl(
                 .unwrap_or([normal; 3]),
             shade_shift,
         );
-        let gouraud_channels = if shading == ModelFaceShading::Gouraud && textured.is_none() {
-            material.and_then(|material| {
-                let palette = material.palette_rgb555?;
-                let [Some(a), Some(b), Some(c)] = shades else {
-                    return None;
-                };
-                Some(std::array::from_fn::<_, 3, _>(|corner| {
-                    let shade = [a, b, c][corner];
-                    crate::gouraud_solid::corner_channels(
-                        palette,
-                        [shade.r, shade.g, shade.b],
-                        node_fog_pass,
-                        corner_fades[corner],
-                        depth_fade.color,
-                    )
-                }))
-            })
-        } else {
-            None
-        };
-
         set_face_blend(blend, textured.is_some());
-        // A fogged additive texture fades in its vertex colour instead.
-        let fades_in_colour = textured.is_some() && blend == WorldSpriteBlend::Additive;
+        // The pipeline fogs textures only: untextured corners carry their fog
+        // in the colour, and so does a fogged additive texture.
+        let pipeline_fogs =
+            depth_fade.enabled && textured.is_some() && blend != WorldSpriteBlend::Additive;
         crate::gl::DepthMask(if model_face_writes_depth(blend, view_pin_underlay) {
             crate::gl::TRUE
         } else {
@@ -1571,35 +1529,10 @@ unsafe fn draw_tris_gl(
         if let Some(program) = program {
             crate::gl::Uniform1f(program.opacity, opacity);
             crate::gl::Uniform1f(
-                program.gouraud_solid,
-                if gouraud_channels.is_some() { 1.0 } else { 0.0 },
-            );
-            if let Some(material) = material.filter(|_| gouraud_channels.is_some()) {
-                crate::gl::Uniform3f(
-                    program.solid_tint,
-                    material.color[0],
-                    material.color[1],
-                    material.color[2],
-                );
-                crate::gl::Uniform3f(
-                    program.solid_emissive,
-                    emissive[0],
-                    emissive[1],
-                    emissive[2],
-                );
-            }
-            crate::gl::Uniform1f(
                 program.use_explicit_fog_coord,
                 if textured.is_some() { 1.0 } else { 0.0 },
             );
-            crate::gl::Uniform1f(
-                program.fog_enabled,
-                if depth_fade.enabled && !fades_in_colour {
-                    1.0
-                } else {
-                    0.0
-                },
-            );
+            crate::gl::Uniform1f(program.fog_enabled, if pipeline_fogs { 1.0 } else { 0.0 });
             crate::gl::Disable(crate::gl::ALPHA_TEST);
             bind_model_texture(program, textured);
         } else if let Some(texture) = textured {
@@ -1620,13 +1553,9 @@ unsafe fn draw_tris_gl(
         }
 
         if program.is_none() {
-            // Without the model shader, use packed corner RGB. This retains
-            // colour composition but fixed GL interpolates already packed
-            // values; only the shader performs native fragment quantization.
-            let enabled = depth_fade.enabled && gouraud_channels.is_none() && !fades_in_colour;
             if let Some(program) = compatibility_program {
-                crate::gl::Uniform1f(program.fog_enabled, if enabled { 1.0 } else { 0.0 });
-            } else if enabled {
+                crate::gl::Uniform1f(program.fog_enabled, if pipeline_fogs { 1.0 } else { 0.0 });
+            } else if pipeline_fogs {
                 crate::gl::Enable(crate::gl::FOG);
             } else {
                 crate::gl::Disable(crate::gl::FOG);
@@ -1646,61 +1575,21 @@ unsafe fn draw_tris_gl(
         crate::gl::Begin(crate::gl::TRIANGLES);
         for (corner, &idx) in tri.iter().enumerate() {
             let shade = shades[corner];
-            let shade_rgb = shade
-                .map(|entry| {
-                    [
-                        entry.r as f32 / 128.0,
-                        entry.g as f32 / 128.0,
-                        entry.b as f32 / 128.0,
-                    ]
-                })
-                .unwrap_or([1.0; 3]);
-            // Uniform solids use the packed palette-plus-light filler.
-            // Gouraud solids carry unpacked RGB to their own span.
-            let uniform_solid = if shading == ModelFaceShading::FlatLit && textured.is_none() {
-                material
-                    .zip(shade)
-                    .and_then(|(material, shade)| flat_lit_palette_color(material, shade))
-            } else {
-                None
-            };
-            let lit = if let Some(color) = uniform_solid {
-                color
-            } else if textured.is_none() {
-                [
-                    base[0] * shade_rgb[0],
-                    base[1] * shade_rgb[1],
-                    base[2] * shade_rgb[2],
-                ]
-            } else {
-                base
-            };
-            let add = if textured.is_some() {
-                [0.0; 3]
-            } else {
-                emissive
-            };
             crate::gl::FogCoordf(f32::from(corner_fades[corner]) / 255.0);
             let color = if textured.is_some() {
                 let row = (shading != ModelFaceShading::Flat)
                     .then(|| shade.map_or(31, |entry| entry.shade_level));
                 let fog = depth_fade.enabled.then(|| corner_fades[corner]);
                 let vertex = hardware_textured_vertex(hardware_flags(blend), row, fog);
-                lit.map(|channel| channel * f32::from(vertex.grey) / 255.0)
-            } else if let Some(channels) = gouraud_channels {
-                if program.is_some() {
-                    channels[corner].map(|value| value / 1024.0)
-                } else {
-                    let rgb = crate::gouraud_solid::packed_rgb(channels[corner]);
-                    let tint = material
-                        .expect("Gouraud setup has a palette material")
-                        .color;
-                    std::array::from_fn(|axis| {
-                        (f32::from(rgb[axis]) / 255.0 * tint[axis] + emissive[axis]).min(1.0)
-                    })
-                }
+                base.map(|channel| channel * f32::from(vertex.grey) / 255.0)
             } else {
-                std::array::from_fn(|axis| (lit[axis] + add[axis]).min(1.0))
+                let fog = depth_fade
+                    .enabled
+                    .then(|| (corner_fades[corner], depth_fade.color));
+                let lit = material.map_or(base, |material| {
+                    solid_corner_color(material, shading, shade, fog)
+                });
+                std::array::from_fn(|axis| (lit[axis] + emissive[axis]).min(1.0))
             };
             crate::gl::Color4f(color[0], color[1], color[2], opacity);
             if textured.is_some() {
@@ -1769,8 +1658,8 @@ unsafe fn draw_tris_gl(
     }
 
     // Ribbons and hairlines below use their own material/fog paths.
-    if let Some(program) = program {
-        crate::gl::Uniform1f(program.gouraud_solid, 0.0);
+    if program.is_some() {
+        // The screen-space edge setup installs the shader's fog state.
     } else if let Some(program) = compatibility_program {
         crate::gl::Uniform1f(
             program.fog_enabled,
@@ -4767,17 +4656,17 @@ mod tests {
     use super::{
         apply_external_frame_operands, authored_face_plane_visible, billboard_writes_depth, dot3,
         edge_endpoint_fade_bytes, edge_endpoint_world, edge_quad_fade_bytes,
-        fixed_function_fog_far, flat_lit_palette_color, flip_rgba_rows, infection_corner_mask,
-        infection_quad_vertices, model_face_opacity, model_face_shades, model_face_writes_depth,
-        model_lighting_normals, overlay_sprite_filter, painter_group_window_depth,
-        perspective_ndc_depth, resolve_model_depth_fade, retail_flat_lit_rgb565,
-        retail_model_shade_index, retail_model_shade_raw, retail_view_pin_vertex,
-        retail_world_surface_alias_vertex, retail_world_surface_vertex, scene_uses_world_fog,
-        terrain_type_signature, transform_model_light_normal, triangle_uses_surface_overlay_depth,
-        view_light_normal, view_pin_triangle_is_color_underlay,
-        view_pin_triangle_is_world_surface_decal, view_pin_triangle_needs_coplanar_depth,
-        view_pin_triangle_visible, world_point_as_raw_local, world_sprite_draw_order,
-        OverlaySpriteBlend, SurfaceVertexSource, RETAIL_VIEW_PIN_Y,
+        fixed_function_fog_far, flip_rgba_rows, infection_corner_mask, infection_quad_vertices,
+        model_face_opacity, model_face_shades, model_face_writes_depth, model_lighting_normals,
+        overlay_sprite_filter, painter_group_window_depth, perspective_ndc_depth,
+        resolve_model_depth_fade, retail_model_shade_index, retail_model_shade_raw,
+        retail_view_pin_vertex, retail_world_surface_alias_vertex, retail_world_surface_vertex,
+        scene_uses_world_fog, terrain_type_signature, transform_model_light_normal,
+        triangle_uses_surface_overlay_depth, view_light_normal,
+        view_pin_triangle_is_color_underlay, view_pin_triangle_is_world_surface_decal,
+        view_pin_triangle_needs_coplanar_depth, view_pin_triangle_visible,
+        world_point_as_raw_local, world_sprite_draw_order, OverlaySpriteBlend, SurfaceVertexSource,
+        RETAIL_VIEW_PIN_Y,
     };
     use crate::config::ScalingMode;
     use crate::renderer::{
@@ -5881,38 +5770,39 @@ mod tests {
     }
 
     #[test]
-    fn uniform_solid_light_adds_to_the_packed_palette_before_scene_tint() {
-        // The gun/engine base is black: multiplication would leave it black.
-        assert_eq!(retail_flat_lit_rgb565(0, [128; 3]), [64; 3]);
-        assert_eq!(retail_flat_lit_rgb565(0x3000, [128; 3]), [160, 64, 64]);
-        assert_eq!(retail_flat_lit_rgb565(0x3000, [15; 3]), [96, 0, 0]);
-        // Preserve the filler's word arithmetic, including carries into the
-        // sixth green bit; per-channel float saturation is not equivalent.
-        assert_eq!(retail_flat_lit_rgb565(0x001f, [0, 0, 16]), [0, 4, 0]);
-        assert_eq!(retail_flat_lit_rgb565(0x7fff, [128; 3]), [64, 60, 56]);
-
-        let mut material = crate::renderer::FaceMaterial {
-            color: [0.5, 1.0, 1.0],
-            palette_rgb555: Some(0x3000),
+    fn lit_solids_brighten_or_darken_without_taking_the_light_colour() {
+        let material = crate::renderer::FaceMaterial {
+            color: [1.0; 3],
+            palette_rgb555: Some(0x7fff),
             emissive: [0.0; 3],
             texture: None,
             blend: crate::renderer::WorldSpriteBlend::Masked,
             flat_shade_row: 0,
         };
+        // A red light of shade row 16: the face only takes the row's grey.
         let shade = v2k_formats::system::FogGradientEntry {
-            r: 128,
-            g: 128,
-            b: 128,
-            shade_level: 31,
+            r: 255,
+            g: 0,
+            b: 0,
+            shade_level: 16,
         };
-        assert_eq!(material.unlit_color(), [48.0 / 255.0, 0.0, 0.0]);
+        let grey = (248 * 0x92u32) >> 8;
+        for shading in [ModelFaceShading::FlatLit, ModelFaceShading::Gouraud] {
+            assert_eq!(
+                super::solid_corner_color(&material, shading, Some(&shade), None),
+                [grey as f32 / 255.0; 3]
+            );
+        }
         assert_eq!(
-            flat_lit_palette_color(&material, &shade),
-            Some([80.0 / 255.0, 64.0 / 255.0, 64.0 / 255.0])
+            super::solid_corner_color(&material, ModelFaceShading::Flat, Some(&shade), None),
+            [248.0 / 255.0; 3]
         );
-        material.palette_rgb555 = None;
-        assert_eq!(material.unlit_color(), material.color);
-        assert!(flat_lit_palette_color(&material, &shade).is_none());
+        // Full fog replaces the colour on the CPU.
+        let fog = Some((255, [0.0, 0.5, 1.0]));
+        assert_eq!(
+            super::solid_corner_color(&material, ModelFaceShading::Flat, None, fog),
+            [0.0, 128.0 / 255.0, 248.0 / 255.0]
+        );
     }
 
     #[test]

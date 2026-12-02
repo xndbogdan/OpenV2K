@@ -4,7 +4,6 @@ pub mod config;
 pub mod edge_quads;
 mod gl;
 pub mod gl_backend;
-mod gouraud_solid;
 pub mod hardware;
 mod model_fog;
 mod model_near;

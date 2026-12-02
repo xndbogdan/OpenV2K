@@ -47,3 +47,30 @@ pub fn hardware_textured_vertex(flags: u32, row: Option<u8>, fog: Option<u8>) ->
         fog_alpha: fog.filter(|_| !additive).map_or(255, |fog| 255 - fog),
     }
 }
+
+/// The untextured fill slots (0x483030..0x48B460). `base` is the packet
+/// colour's channels, `row` a lit corner's shade row and `fog` the corner's
+/// fog byte with the fog colour. Light only brightens or darkens, and fog is
+/// mixed here on the CPU.
+pub fn hardware_solid_color(base: [u8; 3], row: Option<u8>, fog: Option<(u8, [u8; 3])>) -> [u8; 3] {
+    let light = row.map(|row| {
+        let grey = u32::from(HARDWARE_GREY[usize::from(row.min(31))]);
+        grey + (grey >> 7)
+    });
+    std::array::from_fn(|axis| {
+        let source = u32::from(base[axis]);
+        let value = match (light, fog) {
+            (None, None) => source | (source >> 5),
+            (Some(light), None) => (source * light) >> 8,
+            (light, Some((fade, colour))) => {
+                let up = u32::from(fade) + u32::from(fade >> 7);
+                let to = u32::from(colour[axis]);
+                match light {
+                    None => (source * (256 - up) + to * up) >> 8,
+                    Some(light) => (source * light * (256 - up) + (to << 8) * up) >> 16,
+                }
+            }
+        };
+        value as u8
+    })
+}

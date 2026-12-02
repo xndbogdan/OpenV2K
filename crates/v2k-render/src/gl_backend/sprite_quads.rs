@@ -101,7 +101,6 @@ impl GlRenderer {
             if let Some(program) = &self.model_program {
                 crate::gl::UseProgram(program.id);
                 crate::gl::Uniform1i(program.texture_sampler, 0);
-                crate::gl::Uniform1f(program.gouraud_solid, 0.0);
                 crate::gl::Uniform1f(program.use_explicit_fog_coord, 1.0);
             }
             for quad in quads {
