@@ -33,6 +33,44 @@ fn type47_model_records(session: &GameSession) -> Option<&[[i16; 4]]> {
         .map(|model| model.records.as_slice())
 }
 
+/// Stand-in for the presentation traversal's model walk on a drawn body: the
+/// walk (0x41D360), not the visit, sets the leg flags the next stride reads.
+fn draw_legs(
+    manager: &mut EntityManager,
+    id: u32,
+    session: &GameSession,
+    metadata: &[EntityTypeRuntimeMetadata],
+) {
+    let RetailRuntimeValue::Known(Some(descriptor)) = &metadata[47].sub_h_external_frame_descriptor
+    else {
+        return;
+    };
+    let Some(model) = session
+        .cache
+        .global_model(FRESH_LEVEL1_ORDINARY_TYPE47_MODEL_ID)
+    else {
+        return;
+    };
+    let entity = manager.entity_mut(id).expect("drawn body");
+    let axes = match entity.physical_body_basis_q31() {
+        RetailRuntimeValue::Known(basis) => Some([basis.lateral, basis.up, basis.forward]),
+        RetailRuntimeValue::Unresolved => None,
+    };
+    let origin_raw = entity.position_raw();
+    let RetailRuntimeValue::Known(Some(runtime)) = &mut entity.sub_h_external_frame_runtime else {
+        return;
+    };
+    let terrain = session.cache.level_terrain();
+    let _ = v2k_game::sub_h_external_frame::commit_sub_h_geometry(
+        runtime,
+        descriptor,
+        &model.records,
+        origin_raw,
+        axes,
+        |x, z| terrain.map_or(0, |grid| grid.bilinear_height_raw(x, z)),
+    );
+}
+
 fn newant_leg_gate_stats(
     session: &GameSession,
     entity: &v2k_game::entity::Entity,
@@ -717,6 +755,7 @@ fn spawn_11_walk_keeps_insect_scale_sub_h_spans() {
             other => panic!("spawn 11 expected Guard acquisition, got {other:?}"),
         }
         owner = tick.retained_owner.expect("Guard owner stays live");
+        draw_legs(&mut manager, ant_id, &session, &type_metadata);
         if manager
             .iter_all()
             .find(|entity| entity.id == ant_id)
@@ -1369,6 +1408,7 @@ fn all_three_level1_newants_keep_feet_under_the_thorax() {
                 other => panic!("spawn {spawn} unexpected {other:?}"),
             }
             ant.owner = tick.retained_owner.expect("owner stays live");
+            draw_legs(&mut manager, ant.id, &session, &type_metadata);
             let entity = manager
                 .iter_all()
                 .find(|entity| entity.id == ant.id)
