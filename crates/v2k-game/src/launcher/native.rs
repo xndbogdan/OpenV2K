@@ -1528,7 +1528,7 @@ impl WindowState {
         );
         let pad_prompts = self.checkbox(
             window,
-            "Show controller &buttons in on-screen prompts while you use one",
+            "Show co&ntroller buttons in on-screen prompts while you use one",
             ID_PAD_PROMPTS,
             24,
             442,
@@ -1632,8 +1632,8 @@ impl WindowState {
             30,
         );
         let progress = self.label(window, "", 24, 675, 512, 22);
-        let save = self.button(window, "&Save", ID_SAVE, 308, 722, 112, 32);
-        self.button(window, "Cancel", ID_CANCEL, 436, 722, 112, 32);
+        let save = self.button(window, "&Save", ID_SAVE, 856, 722, 112, 32);
+        self.button(window, "Cancel", ID_CANCEL, 984, 722, 112, 32);
         self.option_controls = OptionControls {
             resolution,
             renderer,
