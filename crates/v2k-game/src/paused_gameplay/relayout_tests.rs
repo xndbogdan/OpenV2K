@@ -34,6 +34,7 @@ fn frozen_overlay_relayout_preflights_without_advancing_or_replacing_other_comma
             width: 96,
             height: 96,
             rgba: vec![73; 96 * 96 * 4],
+            rim: Vec::new(),
         },
         origin: radar_previous.hud_origin,
         virtual_size: radar_previous.virtual_size,
