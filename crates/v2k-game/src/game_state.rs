@@ -1332,7 +1332,9 @@ impl MenuShell {
     /// Sound aliases and twitch draws share `effects` in callback order;
     /// C090's random cadence follows callbacks, independent of dt.
     pub fn update(&mut self, frame_delta_micros: u32, effects: &mut impl KlausEffects) {
-        let dt = frame_delta_micros as f32 / 1_000_000.0;
+        // FUN_0043C7F0 adds whole milliseconds to DCEC4 and DCEC8 on every
+        // frame the fly clock ends at zero.
+        let ms = (frame_delta_micros / 1000) as f32;
         let mut activate_pending_slot_overlay = false;
         self.phase = match self.phase {
             // FUN_0042BA30's draw ends it (`end_cold_entry`).
@@ -1353,6 +1355,7 @@ impl MenuShell {
                         // window, and fly the new screen in.
                         self.prev_view = None;
                         self.ms_open = 0.0;
+                        self.ms_since_list_scroll += ms;
                         self.list_top = 0;
                         self.list_scroll = 0;
                         MenuPhase::FlyIn { clock: FLY_CLOCK }
@@ -1364,7 +1367,8 @@ impl MenuShell {
             MenuPhase::FlyIn { clock } => {
                 let r = fly_clock_step(clock, frame_delta_micros);
                 if r == 0 {
-                    self.ms_open = 0.0;
+                    self.ms_open = ms;
+                    self.ms_since_list_scroll += ms;
                     activate_pending_slot_overlay = self.pending_slot_overlay.is_some();
                     MenuPhase::Idle
                 } else {
@@ -1389,8 +1393,8 @@ impl MenuShell {
                 MenuPhase::PostIntro { stage }
             }
             MenuPhase::Idle => {
-                self.ms_open += dt * 1000.0;
-                self.ms_since_list_scroll += dt * 1000.0;
+                self.ms_open += ms;
+                self.ms_since_list_scroll += ms;
                 MenuPhase::Idle
             }
         };
@@ -3020,6 +3024,21 @@ mod tests {
         // A list that fits entirely never scrolls.
         assert_eq!(window_top(0, 3, 4, 5), 0);
         assert_eq!(window_top(0, 0, 2, 5), 0);
+    }
+
+    #[test]
+    fn menu_clocks_count_whole_milliseconds_once_the_fly_is_over() {
+        let mut shell = presentation_test_shell();
+        for _ in 0..3 {
+            shell.update(16_667, &mut test_effects(|| 1));
+        }
+        assert_eq!(shell.ms_open, 48.0);
+        assert_eq!(shell.ms_since_list_scroll, 48.0);
+        // The frame a fly-in ends counts too.
+        shell.phase = MenuPhase::FlyIn { clock: 1 };
+        shell.update(16_667, &mut test_effects(|| 1));
+        assert_eq!(shell.ms_open, 16.0);
+        assert_eq!(shell.ms_since_list_scroll, 64.0);
     }
 
     #[test]
