@@ -13534,8 +13534,6 @@ impl EntityManager {
         None
     }
 
-    /// Drain type-93 presentation events without coupling the entity core to
-    /// a renderer, particle manager, or audio backend.
     /// The death epilogue's `FUN_00456DB0`: raise the campaign loss flag.
     pub fn request_campaign_loss(&mut self) {
         self.campaign_loss_requested = true;
@@ -13546,6 +13544,8 @@ impl EntityManager {
         std::mem::take(&mut self.campaign_loss_requested)
     }
 
+    /// Drain type-93 presentation events without coupling the entity core to
+    /// a renderer, particle manager, or audio backend.
     pub fn take_cargo_proxy_events(&mut self) -> Vec<CargoProxyEvent> {
         std::mem::take(&mut self.cargo_proxy_events)
     }
