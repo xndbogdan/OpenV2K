@@ -131,7 +131,11 @@ impl RadarHudFrame {
         }
         if self.origin != previous.hud_origin
             || self.virtual_size != previous.virtual_size
-            || [self.image.width as usize, self.image.height as usize] != previous.globe_size
+            // A frame with a blip on the globe's far edge is one pixel larger.
+            || ![self.image.width as usize, self.image.height as usize]
+                .iter()
+                .zip(previous.globe_size)
+                .all(|(&size, globe)| size == globe || size == globe + 1)
         {
             return Err(GameplayRadarRelayoutError::FrameLayoutMismatch);
         }
@@ -356,10 +360,12 @@ impl GameplayRadar {
             terrain.indices,
             player.position_raw(),
         );
+        let globe = [self.config.width as i32, self.config.height as i32];
         for entity in entities.iter() {
             if let Some(marker) = self.hud_marker(terrain, player, entity, retail_tick, next_random)
             {
-                plot_marker(&mut image, marker);
+                grow_for_marker(&mut image, globe, marker);
+                plot_marker(&mut image, globe, marker);
             }
         }
         Some(RadarHudFrame {
@@ -1116,26 +1122,64 @@ fn marker_style(capabilities: u32, state: RetailStateWord, variant: u8) -> Optio
     (capabilities & 0x8000 != 0).then_some((5, 3))
 }
 
+/// A blip can project to column `W` or row `H`, one past the globe. Retail
+/// plots it there on the HUD surface, so the frame gains that column or row.
+fn grow_for_marker(image: &mut RadarImage, globe: [i32; 2], marker: Marker) {
+    let grown = |size: u32, at: i32, globe: i32| {
+        if at == globe {
+            size.max(globe as u32 + 1)
+        } else {
+            size
+        }
+    };
+    let width = grown(image.width, marker.x, globe[0]);
+    let height = grown(image.height, marker.y, globe[1]);
+    if [width, height] == [image.width, image.height] {
+        return;
+    }
+    let mut rgba = vec![0_u8; width as usize * height as usize * 4];
+    let row = image.width as usize * 4;
+    for (y, source) in image.rgba.chunks_exact(row).enumerate() {
+        let at = y * width as usize * 4;
+        rgba[at..at + row].copy_from_slice(source);
+    }
+    *image = RadarImage {
+        rgba,
+        width,
+        height,
+    };
+}
+
 /// Retail `FUN_0044B950`: the centre pixel unless shape bit 2, and with bit 1
-/// a halo of edge neighbours at half and diagonals at a quarter.
-fn plot_marker(image: &mut RadarImage, marker: Marker) {
+/// a halo. `globe` is 0x4EF128/0x4DF110: neighbours to the right or below are
+/// drawn only inside it, those to the left or above only off column or row 0.
+/// The centre itself is clipped by the surface alone.
+fn plot_marker(image: &mut RadarImage, globe: [i32; 2], marker: Marker) {
     if marker.shape & 2 == 0 {
         blend_image_pixel(image, marker.x, marker.y, marker.color, 255);
     }
     if marker.shape & 1 == 0 {
         return;
     }
-    for (dx, dy, quarter) in [
-        (1, 0, false),
-        (-1, 0, false),
-        (0, 1, false),
-        (0, -1, false),
-        (1, 1, true),
-        (1, -1, true),
-        (-1, 1, true),
-        (-1, -1, true),
+    let open = |at: i32, step: i32, size: i32| match step {
+        1 => at + 1 < size,
+        -1 => at != 0,
+        _ => true,
+    };
+    for (dx, dy) in [
+        (1, 0),
+        (-1, 0),
+        (0, 1),
+        (0, -1),
+        (1, 1),
+        (1, -1),
+        (-1, 1),
+        (-1, -1),
     ] {
-        blend_halo_pixel(image, marker.x + dx, marker.y + dy, marker.color, quarter);
+        if open(marker.x, dx, globe[0]) && open(marker.y, dy, globe[1]) {
+            let quarter = dx != 0 && dy != 0;
+            blend_halo_pixel(image, marker.x + dx, marker.y + dy, marker.color, quarter);
+        }
     }
 }
 
@@ -1143,15 +1187,22 @@ fn rgba_to_rgb565(color: [u8; 4]) -> u16 {
     (u16::from(color[0] >> 3) << 11) | (u16::from(color[1] >> 2) << 5) | u16::from(color[2] >> 3)
 }
 
-/// One halo pixel on the RGB565 word, as `FUN_0044B6F0` (half) and
-/// `FUN_0044B810` (quarter) do it: each channel's top five bits are kept in
-/// `& 0xf8` lanes, averaged with the surface's weight (3/4 for the pixel
-/// under a diagonal), and the green low bit is dropped.
+/// One halo pixel. Over a globe pixel it is the RGB565 word blend of
+/// `FUN_0044B6F0` (half) and `FUN_0044B810` (quarter): `& 0xf8` lanes, the
+/// surface weighted 3/4 under a diagonal, the green low bit dropped.
 fn blend_halo_pixel(image: &mut RadarImage, x: i32, y: i32, color: [u8; 4], quarter: bool) {
     if x < 0 || y < 0 || x >= image.width as i32 || y >= image.height as i32 {
         return;
     }
     let offset = (y as usize * image.width as usize + x as usize) * 4;
+    if image.rgba[offset + 3] != 255 {
+        // shortcut: retail blends with the scene pixel behind an empty globe
+        // pixel; an overlay image only has alpha for that, so the 565 rounding
+        // is lost there until the radar is drawn straight into the frame.
+        let alpha = if quarter { 64 } else { 128 };
+        blend_image_pixel(image, x, y, color, alpha);
+        return;
+    }
     let under = u32::from(rgba_to_rgb565([
         image.rgba[offset],
         image.rgba[offset + 1],
@@ -1170,12 +1221,7 @@ fn blend_halo_pixel(image: &mut RadarImage, x: i32, y: i32, color: [u8; 4], quar
     let green = lane(under >> 3 & 0xf8, new >> 3 & 0xf8);
     let blue = lane(under << 3 & 0xf8, new << 3 & 0xf8);
     let word = ((red << 8) | (green << 3) | (blue >> 3)) as u16;
-    let rgba = rgb565_to_rgba(word);
-    image.rgba[offset..offset + 3].copy_from_slice(&rgba[..3]);
-    // A word of zero is the surface's empty pixel; any other word is opaque.
-    if word != 0 {
-        image.rgba[offset + 3] = 255;
-    }
+    image.rgba[offset..offset + 3].copy_from_slice(&rgb565_to_rgba(word)[..3]);
 }
 
 /// The centre pixel: a plain composite, which at alpha 255 is a copy.
@@ -1983,6 +2029,7 @@ mod tests {
         };
         plot_marker(
             &mut image,
+            [3, 3],
             Marker {
                 x: 1,
                 y: 1,
@@ -1991,8 +2038,32 @@ mod tests {
             },
         );
         assert_eq!(image.rgba[(1 * 3 + 1) * 4 + 3], 0);
-        assert_eq!(image.rgba[(1 * 3 + 2) * 4 + 3], 255);
-        assert_eq!(image.rgba[3], 255);
+        assert_eq!(image.rgba[(1 * 3 + 2) * 4 + 3], 128);
+        assert_eq!(image.rgba[3], 64);
+    }
+
+    #[test]
+    fn a_blip_on_the_globe_far_edge_is_drawn_one_column_outside_it() {
+        let mut image = RadarImage {
+            rgba: vec![0; 3 * 3 * 4],
+            width: 3,
+            height: 3,
+        };
+        let marker = Marker {
+            x: 3,
+            y: 1,
+            color: [255, 0, 0, 255],
+            shape: 1,
+        };
+        grow_for_marker(&mut image, [3, 3], marker);
+        plot_marker(&mut image, [3, 3], marker);
+        assert_eq!([image.width, image.height], [4, 3]);
+        let alpha = |x: usize, y: usize| image.rgba[(y * 4 + x) * 4 + 3];
+        // The centre, the pixel above it and the left side draw.
+        assert_eq!(
+            [alpha(3, 1), alpha(3, 0), alpha(2, 1), alpha(2, 0)],
+            [255, 128, 128, 64]
+        );
     }
 
     #[test]
@@ -2005,6 +2076,7 @@ mod tests {
         };
         plot_marker(
             &mut image,
+            [3, 3],
             Marker {
                 x: 1,
                 y: 1,
