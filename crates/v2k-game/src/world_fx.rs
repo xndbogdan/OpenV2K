@@ -6678,6 +6678,7 @@ fn exact_static_tile_probe<P: CollisionModelPool + ?Sized>(
     scan_radius_raw: u16,
     anim_vars: &AnimVars,
     terrain_type_mutations: &[ParticleTerrainMutation],
+    record: &mut StaticTileProbeHit,
 ) -> Option<StaticTileProbeHit> {
     scan_static_tile_lattice(probe_raw, scan_radius_raw, |candidate_x, candidate_z| {
         let x = usize::from((candidate_x as u16) >> 8);
@@ -6694,9 +6695,17 @@ fn exact_static_tile_probe<P: CollisionModelPool + ?Sized>(
         let descriptor = terrain_objects.records.get(usize::from(cell.attribute))?;
         let model_id = descriptor.model_id_for(cell.terrain_type);
         let model = model_pool.collision_model(usize::from(model_id))?;
+        // 0x427410 writes the record's descriptor and model words for every
+        // occupied cell, and its cell words once the model has a radius, all
+        // before the sphere rejects, so a miss still leaves them behind.
+        record.attribute = cell.attribute;
+        record.terrain_type = cell.terrain_type;
+        record.model_id = model_id;
+        record.kind_index = descriptor.kind_index;
         if model.collision_radius_raw == 0 {
             return None;
         }
+        record.cell = [x as u8, z as u8];
 
         let center_raw = static_tile_center_raw(terrain, x, z);
         if !raw_spheres_overlap(
@@ -6731,19 +6740,26 @@ fn refine_static_tile_sweep<T: Copy>(
     movement_raw: [i16; 3],
     segment_length_raw: i16,
     class_radius_raw: i16,
-    mut scan: impl FnMut([i16; 3], u16) -> Option<T>,
+    mut scan: impl FnMut([i16; 3], u16) -> (bool, Option<T>),
 ) -> Option<([i16; 3], T)> {
     let mut half_movement = raw_vector_half(movement_raw);
     let mut probe = raw_position_sub(endpoint_raw, half_movement);
     let mut query_radius = (segment_length_raw / 2).max(class_radius_raw);
-    let mut hit = scan(probe, query_radius.wrapping_add(4) as u16)?;
+    // The scan's second value is the shared record after the call: retail
+    // hands the callback the last record whether or not that scan hit.
+    let (first_hit, mut record) = scan(probe, query_radius.wrapping_add(4) as u16);
+    if !first_hit {
+        return None;
+    }
 
     while query_radius > class_radius_raw {
         query_radius = (query_radius / 2).max(class_radius_raw);
         half_movement = raw_vector_half(half_movement);
         probe = raw_position_sub(probe, half_movement);
 
-        if scan(probe, query_radius.wrapping_add(4) as u16).is_none() {
+        let (backward_hit, backward_record) = scan(probe, query_radius.wrapping_add(4) as u16);
+        record = backward_record.or(record);
+        if !backward_hit {
             // Retail keeps the backward probe and clears its cancellation flag.
             continue;
         }
@@ -6751,11 +6767,14 @@ fn refine_static_tile_sweep<T: Copy>(
         // A backward hit advances by twice the new half-vector and requires a
         // second hit. A forward miss cancels the entire coarse result.
         probe = raw_position_add(raw_position_add(probe, half_movement), half_movement);
-        let forward_hit = scan(probe, query_radius.wrapping_add(4) as u16)?;
-        hit = forward_hit;
+        let (forward_hit, forward_record) = scan(probe, query_radius.wrapping_add(4) as u16);
+        if !forward_hit {
+            return None;
+        }
+        record = forward_record.or(record);
     }
 
-    Some((probe, hit))
+    Some((probe, record?))
 }
 
 fn retail_swept_static_tile_hit<P: CollisionModelPool + ?Sized>(
@@ -6772,13 +6791,20 @@ fn retail_swept_static_tile_hit<P: CollisionModelPool + ?Sized>(
     let endpoint_raw = world_position_to_raw(end_world);
     let movement_raw = raw_position_delta(endpoint_raw, start_raw);
     let anim_vars = static_collision_anim_vars(retail_tick);
+    let mut record = StaticTileProbeHit {
+        cell: [0; 2],
+        attribute: 0,
+        terrain_type: 0,
+        model_id: 0,
+        kind_index: 0,
+    };
     let (probe_raw, hit) = refine_static_tile_sweep(
         endpoint_raw,
         movement_raw,
         raw_vector_length(movement_raw) as i16,
         class_radius_raw as i16,
         |probe, scan_radius| {
-            exact_static_tile_probe(
+            let hit = exact_static_tile_probe(
                 terrain,
                 terrain_objects,
                 model_pool,
@@ -6786,7 +6812,9 @@ fn retail_swept_static_tile_hit<P: CollisionModelPool + ?Sized>(
                 scan_radius,
                 &anim_vars,
                 terrain_type_mutations,
-            )
+                &mut record,
+            );
+            (hit.is_some(), Some(record))
         },
     )?;
 
@@ -12435,7 +12463,8 @@ mod tests {
             PRIMARY_BULLET_RADIUS_RAW as i16,
             |probe, radius| {
                 backward_miss_calls.push((probe, radius));
-                (backward_miss_calls.len() == 1).then_some(1_u8)
+                let hit = (backward_miss_calls.len() == 1).then_some(1_u8);
+                (hit.is_some(), hit)
             },
         );
         assert_eq!(backward_miss, Some(([880, 0, 0], 1)));
@@ -12452,7 +12481,7 @@ mod tests {
             PRIMARY_BULLET_RADIUS_RAW as i16,
             |probe, radius| {
                 both_hit_calls.push((probe, radius));
-                Some(both_hit_calls.len() as u8)
+                (true, Some(both_hit_calls.len() as u8))
             },
         );
         assert_eq!(both_hit, Some(([960, 0, 0], 3)));
@@ -12469,7 +12498,8 @@ mod tests {
             PRIMARY_BULLET_RADIUS_RAW as i16,
             |_, _| {
                 forward_miss_count += 1;
-                (forward_miss_count < 3).then_some(forward_miss_count)
+                let hit = (forward_miss_count < 3).then_some(forward_miss_count);
+                (hit.is_some(), hit)
             },
         );
         assert_eq!(forward_miss, None);
@@ -12487,7 +12517,7 @@ mod tests {
                 PRIMARY_BULLET_RADIUS_RAW as i16,
                 |_, radius| {
                     largest_positive_radius = Some(radius);
-                    None::<u8>
+                    (false, None::<u8>)
                 },
             ),
             None
@@ -12503,12 +12533,69 @@ mod tests {
                 PRIMARY_BULLET_RADIUS_RAW as i16,
                 |_, radius| {
                     wrapped_negative_radius = Some(radius);
-                    None::<u8>
+                    (false, None::<u8>)
                 },
             ),
             None
         );
         assert_eq!(wrapped_negative_radius, Some(PRIMARY_BULLET_RADIUS_RAW + 4));
+    }
+
+    #[test]
+    fn static_tile_refinement_hands_the_callback_the_last_record_even_after_a_miss() {
+        // 0x43FF10 passes the shared record of the last 0x4276D0 call on.
+        let mut calls = 0;
+        let refined = refine_static_tile_sweep(
+            [1_000, 0, 0],
+            [160, 0, 0],
+            160,
+            PRIMARY_BULLET_RADIUS_RAW as i16,
+            |_, _| {
+                calls += 1;
+                (calls == 1, Some(calls as u8))
+            },
+        );
+        assert_eq!(refined, Some(([880, 0, 0], 2)));
+    }
+
+    #[test]
+    fn static_probe_writes_the_occupied_cell_into_the_record_before_its_sphere_reject() {
+        let mut terrain = flat_terrain(16, 0);
+        *terrain_cell_mut(&mut terrain, 3, 4) = TerrainCell {
+            height: 16,
+            attribute: 1,
+            terrain_type: 0x18,
+        };
+        let objects = terrain_object_table(1, [0, 0, 0, 0], 29);
+        let pool = solid_sphere_pool(10);
+        let mut record = StaticTileProbeHit {
+            cell: [9, 9],
+            attribute: 0,
+            terrain_type: 0,
+            model_id: 0,
+            kind_index: 0,
+        };
+        let hit = exact_static_tile_probe(
+            &terrain,
+            &objects,
+            &pool,
+            [955, 0, 1151],
+            44,
+            &AnimVars::default(),
+            &[],
+            &mut record,
+        );
+        assert_eq!(hit, None);
+        assert_eq!(
+            record,
+            StaticTileProbeHit {
+                cell: [3, 4],
+                attribute: 1,
+                terrain_type: 0x18,
+                model_id: 0,
+                kind_index: 29,
+            }
+        );
     }
 
     #[test]
