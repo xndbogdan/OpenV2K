@@ -110,7 +110,12 @@ pub(super) fn publish_acquiring(
                         next_random,
                     )
             }
-            29 => super::turret::publish_class29(entity, metadata.capability_flags, selection, context),
+            29 => super::turret::publish_class29(
+                entity,
+                metadata.capability_flags,
+                selection,
+                context,
+            ),
             _ => false,
         };
     }

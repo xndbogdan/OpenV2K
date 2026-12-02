@@ -594,7 +594,11 @@ fn ray_point_at(ray: TargetterRay, parameter: i32) -> [i16; 3] {
         // 0x44D28A/0x44D572/0x44D716: the word height minus the 32-bit drop,
         // stored as -0x7FFF when it falls below that, else truncated to a word.
         let height = i32::from(point[1]).wrapping_sub(drop as i32);
-        point[1] = if height < -0x7FFF { -0x7FFF } else { height as i16 };
+        point[1] = if height < -0x7FFF {
+            -0x7FFF
+        } else {
+            height as i16
+        };
     }
     point
 }
