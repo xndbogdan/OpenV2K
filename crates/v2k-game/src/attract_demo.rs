@@ -521,6 +521,56 @@ mod tests {
         assert_eq!(after.next_shared_retail_random_u16(), 0x8953);
     }
 
+    /// `0x0041BC20` ends by clearing a Sub-N body's capability 8 when the
+    /// session is in phase 4: the demo's Hives are not infected objectives.
+    #[v2k_test_support::retail_test]
+    fn the_demos_hive_loses_capability_8() {
+        use crate::entity::{
+            AttractWorld, AuthoredWorldConstruction, AuthoredWorldLoadRequest,
+            EntityConstructionResources, EntityManager,
+        };
+        let row = ATTRACT_ROWS[AttractRow::index(0x8BBF)];
+        let session = retail_session(row.overlay_id());
+        let metadata: Vec<_> = (0..session.cache.global_entity_model_table().len())
+            .map(|id| {
+                crate::entity_collision_state::EntityTypeRuntimeMetadata::from_section12(
+                    session.cache.global_entity_type(id).unwrap(),
+                )
+            })
+            .collect();
+        let extent = |id| session.cache.global_model(id).map(|m| m.radius);
+        let hive_capability = |attract: bool| {
+            let construction = AuthoredWorldConstruction {
+                level: session.cache.level_desc().unwrap(),
+                logical_world_index: i32::from(row.logical_world),
+                type_metadata: &metadata,
+                player_arrival: None,
+                retail_tick: 0,
+                resources: EntityConstructionResources {
+                    terrain: session.cache.terrain(),
+                    terrain_objects: session.cache.terrain_objects(),
+                    model_extent_raw: Some(&extent),
+                },
+            };
+            let construction: AuthoredWorldLoadRequest = if attract {
+                construction.with_attract(0, AttractWorld { craft: None })
+            } else {
+                construction.into()
+            };
+            let manager = EntityManager::from_authored_world(
+                construction,
+                &mut crate::world_fx::WorldFx::new(),
+            )
+            .unwrap();
+            let hive = manager.iter_all().find(|e| e.entity_type == 67).unwrap();
+            hive.capability_flags
+        };
+        assert_eq!(
+            (hive_capability(false), hive_capability(true)),
+            (0x18, 0x10)
+        );
+    }
+
     #[test]
     fn rows_decode_and_the_lab_word_picks_world_11() {
         // The lab's idle run draws 0x8BBF at the game start.

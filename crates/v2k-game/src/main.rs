@@ -10164,6 +10164,8 @@ fn run_game(
                         sound_origin_world: origin,
                     };
                     let simulation_delta = Duration::from_micros(u64::from(elapsed_micros));
+                    let fire_slot = weapon_inventory.selected_slot();
+                    let mut shots_fired = 0;
                     // FUN_00424650 refuses row 0x1F unless the craft is fully
                     // below the surface (state bit 0x200000).
                     let refused_above_water = descriptor.selector() == 0x1f
@@ -10194,6 +10196,7 @@ fn run_game(
                             profile,
                             shot_budget,
                         );
+                        shots_fired = fire_events.len();
                         // Retain the selected descriptor and launch words before
                         // a final round can automatically select another weapon.
                         let kind = EntityWeaponKind::from_selector(descriptor.selector());
@@ -10240,6 +10243,9 @@ fn run_game(
                             descriptor.joint_decay_rate(),
                             primary_trigger.held(),
                         );
+                    }
+                    if !player_hull.dying {
+                        weapon_inventory.store_infinite_budget(fire_slot, shots_fired);
                     }
                 } else {
                     primary_weapon = PrimaryWeapon::new();

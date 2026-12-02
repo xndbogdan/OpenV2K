@@ -71,7 +71,7 @@ use crate::static_objects::StaticTerrainObjectInstance;
 use v2k_formats::anim_frames::TerrainObjectTable;
 use v2k_formats::fixed_math::retail_sine_q15;
 use v2k_formats::models::{AnimVars, CollisionModelPool, ModelEntry};
-use v2k_formats::terrain::{wave_surface_raw, TerrainGrid};
+use v2k_formats::terrain::{water_surface_raw, wave_surface_raw, TerrainGrid, WaterAnimation};
 
 pub use crate::particle_descriptors::ParticleFrame;
 
@@ -858,6 +858,8 @@ pub struct TerrainCollisionContext<'a> {
     pub terrain_objects: Option<&'a TerrainObjectTable>,
     pub ground_response_selectors: [u8; 8],
     pub water_response_selectors: [u8; 8],
+    /// Runtime `DAT_004FECE4`: the level descriptor's `+0x84` is nonzero.
+    pub waves_enabled: bool,
 }
 
 impl<'a> TerrainCollisionContext<'a> {
@@ -877,7 +879,25 @@ impl<'a> TerrainCollisionContext<'a> {
             terrain_objects: cache.terrain_objects(),
             ground_response_selectors: descriptor.ground_response_selectors(),
             water_response_selectors: descriptor.water_response_selectors(),
+            waves_enabled: descriptor.raw_u32(0x84).is_some_and(|word| word != 0),
         })
+    }
+
+    /// `FUN_00445920` where no ground maximum follows it (the particle
+    /// sites): the sea itself in a world without waves and wherever the sea is
+    /// not above `floor_raw`.
+    fn wave_helper_raw(&self, x_raw: i16, z_raw: i16, floor_raw: i16, tick: u32) -> i16 {
+        let animation = if self.waves_enabled {
+            WaterAnimation::Animated { tick: tick as i32 }
+        } else {
+            WaterAnimation::Static
+        };
+        water_surface_raw(
+            [x_raw, z_raw],
+            self.terrain.sea_level_raw(),
+            floor_raw,
+            animation,
+        )
     }
 }
 
@@ -4504,7 +4524,7 @@ impl WorldFx {
             context,
             birth_context,
             self.frame_pacing.shifted_count(13),
-            false,
+            particle.suppresses_impact_damage,
         );
     }
 
@@ -4530,13 +4550,8 @@ impl WorldFx {
             let z_raw = parent_raw[2].wrapping_add(z_offset);
             let terrain_y_raw = bilinear_terrain_height_raw(context.terrain, x_raw, z_raw);
             let wave_floor_raw = coarse_terrain_height_raw(context.terrain, x_raw, z_raw);
-            let wave_y_raw = wave_surface_raw(
-                x_raw,
-                z_raw,
-                birth_context.retail_tick as i32,
-                context.terrain.sea_level_raw(),
-                wave_floor_raw,
-            );
+            let wave_y_raw =
+                context.wave_helper_raw(x_raw, z_raw, wave_floor_raw, birth_context.retail_tick);
             if terrain_y_raw <= wave_y_raw {
                 let mut burst = single_descriptor_particle_burst(
                     raw_position_to_world([x_raw, wave_y_raw, z_raw]),
@@ -5559,12 +5574,13 @@ fn displaced_water_surface(
 /// outside a `0x200` band round the sea level and over cells below it; any
 /// other meets the flat sea. `None` where the world has no water.
 fn particle_water(
-    terrain: &TerrainGrid,
+    context: TerrainCollisionContext<'_>,
     position: [f32; 3],
     radius: f32,
     retail_tick: u32,
     on_screen: bool,
 ) -> Option<(u8, i32)> {
+    let terrain = context.terrain;
     if !terrain.water_enabled() {
         return None;
     }
@@ -5587,13 +5603,7 @@ fn particle_water(
     if bottom - 0x200 > sea || i32::from(ground) >= sea {
         return Some((2, sea));
     }
-    let level = i32::from(wave_surface_raw(
-        x,
-        z,
-        retail_tick as i32,
-        terrain.sea_level_raw(),
-        ground,
-    ));
+    let level = i32::from(context.wave_helper_raw(x, z, ground, retail_tick));
     let state = if bottom > level {
         2
     } else {
@@ -5610,7 +5620,7 @@ fn particle_water_level(
 ) -> Option<f32> {
     let radius = f32::from(particle.collision_radius_raw) / 256.0;
     particle_water(
-        context.terrain,
+        context,
         particle.position,
         radius,
         retail_tick,
@@ -5628,7 +5638,7 @@ fn classify_particle_water(
     on_screen: bool,
 ) -> u8 {
     if let Some(context) = terrain_context {
-        return particle_water(context.terrain, position, radius, retail_tick, on_screen)
+        return particle_water(context, position, radius, retail_tick, on_screen)
             .map_or(2, |(state, _)| state);
     }
     let Some(surface_y) = flat_sea_level else {
@@ -7465,6 +7475,7 @@ mod tests {
             terrain_objects: None,
             ground_response_selectors: [0; 8],
             water_response_selectors: [0; 8],
+            waves_enabled: true,
         };
         let parent = world_particle(
             [0.0; 3],
@@ -7536,6 +7547,7 @@ mod tests {
             terrain_objects: None,
             ground_response_selectors: [0; 8],
             water_response_selectors: [0; 8],
+            waves_enabled: true,
         };
         let mut primary = WorldFx::new();
         primary.frame_pacing.count_scale_q16 = 0xffff;
@@ -7598,6 +7610,7 @@ mod tests {
             terrain_objects: None,
             ground_response_selectors: [7; 8],
             water_response_selectors: [7; 8],
+            waves_enabled: true,
         };
         for (scale, expected_children) in [(0, 1), (0xffff, 3)] {
             let mut fx = WorldFx::new();
@@ -7653,6 +7666,7 @@ mod tests {
             terrain_objects: None,
             ground_response_selectors: [6; 8],
             water_response_selectors: [6; 8],
+            waves_enabled: true,
         };
         let mut wet = WorldFx::new();
         wet.particles.test_allocate(descriptor_test_particle(
@@ -8110,6 +8124,7 @@ mod tests {
             terrain_objects: Some(&objects),
             ground_response_selectors: [5; 8],
             water_response_selectors: [7; 8],
+            waves_enabled: true,
         };
         let pool = solid_sphere_pool(200);
         let mut fx = WorldFx::new();
@@ -8172,6 +8187,7 @@ mod tests {
             terrain_objects: None,
             ground_response_selectors: [0; 8],
             water_response_selectors: [0; 8],
+            waves_enabled: true,
         };
         let mut fx = WorldFx::new();
         let parent_slot = fx
@@ -8217,6 +8233,7 @@ mod tests {
             terrain_objects: None,
             ground_response_selectors: [7; 8],
             water_response_selectors: [0; 8],
+            waves_enabled: true,
         };
         let mut fx = WorldFx::new();
         let parent_slot = fx
@@ -8922,6 +8939,7 @@ mod tests {
             terrain_objects: None,
             ground_response_selectors: [0; 8],
             water_response_selectors: [0; 8],
+            waves_enabled: true,
         };
         let target_handle = 0x04aa_0001;
         let mut fx = WorldFx::new();
@@ -9261,6 +9279,7 @@ mod tests {
             terrain_objects: None,
             ground_response_selectors: ground_responses,
             water_response_selectors: [0; 8],
+            waves_enabled: true,
         };
         let mut expected_rng = 0;
         for _ in 0..PLAYER_DOWNWASH_RESPONSE_COUNT {
@@ -9304,6 +9323,7 @@ mod tests {
                 terrain_objects: None,
                 ground_response_selectors: ground_responses,
                 water_response_selectors: [0; 8],
+                waves_enabled: true,
             };
             let mut expected_rng = 0;
             for _ in 0..PLAYER_DOWNWASH_RESPONSE_COUNT {
@@ -9344,6 +9364,7 @@ mod tests {
                 terrain_objects: None,
                 ground_response_selectors: ground_responses,
                 water_response_selectors: [0; 8],
+                waves_enabled: true,
             };
             let mut fx = full_rate_world_fx();
             fx.emit_player_surface_effect_raw(
@@ -9373,6 +9394,7 @@ mod tests {
             terrain_objects: None,
             ground_response_selectors: ground_responses,
             water_response_selectors: [0; 8],
+            waves_enabled: true,
         };
         let position_raw = [0x400, 10, 0x500];
         let position = raw_position_to_world(position_raw);
@@ -9454,6 +9476,7 @@ mod tests {
             terrain_objects: None,
             ground_response_selectors: [0; 8],
             water_response_selectors: [0; 8],
+            waves_enabled: true,
         };
         let spawn =
             single_descriptor_particle_burst([0.0, -1.0, 0.0], 60, [0, -400, 0], None).particles[0];
@@ -9487,6 +9510,7 @@ mod tests {
             terrain_objects: None,
             ground_response_selectors: [0; 8],
             water_response_selectors: [6; 8],
+            waves_enabled: true,
         };
         let x_raw = 0x400;
         let z_raw = 0x500;
@@ -9561,6 +9585,7 @@ mod tests {
             terrain_objects: None,
             ground_response_selectors: [0; 8],
             water_response_selectors: [6; 8],
+            waves_enabled: true,
         };
         let mut fx = WorldFx::new();
         fx.rng_state = seed;
@@ -9581,6 +9606,77 @@ mod tests {
         assert!(fx.take_positional_sounds().is_empty());
     }
 
+    /// `0x00445920` returns the sea, not the floor it was given, where the
+    /// sea is not above that floor or the world has no waves.
+    #[test]
+    fn water_spray_over_a_dry_cell_or_a_still_world_sits_at_the_sea() {
+        let mut dry_cell = flat_terrain(-128, 6);
+        dry_cell.header[0] = 0;
+        terrain_cell_mut(&mut dry_cell, 4, 5).height = 1;
+        let mut wet = flat_terrain(-128, 6);
+        wet.header[0] = 0;
+        let tick = (0..4096)
+            .find(|tick| wave_surface_raw(0x04c0, 0x05c0, *tick, 0, -0x1000) != 0)
+            .unwrap() as u32;
+        let seed = 0;
+        let mut rng = seed;
+        let x_offset = ((retail_random_u16(&mut rng) >> 7) as i16).wrapping_sub(0x100);
+        let z_offset = ((retail_random_u16(&mut rng) >> 7) as i16).wrapping_sub(0x100);
+        let parent = [0x04c0 - x_offset, 0, 0x05c0 - z_offset];
+        for (terrain, waves_enabled) in [(&dry_cell, true), (&wet, false)] {
+            let context = TerrainCollisionContext {
+                terrain,
+                terrain_objects: None,
+                ground_response_selectors: [0; 8],
+                water_response_selectors: [6; 8],
+                waves_enabled,
+            };
+            let mut fx = full_rate_world_fx();
+            fx.rng_state = seed;
+            fx.emit_jittered_water_surface_spray(
+                raw_position_to_world(parent),
+                context,
+                ParticleBirthContext {
+                    environment: ParticleEnvironment::Terrain(context),
+                    retail_tick: tick,
+                },
+                1,
+                false,
+            );
+            let spray = fx.particles.slots.iter().flatten().next().unwrap();
+            assert_eq!(spray.position[1], 0.0, "waves={waves_enabled}");
+        }
+    }
+
+    /// `0x0043E8A0` selector 6 stores the parent's `+0x1D` bit 0 in each spray.
+    #[test]
+    fn downwash_spray_keeps_the_parents_damage_suppression() {
+        let mut terrain = flat_terrain(-128, 6);
+        terrain.header[0] = 0;
+        let context = TerrainCollisionContext {
+            terrain: &terrain,
+            terrain_objects: None,
+            ground_response_selectors: [0; 8],
+            water_response_selectors: [6; 8],
+            waves_enabled: true,
+        };
+        let mut parent =
+            descriptor_test_particle(METEOR_SCATTER_CLASS, [4.0, 0.0, 5.0], [0; 3], None);
+        parent.suppresses_impact_damage = true;
+        let mut fx = full_rate_world_fx();
+        fx.emit_player_water_downwash(
+            &parent,
+            context,
+            ParticleBirthContext {
+                environment: ParticleEnvironment::Terrain(context),
+                retail_tick: 0,
+            },
+        );
+        let mut sprays = fx.particles.slots.iter().flatten().peekable();
+        assert!(sprays.peek().is_some());
+        assert!(sprays.all(|spray| spray.suppresses_impact_damage));
+    }
+
     #[test]
     fn shared_water_spray_wet_rng_and_audio_survive_allocator_rejection() {
         let mut terrain = flat_terrain(-128, 6);
@@ -9590,6 +9686,7 @@ mod tests {
             terrain_objects: None,
             ground_response_selectors: [0; 8],
             water_response_selectors: [6; 8],
+            waves_enabled: true,
         };
         let parent_position = [4.0, 0.0, 5.0];
         let seed = (0..u32::MAX)
@@ -9749,6 +9846,7 @@ mod tests {
             terrain_objects: None,
             ground_response_selectors: [0; 8],
             water_response_selectors: [0; 8],
+            waves_enabled: true,
         };
         let mut fx = WorldFx::new();
         fx.emit_alien_hive_particle_raw([-128, 0, i16::MIN], 7);
@@ -9772,6 +9870,7 @@ mod tests {
             terrain_objects: None,
             ground_response_selectors: [0; 8],
             water_response_selectors: [0; 8],
+            waves_enabled: true,
         };
         let mut infected_fx = WorldFx::new();
         infected_fx.emit_alien_hive_particle_raw([-128, 0, i16::MIN], 7);
@@ -9789,6 +9888,7 @@ mod tests {
             terrain_objects: None,
             ground_response_selectors: [0; 8],
             water_response_selectors: [0; 8],
+            waves_enabled: true,
         };
         let mut fx = WorldFx::new();
         fx.emit_terrain_contact_particle_raw(DefecateVirusParticleEmission::new(
@@ -9820,12 +9920,14 @@ mod tests {
             terrain_objects: None,
             ground_response_selectors: [0; 8],
             water_response_selectors: [0; 8],
+            waves_enabled: true,
         };
         let infected_context = TerrainCollisionContext {
             terrain: &infected_terrain,
             terrain_objects: None,
             ground_response_selectors: [0; 8],
             water_response_selectors: [0; 8],
+            waves_enabled: true,
         };
 
         // Virgin allocation descends through physical slots. Allocate class 6
@@ -9932,6 +10034,7 @@ mod tests {
             terrain_objects: None,
             ground_response_selectors: [0; 8],
             water_response_selectors: [0; 8],
+            waves_enabled: true,
         };
         let mut fx = WorldFx::new();
         fx.emit_defecate_virus_particle_raw(DefecateVirusParticleEmission::new(
@@ -9956,6 +10059,7 @@ mod tests {
             terrain_objects: None,
             ground_response_selectors: [6; 8],
             water_response_selectors: [0; 8],
+            waves_enabled: true,
         };
         let x = 4.75;
         let z = 5.75;
@@ -10518,6 +10622,7 @@ mod tests {
             terrain_objects: None,
             ground_response_selectors: [0; 8],
             water_response_selectors: [0; 8],
+            waves_enabled: true,
         };
         let survivors = |y: f32| {
             let mut fx = WorldFx::new();
@@ -10787,6 +10892,7 @@ mod tests {
             terrain_objects: None,
             ground_response_selectors: [0; 8],
             water_response_selectors: [0; 8],
+            waves_enabled: true,
         };
         let radius_raw = CARGO_TRANSFER_RADIUS_RAW as i16;
         let radius = f32::from(CARGO_TRANSFER_RADIUS_RAW) / 256.;
@@ -10833,6 +10939,7 @@ mod tests {
             terrain_objects: None,
             ground_response_selectors: [0; 8],
             water_response_selectors: [0; 8],
+            waves_enabled: true,
         };
         let (tick, wave) = (0..100_u32)
             .map(|tick| {
@@ -10848,6 +10955,14 @@ mod tests {
         let flat = if wave > 0. { 2 } else { 0 };
         assert_eq!(classify(false), flat);
         assert_eq!(classify(true), 2 - flat);
+        // 4402EA passes DAT_004FECE4: without waves the seen particle meets
+        // the flat sea too.
+        let still = TerrainCollisionContext {
+            waves_enabled: false,
+            ..context
+        };
+        let seen = classify_particle_water(Some(still), None, position, 0., tick, true);
+        assert_eq!(seen, flat);
     }
 
     #[test]
@@ -11242,6 +11357,7 @@ mod tests {
             terrain_objects: Some(&objects),
             ground_response_selectors: [5; 8],
             water_response_selectors: [7; 8],
+            waves_enabled: true,
         };
         let pool = solid_sphere_pool(200);
         let mut parent = descriptor_test_particle(5, [4.0, 2.0, 5.0], [1_000, 0, 0], Some(7));
@@ -11302,6 +11418,7 @@ mod tests {
             terrain_objects: Some(&objects),
             ground_response_selectors: [5; 8],
             water_response_selectors: [7; 8],
+            waves_enabled: true,
         };
         let pool = solid_sphere_pool(200);
         let mut parent = descriptor_test_particle(5, [4.0, 2.0, 5.0], [1_000, 0, 0], Some(7));
@@ -11347,6 +11464,7 @@ mod tests {
             terrain_objects: Some(&objects),
             ground_response_selectors: [5; 8],
             water_response_selectors: [7; 8],
+            waves_enabled: true,
         };
         let pool = solid_sphere_pool(200);
         let mut parent = descriptor_test_particle(5, [4.0, 2.0, 5.0], [1_000, 0, 0], Some(7));
@@ -11385,6 +11503,7 @@ mod tests {
             terrain_objects: Some(&objects),
             ground_response_selectors: [5; 8],
             water_response_selectors: [7; 8],
+            waves_enabled: true,
         };
         let pool = solid_sphere_pool(200);
         let mut parent = descriptor_test_particle(4, [4.0, 2.0, 5.0], [1_000, 0, 0], Some(7));
@@ -11477,6 +11596,7 @@ mod tests {
             terrain_objects: Some(&objects),
             ground_response_selectors: [5; 8],
             water_response_selectors: [7; 8],
+            waves_enabled: true,
         };
         let pool = solid_sphere_pool(200);
         let mut parent = descriptor_test_particle(54, [4.0, 2.0, 5.0], [1_000, 0, 0], Some(7));
@@ -11616,6 +11736,7 @@ mod tests {
             terrain_objects: None,
             ground_response_selectors: [0; 8],
             water_response_selectors: [0; 8],
+            waves_enabled: true,
         };
         let mut parent = descriptor_test_particle(
             PRIMARY_BULLET_PARTICLE_CLASS,
@@ -12183,6 +12304,7 @@ mod tests {
             terrain_objects: None,
             ground_response_selectors: [5; 8],
             water_response_selectors: [5; 8],
+            waves_enabled: true,
         };
         let mut fx = WorldFx::new();
         fx.queue(WorldEvent::ParticleBurst(ParticleBurst {
@@ -12223,6 +12345,7 @@ mod tests {
             terrain_objects: None,
             ground_response_selectors: [6; 8],
             water_response_selectors: [5; 8],
+            waves_enabled: true,
         };
         let x = 4.75;
         let z = 5.75;
@@ -12276,6 +12399,7 @@ mod tests {
             terrain_objects: None,
             ground_response_selectors: [5; 8],
             water_response_selectors: [6; 8],
+            waves_enabled: true,
         };
         let x = 4.0;
         let z = 5.0;
@@ -12334,6 +12458,7 @@ mod tests {
             terrain_objects: None,
             ground_response_selectors: [6; 8],
             water_response_selectors: [6; 8],
+            waves_enabled: true,
         };
         let class_seven = world_particle([4.0, 0.0, 5.0], surface_response_particle(7, [0, -8, 0]));
         let mut fx = WorldFx::new();
@@ -12391,6 +12516,7 @@ mod tests {
             terrain_objects: None,
             ground_response_selectors: [0; 8],
             water_response_selectors: [0; 8],
+            waves_enabled: true,
         };
         let x = 40.0;
         let z = 72.0;
@@ -12771,6 +12897,7 @@ mod tests {
             terrain_objects: Some(&objects),
             ground_response_selectors: [5; 8],
             water_response_selectors: [7; 8],
+            waves_enabled: true,
         };
         let pool = solid_sphere_pool(200);
         let mut fx = WorldFx::new();
@@ -12852,6 +12979,7 @@ mod tests {
             terrain_objects: Some(&objects),
             ground_response_selectors: [0; 8],
             water_response_selectors: [0; 8],
+            waves_enabled: true,
         };
         let pool = solid_sphere_pool(200);
         let mut parent = descriptor_test_particle(
@@ -12929,6 +13057,7 @@ mod tests {
             terrain_objects: Some(&objects),
             ground_response_selectors: [5; 8],
             water_response_selectors: [7; 8],
+            waves_enabled: true,
         };
         let pool = solid_sphere_pool(200);
         let mut fx = WorldFx::new();
@@ -13018,6 +13147,7 @@ mod tests {
             terrain_objects: Some(&objects),
             ground_response_selectors: [0; 8],
             water_response_selectors: [0; 8],
+            waves_enabled: true,
         };
         let pool = solid_sphere_pool(200);
         let mut fx = WorldFx::new();
@@ -13126,6 +13256,7 @@ mod tests {
             terrain_objects: Some(&objects),
             ground_response_selectors: [0; 8],
             water_response_selectors: [0; 8],
+            waves_enabled: true,
         };
         let mut pool = solid_sphere_pool(200);
         let infected_variant = pool.0[0].clone();
@@ -13201,6 +13332,7 @@ mod tests {
             terrain_objects: Some(&objects),
             ground_response_selectors: [0; 8],
             water_response_selectors: [0; 8],
+            waves_enabled: true,
         };
         let mut pool = solid_sphere_pool(200);
         pool.0.push(pool.0[0].clone());
@@ -13345,6 +13477,7 @@ mod tests {
             terrain_objects: None,
             ground_response_selectors: [5; 8],
             water_response_selectors: [6; 8],
+            waves_enabled: true,
         };
         let impacts = fx
             .update(
@@ -13413,6 +13546,7 @@ mod tests {
             terrain_objects: None,
             ground_response_selectors: [12; 8],
             water_response_selectors: [6; 8],
+            waves_enabled: true,
         };
         let impacts = fx
             .update(
@@ -13460,6 +13594,7 @@ mod tests {
             terrain_objects: None,
             ground_response_selectors: [5; 8],
             water_response_selectors: [6; 8],
+            waves_enabled: true,
         };
         let mut fx = WorldFx::new();
         fx.queue_primary_fire_batch(&[upgraded_primary_event(0.05, [0.0; 3])], None);
@@ -13501,6 +13636,7 @@ mod tests {
             terrain_objects: None,
             ground_response_selectors: [6; 8],
             water_response_selectors: [6; 8],
+            waves_enabled: true,
         };
         let mut fx = WorldFx::new();
         fx.queue_primary_fire_batch(&[upgraded_primary_event(0.05, [0.0; 3])], None);
@@ -13555,6 +13691,7 @@ mod tests {
             terrain_objects: None,
             ground_response_selectors: [6; 8],
             water_response_selectors: [6; 8],
+            waves_enabled: true,
         };
         let mut fx = WorldFx::new();
         fx.update(ParticleUpdateRequest::terrain(0, 0, context));
@@ -13646,6 +13783,7 @@ mod tests {
             terrain_objects: None,
             ground_response_selectors: [0; 8],
             water_response_selectors: [0; 8],
+            waves_enabled: true,
         };
         let position = [40.0, 0.0, 72.0];
         let retail_tick = (1_u32 << 24) + 1;
@@ -13680,6 +13818,7 @@ mod tests {
             terrain_objects: None,
             ground_response_selectors: [7; 8],
             water_response_selectors: [7; 8],
+            waves_enabled: true,
         };
         let mut fx = WorldFx::new();
         fx.update(ParticleUpdateRequest::terrain(0, 0, context));
@@ -13741,6 +13880,7 @@ mod tests {
             terrain_objects: None,
             ground_response_selectors: [6; 8],
             water_response_selectors: [6; 8],
+            waves_enabled: true,
         };
         let mut fx = WorldFx::new();
         fx.queue_primary_fire_batch(&[primary_event(0.1, [0.0; 3])], None);
@@ -14997,6 +15137,7 @@ mod tests {
                 terrain_objects: None,
                 ground_response_selectors: [0; 8],
                 water_response_selectors: [0; 8],
+                waves_enabled: true,
             }),
         ));
         let after = fx.test_particles_in_virgin_birth_order()[0];
@@ -15512,6 +15653,7 @@ mod tests {
             terrain_objects: Some(&objects),
             ground_response_selectors: [0; 8],
             water_response_selectors: [0; 8],
+            waves_enabled: true,
         };
         let mut entity_handler_calls = 0;
         let mut static_handler_calls = 0;
@@ -15652,6 +15794,7 @@ mod tests {
             terrain_objects: Some(&objects),
             ground_response_selectors: [5; 8],
             water_response_selectors: [7; 8],
+            waves_enabled: true,
         };
         let pool = solid_sphere_pool(200);
         let parent =
@@ -15773,6 +15916,7 @@ mod tests {
             terrain_objects: Some(&objects),
             ground_response_selectors: [0; 8],
             water_response_selectors: [0; 8],
+            waves_enabled: true,
         };
         let pool = solid_sphere_pool(200);
         let mut parent =
@@ -15827,6 +15971,7 @@ mod tests {
             terrain_objects: None,
             ground_response_selectors: [7; 8],
             water_response_selectors: [7; 8],
+            waves_enabled: true,
         };
         let mut fx = full_rate_world_fx();
         fx.particles.test_allocate(descriptor_test_particle(
@@ -15894,6 +16039,7 @@ mod tests {
             terrain_objects: None,
             ground_response_selectors: [6; 8],
             water_response_selectors: [6; 8],
+            waves_enabled: true,
         };
         let mut fx = full_rate_world_fx();
         fx.particles.test_allocate(descriptor_test_particle(
@@ -15963,6 +16109,7 @@ mod tests {
             terrain_objects: None,
             ground_response_selectors: [7; 8],
             water_response_selectors: [6; 8],
+            waves_enabled: true,
         };
         let mut parent = descriptor_test_particle(
             COMMON_EXPLOSION_SCATTER_CLASS,
@@ -16037,6 +16184,7 @@ mod tests {
             terrain_objects: None,
             ground_response_selectors: [7; 8],
             water_response_selectors: [7; 8],
+            waves_enabled: true,
         };
         let parent = descriptor_test_particle(METEOR_SCATTER_CLASS, [4.0, 0.0, 5.0], [0; 3], None);
         let mut fx = full_rate_world_fx();
@@ -16075,6 +16223,7 @@ mod tests {
             terrain_objects: None,
             ground_response_selectors: [7; 8],
             water_response_selectors: [7; 8],
+            waves_enabled: true,
         };
         let parent =
             descriptor_test_particle(METEOR_SCATTER_CLASS, [4.0, 0.0, 5.0], [0; 3], Some(66));

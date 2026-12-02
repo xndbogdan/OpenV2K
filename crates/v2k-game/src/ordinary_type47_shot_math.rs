@@ -45,15 +45,14 @@ pub(crate) fn evaluate_type47_aim_error(
 ) -> i16 {
     let displacement = wrapped_displacement(source_position_raw, target_position_raw);
     let normalized = normalize_retail_q31(displacement, 0);
-    let lateral_raw = (q31_dot_wrapping(normalized, right_q31) >> 16) as i16;
-    if q31_dot_wrapping(normalized, forward_q31) < 0 {
-        if lateral_raw < 1 {
-            -0x7fff
-        } else {
-            0x7fff
-        }
+    let lateral = q31_dot_wrapping(normalized, right_q31);
+    if q31_dot_wrapping(normalized, forward_q31) >= 0 {
+        (lateral >> 16) as i16
+    } else if lateral > 0 {
+        // `0x41E682`: behind, the side comes from the unshifted dot.
+        0x7fff
     } else {
-        lateral_raw
+        -0x7fff
     }
 }
 
@@ -379,6 +378,15 @@ mod tests {
 
     fn shot_basis() -> ([i16; 3], [i32; 3], [i32; 3]) {
         ([0; 3], [i32::MAX, 0, 0], [0, 0, i32::MAX])
+    }
+
+    /// `0x41E682`: dead astern, a sideways dot under one angle unit still
+    /// picks its side.
+    #[test]
+    fn a_target_barely_beside_dead_astern_keeps_its_side() {
+        let (source, right, forward) = shot_basis();
+        let aim = |x| evaluate_type47_aim_error(source, right, forward, [x, 25_000, -25_000]);
+        assert_eq!((aim(1), aim(0), aim(-1)), (0x7fff, -0x7fff, -0x7fff));
     }
 
     fn snapshot(

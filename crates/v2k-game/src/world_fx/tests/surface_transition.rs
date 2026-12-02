@@ -70,6 +70,7 @@ fn source_specific_ground_replacements_keep_physical_address_provenance_and_mode
         terrain_objects: None,
         ground_response_selectors: [0; 8],
         water_response_selectors: [0; 8],
+        waves_enabled: true,
     };
     for (source, replacement) in SOURCE_REPLACEMENTS {
         let mut fx = WorldFx::new();
@@ -126,6 +127,7 @@ fn all_source_water_replacements_continue_only_the_current_mode_three_ground_tai
         terrain_objects: None,
         ground_response_selectors: [0; 8],
         water_response_selectors: [0; 8],
+        waves_enabled: true,
     };
     for (source, _) in SOURCE_REPLACEMENTS {
         let mut fx = WorldFx::new();
@@ -157,6 +159,7 @@ fn water_replacement_ground_child_uses_current_emitter_and_allocation_precedes_p
         terrain_objects: None,
         ground_response_selectors: [7; 8],
         water_response_selectors: [0; 8],
+        waves_enabled: true,
     };
     let emitter = ParticleOwnerAtBirth {
         entity_id: 0x0423_0007,
@@ -228,6 +231,7 @@ fn class_57_lands_through_its_own_e3d0_slot_on_ground_and_water() {
             terrain_objects: None,
             ground_response_selectors: [ground; 8],
             water_response_selectors: [0; 8],
+            waves_enabled: true,
         };
         let mut fx = WorldFx::new();
         let slot = fx
@@ -254,6 +258,7 @@ fn class_57_lands_through_its_own_e3d0_slot_on_ground_and_water() {
         terrain_objects: None,
         ground_response_selectors: [0; 8],
         water_response_selectors: [0; 8],
+        waves_enabled: true,
     };
     let mut fx = WorldFx::new();
     let slot = fx

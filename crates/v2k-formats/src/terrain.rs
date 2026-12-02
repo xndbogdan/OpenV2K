@@ -191,7 +191,9 @@ impl TerrainGrid {
 /// arithmetic wraps like the retail 32-bit code; every sine comes from the
 /// exact `0x004D14D0` table; and both shifted sine terms narrow to signed words
 /// before they are added. The returned surface is clamped to the supplied
-/// floor.
+/// floor, and is the floor where the sea is not above it: that is
+/// `FUN_00445920` with the ground maximum most of its callers apply. The
+/// helper alone returns the sea there; see [`water_surface_raw`].
 pub fn wave_surface_raw(
     x_raw: i16,
     z_raw: i16,

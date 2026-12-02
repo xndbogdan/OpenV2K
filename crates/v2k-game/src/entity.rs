@@ -5491,6 +5491,14 @@ impl EntityManager {
                     terrain_objects,
                 }),
         );
+        // `0x0041BC20` ends by clearing capability 8 of a Sub-N body (only
+        // the Hive has one) when the session is in phase 4.
+        let demo_sub_n_clears = match sub_n_runtime {
+            RetailRuntimeValue::Known(Some(_)) if manager.session_phase_4 => {
+                crate::hive_controller::OBJECTIVE_CAPABILITY_BIT
+            }
+            _ => 0,
+        };
         let authored_radial_emitter = match initializer.initial_behavior {
             RetailRuntimeValue::Known(Some(selection)) => {
                 AuthoredRadialEmitterController::from_authored_spawn(
@@ -5737,7 +5745,8 @@ impl EntityManager {
             velocity: [0.0, 0.0, 0.0],
             surface_lifetime_timer_ms_at_0x48: RetailRuntimeValue::Known(0),
             mass_raw: metadata.map_or(0, |metadata| metadata.mass_raw),
-            capability_flags: metadata.map_or(0, |metadata| metadata.capability_flags),
+            capability_flags: metadata.map_or(0, |metadata| metadata.capability_flags)
+                & !demo_sub_n_clears,
             attached_to: None,
             model_slots,
             model_index,

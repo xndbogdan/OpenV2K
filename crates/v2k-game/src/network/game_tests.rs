@@ -344,3 +344,13 @@ fn a_peers_attach_and_drop_name_the_owners_body_and_the_peers_craft() {
         ]
     );
 }
+
+/// `FUN_00469520` keeps one of the 64 slots empty.
+#[test]
+fn the_inbound_ring_holds_63_messages() {
+    let mut ring = std::collections::VecDeque::new();
+    for message in 0..=64u8 {
+        push_inbound(&mut ring, vec![message]);
+    }
+    assert_eq!((ring.len(), ring.back()), (63, Some(&vec![62])));
+}

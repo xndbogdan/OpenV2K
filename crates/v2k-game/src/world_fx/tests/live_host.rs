@@ -23,6 +23,7 @@ impl ParticleTraversalHost for MutableWorldHost {
                 terrain_objects: None,
                 ground_response_selectors: [0; 8],
                 water_response_selectors: [0; 8],
+                waves_enabled: true,
             }),
             callbacks: ParticleCallbackContext {
                 owner_motions: &self.motions,

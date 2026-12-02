@@ -52,6 +52,9 @@ const EMPTY_AMMO_SUCCESSORS: [(u32, u32); 8] = [
     (0x1c, 0x08),
 ];
 
+/// `FUN_00444FA0`'s fire budget for an infinite descriptor.
+const INFINITE_AMMO_BUDGET: u32 = 0x378;
+
 /// Byte-exact runtime descriptor installed in the default weapon slot.
 pub const DEFAULT_WEAPON_DESCRIPTOR_RAW: [u8; WEAPON_DESCRIPTOR_BYTES] = [
     0x01, 0x00, 0x00, 0x00, 0x78, 0x03, 0x00, 0x00, 0x00, 0x01, 0x08, 0x05, 0x07, 0x00, 0x58, 0x00,
@@ -682,6 +685,18 @@ impl WeaponInventory {
         }
     }
 
+    /// `0x00445233`: every fire visit stores the budget it has left, so an
+    /// infinite slot reads 888 less that visit's shots (network death drops
+    /// and saves carry the word). Finite slots count in `commit_round`.
+    pub fn store_infinite_budget(&mut self, slot: usize, shots: usize) {
+        if let Some(slot) = self.slots.get_mut(slot) {
+            if slot.ammunition() == Ammunition::Infinite {
+                let shots = u32::try_from(shots).unwrap_or(u32::MAX);
+                slot.set_stored_resource_count(INFINITE_AMMO_BUDGET.saturating_sub(shots));
+            }
+        }
+    }
+
     fn first_usable_successor_slot(&self, exhausted_selector: u32) -> Option<usize> {
         let mut selector = exhausted_selector;
         let mut visited = [false; u8::MAX as usize + 1];
@@ -1093,6 +1108,24 @@ mod tests {
         assert_eq!(inventory.fire_slot_seen(), 2);
         assert!(!inventory.relocate_selected_to_tail_on_fire(), "once");
         assert_eq!(inventory.cycle(WeaponCycleDirection::Forward), 0);
+    }
+
+    /// An infinite slot reads 888 less its last fire visit's shots.
+    #[test]
+    fn an_infinite_slot_stores_the_budget_its_last_visit_left() {
+        let mut inventory = WeaponInventory::new();
+        for (shots, stored) in [(2, 886), (0, 888)] {
+            inventory.store_infinite_budget(0, shots);
+            assert_eq!(
+                inventory.selected_descriptor().stored_resource_count(),
+                stored
+            );
+            assert_eq!(inventory.selected_ammunition(), Ammunition::Infinite);
+        }
+        inventory.acquire_weapon(selector_two(5));
+        let finite = inventory.selected_slot();
+        inventory.store_infinite_budget(finite, 2);
+        assert_eq!(inventory.selected_ammunition(), Ammunition::Finite(5));
     }
 
     #[test]

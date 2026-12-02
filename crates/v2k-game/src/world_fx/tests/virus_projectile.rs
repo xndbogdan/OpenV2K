@@ -7,6 +7,7 @@ fn context(terrain: &TerrainGrid, selector: u8) -> TerrainCollisionContext<'_> {
         terrain_objects: None,
         ground_response_selectors: [selector; 8],
         water_response_selectors: [selector; 8],
+        waves_enabled: true,
     }
 }
 

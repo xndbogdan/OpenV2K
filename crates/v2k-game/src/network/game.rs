@@ -25,10 +25,17 @@ use crate::entity::network_body::{
 use crate::entity::EntityManager;
 use crate::entity_collision_state::{RetailRuntimeValue, BODY_BASIS_REBUILT_STATE_BIT};
 
-/// `FUN_00469550(..., 0x40, ...)`: the game channel's inbound ring holds 64
-/// messages; one arriving at a full ring is dropped. Each start frees the
+/// `FUN_00469550(..., 0x40, ...)`: the game channel's inbound ring has 64
+/// slots and holds 63 messages; one arriving at a full ring is dropped. Each start frees the
 /// previous ring first (`FUN_004695A0`).
 pub const INBOUND_MESSAGES: usize = 64;
+
+/// `FUN_00469520`: the ring is full when tail + 1 meets head.
+fn push_inbound(ring: &mut VecDeque<Vec<u8>>, message: Vec<u8>) {
+    if ring.len() < INBOUND_MESSAGES - 1 {
+        ring.push_back(message);
+    }
+}
 /// `FUN_0046BED0` re-arms the network timer every second.
 pub const TIMER_US: u32 = 1_000_000;
 
@@ -290,9 +297,7 @@ impl NetworkGame {
                         framing::walk_records(&data, 0, 1, |_, record| slots.apply(record));
                     }
                     Some((1, _)) => {
-                        if self.inbound.len() < INBOUND_MESSAGES {
-                            self.inbound.push_back(data);
-                        }
+                        push_inbound(&mut self.inbound, data);
                     }
                     _ => {}
                 },

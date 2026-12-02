@@ -18,6 +18,7 @@ fn primary_immediate_burn_changes_later_f800_model_and_target_in_same_traversal(
             terrain_objects: Some(&objects),
             ground_response_selectors: [0; 8],
             water_response_selectors: [0; 8],
+            waves_enabled: true,
         };
         let mut pool = solid_sphere_pool(200);
         pool.0.push(solid_sphere_pool(burned_radius).0.remove(0));

@@ -59,6 +59,7 @@ impl ParticleTraversalHost for Host {
                     terrain_objects: None,
                     ground_response_selectors: [0; 8],
                     water_response_selectors: [0; 8],
+                    waves_enabled: true,
                 })
             } else {
                 self.sea.map_or(ParticleEnvironment::Dry, |sea_level| {
