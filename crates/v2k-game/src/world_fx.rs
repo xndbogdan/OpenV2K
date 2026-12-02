@@ -274,8 +274,10 @@ pub const PLAYER_SUBMERGED_DOWNWASH_PARTICLE_CLASS: u8 = 44;
 /// class 14, deliberately distinct from E230's class-13 impact splash.
 pub const PLAYER_WATER_DOWNWASH_PARTICLE_CLASS: u8 = 14;
 /// `FUN_0043E8A0` maps the live Section-13 response selector through this
-/// exact class table. Selectors 6 and 7 deliberately have no terrain debris.
-pub const PLAYER_DOWNWASH_CLASS_BY_SELECTOR: [u8; 8] = [60, 61, 62, 63, 60, 64, 0, 0];
+/// exact class table (13 entries at 0x4CD750). Selectors 6 and 7 deliberately
+/// have no terrain debris.
+pub const PLAYER_DOWNWASH_CLASS_BY_SELECTOR: [u8; 13] =
+    [60, 61, 62, 63, 60, 64, 0, 0, 65, 66, 66, 63, 60];
 /// Ordinary-frame `DAT_004F72CC == 0x10000` yields eight children per probe.
 pub const PLAYER_DOWNWASH_RESPONSE_COUNT: usize = 8;
 /// Ordinary-frame `DAT_004F72CC == 0x10000` also yields eight selector-six
@@ -9157,7 +9159,9 @@ mod tests {
         for (selector, expected_class) in PLAYER_DOWNWASH_CLASS_BY_SELECTOR
             .into_iter()
             .enumerate()
-            .filter(|(selector, _)| *selector != 6)
+            // A parent contact on selector 6, 11 or 12 returns before the
+            // children (the 11/12 classes are reached from other materials).
+            .filter(|(selector, _)| !matches!(*selector, 6 | 11 | 12))
         {
             let mut ground_responses = [0; 8];
             ground_responses[0] = selector as u8;
@@ -9190,6 +9194,38 @@ mod tests {
                 .iter()
                 .all(|particle| particle.source_class == expected_class));
             assert_eq!(fx.rng_state, expected_rng, "selector {selector}");
+        }
+    }
+
+    #[test]
+    fn downwash_over_ground_selectors_8_to_12_births_the_retail_dust() {
+        // P89: 0x4CD750 has 13 entries; the port's eight dropped these.
+        let terrain = flat_terrain(0, 0);
+        assert_eq!(PLAYER_DOWNWASH_CLASS_BY_SELECTOR[11..], [63, 60]);
+        for (selector, expected_class) in [(8, 65), (9, 66), (10, 66)] {
+            let mut ground_responses = [0; 8];
+            ground_responses[0] = selector;
+            let context = TerrainCollisionContext {
+                terrain: &terrain,
+                terrain_objects: None,
+                ground_response_selectors: ground_responses,
+                water_response_selectors: [0; 8],
+            };
+            let mut fx = full_rate_world_fx();
+            fx.emit_player_surface_effect_raw(
+                player_surface_emission([0x400, 10, 0x500], [0; 3], 1000),
+                -100,
+            );
+            fx.update(ParticleUpdateRequest::terrain(0, 0, context));
+            let particles = fx.test_particles_in_virgin_birth_order();
+            assert_eq!(
+                particles.len(),
+                PLAYER_DOWNWASH_RESPONSE_COUNT,
+                "{selector}"
+            );
+            assert!(particles
+                .iter()
+                .all(|particle| particle.source_class == expected_class));
         }
     }
 

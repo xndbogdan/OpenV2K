@@ -50,7 +50,7 @@ fn seedpods_birth_the_class_50_carrier_instead_of_panicking() {
         .filter(|particle| particle.source_class == 50)
         .collect();
     assert_eq!(pods.len(), 1);
-    assert_eq!(pods[0].owner_id, Some(7));    // The carrier flies through its own update callback without a panic.
+    assert_eq!(pods[0].owner_id, Some(7)); // The carrier flies through its own update callback without a panic.
     for tick in 1..=30 {
         fx.update(ParticleUpdateRequest::dry(20_000, tick));
     }

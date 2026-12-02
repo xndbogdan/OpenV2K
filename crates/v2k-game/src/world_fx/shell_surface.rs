@@ -6,7 +6,8 @@ use super::*;
 
 const SHELL_SURFACE_CALLBACK_VA: u32 = 0x0043_E300;
 /// `DAT_004CD788`: the class `FUN_0043E300` bursts, by surface selector.
-const SHELL_SURFACE_RESPONSE_CLASS_BY_SELECTOR: [u8; 8] = [7, 8, 9, 10, 7, 11, 13, 12];
+const SHELL_SURFACE_RESPONSE_CLASS_BY_SELECTOR: [u8; 13] =
+    [7, 8, 9, 10, 7, 11, 13, 12, 59, 10, 71, 70, 72];
 /// `FUN_0043E300`'s `FUN_00440DC0` scale.
 const SHELL_SURFACE_RESPONSE_SCALE: u32 = 10_000;
 /// E300 returns one (the record is freed) while both horizontal velocity
@@ -75,7 +76,7 @@ impl WorldFx {
     /// 10000, the null owner), sound 90, then either the rest (returns one)
     /// or the bounce: Y on the surface and the vertical word halved and
     /// reversed.
-    fn apply_shell_surface_response(
+    pub(super) fn apply_shell_surface_response(
         &mut self,
         slot: usize,
         selector: u8,
