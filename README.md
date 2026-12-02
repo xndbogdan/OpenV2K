@@ -95,6 +95,9 @@ original behavior:
 - **The C and D beam commands work at high frame rates:** on a fast PC the original ignores C
   (collect) and D (drop). Pass `--beam-commands false` for one run, or set
   `fixes.beam_commands` in `port-config.json`.
+- **Very long sprite ribbons don't wrap across the screen (OpenGL):** the original draws a ribbon
+  too long for its 16-bit arithmetic wrapped across the screen. Set `fixes.far_ribbons` in
+  `port-config.json`. The software renderer draws it as the original does.
 
 ## Reverse-engineering notes
 

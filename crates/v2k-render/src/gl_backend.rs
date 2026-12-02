@@ -184,7 +184,7 @@ fn edge_quad_fade_bytes(
     endpoint_depths_raw: [i32; 2],
 ) -> Option<[u8; 4]> {
     let [start, end] = edge_endpoint_fade_bytes(depth_fade, endpoint_depths_raw);
-    ([start, end] != [u8::MAX; 2]).then_some([start, start, end, end])
+    ([start, end] != [u8::MAX; 2]).then_some([start, end, end, start])
 }
 
 fn selected_model_fog_pass(policy: ModelDepthFade) -> Option<PaletteFogPass> {
@@ -5262,8 +5262,8 @@ mod tests {
 
         assert_eq!(
             edge_quad_fade_bytes(fade, [10 * 256, 12 * 256]),
-            Some([0, 0, 128, 128]),
-            "constructor corners A/B inherit start and C/D inherit end"
+            Some([0, 128, 128, 0]),
+            "the payload's corners are start, end, end, start"
         );
         assert_eq!(
             edge_endpoint_fade_bytes(fade, [14 * 256, 13 * 256]),

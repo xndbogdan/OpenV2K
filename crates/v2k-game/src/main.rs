@@ -2434,6 +2434,7 @@ fn run_game(
         port_fixes.beam_commands = enabled;
     }
     log!("Port fixes: {port_fixes:?}");
+    v2k_render::edge_quads::set_drop_wrapped_ribbons(port_fixes.far_ribbons);
     let beam_expiry = v2k_game::entity::BeamExpiry::from_port_fix(port_fixes.beam_commands);
 
     // Determine backend

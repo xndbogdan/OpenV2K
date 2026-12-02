@@ -196,13 +196,13 @@ impl ScreenIntrinsics {
 /// Retail's payload order is A, C, D, B with `(0,0)`, `(Umax,0)`,
 /// `(Umax,Vmax)`, `(0,Vmax)`. On the constructor's A/B/C/D that is A `(0,0)`,
 /// B `(0,1)`, C `(1,0)`, D `(1,1)`.
-pub const EDGE_QUAD_UVS: [[f32; 2]; 4] = [[0.0, 0.0], [0.0, 1.0], [1.0, 0.0], [1.0, 1.0]];
+pub const EDGE_QUAD_UVS: [[f32; 2]; 4] = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
 
 /// Triangle split matching `FUN_0047EF10`: A-C-D and A-D-B.
 ///
 /// `[0,1,2, 0,2,3]` would split along A-C and leave a hole along the −perp
 /// edge B-D.
-pub const EDGE_QUAD_TRIANGLES: [[usize; 3]; 2] = [[0, 2, 3], [0, 3, 1]];
+pub const EDGE_QUAD_TRIANGLES: [[usize; 3]; 2] = [[0, 1, 2], [0, 2, 3]];
 
 /// Missing-material fallback: white, untextured, masked, brightest flat row.
 const FALLBACK_EDGE_MATERIAL: FaceMaterial = FaceMaterial {
@@ -253,6 +253,77 @@ const DAT_004C5268: [u8; 256] = [
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
 ];
 
+/// Whether a ribbon whose points leave the 16-bit screen range is dropped
+/// (`PortFixes::far_ribbons`) or wraps across the screen as retail draws it.
+static DROP_WRAPPED_RIBBONS: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(true);
+
+/// Set once from the run's port fixes.
+pub fn set_drop_wrapped_ribbons(drop: bool) {
+    DROP_WRAPPED_RIBBONS.store(drop, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The quad of `FUN_00459000` / `FUN_00459550`, shared by both renderers:
+/// corners at the first point, the second, the second and the first, the first
+/// two on the same side. All arithmetic is retail's: 16-bit deltas, a 16-bit
+/// length and Q15 direction, and corner stores that wrap. `sprite` is the
+/// record's width and height. With `drop_wrapped`, a quad whose delta, length
+/// or corner would not survive the truncation is dropped instead. `None` also
+/// where retail divides by zero.
+pub(crate) fn ribbon_corners(
+    a: [i16; 2],
+    b: [i16; 2],
+    half: (i16, i16),
+    sprite: (u32, u32),
+    drop_wrapped: bool,
+) -> Option<[[i16; 2]; 4]> {
+    // A value retail truncates to 16 bits, or nothing if the fix is on and
+    // the truncation would change it.
+    let narrow = |value: i32| {
+        if drop_wrapped {
+            i16::try_from(value).ok()
+        } else {
+            Some(value as i16)
+        }
+    };
+    let delta = |from: i16, to: i16| narrow(i32::from(to) - i32::from(from)).map(i32::from);
+    let (dx, dy) = (delta(a[0], b[0])?, delta(a[1], b[1])?);
+    let root = v2k_formats::fixed_math::retail_integer_sqrt(
+        dx.wrapping_mul(dx).wrapping_add(dy.wrapping_mul(dy)),
+    );
+    let length = i32::from(narrow((root as i32).wrapping_add(1))?);
+    let direction = |d: i32| (d << 15).checked_div(length).map(|u| i32::from(u as i16));
+    let (ux, uy) = (direction(dx)?, direction(dy)?);
+    let (width, height) = sprite;
+    let reach = (height.wrapping_mul(length as u32) as i32)
+        .checked_div(width.wrapping_sub(height).wrapping_mul(2) as i32)?;
+    let ex = reach.wrapping_mul(ux) >> 15;
+    let ey = reach.wrapping_mul(uy) >> 15;
+    let mut px = -((i32::from(half.0) * uy) >> 15);
+    let mut py = (i32::from(half.1) * ux) >> 15;
+    if px as i16 == 0 {
+        px = 1;
+    }
+    if py as i16 == 0 {
+        py = 1;
+    }
+    let corner = |point: [i16; 2], side: i32, end: i32| {
+        let x = i32::from(point[0])
+            .wrapping_add(side * px)
+            .wrapping_add(end.wrapping_mul(ex));
+        let y = i32::from(point[1])
+            .wrapping_add(side * py)
+            .wrapping_add(end.wrapping_mul(ey));
+        Some([narrow(x)?, narrow(y)?])
+    };
+    Some([
+        corner(a, 1, -1)?,
+        corner(b, 1, 1)?,
+        corner(b, -1, 1)?,
+        corner(a, -1, -1)?,
+    ])
+}
+
 /// The four screen-space corners of one `0x22` edge record plus its width
 /// projection midpoint depth. The GL adapter also uses this depth; native
 /// sorted A/B queues instead retain the first endpoint depth. Returns `None` when `DAT_004c5268[or] == 0` (unanimously off
@@ -280,6 +351,7 @@ pub fn build_edge_quad(
         width_end,
         size_operand,
         None,
+        true,
     )
 }
 
@@ -294,24 +366,19 @@ fn build_edge_quad_impl(
     width_end: u16,
     size_operand: i32,
     native_projection: Option<NativeScreenProjection>,
+    drop_wrapped: bool,
 ) -> Option<([[f32; 2]; 4], i32)> {
-    // Near-table slots are i16. Projected endpoints that do not fit cannot
-    // live there without wrapping, which turns a far-off foot into a
-    // viewport sliver. Retail's span filler clips; a wrapped short is not a
-    // clip. dx/dy below then match the stored shorts, so FUN_00457730's i32
-    // sum-of-squares stays in range.
-    let start = (near_table_pixel(start_px.0)?, near_table_pixel(start_px.1)?);
-    let end = (near_table_pixel(end_px.0)?, near_table_pixel(end_px.1)?);
-    let dx = i32::from(end.0) - i32::from(start.0);
-    let dy = i32::from(end.1) - i32::from(start.1);
-    // FUN_00457730(dx*dx+dy*dy) + 1. Two i16 squares fit i32; keep the
-    // i64-then-narrow so a 65535-wide short delta matches the old wrap.
-    let len =
-        integer_sqrt((i64::from(dx) * i64::from(dx) + i64::from(dy) * i64::from(dy)) as i32) + 1;
-
-    // Q15 direction along the edge.
-    let dir_x = ((dx as i64) << 15) / (len as i64);
-    let dir_y = ((dy as i64) << 15) / (len as i64);
+    // The near table holds i16 screen pixels; a point off that range wraps
+    // in retail.
+    let slot = |px: i32| {
+        if drop_wrapped {
+            near_table_pixel(px)
+        } else {
+            Some(px as i16)
+        }
+    };
+    let start = [slot(start_px.0)?, slot(start_px.1)?];
+    let end = [slot(end_px.0)?, slot(end_px.1)?];
 
     // Midpoint depth scales the width projection and the GL window-depth
     // adapter. Native A22/B22 sorted records keep the first endpoint key.
@@ -327,57 +394,13 @@ fn build_edge_quad_impl(
         (0, 0)
     };
 
-    // Tip shift: t = (wEnd*len) / ((wStart-wEnd)*2), applied along the
-    // direction. Both quad ends move by +/-t relative to their endpoints.
-    let denom = (width_start as i64 - width_end as i64) * 2;
-    if denom == 0 {
-        return None;
-    }
-    let t = ((width_end as i64) * (len as i64)) / denom;
-    let pull_x = (t * dir_x) >> 15;
-    let pull_y = (t * dir_y) >> 15;
-
-    let perp_x = -((half_width.0 as i64 * dir_y) >> 15);
-    let perp_y = (half_width.1 as i64 * dir_x) >> 15;
-    // FUN_00459000's degenerate guards: a zero perpendicular component
-    // becomes 1 so near/flat records still rasterize as a hairline.
-    let perp_x = if perp_x == 0 { 1 } else { perp_x };
-    let perp_y = if perp_y == 0 { 1 } else { perp_y };
-
-    // Corner layout verbatim from FUN_00459000: A/B hang off the start point
-    // minus the pull, C/D hang off the end point plus the pull. Screen x/y
-    // are i16 pixels (`(short)` in the near-table slots and outcode compares).
-    let corners_i = [
-        [
-            i64::from(start.0) + perp_x - pull_x,
-            i64::from(start.1) + perp_y - pull_y,
-        ],
-        [
-            i64::from(start.0) - perp_x - pull_x,
-            i64::from(start.1) - perp_y - pull_y,
-        ],
-        [
-            i64::from(end.0) + pull_x + perp_x,
-            i64::from(end.1) + pull_y + perp_y,
-        ],
-        [
-            i64::from(end.0) + pull_x - perp_x,
-            i64::from(end.1) + pull_y - perp_y,
-        ],
-    ];
-    // Near-table slots are i16. Wrapping a 100k-pixel tip-shift into -30k
-    // still looks "straddling" to DAT_004c5268, and GL then rasterizes a
-    // viewport-wide sliver that looks like GPU artifacting. Retail's span
-    // filler clips; a wrapped short is not a clip.
-    if corners_i.iter().any(|c| {
-        c[0] < i64::from(i16::MIN)
-            || c[0] > i64::from(i16::MAX)
-            || c[1] < i64::from(i16::MIN)
-            || c[1] > i64::from(i16::MAX)
-    }) {
-        return None;
-    }
-    let corners_i16 = corners_i.map(|c| [c[0] as i16, c[1] as i16]);
+    let corners_i16 = ribbon_corners(
+        start,
+        end,
+        half_width,
+        (u32::from(width_start), u32::from(width_end)),
+        drop_wrapped,
+    )?;
     if !quad_survives_outcode_lut(corners_i16, intr.width_px, intr.height_px) {
         return None;
     }
@@ -712,10 +735,11 @@ pub fn select_model_edges(request: ModelEdgeRequest<'_>) -> (EdgeSelection, Edge
         match edge.style {
             v2k_formats::models::ModelEdgeStyle::Sprite { size, .. } => {
                 let widths = edge_widths[index];
-                if near_table_pixel(pa.0).is_none()
-                    || near_table_pixel(pa.1).is_none()
-                    || near_table_pixel(pb.0).is_none()
-                    || near_table_pixel(pb.1).is_none()
+                let drop_wrapped = DROP_WRAPPED_RIBBONS.load(std::sync::atomic::Ordering::Relaxed);
+                if drop_wrapped
+                    && [pa.0, pa.1, pb.0, pb.1]
+                        .into_iter()
+                        .any(|px| near_table_pixel(px).is_none())
                 {
                     stats.clip_dropped += 1;
                     stats.quad_overflow += 1;
@@ -736,6 +760,7 @@ pub fn select_model_edges(request: ModelEdgeRequest<'_>) -> (EdgeSelection, Edge
                     widths.1,
                     i32::from(size as i16),
                     native_projection,
+                    drop_wrapped,
                 ) else {
                     stats.clip_dropped += 1;
                     let start = [pa.0 as i16, pa.1 as i16];
@@ -1114,13 +1139,13 @@ mod tests {
         // `==0 -> 1` guard separates each same-end pair by exactly 2px.
         let (corners, _mid) = build_edge_quad((100, 200), (300, 200), 400, 400, &intr(), 4, 12, 48)
             .expect("visible quad");
-        assert_eq!(corners[0][0] - corners[1][0], 2.0, "retail hairline guard");
-        assert_eq!(corners[2][0] - corners[3][0], 2.0);
-        // Screen Y grows downward: corner A (+perp_y) sits below B (-perp_y).
-        assert!(corners[1][1] < corners[0][1]);
-        assert!(corners[3][1] < corners[2][1]);
+        assert_eq!(corners[0][0] - corners[3][0], 2.0, "retail hairline guard");
+        assert_eq!(corners[1][0] - corners[2][0], 2.0);
+        // Screen Y grows downward: the +perp_y corners sit below the -perp_y.
+        assert!(corners[3][1] < corners[0][1]);
+        assert!(corners[2][1] < corners[1][1]);
         assert!(corners[0][0] > 100.0, "start pulled toward +X");
-        assert!(corners[2][0] < 300.0, "end pulled toward -X");
+        assert!(corners[1][0] < 300.0, "end pulled toward -X");
     }
 
     #[test]
@@ -1128,12 +1153,12 @@ mod tests {
         let (corners, _) = build_edge_quad((100, 200), (300, 200), 400, 400, &intr(), 12, 4, 48)
             .expect("visible quad");
         assert!(corners[0][0] < 100.0, "start extended toward -X");
-        assert!(corners[2][0] > 300.0, "end extended toward +X");
+        assert!(corners[1][0] > 300.0, "end extended toward +X");
         // The perpendicular half-height is projected from the size operand
         // at the raw midpoint depth: 48 * scale_y / 400 = 141, and with the
         // Q15 direction (200<<15)/201 = 32604 the offset is
         // (141*32604)>>15 = 140, so the start corners are 280 apart.
-        let spread = (corners[0][1] - corners[1][1]).abs();
+        let spread = (corners[0][1] - corners[3][1]).abs();
         assert_eq!(spread, 280.0);
     }
 
@@ -1144,8 +1169,18 @@ mod tests {
         // hairline instead of a perspective quad.
         let (corners, _) = build_edge_quad((100, 200), (300, 200), 40, 40, &intr(), 4, 12, 48)
             .expect("hairline quad");
-        let spread = (corners[0][1] - corners[1][1]).abs();
+        let spread = (corners[0][1] - corners[3][1]).abs();
         assert_eq!(spread, 2.0);
+    }
+
+    #[test]
+    fn a_far_ribbon_wraps_like_retail_unless_the_fix_drops_it() {
+        let (a, b) = ([-30000_i16, 0], [30000_i16, 0]);
+        // Retail's 16-bit delta is 60000 - 65536, so the ribbon points the
+        // other way and its tips stay on the 16-bit screen.
+        let wrapped = ribbon_corners(a, b, (4, 4), (12, 4), false).unwrap();
+        assert!(wrapped[0][0] > a[0], "{wrapped:?}");
+        assert!(ribbon_corners(a, b, (4, 4), (12, 4), true).is_none());
     }
 
     #[test]
@@ -1551,11 +1586,9 @@ mod tests {
         let quad = &selection.quads[0];
         assert_eq!(quad.endpoint_depths_raw, [64, 512]);
         assert_eq!(quad.mid_depth_raw, 288);
-        // Actual 46CD90 -> A22 PE result. Native payload stores A,C,D,B;
-        // the adapter retains A,B,C,D for its existing triangulation.
-        let corners = quad.screen_corners;
+        // Actual 46CD90 -> A22 PE result, in the payload's corner order.
         assert_eq!(
-            [corners[0], corners[2], corners[3], corners[1]],
+            quad.screen_corners,
             [
                 [4731.0, -118.0],
                 [-309.0, 283.0],

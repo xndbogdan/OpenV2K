@@ -284,6 +284,11 @@ pub struct PortFixes {
     /// clock running either way, so it can still run out.
     #[serde(default = "default_true")]
     pub hidden_trophy_stops_clock: bool,
+    /// Hide a sprite ribbon too long for retail's 16-bit corner arithmetic.
+    /// Retail (`FUN_00459000`) lets it wrap and draws it across the screen.
+    /// OpenGL only: the software renderer draws it as retail does.
+    #[serde(default = "default_true")]
+    pub far_ribbons: bool,
 }
 
 impl Default for PortFixes {
@@ -291,6 +296,7 @@ impl Default for PortFixes {
         Self {
             beam_commands: true,
             hidden_trophy_stops_clock: true,
+            far_ribbons: true,
         }
     }
 }
