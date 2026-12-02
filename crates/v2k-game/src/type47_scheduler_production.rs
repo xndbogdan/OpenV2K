@@ -89,7 +89,6 @@ use crate::ordinary_type47_live::{
     FRESH_LEVEL1_ORDINARY_TYPE47_SPAWN_INDICES,
 };
 use crate::ordinary_type9_wander_owner::OrdinaryType9WanderCallbackStage;
-use crate::sub_h_external_frame::commit_sub_h_geometry;
 use crate::type47_c690::{
     plan_type47_scheduler_c690, Type47C690Reselection, Type47C690ReselectionBlock, Type47C690Slot,
     Type47ImpactC690Outcome, Type47SchedulerC690Request, TYPE47_C690_SUPPRESS_STATE_BIT,
@@ -1051,7 +1050,7 @@ fn tick_type47_class6_wander(
     entity: &mut Entity,
     metadata: Option<&EntityTypeRuntimeMetadata>,
     terrain: Option<&TerrainGrid>,
-    model_records: Option<&[[i16; 4]]>,
+    _model_records: Option<&[[i16; 4]]>,
     elapsed_micros: u32,
     next_random: &mut impl FnMut() -> u32,
 ) -> Result<Type47WanderVisit, OrdinaryType47SchedulerProductionBlock> {
@@ -1118,14 +1117,7 @@ fn tick_type47_class6_wander(
     );
     let result = match mover {
         Ok(outcome) => {
-            commit_type47_chase_pose(
-                entity,
-                metadata,
-                terrain,
-                model_records,
-                outcome,
-                elapsed_micros,
-            );
+            commit_type47_chase_pose(entity, outcome, elapsed_micros);
             match outcome.result {
                 crate::chase_target::ChaseTargetCommonMoverReturn::NonZero => {
                     Type47WanderVisitResult::Continue
@@ -1166,7 +1158,7 @@ fn tick_type47_pursuing_chase(
     world_fx: &mut WorldFx,
     entity_id: u32,
     terrain: Option<&TerrainGrid>,
-    model_records: Option<&[[i16; 4]]>,
+    _model_records: Option<&[[i16; 4]]>,
     elapsed_micros: u32,
     next_shared_random: &mut impl FnMut(&mut WorldFx) -> u32,
 ) -> Result<
@@ -1286,14 +1278,7 @@ fn tick_type47_pursuing_chase(
         Type47ChaseVisitResult::Continue | Type47ChaseVisitResult::Tagged(_)
     ) {
         if let Some(outcome) = applied_mover {
-            commit_type47_chase_pose(
-                entity,
-                metadata.as_ref(),
-                terrain,
-                model_records,
-                outcome,
-                elapsed_micros,
-            );
+            commit_type47_chase_pose(entity, outcome, elapsed_micros);
         }
     }
     Ok(Ok(Type47ChaseVisit { prefix, result }))
@@ -1658,9 +1643,6 @@ fn type47_chase_body_basis(
 
 fn commit_type47_chase_pose(
     entity: &mut Entity,
-    metadata: Option<&EntityTypeRuntimeMetadata>,
-    terrain: Option<&TerrainGrid>,
-    model_records: Option<&[[i16; 4]]>,
     outcome: Type47ChaseMoverOutcome,
     elapsed_micros: u32,
 ) {
@@ -1702,37 +1684,6 @@ fn commit_type47_chase_pose(
             ),
         );
     }
-    // FUN_0041D360 writes PRIMARY_CACHE_VALID / TERRAIN_OFFSET_VALID on the
-    // live 0x3C-byte record. Those bits alias COPY_TARGET / WAIT_FOR_DEPS
-    // in FUN_0041D0A0, so a rest-pose constructor (flags 0) can start a
-    // stride. Presentation still copies the record; this commit is the
-    // writer's live input.
-    let Some(model_records) = model_records else {
-        return;
-    };
-    let Some(metadata) = metadata else {
-        return;
-    };
-    let RetailRuntimeValue::Known(Some(descriptor)) = &metadata.sub_h_external_frame_descriptor
-    else {
-        return;
-    };
-    let axes = match entity.physical_body_basis_q31() {
-        RetailRuntimeValue::Known(basis) => Some([basis.lateral, basis.up, basis.forward]),
-        RetailRuntimeValue::Unresolved => None,
-    };
-    let origin_raw = entity.position_raw();
-    let RetailRuntimeValue::Known(Some(runtime)) = &mut entity.sub_h_external_frame_runtime else {
-        return;
-    };
-    let _ = commit_sub_h_geometry(
-        runtime,
-        descriptor,
-        model_records,
-        origin_raw,
-        axes,
-        |x, z| terrain.map_or(0, |grid| grid.bilinear_height_raw(x, z)),
-    );
 }
 
 fn apply_type47_chase_mover(
@@ -2059,6 +2010,35 @@ mod tests {
             19_500,
             &mut |_: &mut WorldFx| words.next().expect("scripted Type-47 RNG word"),
         )
+    }
+
+    #[test]
+    fn an_undrawn_type47_walker_keeps_its_sub_h_flags_clear() {
+        // G20: only the draw's model walk (0x41D360) sets the leg flags; a
+        // sim visit without a draw leaves them 0 so 0x41D0A0 starts no stride.
+        let (mut manager, publication) = publish_guard_with_in_range_player(12);
+        let owner = OrdinaryType47SchedulerOwner::adopt(&manager, publication).unwrap();
+        let records = vec![[0_i16, 4, 8, 12]; 64];
+        let mut world_fx = WorldFx::new();
+        let terrain = flat_terrain(0);
+        let mut words = [1_u32, 0].into_iter();
+        tick_ordinary_type47_scheduler_owner(
+            &mut manager,
+            owner,
+            &mut world_fx,
+            Some(&terrain),
+            Some(&records),
+            19_500,
+            &mut |_: &mut WorldFx| words.next().unwrap_or(0),
+        );
+        let entity = manager
+            .iter_all()
+            .find(|entity| entity.id == ENTITY_ID)
+            .unwrap();
+        let RetailRuntimeValue::Known(Some(runtime)) = &entity.sub_h_external_frame_runtime else {
+            panic!("the guard carries its Sub-H runtime")
+        };
+        assert!(runtime.records().iter().all(|record| record.flags_raw == 0));
     }
 
     #[test]

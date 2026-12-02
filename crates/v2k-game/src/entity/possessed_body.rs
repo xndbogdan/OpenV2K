@@ -30,7 +30,6 @@ use crate::static_contact::{
     apply_contact_response_raw, scan_deepest_static_contact, static_contact_subject_eligible,
     StaticContactQuery,
 };
-use crate::sub_h_external_frame::commit_sub_h_geometry;
 
 /// `FUN_00444CF0`'s Sub-D rate numerator.
 const PLAYER_CONTROL_STEERING_NUMERATOR: i32 = 0x34;
@@ -345,29 +344,6 @@ impl EntityManager {
         commit_known_common_master_motion(entity, elapsed);
 
         let contact = possessed_static_contact(entity, frame)?;
-        if let Some(model_records) = entity
-            .model_index
-            .and_then(|model| frame.model_pool.global_model(model))
-            .map(|model| model.records.as_slice())
-        {
-            let axes = match entity.physical_body_basis_q31() {
-                RetailRuntimeValue::Known(basis) => Some([basis.lateral, basis.up, basis.forward]),
-                RetailRuntimeValue::Unresolved => None,
-            };
-            let origin_raw = entity.position_raw();
-            if let RetailRuntimeValue::Known(Some(runtime)) =
-                &mut entity.sub_h_external_frame_runtime
-            {
-                let _ = commit_sub_h_geometry(
-                    runtime,
-                    &sub_h,
-                    model_records,
-                    origin_raw,
-                    axes,
-                    |x, z| frame.terrain.bilinear_height_raw(x, z),
-                );
-            }
-        }
         Ok(contact)
     }
 }
