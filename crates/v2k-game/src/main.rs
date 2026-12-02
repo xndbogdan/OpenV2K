@@ -10172,6 +10172,7 @@ fn run_game(
                     primary_weapon = PrimaryWeapon::new();
                 }
                 player_craft.set_primary_joint_pulses(primary_weapon.joint_pulse_words());
+                player_craft.set_turbo(player_capabilities.has_turbo());
 
                 update_targetter_runtime(
                     &mut targetter,

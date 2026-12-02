@@ -510,6 +510,9 @@ pub struct PlayerCraft {
     /// Weapon-component callback words 2 and 3. A successful shot pulses only
     /// the selected side to `0xFFFF`; the weapon scheduler owns the decay.
     primary_joint_pulses: [u16; 2],
+    /// `+0x197` bit 1: 0x420A50 publishes it as callback word 7, which swaps
+    /// the engine shroud's sprite and rides the network record.
+    turbo: bool,
     /// Decoded type-46 Section-12 A/B/C/D values.
     hover_physics: HoverPhysicsConfig,
     /// Persistent target created by `FUN_00420450` once per craft spawn.
@@ -548,6 +551,7 @@ impl PlayerCraft {
             fuel_raw: 0,
             weapon_selector: 0,
             primary_joint_pulses: [0; 2],
+            turbo: false,
             hover_physics,
             hover_target_speed_raw,
         }
@@ -1143,6 +1147,7 @@ impl PlayerCraft {
         v.dynamic[4] = self.weapon_selector;
         v.dynamic[5] = i32::from(self.mode_joint_5);
         v.dynamic[6] = i32::from(self.mode_joint_6);
+        v.dynamic[7] = i32::from(self.turbo);
         v
     }
 
@@ -1160,6 +1165,11 @@ impl PlayerCraft {
     /// the player hierarchy's callback words 2 and 3.
     pub fn set_primary_joint_pulses(&mut self, pulses: [u16; 2]) {
         self.primary_joint_pulses = pulses;
+    }
+
+    /// Publish the turbo capability into callback word 7 (0x420B56).
+    pub fn set_turbo(&mut self, turbo: bool) {
+        self.turbo = turbo;
     }
 
     /// Install descriptor +0x08's callback selector for the equipped weapon.
@@ -2596,6 +2606,14 @@ mod tests {
         let vars = craft.anim_vars();
         assert_eq!(vars.dynamic[2], 63_035);
         assert_eq!(vars.dynamic[3], 15_535);
+    }
+
+    #[test]
+    fn turbo_publishes_to_callback_word_seven() {
+        let mut craft = PlayerCraft::new();
+        assert_eq!(craft.anim_vars().dynamic[7], 0);
+        craft.set_turbo(true);
+        assert_eq!(craft.anim_vars().dynamic[7], 1);
     }
 
     #[test]
