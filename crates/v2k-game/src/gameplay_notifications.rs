@@ -590,9 +590,13 @@ impl GameplayNotifications {
         );
     }
 
-    /// 447280 local death: CA when controller+194 has extra lives, else D9.
+    /// 447280 local death: CA when controller+194 has extra lives. With none
+    /// it asks for D9, which `FUN_00456900` refuses at its entry: nothing is
+    /// stored, the direct slot keeps its line and the later D4 shows.
     pub fn queue_player_destroyed(&mut self, extra_lives: u8, retail_tick: i32) {
-        self.queue_direct(if extra_lives > 0 { 0xca } else { 0xd9 }, 0, retail_tick);
+        if extra_lives > 0 {
+            self.queue_direct(0xca, 0, retail_tick);
+        }
     }
 
     /// Queue `FUN_00446640`'s replaceable low-hull warning line.
@@ -1125,6 +1129,20 @@ mod tests {
         let typing =
             notifications.presentation_with_world_text(206, &mut cadence, &records, |_| None);
         assert_eq!(typing.lines[0].text, "Caf\u{FFFD}");
+    }
+
+    #[test]
+    fn a_death_with_no_lives_left_stores_no_text_and_blocks_none() {
+        let mut notifications = GameplayNotifications::new();
+        notifications.queue_player_destroyed(0, 100);
+        assert!(notifications.direct.is_none());
+        notifications.queue_direct(0xd4, 0, 110);
+        assert_eq!(notifications.direct.map(|slot| slot.string_id), Some(0xd4));
+        // A line already showing stays as it is.
+        notifications.queue_player_destroyed(0, 120);
+        assert_eq!(notifications.direct.map(|slot| slot.string_id), Some(0xd4));
+        notifications.queue_player_destroyed(2, 130);
+        assert_eq!(notifications.direct.map(|slot| slot.string_id), Some(0xca));
     }
 
     #[test]
