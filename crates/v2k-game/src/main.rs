@@ -4191,8 +4191,9 @@ fn run_game(
                             // The shell normally defers this until PAUSE_FULL's
                             // fly-out commits. Keep this handler centralized
                             // for that boundary event and any equivalent
-                            // evidence-backed pause flow.
-                            keys_down.clear();
+                            // evidence-backed pause flow. Keys still down stay
+                            // down: 0x471DE0 re-attaches the in-play set with
+                            // their records active.
                             mouse_buttons_down.clear();
                             next_state =
                                 Some(match world_complete_results.continue_progress_map() {
@@ -4601,8 +4602,8 @@ fn run_game(
                         // The 0x7000 fly-out has reached PAUSE_FULL's
                         // switch-away boundary. Schedule the live world for
                         // the next loop, after this final frozen-underlay frame
-                        // has been presented.
-                        keys_down.clear();
+                        // has been presented. Keys still down stay down
+                        // (0x471DE0 marks their records active).
                         mouse_buttons_down.clear();
                         next_state = Some(match world_complete_results.continue_progress_map() {
                             Some(route) => GameState::Loading {
@@ -8337,7 +8338,11 @@ fn run_game(
                             saves: Some(&save_manager),
                             display_modes: &display_modes,
                         };
-                        keys_down.clear();
+                        // A pause keeps tracking the keyboard, so a key held
+                        // through it resumes active; losing focus does not.
+                        if kind == GameplayInterruption::Suspend {
+                            keys_down.clear();
+                        }
                         mouse_buttons_down.clear();
                         paused_world_frame = renderer.capture_frame(FrameCaptureSource::Presented);
                         paused_world_redraw_pending = resized_before_pause;
