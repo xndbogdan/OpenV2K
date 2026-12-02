@@ -680,9 +680,12 @@ impl PlayerCraft {
     ) -> VehicleFrameForces {
         let elapsed_micros = elapsed_micros.min(RETAIL_FRAME_DELTA_MAX_US);
         let frame_forces = match self.mode {
-            VehicleMode::Hover => {
-                VehicleFrameForces::Hover(self.integrate_hover(elapsed_micros, ch, player))
-            }
+            VehicleMode::Hover => VehicleFrameForces::Hover(self.integrate_hover(
+                elapsed_micros,
+                ch,
+                player,
+                self_righting.min(15),
+            )),
             VehicleMode::Vtol => VehicleFrameForces::Vtol(self.integrate_fly(
                 elapsed_micros,
                 ch,
@@ -792,6 +795,7 @@ impl PlayerCraft {
         elapsed_micros: u32,
         ch: &MotionChannels,
         player: &mut Entity,
+        self_righting: u8,
     ) -> HoverFrameForces {
         // Retail rebuilds the entity matrix only after FUN_00444CF0 returns.
         // Preserve that one-tick lag by capturing the force basis before yaw.
@@ -806,7 +810,16 @@ impl PlayerCraft {
         // pitch channel → gun barrel, once per callback and not scaled by the
         // frame delta: `*barrel += -(channel / 2)` as a signed word, clamped.
         // Mouse motion therefore aims by the same angle at any frame rate.
-        let barrel_step = -(i32::from(words.pitch) / 2) as i16;
+        // The key reader (`FUN_004445E0`, shared by both styles) has already
+        // subtracted the powered pitch trim from that channel.
+        let channel = vtol_effective_pitch_raw(
+            words.pitch,
+            radians_to_angle_word(self.body_pitch),
+            ch.positive_thrust_limit,
+            ch.fine_pitch_active,
+            self_righting,
+        );
+        let barrel_step = -(i32::from(channel) / 2) as i16;
         self.gun_barrel = f32::from(
             (self.gun_barrel as i16)
                 .wrapping_add(barrel_step)
@@ -1184,8 +1197,9 @@ fn step_mode_joint(current: u16, deployed: bool, elapsed_micros: u32) -> u16 {
     current.wrapping_add(step as u16)
 }
 
-/// `FUN_00445310` adds a powered pitch/self-right term unless the S/X fine
-/// channel is active. SPACE gates it; reverse thrust deliberately does not.
+/// The key reader (`FUN_004445E0` at 0x444A90) subtracts a powered pitch trim
+/// from the pitch channel of either style unless the S/X fine channel is
+/// active. SPACE gates it; reverse thrust deliberately does not.
 fn vtol_effective_pitch_raw(
     pitch_raw: i16,
     pitch_before_raw: i16,
@@ -1937,6 +1951,24 @@ mod tests {
             vtol_effective_pitch_raw(2_303, 0x600, 0x600, true, 15),
             2_303
         );
+    }
+
+    #[test]
+    fn hover_barrel_takes_the_readers_powered_pitch_trim_when_self_righting_is_above_one() {
+        // 4445E0 0x444A90 runs for the hover style too: with SPACE held and
+        // Self Righting above 1 the body pitch's sixth is taken off the pitch
+        // channel that aims the barrel.
+        let channels = MotionChannels::from_keys(&keys(&[Keycode::Space]));
+        let barrel_after = |self_righting: u8| {
+            let mut craft = fueled_craft();
+            craft.body_pitch = angle_word_to_rad(0x600);
+            craft.gun_barrel = 0x1000 as f32;
+            let mut player = dummy_entity();
+            craft.integrate_configured_micros_forces(20_000, &channels, &mut player, self_righting);
+            craft.gun_barrel as i16
+        };
+        assert_eq!(barrel_after(1), 0x1000);
+        assert_eq!(barrel_after(2), 0x1000 + 0x80);
     }
 
     #[test]
