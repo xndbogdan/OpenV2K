@@ -948,14 +948,17 @@ pub fn begin_class49_standard_death(
         return Ok(None);
     };
     commit_prefix(manager, id, &prepared, fx);
-    Ok(Some(install(
-        manager,
-        id,
-        prepared,
-        resources,
-        fx,
-        retail_tick,
-    )))
+    let receipt = install(manager, id, prepared, resources, fx, retail_tick);
+    // 10C10's epilogue (0x410CDE): a dying body with capability bit 0x20
+    // reaches FUN_00456DB0, which only raises the campaign loss flag.
+    if manager
+        .iter_all()
+        .find(|entity| entity.id == id)
+        .is_some_and(|entity| entity.capability_flags & 0x20 != 0)
+    {
+        manager.request_campaign_loss();
+    }
+    Ok(Some(receipt))
 }
 
 /// 10C10's prefix for a class63 carrier holding a carrying style. Every

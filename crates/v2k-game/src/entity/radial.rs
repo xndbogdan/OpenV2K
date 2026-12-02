@@ -1153,6 +1153,7 @@ mod tests {
             factory_output_materialiser_births: Vec::new(),
             cargo_drop_proxies: Vec::new(),
             cargo_proxy_events: Vec::new(),
+            campaign_loss_requested: false,
             hover_physics: HoverPhysicsConfig::default(),
             environment_physics: CommonEnvironmentPhysics {
                 runtime_wind_mode: 0,

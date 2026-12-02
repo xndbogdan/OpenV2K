@@ -2818,6 +2818,10 @@ pub struct EntityManager {
     factory_output_materialiser_births: Vec<FactoryOutputMaterialiserBirthProvenance>,
     cargo_drop_proxies: Vec<CargoDropProxy>,
     cargo_proxy_events: Vec<CargoProxyEvent>,
+    /// Retail `0x456DB0` -> `0x42F160` raises one controller flag (`+0x1F8`)
+    /// that the campaign selector consumes later in the frame; this is that
+    /// flag, raised by the shared death epilogue of a `capability & 0x20` body.
+    campaign_loss_requested: bool,
     hover_physics: HoverPhysicsConfig,
     environment_physics: CommonEnvironmentPhysics,
 }
@@ -4120,6 +4124,7 @@ impl EntityManager {
             factory_output_materialiser_births: self.factory_output_materialiser_births.clone(),
             cargo_drop_proxies: self.cargo_drop_proxies.clone(),
             cargo_proxy_events: self.cargo_proxy_events.clone(),
+            campaign_loss_requested: self.campaign_loss_requested,
             hover_physics: self.hover_physics,
             environment_physics: self.environment_physics,
         }
@@ -5187,6 +5192,7 @@ impl EntityManager {
             factory_output_materialiser_births: Vec::new(),
             cargo_drop_proxies: Vec::new(),
             cargo_proxy_events: Vec::new(),
+            campaign_loss_requested: false,
             hover_physics: HoverPhysicsConfig::default(),
             environment_physics,
         };
@@ -13309,6 +13315,7 @@ impl EntityManager {
             factory_output_materialiser_births: Vec::new(),
             cargo_drop_proxies: Vec::new(),
             cargo_proxy_events: Vec::new(),
+            campaign_loss_requested: false,
             hover_physics: HoverPhysicsConfig::default(),
             environment_physics: CommonEnvironmentPhysics {
                 runtime_wind_mode: 0,
@@ -13529,6 +13536,16 @@ impl EntityManager {
 
     /// Drain type-93 presentation events without coupling the entity core to
     /// a renderer, particle manager, or audio backend.
+    /// The death epilogue's `FUN_00456DB0`: raise the campaign loss flag.
+    pub fn request_campaign_loss(&mut self) {
+        self.campaign_loss_requested = true;
+    }
+
+    /// Consume the flag the campaign selector reads once per frame.
+    pub fn take_campaign_loss_request(&mut self) -> bool {
+        std::mem::take(&mut self.campaign_loss_requested)
+    }
+
     pub fn take_cargo_proxy_events(&mut self) -> Vec<CargoProxyEvent> {
         std::mem::take(&mut self.cargo_proxy_events)
     }

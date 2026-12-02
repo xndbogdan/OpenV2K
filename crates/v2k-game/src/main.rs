@@ -10165,7 +10165,7 @@ fn run_game(
                 // actor tasks, particles, active pairs, and Power-Up contacts;
                 // the later systemic sweep publishes newborn owners for the
                 // next frame rather than revisiting FUN_00413500 now.
-                let pending_main_base_abort_origin = specialized_actor_tasks
+                let mut pending_main_base_abort_origin = specialized_actor_tasks
                     .take_main_base_terminal_abort_origins()
                     .into_iter()
                     .next()
@@ -12218,6 +12218,30 @@ fn run_game(
                     .current_control_slot()
                     .and_then(|slot| player_campaign_progress.control_slot_world_saved(slot))
                     .unwrap_or(false);
+                // 10C10's epilogue for a capability-0x20 body (the Main Base, the
+                // Remote Beamers): text 0xDE unless the world is already aborting
+                // or saved (FUN_00456CB0/CD0), then FUN_00456DB0 -> FUN_0042F160,
+                // which raises the loss flag only where the world record's +0x60
+                // bit 0 is set (clear in network arenas 25/27/28).
+                let death_epilogue = v2k_game::campaign_failure::death_epilogue_effects(
+                    em.take_campaign_loss_request() | pending_main_base_abort_origin.is_some(),
+                    main_base_level_abort.abort_flag_0x28f(),
+                    world_saved,
+                    session
+                        .cache
+                        .level_desc()
+                        .and_then(|level| level.raw_u32(0x60)),
+                );
+                if death_epilogue.queue_text {
+                    gameplay_notifications.queue_campaign_casualty_text(
+                        v2k_game::campaign_failure::CampaignCasualtyText::MainBaseDestroyed,
+                        retail_tick as i32,
+                    );
+                }
+                let loss_requested = death_epilogue.request_loss;
+                if !loss_requested {
+                    pending_main_base_abort_origin = None;
+                }
                 let capability_buckets = em.fun_0042e210_bucket_counts();
                 let mut selector = CampaignSelectorCursor::new(
                     CampaignCasualtyFrame {
@@ -12233,7 +12257,7 @@ fn run_game(
                         abort_active: main_base_level_abort.abort_flag_0x28f(),
                     },
                     CampaignSelectorEntry {
-                        main_base_request: pending_main_base_abort_origin.is_some(),
+                        main_base_request: loss_requested,
                         failed_world_interior_request: pending_failed_world_interior_request,
                     },
                 );

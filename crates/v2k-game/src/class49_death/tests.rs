@@ -833,3 +833,27 @@ fn baf0_scatter_branch_reads_sub_f_h_n_g_and_capability_0x40() {
     // The cleansing vehicle (A, B, C, D; capability 0x1204).
     assert_eq!(scatter(49), (30, [6, 6]));
 }
+
+#[v2k_test_support::retail_test]
+fn death_epilogue_raises_the_campaign_loss_flag_only_for_capability_0x20() {
+    // G33: 10C10's tail (0x410CDE) reaches FUN_00456DB0 only for bit 0x20.
+    for (capability_bit, expected) in [(0, false), (0x20, true)] {
+        let Some((session, metadata)) = fixture() else {
+            return;
+        };
+        let mut manager = generic(&session, &metadata);
+        let id = publish(&mut manager, &session, &metadata, 61);
+        prepare(&mut manager, id);
+        manager.entity_mut(id).unwrap().capability_flags |= capability_bit;
+        let mut fx = full_rate_fx();
+        let receipt = begin_class49_standard_death(&mut manager, id, &session.cache, &mut fx, 1)
+            .unwrap()
+            .unwrap();
+        assert_eq!(receipt.entity_id, id);
+        assert_eq!(manager.take_campaign_loss_request(), expected);
+        assert!(
+            !manager.take_campaign_loss_request(),
+            "the flag is consumed once"
+        );
+    }
+}
