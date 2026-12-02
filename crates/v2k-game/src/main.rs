@@ -8974,6 +8974,23 @@ fn run_game(
                     }
                 }
 
+                // FUN_00420A50: each live scientist in the hold repairs the
+                // hull of a craft that is not dying.
+                if !player_hull.dying && !player_death.is_active() && em.player().is_some() {
+                    let scientist = v2k_game::cheats::scientist_cargo_type(
+                        session
+                            .cache
+                            .level_desc()
+                            .map_or(0, |level| level.world_style),
+                    );
+                    let carried = em.player_carried_count_of_type(scientist);
+                    let before = player_hull.health_raw;
+                    player_hull.repair_from_carried(elapsed_micros, carried);
+                    if player_hull.health_raw != before {
+                        em.sync_player_hull_collision_state(&player_hull);
+                    }
+                }
+
                 // The keys and the pad's held craft descriptors, each as the
                 // key bound to the same descriptor (a pad's throttle as Space).
                 let craft_keys: HashSet<Keycode> = keys_down

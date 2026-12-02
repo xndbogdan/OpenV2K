@@ -13949,6 +13949,25 @@ impl EntityManager {
         slots
     }
 
+    /// `FUN_00420A50`'s census of the player's hold: live bodies (not dying,
+    /// state non-zero) of `entity_type`.
+    pub fn player_carried_count_of_type(&self, entity_type: u32) -> u32 {
+        let Some(runtime) = self.player_sub_j_runtime() else {
+            return 0;
+        };
+        runtime
+            .ordered_entity_ids()
+            .iter()
+            .filter(|id| {
+                self.entities.iter().any(|entity| {
+                    entity.id == **id
+                        && is_live_sub_j_profile_row(entity)
+                        && entity.entity_type == entity_type
+                })
+            })
+            .count() as u32
+    }
+
     /// Apply retail type-0x3A's "Larger Cargo Capacity" target value.
     ///
     /// This is only `FUN_00418620`'s live attachment-list side: it raises and
