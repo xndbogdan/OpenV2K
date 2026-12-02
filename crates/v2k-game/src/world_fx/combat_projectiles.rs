@@ -58,7 +58,7 @@ impl CombatProjectileProgram {
     pub(super) fn for_class(class: u8) -> Option<Self> {
         let descriptor = particle_descriptor(class)?;
         let (program, update, surface, cleanup) = match class {
-            38 => (Self::DragonFireball, 0x0043_F350, 0x0044_1B70, 0),
+            38 | 39 | 85 => (Self::DragonFireball, 0x0043_F350, 0x0044_1B70, 0),
             89 => (Self::AquaticVortex, 0x0043_EE30, 0x0044_1C40, 0),
             49 => (
                 Self::TurretBolt(TurretBoltPair::Class49),
@@ -187,44 +187,7 @@ impl WorldFx {
     ) {
         match program {
             CombatProjectileProgram::DragonFireball => {
-                if particle.water_state == 0 {
-                    return;
-                }
-                // 40120 writes 4CB500 once per pass; F350 consumes its two
-                // different shifts and executes its loop at least once.
-                let budget = 5_000_000_i32 - 64 * self.frame_pacing.count_scale_q16 as i32;
-                let step_micros = budget >> 5;
-                let motion_scale = budget >> 10;
-                let gravity = ((i64::from(step_micros) * 0x30_0000) >> 31) as i16;
-                let mut remaining = elapsed_micros as i32;
-                let mut trail_position = world_position_to_raw(particle.position);
-                let mut velocity = particle
-                    .velocity
-                    .map(|v| world_velocity_component_to_raw(v) as i16);
-                loop {
-                    // 410B0 rejects class40 at/below flat sea; the attempt
-                    // still precedes gravity and all three random draws.
-                    self.emit_combat_410b0_child(
-                        40,
-                        trail_position,
-                        particle.suppresses_impact_damage,
-                        birth,
-                    );
-                    remaining -= step_micros;
-                    velocity[1] = velocity[1].wrapping_sub(gravity);
-                    particle.velocity = raw_velocity_to_world(velocity.map(i32::from));
-                    self.particles.slots[slot] = Some(*particle);
-                    for axis in 0..3 {
-                        let jitter = (retail_random_u16(&mut self.rng_state) >> 10) as i16 - 32;
-                        let motion = (i32::from(velocity[axis]) * motion_scale >> 15) as i16;
-                        trail_position[axis] = trail_position[axis]
-                            .wrapping_add(jitter)
-                            .wrapping_add(motion);
-                    }
-                    if remaining <= 0 {
-                        break;
-                    }
-                }
+                self.update_fire_trail(slot, particle, elapsed_micros, birth)
             }
             CombatProjectileProgram::AquaticVortex => {
                 if particle.water_state != 0 {
@@ -393,6 +356,56 @@ impl WorldFx {
             },
         );
         self.particles.slots[slot] = Some(*particle);
+    }
+
+    /// FUN_0043F350 (classes 38, 39, 85, 93): one class-40 trail child and a gravity
+    /// step per 4CB500 quantum of the pass, with three random position jitters,
+    /// unless the sphere is fully submerged.
+    pub(super) fn update_fire_trail(
+        &mut self,
+        slot: usize,
+        particle: &mut WorldParticle,
+        elapsed_micros: u32,
+        birth: ParticleBirthContext<'_>,
+    ) {
+        if particle.water_state == 0 {
+            return;
+        }
+        // 40120 writes 4CB500 once per pass; F350 consumes its two
+        // different shifts and executes its loop at least once.
+        let budget = 5_000_000_i32 - 64 * self.frame_pacing.count_scale_q16 as i32;
+        let step_micros = budget >> 5;
+        let motion_scale = budget >> 10;
+        let gravity = ((i64::from(step_micros) * 0x30_0000) >> 31) as i16;
+        let mut remaining = elapsed_micros as i32;
+        let mut trail_position = world_position_to_raw(particle.position);
+        let mut velocity = particle
+            .velocity
+            .map(|v| world_velocity_component_to_raw(v) as i16);
+        loop {
+            // 410B0 rejects class40 at/below flat sea; the attempt
+            // still precedes gravity and all three random draws.
+            self.emit_combat_410b0_child(
+                40,
+                trail_position,
+                particle.suppresses_impact_damage,
+                birth,
+            );
+            remaining -= step_micros;
+            velocity[1] = velocity[1].wrapping_sub(gravity);
+            particle.velocity = raw_velocity_to_world(velocity.map(i32::from));
+            self.particles.slots[slot] = Some(*particle);
+            for axis in 0..3 {
+                let jitter = (retail_random_u16(&mut self.rng_state) >> 10) as i16 - 32;
+                let motion = (i32::from(velocity[axis]) * motion_scale >> 15) as i16;
+                trail_position[axis] = trail_position[axis]
+                    .wrapping_add(jitter)
+                    .wrapping_add(motion);
+            }
+            if remaining <= 0 {
+                break;
+            }
+        }
     }
 
     fn relink_combat_projectile(&mut self, slot: usize, particle: &mut WorldParticle, class: u8) {

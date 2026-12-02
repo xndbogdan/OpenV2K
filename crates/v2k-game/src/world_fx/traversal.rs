@@ -603,6 +603,7 @@ impl WorldFx {
             || uses_wind_trail_update_callback(particle.source_class)
             || uses_power_up_debris_update_callback(particle.source_class)
             || uses_death_scatter_update_callback(particle.source_class)
+            || uses_fire_trail_update_callback(particle.source_class)
         {
             integrate_particle_words(&mut particle, elapsed_micros);
         } else {
@@ -734,6 +735,11 @@ impl WorldFx {
         } else if uses_power_up_debris_update_callback(particle.source_class) {
             self.particles.slots[slot] = Some(particle);
             self.update_power_up_debris(slot, &mut particle, elapsed_micros, birth_context);
+        } else if uses_fire_trail_update_callback(particle.source_class) {
+            // Class 93 shares F350 with the fireballs but keeps the ballistic
+            // E4F0 surface tail, so it is not a combat program.
+            self.particles.slots[slot] = Some(particle);
+            self.update_fire_trail(slot, &mut particle, elapsed_micros, birth_context);
         } else if uses_death_scatter_update_callback(particle.source_class) {
             self.particles.slots[slot] = Some(particle);
             self.update_death_scatter(slot, &mut particle, elapsed_micros, birth_context);
@@ -1214,7 +1220,9 @@ impl WorldFx {
             }
         }
 
-        if uses_projectile_surface_callback(particle.source_class) {
+        if uses_projectile_surface_callback(particle.source_class)
+            || uses_direct_replacement_surface_callback(particle.source_class)
+        {
             if let Some(context) = terrain_context {
                 if !self.dispatch_projectile_surface_collision(
                     slot,

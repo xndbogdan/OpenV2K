@@ -216,3 +216,53 @@ fn water_replacement_ground_child_uses_current_emitter_and_allocation_precedes_p
         }
     }
 }
+
+#[test]
+fn class_57_lands_through_its_own_e3d0_slot_on_ground_and_water() {
+    // G39: ground selector 0 turns it into class 73 at rest; selector 7 and
+    // the unlisted selectors delete it; the water transition uses the same slot.
+    for (ground, expect_73) in [(0, true), (5, true), (10, true), (11, false)] {
+        let terrain = flat_terrain(0, 0);
+        let context = TerrainCollisionContext {
+            terrain: &terrain,
+            terrain_objects: None,
+            ground_response_selectors: [ground; 8],
+            water_response_selectors: [0; 8],
+        };
+        let mut fx = WorldFx::new();
+        let slot = fx
+            .materialize_descriptor_particle_request(
+                request(57, [4 << 8, 128, 2 << 8]),
+                ParticleEnvironment::Terrain(context),
+                0,
+            )
+            .unwrap();
+        fx.update(ParticleUpdateRequest::terrain(20_000, 1, context));
+        match fx.particles.slots[slot] {
+            Some(converted) => {
+                assert!(expect_73, "selector {ground}");
+                assert_eq!(converted.source_class, 73);
+                assert_eq!(converted.velocity, [0.0; 3]);
+            }
+            None => assert!(!expect_73, "selector {ground}"),
+        }
+    }
+    let mut terrain = flat_terrain(0, 0);
+    terrain.header[0] = 256;
+    let context = TerrainCollisionContext {
+        terrain: &terrain,
+        terrain_objects: None,
+        ground_response_selectors: [0; 8],
+        water_response_selectors: [0; 8],
+    };
+    let mut fx = WorldFx::new();
+    let slot = fx
+        .materialize_descriptor_particle_request(
+            request(57, [4 << 8, 128, 2 << 8]),
+            ParticleEnvironment::Terrain(context),
+            0,
+        )
+        .unwrap();
+    fx.update(ParticleUpdateRequest::terrain(20_000, 1, context));
+    assert_eq!(fx.particles.slots[slot].unwrap().source_class, 73);
+}

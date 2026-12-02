@@ -132,9 +132,11 @@ fn combat_bolt_scope_keeps_distinct_57_out_of_constructor_and_callbacks() {
             )
             .is_none());
         assert!(CombatProjectileProgram::for_class(class).is_none());
-        assert!(
-            super::super::projectile_sweep::ProjectileModelSweepProgram::for_class(class).is_none()
-        );
+        // Class 57 gained its own F590 sweep (G39), unrelated to the bolts.
+        assert!(matches!(
+            super::super::projectile_sweep::ProjectileModelSweepProgram::for_class(class),
+            Some(super::super::projectile_sweep::ProjectileModelSweepProgram::FreedOnStatic { .. })
+        ));
         assert_eq!(fx.particle_count(), 0);
         assert_eq!(fx.rng_state, 0);
     }

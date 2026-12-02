@@ -8,7 +8,7 @@
 use super::*;
 use crate::damage::{
     CLASS37_DEATH_SCATTER_DAMAGE_PACKET, CLASS49_TURRET_BOLT_DAMAGE_PACKET,
-    CLASS56_TURRET_BOLT_DAMAGE_PACKET, CLASS68_STATIC_ROUTE_DAMAGE_PACKET,
+    CLASS56_TURRET_BOLT_DAMAGE_PACKET, CLASS57_DAMAGE_PACKET, CLASS68_STATIC_ROUTE_DAMAGE_PACKET,
     CLASS89_VORTEX_DAMAGE_PACKET, DRAGON_FIREBALL_DAMAGE_PACKET, TURRET_BOLT_DAMAGE_PACKET,
     TYPE_47_PROJECTILE_DAMAGE_PACKET,
 };
@@ -21,6 +21,11 @@ pub(super) enum ProjectileModelSweepProgram {
     AquaticVortex,
     /// Death-scatter debris: surface 0x43E230, packet 0x4CC018.
     DeathScatter,
+    /// Classes 53/57/69: F590 entity hit; static contact runs the 42E8E0
+    /// no-op and 43FF10 frees the particle.
+    FreedOnStatic {
+        packet: DamagePacket,
+    },
     TurretBolt {
         packet: DamagePacket,
     },
@@ -59,6 +64,23 @@ impl ProjectileModelSweepProgram {
             });
         }
         let descriptor = particle_descriptor(class)?;
+        if descriptor.raw_byte(0x0e) == 3
+            && descriptor.raw_u32(0x1c) == FUN_0043F590_HIT_VA
+            && descriptor.raw_u32(0x24) == STATIC_ROUTE_NOOP_STATIC_CALLBACK_VA
+        {
+            return match (class, descriptor.raw_u32(0x18), descriptor.raw_u32(0x20)) {
+                (53, 0x0044_2420, 0x004C_C0F0) => Some(Self::FreedOnStatic {
+                    packet: TYPE_47_PROJECTILE_DAMAGE_PACKET,
+                }),
+                (69, 0x0044_2420, 0x004C_C108) => Some(Self::FreedOnStatic {
+                    packet: CLASS68_STATIC_ROUTE_DAMAGE_PACKET,
+                }),
+                (57, 0x0043_E3D0, 0x004C_C0C0) => Some(Self::FreedOnStatic {
+                    packet: CLASS57_DAMAGE_PACKET,
+                }),
+                _ => None,
+            };
+        }
         if descriptor.raw_byte(0x0e) != 3
             || descriptor.raw_u32(0x1c) != FUN_0043F590_HIT_VA
             || descriptor.raw_u32(0x24) != BALLISTIC_STATIC_CALLBACK_VA
@@ -66,7 +88,7 @@ impl ProjectileModelSweepProgram {
             return None;
         }
         match (class, descriptor.raw_u32(0x18), descriptor.raw_u32(0x20)) {
-            (38, 0x0044_1B70, 0x004C_C048) => Some(Self::DragonFireball),
+            (38 | 39, 0x0044_1B70, 0x004C_C048) => Some(Self::DragonFireball),
             (89, 0x0044_1C40, 0x004C_C120) => Some(Self::AquaticVortex),
             (37, 0x0043_E230, 0x004C_C018) => Some(Self::DeathScatter),
             (49 | 80, 0x0044_1C90, 0x004C_C078) => Some(Self::TurretBolt {
@@ -88,6 +110,7 @@ impl ProjectileModelSweepProgram {
             Self::DragonFireball => DRAGON_FIREBALL_DAMAGE_PACKET,
             Self::AquaticVortex => CLASS89_VORTEX_DAMAGE_PACKET,
             Self::DeathScatter => CLASS37_DEATH_SCATTER_DAMAGE_PACKET,
+            Self::FreedOnStatic { packet } => packet,
             Self::TurretBolt { packet } => packet,
             Self::StaticRoute { packet, .. } => packet,
         }
@@ -174,7 +197,7 @@ pub(super) fn detect_damage_projectile_sweep(
         ProjectileModelSweepProgram::StaticRoute {
             static_noop: true,
             ..
-        }
+        } | ProjectileModelSweepProgram::FreedOnStatic { .. }
     ) {
         // `FUN_0042E8E0` (static-route classes 52/68): consume the parent
         // with no visual, damage, or static program.

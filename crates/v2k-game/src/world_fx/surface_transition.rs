@@ -19,6 +19,15 @@ pub(super) fn uses_projectile_surface_callback(source_class: u8) -> bool {
     })
 }
 
+/// Class 57 is a mode-3 particle whose own surface slot is `FUN_0043E3D0`;
+/// both its water transition and its ground contact use that response.
+pub(super) fn uses_direct_replacement_surface_callback(source_class: u8) -> bool {
+    particle_descriptor(source_class).is_some_and(|descriptor| {
+        descriptor.raw_byte(0x0e) == 3
+            && descriptor.raw_u32(0x18) == PROJECTILE_REPLACEMENT_GROUND_CALLBACK_VA
+    })
+}
+
 impl WorldFx {
     /// Descriptor-owned mode-3 surface tail beginning with `FUN_00442420`.
     ///
@@ -40,7 +49,19 @@ impl WorldFx {
             {
                 let material_code = nearest_material_code(context.terrain, particle.position);
                 let selector = context.water_response_selectors[usize::from(material_code)];
-                if !self.apply_projectile_surface_response(slot, particle, selector, surface_y) {
+                let keep = if uses_direct_replacement_surface_callback(particle.source_class) {
+                    self.apply_projectile_replacement_ground_response(
+                        slot,
+                        particle,
+                        selector,
+                        surface_y,
+                        birth_context,
+                        emitter_context,
+                    )
+                } else {
+                    self.apply_projectile_surface_response(slot, particle, selector, surface_y)
+                };
+                if !keep {
                     return false;
                 }
             }
@@ -58,7 +79,7 @@ impl WorldFx {
             return if uses_projectile_surface_callback(particle.source_class) {
                 self.apply_projectile_surface_response(slot, particle, selector, response_surface_y)
             } else {
-                debug_assert!(matches!(particle.source_class, 73 | 74 | 76 | 88));
+                debug_assert!(matches!(particle.source_class, 57 | 73 | 74 | 76 | 88));
                 debug_assert_eq!(
                     particle_descriptor(particle.source_class)
                         .expect("projectile replacement descriptor")

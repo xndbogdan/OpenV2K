@@ -429,7 +429,10 @@ fn static_route_orders_damage_before_f610_and_attachment_for_all_three_classes()
                     assert!(impact.damage.is_some(), "suppression must preserve 11180");
                     assert_eq!(
                         fx.particle_count(),
-                        1,
+                        // Class 85's 43F350 update puts one class-40 trail child (unless a
+                        // suppressed birth rejects it)
+                        // in the pool before the hit.
+                        1 + usize::from(class == 85 && !suppressed),
                         "F610 must follow synchronous damage"
                     );
                     let mut target = models[0].clone();
@@ -663,6 +666,69 @@ fn power_up_debris_and_death_scatter_fall_and_trail_smoke_in_a_live_update() {
                 .flatten()
                 .any(|p| p.source_class == puff),
             "class {class} leaves a class-{puff} puff"
+        );
+    }
+}
+
+#[test]
+fn fire_scatter_family_falls_trails_fire_and_hits_with_its_packets_in_a_live_update() {
+    use crate::damage::{CLASS57_DAMAGE_PACKET, CLASS68_STATIC_ROUTE_DAMAGE_PACKET};
+    // G35/G36/G37: 93, 39 and 85 run 43F350 (class-40 trail, gravity).
+    for class in [93, 39, 85] {
+        let mut fx = WorldFx::new();
+        spawn_dry(&mut fx, class, [0x400, 0x3000, 0x500], [0, 0, 0]);
+        let rng = fx.rng_state;
+        fx.update(ParticleUpdateRequest::dry(125_000, 1));
+        let body = fx
+            .particles
+            .slots
+            .iter()
+            .flatten()
+            .find(|p| p.source_class == class)
+            .unwrap();
+        assert!(
+            world_velocity_component_to_raw(body.velocity[1]) < 0,
+            "class {class} takes gravity"
+        );
+        assert!(
+            fx.particles
+                .slots
+                .iter()
+                .flatten()
+                .any(|p| p.source_class == 40),
+            "class {class} trails class 40"
+        );
+        assert_ne!(fx.rng_state, rng, "the trail jitter draws random words");
+    }
+    // G36/G37/G38/G39: entity hits with each class's own packet.
+    for (class, packet) in [
+        (39, DRAGON_FIREBALL_DAMAGE_PACKET),
+        (85, DRAGON_FIREBALL_DAMAGE_PACKET),
+        (53, TYPE_47_PROJECTILE_DAMAGE_PACKET),
+        (69, CLASS68_STATIC_ROUTE_DAMAGE_PACKET),
+        (57, CLASS57_DAMAGE_PACKET),
+    ] {
+        let mut fx = WorldFx::new();
+        spawn_dry(&mut fx, class, [0x400, 0x300, 0x500], [0; 3]);
+        let pool = solid_sphere_pool(100);
+        let entities = [collision_entity(9, [4.0, 3.0, 5.0], 80)];
+        let outcome = fx.update(ParticleUpdateRequest::dry(0, 0).with_callbacks(
+            ParticleCallbackContext {
+                owner_motions: &[],
+                collision: Some(ParticleCollisionContext {
+                    entities: &entities,
+                    model_pool: &pool,
+                }),
+            },
+        ));
+        assert_eq!(outcome.entity_impacts.len(), 1, "class {class}");
+        assert_eq!(
+            outcome.entity_impacts[0]
+                .damage_delivery_record()
+                .unwrap()
+                .packet,
+            packet,
+            "class {class}"
         );
     }
 }
