@@ -162,23 +162,16 @@ pub(super) fn typewriter_chars_from_elapsed(elapsed_ms: f32, len: usize) -> usiz
     ((len + 1) as f32 * reveal / 32768.0) as usize
 }
 
-pub(super) fn menu_list_clip_y(
-    mapping: UiMapping,
-    start_y: f32,
-    step_y: f32,
-    rows: f32,
-    ascent: f32,
-    descent: f32,
-) -> (i32, i32) {
+/// `FUN_0043AA40` (43AC2F-43AC95) clips a list group from one row step above
+/// its first row to five steps below it, whatever its row count.
+pub(super) fn menu_list_clip_y(mapping: UiMapping, start_y: f32, step_y: f32) -> (i32, i32) {
     let UiMapping {
         scale,
         offset_y: y_offset,
         ..
     } = mapping;
-    let top = y_offset + ((start_y + 1.0 - ascent) * scale).floor() as i32;
-    let last_baseline = start_y + 1.0 + (rows - 1.0).max(0.0) * step_y;
-    let bottom = y_offset + ((last_baseline + descent) * scale).ceil() as i32;
-    (top, bottom)
+    let at = |authored: f32| y_offset + (authored * scale) as i32;
+    (at(start_y - step_y), at(start_y + 5.0 * step_y))
 }
 
 #[cfg(test)]

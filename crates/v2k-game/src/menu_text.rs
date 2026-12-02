@@ -104,30 +104,6 @@ impl MenuFont {
         }
         (width / self.pen_scale) as f32
     }
-
-    /// Largest distance from a glyph baseline to its top edge. This lets the
-    /// scrolling menu clip at the first row's actual visible top instead of
-    /// exposing a whole overscan row over the 3D panel frame.
-    pub fn max_ascent(&self) -> f32 {
-        self.glyphs
-            .iter()
-            .flatten()
-            .filter(|glyph| glyph.height != 0)
-            .map(|glyph| glyph.height as f32 - glyph.yoff - 1.0)
-            .fold(0.0, f32::max)
-    }
-
-    /// Largest distance from the baseline to a glyph quad's lower edge.
-    /// Together with [`Self::max_ascent`], this defines a symmetric list
-    /// scissor without exposing either overscan row through the panel frame.
-    pub fn max_descent(&self) -> f32 {
-        self.glyphs
-            .iter()
-            .flatten()
-            .filter(|glyph| glyph.height != 0)
-            .map(|glyph| glyph.yoff + 1.0)
-            .fold(0.0, f32::max)
-    }
 }
 
 /// Both menu fonts + the asset-space geometry they were authored for.
@@ -422,28 +398,6 @@ mod tests {
         // 1237 + 150 + 1237 pen units: 26.24 px truncates to 26.
         assert_eq!(font.measure("AA"), 26.0);
         assert_eq!(font.measure("A"), 12.0);
-    }
-
-    #[test]
-    fn max_ascent_uses_baseline_metrics() {
-        let mut glyphs = Vec::new();
-        glyphs.resize_with(256, || None);
-        let mut a = glyph(5.0, 0.0);
-        a.height = 10;
-        a.yoff = 2.0;
-        glyphs[b'A' as usize] = Some(a);
-        assert_eq!(test_font(glyphs).max_ascent(), 7.0);
-    }
-
-    #[test]
-    fn max_descent_uses_baseline_metrics() {
-        let mut glyphs = Vec::new();
-        glyphs.resize_with(256, || None);
-        let mut a = glyph(5.0, 0.0);
-        a.height = 10;
-        a.yoff = 2.0;
-        glyphs[b'A' as usize] = Some(a);
-        assert_eq!(test_font(glyphs).max_descent(), 3.0);
     }
 
     #[test]

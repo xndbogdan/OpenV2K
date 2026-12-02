@@ -20704,14 +20704,8 @@ fn render_list(
     let win = shell.list_window_rows() as f32;
     let top = shell.list_scroll();
 
-    // Keep a one-row overscan in the iterator so scrolling remains smooth, but
-    // clip its pixels at the first row's real glyph top. The previous
-    // `start_y-step_y` scissor exposed that whole overscan row over optionsh's
-    // upper frame (the port-only "Rendering" text above the rectangle). The
-    // lower edge likewise ends at the last visible glyph, not the next row.
-    let ascent = f.normal.max_ascent().max(f.selected.max_ascent());
-    let descent = f.normal.max_descent().max(f.selected.max_descent());
-    let (clip_top, clip_bottom) = menu_list_clip_y(mapping, start_y, step_y, win, ascent, descent);
+    // A row gliding in or out shows as far as retail's band reaches.
+    let (clip_top, clip_bottom) = menu_list_clip_y(mapping, start_y, step_y);
     renderer.set_sprite_clip(Some((
         0,
         clip_top,
@@ -23569,17 +23563,14 @@ mod menu_visual_tests {
     }
 
     #[test]
-    fn submenu_clip_starts_at_first_glyph_not_overscan_row() {
+    fn submenu_clip_is_retails_band_around_the_rows() {
         let mapping = UiMapping {
             scale: 2.0,
             offset_x: 0,
             offset_y: 0,
         };
-        let (top, bottom) = menu_list_clip_y(mapping, 105.0, 14.0, 5.0, 9.0, 1.0);
-        assert_eq!(top, 194); // (baseline 106 - ascent 9) * 2
-        assert_eq!(bottom, 326); // (last baseline 162 + descent 1) * 2
-        assert!(top > ((105.0 - 14.0) * 2.0) as i32);
-        assert!(bottom < ((105.0 + 5.0 * 14.0) * 2.0) as i32);
+        let (top, bottom) = menu_list_clip_y(mapping, 105.0, 14.0);
+        assert_eq!((top, bottom), (91 * 2, 175 * 2));
     }
 
     #[test]
