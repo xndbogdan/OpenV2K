@@ -89,6 +89,7 @@ const ID_SKIP: usize = 210;
 const ID_CONTROLLER: usize = 211;
 const ID_FIX_BEAM: usize = 212;
 const ID_CRASH_REPORTS: usize = 213;
+const ID_FIX_TROPHY: usize = 214;
 const WORKER_TIMER: usize = 1;
 const HEADER_TIMER: usize = 2;
 
@@ -122,6 +123,7 @@ struct OptionControls {
     effects_volume: Handle,
     controller: Handle,
     fix_beam: Handle,
+    fix_trophy: Handle,
     skip: Handle,
     crash_reports: Handle,
     save: Handle,
@@ -1374,7 +1376,7 @@ impl WindowState {
             OPTIONS_CLASS,
             "V2K Options",
             560,
-            758,
+            782,
             self.window,
             self.host,
             self.scale,
@@ -1503,7 +1505,7 @@ impl WindowState {
             12,
             404,
             536,
-            54,
+            78,
         );
         let fix_beam = self.checkbox(
             window,
@@ -1514,12 +1516,21 @@ impl WindowState {
             512,
             config.fixes.beam_commands,
         );
+        let fix_trophy = self.checkbox(
+            window,
+            "The hidden &trophy stops the time-trophy clock",
+            ID_FIX_TROPHY,
+            24,
+            452,
+            512,
+            config.fixes.hidden_trophy_stops_clock,
+        );
         let skip = self.checkbox(
             window,
             "S&kip the launcher when this installation is ready",
             ID_SKIP,
             16,
-            470,
+            494,
             528,
             self.request.preferences.skip_launcher,
         );
@@ -1527,7 +1538,7 @@ impl WindowState {
             window,
             "Start with --launcher to open it again. Missing game files still open it.",
             34,
-            496,
+            520,
             510,
             20,
         );
@@ -1537,7 +1548,7 @@ impl WindowState {
             CRASH_REPORTS_LABEL,
             ID_CRASH_REPORTS,
             16,
-            522,
+            546,
             528,
             reporting && self.request.preferences.send_crash_reports,
         );
@@ -1547,27 +1558,27 @@ impl WindowState {
             EnableWindow(crash_reports, 0);
             let row = Rect {
                 left: self.pixel(16),
-                top: self.pixel(522),
+                top: self.pixel(546),
                 right: self.pixel(16 + 528),
-                bottom: self.pixel(522 + 23),
+                bottom: self.pixel(546 + 23),
             };
             self.tooltip(window, 0, row, CRASH_REPORTS_UNAVAILABLE);
         }
-        self.group(window, " Installation tools ", 12, 556, 536, 132);
-        let verify = self.button(window, "&Verify files", ID_VERIFY, 24, 580, 248, 30);
-        let extract = self.button(window, "E&xtract music...", ID_EXTRACT, 284, 580, 252, 30);
+        self.group(window, " Installation tools ", 12, 580, 536, 132);
+        let verify = self.button(window, "&Verify files", ID_VERIFY, 24, 604, 248, 30);
+        let extract = self.button(window, "E&xtract music...", ID_EXTRACT, 284, 604, 252, 30);
         let install = self.button(
             window,
             "&Install from disc image...",
             ID_INSTALL,
             24,
-            622,
+            646,
             512,
             30,
         );
-        let progress = self.label(window, "", 24, 661, 512, 22);
-        let save = self.button(window, "&Save", ID_SAVE, 308, 708, 112, 32);
-        self.button(window, "Cancel", ID_CANCEL, 436, 708, 112, 32);
+        let progress = self.label(window, "", 24, 685, 512, 22);
+        let save = self.button(window, "&Save", ID_SAVE, 308, 732, 112, 32);
+        self.button(window, "Cancel", ID_CANCEL, 436, 732, 112, 32);
         self.option_controls = OptionControls {
             resolution,
             renderer,
@@ -1580,6 +1591,7 @@ impl WindowState {
             effects_volume,
             controller,
             fix_beam,
+            fix_trophy,
             skip,
             crash_reports,
             save,
@@ -1669,6 +1681,7 @@ impl WindowState {
         config.controller_layout =
             ControllerLayout::from_index(combo_selection(controls.controller) as u32);
         config.fixes.beam_commands = checked(controls.fix_beam);
+        config.fixes.hidden_trophy_stops_clock = checked(controls.fix_trophy);
         let skip = checked(controls.skip);
         let crash_reports = checked(controls.crash_reports);
         if let Err(error) = config.try_save(&self.root) {

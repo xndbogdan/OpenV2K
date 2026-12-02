@@ -150,6 +150,10 @@ fn options_save_writes_the_chosen_rows() {
     );
     click(
         &mut harness,
+        "The hidden trophy stops the time-trophy clock",
+    );
+    click(
+        &mut harness,
         "Skip the launcher when this installation is ready",
     );
     click(&mut harness, "Save");
@@ -159,5 +163,6 @@ fn options_save_writes_the_chosen_rows() {
     assert_eq!(saved.renderer, RendererChoice::Software);
     assert_eq!(saved.detail, GraphicsDetail::Low);
     assert!(!saved.fixes.beam_commands);
+    assert!(!saved.fixes.hidden_trophy_stops_clock);
     assert!(LauncherPreferences::load(&dir.join("launcher.json")).skip_launcher);
 }

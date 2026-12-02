@@ -150,6 +150,7 @@ struct Pending {
     effects_volume: u32,
     controller: usize,
     fix_beam: bool,
+    fix_trophy: bool,
     skip: bool,
     crash_reports: bool,
 }
@@ -507,6 +508,7 @@ impl Launcher {
             effects_volume: (config.sfx_volume.clamp(0.0, 1.0) * 15.0).round() as u32,
             controller: config.controller_layout.index() as usize,
             fix_beam: config.fixes.beam_commands,
+            fix_trophy: config.fixes.hidden_trophy_stops_clock,
             skip: self.request.preferences.skip_launcher,
             crash_reports: v2k_game::crash_reports::available()
                 && self.request.preferences.send_crash_reports,
@@ -548,6 +550,7 @@ impl Launcher {
         config.sfx_volume = pending.effects_volume.min(15) as f32 / 15.0;
         config.controller_layout = ControllerLayout::from_index(pending.controller as u32);
         config.fixes.beam_commands = pending.fix_beam;
+        config.fixes.hidden_trophy_stops_clock = pending.fix_trophy;
         let skip = pending.skip;
         let crash_reports = pending.crash_reports;
         let dir = self
@@ -750,6 +753,10 @@ impl Launcher {
                 ui.checkbox(
                     &mut p.fix_beam,
                     "The C and D beam commands work at high frame rates",
+                );
+                ui.checkbox(
+                    &mut p.fix_trophy,
+                    "The hidden trophy stops the time-trophy clock",
                 );
             });
             ui.checkbox(
