@@ -221,6 +221,18 @@ impl PlayerCampaignProgress {
             .ok_or(CampaignControlSlotError::ControlSlotUnresolved)
     }
 
+    /// `FUN_004561A0` once the entry snapshot's words are back: the world
+    /// is visited again (`FUN_0042EEE0(world, 1)`, bit 4) and no longer
+    /// finished (`FUN_0042EE70(world, 0)`, bit 0), so it loads as a first
+    /// visit; bit 1 (the hidden trophy) stays.
+    pub fn begin_replay_of_current_world(&mut self) {
+        if let Some(slot) = self.current_control_slot {
+            let state = &mut self.control_slot_state_bits[slot];
+            *state |= RETAIL_CONTROL_WORLD_VISITED_BIT;
+            *state &= !RETAIL_CONTROL_WORLD_SAVED_BIT;
+        }
+    }
+
     pub(crate) fn mark_current_world_saved(&mut self) -> Result<bool, CampaignControlSlotError> {
         self.set_current_control_bit(RETAIL_CONTROL_WORLD_SAVED_BIT)
     }
@@ -1081,6 +1093,19 @@ fn multiply_basis(left: [[f64; 3]; 3], right: [[f32; 3]; 3]) -> [[f64; 3]; 3] {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn replaying_a_finished_world_clears_only_its_finished_bit() {
+        // lab_confirmations6.md §1: 0x0D -> 0x0C; other worlds untouched.
+        let mut words = [0u32; RETAIL_CONTROL_SLOT_COUNT];
+        words[2] = 0x0f;
+        words[3] = 0x01;
+        let mut progress = PlayerCampaignProgress::from_native_snapshot(2, words, 0, 0);
+        progress.begin_replay_of_current_world();
+        assert_eq!(progress.control_slot_bits(2), Some(0x0e));
+        assert_eq!(progress.control_slot_bits(3), Some(0x01));
+        assert_eq!(progress.control_slot_world_saved(2), Some(false));
+    }
+
     use super::*;
 
     use crate::entity_collision_state::EntityTypeRuntimeMetadata;

@@ -7254,11 +7254,16 @@ fn run_game(
                             replay_world_cover = Some(shell);
                             replay_map_pass = true;
                             match replay_world_entry.take().flatten() {
-                                Some(restore) => GameState::Loading {
-                                    level_id: restore.logical_level_id
-                                        + WORLD_OVERLAY_CONTROL_SLOT_OFFSET,
-                                    purpose: LoadingPurpose::NativeSave { restore },
-                                },
+                                Some(mut restore) => {
+                                    // 4561A0: the snapshot's words, the world
+                                    // visited again and no longer finished.
+                                    restore.campaign.begin_replay_of_current_world();
+                                    GameState::Loading {
+                                        level_id: restore.logical_level_id
+                                            + WORLD_OVERLAY_CONTROL_SLOT_OFFSET,
+                                        purpose: LoadingPurpose::NativeSave { restore },
+                                    }
+                                }
                                 None => {
                                     // A new game's snapshot (44F650): the
                                     // first world, no cheats, a fresh craft.
