@@ -177,6 +177,12 @@ pub const TURRET_BOLT_DAMAGE_PACKET: DamagePacket = DamagePacket {
     amounts_raw: [3000, 1000],
 };
 
+/// Aquatic Plasma Vortex class 89's F590/F800 packet at retail `0x004CC120`.
+pub const CLASS89_VORTEX_DAMAGE_PACKET: DamagePacket = DamagePacket {
+    channels: [2, 4],
+    amounts_raw: [4500, 2000],
+};
+
 /// Green plasma class56/82's F590/F800 packet at retail `0x004CC090`.
 /// Method13 retains this distinct row through both sides of its water pair.
 pub const CLASS56_TURRET_BOLT_DAMAGE_PACKET: DamagePacket = DamagePacket {

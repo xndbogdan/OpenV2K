@@ -21,6 +21,8 @@ pub struct CombatProjectileBirth {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum CombatProjectileProgram {
     DragonFireball,
+    /// Aquatic Plasma Vortex (class 89): update 0x43EE30, surface 0x441C40.
+    AquaticVortex,
     TurretBolt(TurretBoltPair),
     SubmergedTurretBolt(TurretBoltPair),
 }
@@ -57,6 +59,7 @@ impl CombatProjectileProgram {
         let descriptor = particle_descriptor(class)?;
         let (program, update, surface, cleanup) = match class {
             38 => (Self::DragonFireball, 0x0043_F350, 0x0044_1B70, 0),
+            89 => (Self::AquaticVortex, 0x0043_EE30, 0x0044_1C40, 0),
             49 => (
                 Self::TurretBolt(TurretBoltPair::Class49),
                 0x0042_E8E0,
@@ -218,6 +221,57 @@ impl WorldFx {
                             .wrapping_add(jitter)
                             .wrapping_add(motion);
                     }
+                    if remaining <= 0 {
+                        break;
+                    }
+                }
+            }
+            CombatProjectileProgram::AquaticVortex => {
+                if particle.water_state != 0 {
+                    // 43EF0B: F260 with its flag clear subtracts the whole
+                    // per-pass gravity word (40162) from raw Y velocity.
+                    let gravity = ((i64::from(elapsed_micros) * 0x30_0000) >> 31) as i16;
+                    let vertical = (world_velocity_component_to_raw(particle.velocity[1]) as i16)
+                        .wrapping_sub(gravity);
+                    particle.velocity[1] = raw_velocity_to_world([0, i32::from(vertical), 0])[1];
+                    return;
+                }
+                // Fully submerged: no gravity. One class-43 bubble per
+                // 4CB500>>5 of the pass, walking back along the path, thrown
+                // sideways: (vz/4, vy/2, -vx/4) with these exact roundings.
+                let budget = 5_000_000_i32 - 64 * self.frame_pacing.count_scale_q16 as i32;
+                let step_micros = budget >> 5;
+                let motion_scale = budget >> 10;
+                let velocity = particle
+                    .velocity
+                    .map(|v| world_velocity_component_to_raw(v) as i16);
+                let step = velocity.map(|v| (motion_scale * i32::from(v) >> 15) as i16);
+                let bubble_velocity = [
+                    (-((-i32::from(velocity[2])) >> 2)) as i16,
+                    velocity[1] >> 1,
+                    (-(i32::from(velocity[0]) >> 2)) as i16,
+                ];
+                let mut position = world_position_to_raw(particle.position);
+                let mut remaining = elapsed_micros as i32;
+                loop {
+                    for axis in 0..3 {
+                        position[axis] = position[axis].wrapping_sub(step[axis]);
+                    }
+                    self.materialize_descriptor_particle_request(
+                        DescriptorParticleRequest {
+                            source_class: 43,
+                            position_raw: position,
+                            velocity_raw: bubble_velocity,
+                            owner: Some(ParticleOwnerAtBirth {
+                                entity_id: 0,
+                                entity_type: 0,
+                            }),
+                            suppresses_impact_damage: particle.suppresses_impact_damage,
+                        },
+                        birth.environment,
+                        birth.retail_tick,
+                    );
+                    remaining -= step_micros;
                     if remaining <= 0 {
                         break;
                     }
@@ -440,6 +494,22 @@ impl WorldFx {
                     })
                 }
             },
+            CombatProjectileProgram::AquaticVortex => {
+                // 441C40 ignores water entirely; any other selector bounces
+                // the sphere back onto the surface and keeps flying.
+                if selector != 6 {
+                    let vertical = world_velocity_component_to_raw(particle.velocity[1]) as i16;
+                    if vertical < 0 {
+                        particle.velocity[1] =
+                            raw_velocity_to_world([0, 1 - i32::from(vertical) / 2, 0])[1];
+                    }
+                    let mut position = world_position_to_raw(particle.position);
+                    position[1] = surface_y_raw.wrapping_add(particle.collision_radius_raw as i16);
+                    particle.position = raw_position_to_world(position);
+                    self.particles.slots[slot] = Some(*particle);
+                }
+                CombatSurfaceOutcome::Continue
+            }
             CombatProjectileProgram::TurretBolt(pair)
             | CombatProjectileProgram::SubmergedTurretBolt(pair) => {
                 if selector == 6 {

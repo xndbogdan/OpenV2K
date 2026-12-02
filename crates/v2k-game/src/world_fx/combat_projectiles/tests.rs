@@ -115,8 +115,8 @@ fn combat_410b0_birth_selects_own_underwater_descriptor_at_sea_equality() {
 }
 
 #[test]
-fn combat_bolt_scope_keeps_distinct_57_89_out_of_constructor_and_callbacks() {
-    for class in [57, 89] {
+fn combat_bolt_scope_keeps_distinct_57_out_of_constructor_and_callbacks() {
+    for class in [57] {
         let mut fx = WorldFx::new();
         assert!(fx
             .materialize_combat_projectile_410b0(
@@ -138,6 +138,154 @@ fn combat_bolt_scope_keeps_distinct_57_89_out_of_constructor_and_callbacks() {
         assert_eq!(fx.particle_count(), 0);
         assert_eq!(fx.rng_state, 0);
     }
+}
+
+#[test]
+fn vortex_class_89_owns_its_update_surface_and_sweep_program() {
+    use super::super::projectile_sweep::ProjectileModelSweepProgram;
+    assert_eq!(
+        CombatProjectileProgram::for_class(89),
+        Some(CombatProjectileProgram::AquaticVortex)
+    );
+    let program = ProjectileModelSweepProgram::for_class(89).unwrap();
+    assert_eq!(program, ProjectileModelSweepProgram::AquaticVortex);
+}
+
+#[test]
+fn vortex_43ee30_above_water_subtracts_the_gravity_word_and_trails_nothing() {
+    let mut fx = WorldFx::new();
+    let slot = particle(
+        &mut fx,
+        89,
+        [100, 1000, 200],
+        [1000, -400, 600],
+        ParticleEnvironment::Dry,
+    );
+    let mut value = fx.particles.slots[slot].unwrap();
+    value.water_state = 2;
+    let rng = fx.rng_state;
+    fx.update_combat_projectile(
+        CombatProjectileProgram::AquaticVortex,
+        slot,
+        &mut value,
+        125_000,
+        birth(ParticleEnvironment::Dry),
+    );
+    // (125000 * 0x300000) >> 31 = 183
+    assert_eq!(
+        value.velocity.map(|v| world_velocity_component_to_raw(v)),
+        [1000, -400 - 183, 600]
+    );
+    assert_eq!(fx.particle_count(), 1);
+    assert_eq!(fx.rng_state, rng);
+}
+
+#[test]
+fn vortex_43ee30_fully_submerged_has_no_gravity_and_throws_class_43_bubbles_sideways() {
+    let environment = ParticleEnvironment::FlatWater { sea_level: 0.0 };
+    for (delta, iterations) in [(0, 1), (25_178, 1), (25_179, 2), (125_000, 5)] {
+        let mut fx = WorldFx::new();
+        fx.frame_pacing.count_scale_q16 = 65_536;
+        let slot = particle(
+            &mut fx,
+            89,
+            [100, -1000, 200],
+            [1000, -400, 600],
+            environment,
+        );
+        let mut value = fx.particles.slots[slot].unwrap();
+        assert_eq!(value.water_state, 0);
+        let before = value.velocity;
+        fx.update_combat_projectile(
+            CombatProjectileProgram::AquaticVortex,
+            slot,
+            &mut value,
+            delta,
+            birth(environment),
+        );
+        assert_eq!(
+            value.velocity, before,
+            "the submerged branch applies no gravity"
+        );
+        let bubbles: Vec<_> = fx
+            .particles
+            .slots
+            .iter()
+            .flatten()
+            .filter(|p| p.source_class == 43)
+            .collect();
+        assert_eq!(bubbles.len(), iterations);
+        // motion scale 786: steps (23, -10, 14) back along the path; thrown as (the
+        // class-43 descriptor adds 500 to Y velocity)
+        // (vz/4 rounded up, vy/2, -vx/4 rounded down).
+        let mut positions: Vec<_> = bubbles
+            .iter()
+            .map(|p| world_position_to_raw(p.position))
+            .collect();
+        positions.sort();
+        let mut expected: Vec<_> = (1..=iterations as i16)
+            .map(|k| [100 - 23 * k, -1000 + 10 * k, 200 - 14 * k])
+            .collect();
+        expected.sort();
+        assert_eq!(positions, expected);
+        assert_eq!(
+            bubbles[0]
+                .velocity
+                .map(|v| world_velocity_component_to_raw(v)),
+            [150, -200 + 500, -250]
+        );
+    }
+}
+
+#[test]
+fn vortex_441c40_bounces_with_half_the_fall_speed_and_ignores_water() {
+    for (vy, expected) in [(-1001, 501), (-3, 2), (-2, 2), (-1, 1), (0, 0), (99, 99)] {
+        let mut fx = WorldFx::new();
+        let slot = particle(
+            &mut fx,
+            89,
+            [-1, -20, 1024],
+            [10, vy, 30],
+            ParticleEnvironment::Dry,
+        );
+        let mut value = fx.particles.slots[slot].unwrap();
+        assert_eq!(
+            fx.apply_combat_projectile_surface(
+                slot,
+                &mut value,
+                0,
+                -100,
+                birth(ParticleEnvironment::Dry)
+            ),
+            CombatSurfaceOutcome::Continue
+        );
+        assert_eq!(world_velocity_component_to_raw(value.velocity[1]), expected);
+        assert_eq!(world_position_to_raw(value.position), [-1, -80, 1024]);
+        assert_eq!(fx.particle_count(), 1);
+    }
+    // Selector 6 (water) changes nothing at all.
+    let mut fx = WorldFx::new();
+    let slot = particle(
+        &mut fx,
+        89,
+        [0, -20, 0],
+        [0, -500, 0],
+        ParticleEnvironment::Dry,
+    );
+    let mut value = fx.particles.slots[slot].unwrap();
+    let before = value;
+    assert_eq!(
+        fx.apply_combat_projectile_surface(
+            slot,
+            &mut value,
+            6,
+            -100,
+            birth(ParticleEnvironment::Dry)
+        ),
+        CombatSurfaceOutcome::Continue
+    );
+    assert_eq!(value.velocity, before.velocity);
+    assert_eq!(value.position, before.position);
 }
 
 #[test]

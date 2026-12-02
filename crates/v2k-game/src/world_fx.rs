@@ -15060,6 +15060,51 @@ mod tests {
     }
 
     #[test]
+    fn aquatic_vortex_class_89_hits_an_actor_with_its_own_packet() {
+        let mut fx = WorldFx::new();
+        let slot = fx
+            .materialize_descriptor_particle_request(
+                DescriptorParticleRequest {
+                    source_class: 89,
+                    position_raw: [0x1000, 0x400, 0x2000],
+                    velocity_raw: [0; 3],
+                    owner: Some(ParticleOwnerAtBirth {
+                        entity_id: 5,
+                        entity_type: 46,
+                    }),
+                    suppresses_impact_damage: false,
+                },
+                ParticleEnvironment::Dry,
+                0,
+            )
+            .unwrap();
+        let mut particle = fx.particles.slots[slot].unwrap();
+        let pool = solid_sphere_pool(100);
+        let entities = [collision_entity(9, particle.position, 100)];
+        let Some(BallisticSweepImpact::Entity(hit)) = detect_damage_projectile_sweep(
+            ProjectileModelSweepProgram::for_class(89).unwrap(),
+            slot,
+            &mut particle,
+            ProjectileSweepFrame {
+                collision: ParticleCollisionContext {
+                    entities: &entities,
+                    model_pool: &pool,
+                },
+                terrain_context: None,
+                retail_tick: 0,
+                terrain_type_mutations: &[],
+            },
+        ) else {
+            panic!("class 89 must sweep actors")
+        };
+        assert_eq!(hit.target_entity_id, 9);
+        assert_eq!(
+            hit.damage_delivery_record().unwrap().packet,
+            crate::damage::CLASS89_VORTEX_DAMAGE_PACKET
+        );
+    }
+
+    #[test]
     fn static_kind9_scatter_keeps_minimum_one_and_stops_on_first_allocation_failure() {
         let mut cold = WorldFx::new();
         cold.emit_static_kind9_scatter_raw([0; 3]);
