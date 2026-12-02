@@ -524,12 +524,8 @@ fn overlay_51_rotate_q15(
 ) -> (i32, i32) {
     // Each `>> 15` term is truncated to 16 bits (`movsx`) before the add.
     let term = |a: i32, b: i16| i32::from((a.wrapping_mul(i32::from(b)) >> 15) as i16);
-    let x_out = (term(x, cos_q15).wrapping_sub(term(y, sin_q15)))
-        .wrapping_mul(sprite_meta.0)
-        >> 8;
-    let y_out = (term(x, sin_q15).wrapping_add(term(y, cos_q15)))
-        .wrapping_mul(sprite_meta.1)
-        >> 8;
+    let x_out = (term(x, cos_q15).wrapping_sub(term(y, sin_q15))).wrapping_mul(sprite_meta.0) >> 8;
+    let y_out = (term(x, sin_q15).wrapping_add(term(y, cos_q15))).wrapping_mul(sprite_meta.1) >> 8;
     (x_out, y_out)
 }
 
@@ -926,7 +922,10 @@ mod tests {
     #[test]
     fn ribbon_rotate_truncates_each_term_to_sixteen_bits() {
         // 0x20000 * 0x7FFF >> 15 = 0xFFFC, which 0454C00 sign-extends to -4.
-        assert_eq!(overlay_51_rotate_q15(0x20000, 0, 0, 0x7FFF, (256, 256)), (-4, 0));
+        assert_eq!(
+            overlay_51_rotate_q15(0x20000, 0, 0, 0x7FFF, (256, 256)),
+            (-4, 0)
+        );
     }
 
     #[test]
