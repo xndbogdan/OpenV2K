@@ -574,25 +574,42 @@ impl WeaponInventory {
         }
     }
 
-    /// Move to the next/previous usable occupied slot with wraparound.
+    /// `FUN_004440D0` with the next (`FUN_004441D0`) or previous
+    /// (`FUN_00444260`) slot callback.
     ///
-    /// `FUN_004440D0` calls the next/previous slot callback, then rejects a
-    /// finite zero count at `0x00444129..0x00444145`. The descriptor remains
-    /// owned for HUD transitions, persistence and later reacquisition; its
-    /// selector is never cleared by this selection path. Flag-bit-0 infinite
-    /// descriptors remain usable even when their stored count is zero.
+    /// While the callback's slot is occupied the selection moves onto it, and
+    /// stops there unless it is a finite descriptor at zero (`0x00444129..
+    /// 0x00444145`; flag-bit-0 infinite descriptors stay usable). Next wraps
+    /// to slot 0 at slot 31 or when the following slot is empty; previous
+    /// wraps from slot 0 to the highest occupied slot. A step onto an empty
+    /// slot (a hole) ends the walk where it is, as retail's does.
+    /// The descriptor stays owned for HUD transitions, persistence and later
+    /// reacquisition; its selector is never cleared by this path.
     pub fn cycle(&mut self, direction: WeaponCycleDirection) -> usize {
-        for distance in 1..=WEAPON_SLOT_COUNT {
-            let index = match direction {
-                WeaponCycleDirection::Forward => {
-                    (self.selected_slot + distance) % WEAPON_SLOT_COUNT
+        let step = |slots: &[WeaponDescriptor; WEAPON_SLOT_COUNT], selected: usize| match direction
+        {
+            WeaponCycleDirection::Forward => {
+                let next = selected + 1;
+                if next == WEAPON_SLOT_COUNT || slots[next].is_empty() {
+                    0
+                } else {
+                    next
                 }
-                WeaponCycleDirection::Backward => {
-                    (self.selected_slot + WEAPON_SLOT_COUNT - distance) % WEAPON_SLOT_COUNT
-                }
-            };
-            if !self.slots[index].is_empty() && self.slots[index].has_usable_ammunition() {
-                self.selected_slot = index;
+            }
+            WeaponCycleDirection::Backward => match selected.checked_sub(1) {
+                Some(previous) => previous,
+                None => slots.iter().rposition(|slot| !slot.is_empty()).unwrap_or(0),
+            },
+        };
+        // Retail would spin forever on an inventory with no usable weapon
+        // (selector 1 is infinite and always installed); stop instead.
+        for _ in 0..=2 * WEAPON_SLOT_COUNT {
+            let candidate = step(&self.slots, self.selected_slot);
+            if self.slots[candidate].is_empty() {
+                break;
+            }
+            self.selected_slot = candidate;
+            if self.slots[candidate].has_usable_ammunition() {
                 break;
             }
         }
@@ -1018,6 +1035,19 @@ mod tests {
         assert_eq!(inventory.cycle(WeaponCycleDirection::Forward), 1);
         assert_eq!(inventory.cycle(WeaponCycleDirection::Backward), 0);
         assert_eq!(inventory.cycle(WeaponCycleDirection::Backward), 1);
+    }
+
+    #[test]
+    fn cycle_steps_like_the_retail_callbacks_across_a_hole() {
+        // 0x4441D0 / 0x444260: next from the last occupied slot or before a
+        // hole wraps to slot 0; previous from 0 wraps to the highest occupied
+        // slot; a step onto an empty slot ends the walk.
+        let mut inventory = WeaponInventory::new();
+        inventory.slots[2] = master_descriptor(0x12).unwrap();
+        inventory.selected_slot = 0;
+        assert_eq!(inventory.cycle(WeaponCycleDirection::Forward), 0);
+        assert_eq!(inventory.cycle(WeaponCycleDirection::Backward), 2);
+        assert_eq!(inventory.cycle(WeaponCycleDirection::Backward), 2);
     }
 
     #[test]
