@@ -400,20 +400,24 @@ impl GameplayRadar {
         if !self.lifecycle.open {
             return;
         }
-        if self.lifecycle.pass < 4 {
+        if self.lifecycle.pass < 3 {
             self.lifecycle.pass += 1;
             if self.lifecycle.pass == 3 {
+                // Pass three draws phase 1 and stamps the clock.
                 self.lifecycle.blink_phase = 1;
                 self.lifecycle.blink_elapsed_us = 0;
             }
             return;
         }
+        self.lifecycle.pass = 4;
+        // Each later frame steps at most one phase, once more than 100 ms
+        // have passed since the last step; the remainder is dropped.
         self.lifecycle.blink_elapsed_us = self
             .lifecycle
             .blink_elapsed_us
             .saturating_add(elapsed_micros);
-        while self.lifecycle.blink_elapsed_us > MAP_BLINK_INTERVAL_US {
-            self.lifecycle.blink_elapsed_us -= MAP_BLINK_INTERVAL_US;
+        if self.lifecycle.blink_elapsed_us > MAP_BLINK_INTERVAL_US {
+            self.lifecycle.blink_elapsed_us = 0;
             self.lifecycle.blink_phase = (self.lifecycle.blink_phase + 1) % 3;
         }
     }
@@ -1617,11 +1621,33 @@ mod tests {
             presenter.advance_fullscreen(0);
         }
         presenter.advance_fullscreen(0);
+        // One step per frame, however slow: two frames reach the blank phase.
         presenter.advance_fullscreen(MAP_BLINK_INTERVAL_US * 2 + 1);
+        assert_eq!(presenter.lifecycle.blink_phase, 2);
+        presenter.advance_fullscreen(MAP_BLINK_INTERVAL_US + 1);
         assert_eq!(presenter.lifecycle.blink_phase, 0);
         assert!(presenter
             .fullscreen_icon_placements(terrain, &entities, &mut || panic!("blank blink drew RNG"))
             .is_empty());
+    }
+
+    #[v2k_test_support::retail_test]
+    fn the_blink_clock_counts_from_pass_three_and_drops_the_remainder() {
+        let (_session, mut presenter) = presentation_fixture();
+        presenter.enter_fullscreen();
+        for _ in 0..3 {
+            presenter.advance_fullscreen(0);
+        }
+        assert_eq!(presenter.lifecycle.blink_phase, 1);
+        // 0x44C340 compares the first later frame with pass three's stamp.
+        presenter.advance_fullscreen(MAP_BLINK_INTERVAL_US + 1);
+        assert_eq!(presenter.lifecycle.blink_phase, 2);
+        // The remainder is dropped: 60 ms more is not yet a step.
+        presenter.advance_fullscreen(60_000);
+        presenter.advance_fullscreen(60_000);
+        assert_eq!(presenter.lifecycle.blink_phase, 0);
+        presenter.advance_fullscreen(60_000);
+        assert_eq!(presenter.lifecycle.blink_phase, 0);
     }
 
     #[v2k_test_support::retail_test]
