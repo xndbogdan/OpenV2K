@@ -158,6 +158,7 @@ impl DisplayFixture {
                     baseline_percent: 70,
                     width_percent: 60,
                     center_x: false,
+                    centre_text: None,
                 }],
                 explosion_lights: vec![TerrainExplosionLight {
                     x_raw: 17,

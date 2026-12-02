@@ -458,6 +458,7 @@ impl WorldCompleteResultsRuntime {
             baseline_percent: RESULTS_CONTINUE_BASELINE_PERCENT,
             width_percent: 100,
             center_x: true,
+            centre_text: None,
         })
     }
 
@@ -572,6 +573,7 @@ fn present_results_line(
         baseline_percent,
         width_percent,
         center_x: false,
+        centre_text: None,
     });
     Some(PresentedResultsLine {
         line,

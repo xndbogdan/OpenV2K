@@ -45,6 +45,7 @@ fn frozen_overlay_relayout_preflights_without_advancing_or_replacing_other_comma
         baseline_percent: 70,
         width_percent: 60,
         center_x: false,
+        centre_text: None,
     };
     let lights = vec![TerrainExplosionLight {
         x_raw: 17,

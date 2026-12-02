@@ -186,6 +186,10 @@ pub struct GameplayNotificationLine {
     /// when the layout preset is strictly greater than 9 (`FUN_00470f80`
     /// width, then `(display_width - string_width) / 2`).
     pub center_x: bool,
+    /// What a centred line is measured from, when that is not `text`:
+    /// `FUN_00452790` centres on the whole record body before the formatter
+    /// substitutes and before the type-on truncates.
+    pub centre_text: Option<String>,
 }
 
 /// Complete output of one retail HUD notification pass.
@@ -246,6 +250,8 @@ pub struct GameplayNotifications {
     /// Live `FUN_0042DD10` selector 3 (`+0x1A8 + +0x1B0`) consumed by
     /// `FUN_00452270` case 2 at draw time. Class-14 `0xC6` is `People left: %d`.
     people_left: i32,
+    /// Live spare lives (`controller+0x194`), formatter 9's `%d` at draw time.
+    extra_lives: u8,
 }
 
 /// Evidence mismatch in one retained Attract-Attention event receipt.
@@ -633,6 +639,11 @@ impl GameplayNotifications {
         self.people_left = people_left;
     }
 
+    /// Refresh the draw-time spare-lives count of `0xCA`.
+    pub fn set_extra_lives(&mut self, extra_lives: u8) {
+        self.extra_lives = extra_lives;
+    }
+
     /// Queue `FUN_00445310`'s replaceable low-fuel warning line.
     pub fn queue_fuel_low(&mut self, retail_tick: i32) {
         self.queue_direct(FUEL_LOW_TEXT_ID, 0, retail_tick);
@@ -776,6 +787,7 @@ impl GameplayNotifications {
                 raw,
                 None,
                 self.people_left,
+                self.extra_lives,
                 world_ms,
                 retail_tick,
                 cursor_visible,
@@ -795,6 +807,7 @@ impl GameplayNotifications {
                 baseline_percent: parsed.baseline_percent,
                 width_percent: parsed.width_percent,
                 center_x: parsed.center_x,
+                centre_text: parsed.centre_text,
             });
         }
         for slot in [self.direct, self.resource].into_iter().flatten() {
@@ -813,6 +826,7 @@ impl GameplayNotifications {
                 raw,
                 substitution,
                 self.people_left,
+                self.extra_lives,
                 elapsed_ms,
                 retail_tick,
                 cursor_visible,
@@ -841,6 +855,7 @@ impl GameplayNotifications {
                 baseline_percent: parsed.baseline_percent,
                 width_percent: parsed.width_percent,
                 center_x: parsed.center_x,
+                centre_text: parsed.centre_text,
             });
         }
         presentation
@@ -872,6 +887,7 @@ struct ParsedNotification {
     baseline_percent: i32,
     width_percent: i32,
     center_x: bool,
+    centre_text: Option<String>,
     reveal_incomplete: bool,
 }
 
@@ -888,6 +904,7 @@ fn parse_authored_notification(
     raw: &str,
     substitution: Option<&str>,
     people_left: i32,
+    extra_lives: u8,
     elapsed_ms: i32,
     retail_tick: i32,
     cursor_visible: bool,
@@ -935,6 +952,7 @@ fn parse_authored_notification(
         reveal_interval_ms = 1;
     }
     let formatter = fields.get(4).copied().unwrap_or(0);
+    let centre_text = (layout > 9).then(|| body.to_owned());
     let formatted_body;
     let body = match formatter {
         10 => {
@@ -943,6 +961,10 @@ fn parse_authored_notification(
         }
         2 => {
             formatted_body = body.replacen("%d", &people_left.to_string(), 1);
+            formatted_body.as_str()
+        }
+        9 => {
+            formatted_body = body.replacen("%d", &extra_lives.to_string(), 1);
             formatted_body.as_str()
         }
         0xf if fun_00452270_case_e_hides_line(retail_tick) => {
@@ -976,6 +998,7 @@ fn parse_authored_notification(
         baseline_percent,
         width_percent,
         center_x: layout > 9,
+        centre_text,
         reveal_incomplete,
     })
 }
@@ -1525,6 +1548,22 @@ mod tests {
         assert_eq!(
             notifications.direct.unwrap().string_id,
             STICKY_DIRECT_STRING_ID
+        );
+    }
+
+    #[test]
+    fn craft_remaining_formats_the_live_spare_lives_and_centres_on_the_template() {
+        const CRAFT: &str = "\t<*,3000, 11,1, 9>Craft remaining: %d";
+        let mut notifications = GameplayNotifications::new();
+        let mut cadence = TextTypewriterCadence::default();
+        notifications.queue_player_destroyed(3, 100);
+        notifications.set_extra_lives(2);
+        let shown =
+            notifications.presentation(140, &mut cadence, |id| (id == 0xca).then_some(CRAFT));
+        assert_eq!(shown.lines[0].text, "Craft remaining: 2");
+        assert_eq!(
+            shown.lines[0].centre_text.as_deref(),
+            Some("Craft remaining: %d")
         );
     }
 

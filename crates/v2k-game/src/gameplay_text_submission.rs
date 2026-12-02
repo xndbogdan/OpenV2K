@@ -84,7 +84,11 @@ fn draw_authored_notifications(
         if notification.center_x {
             // FUN_00454390 and FUN_00452790: (width - text width) / 2, one
             // division, so an odd width lands a pixel left of width/2 - w/2.
-            let x = (fonts.virtual_w as i32 - font.measure(&notification.text) as i32) / 2;
+            let measured = notification
+                .centre_text
+                .as_deref()
+                .unwrap_or(&notification.text);
+            let x = (fonts.virtual_w as i32 - font.measure(measured) as i32) / 2;
             draw_menu_text(
                 renderer,
                 font,
@@ -341,6 +345,7 @@ mod tests {
             baseline_percent,
             width_percent,
             center_x,
+            centre_text: None,
         }
     }
 

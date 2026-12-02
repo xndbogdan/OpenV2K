@@ -12911,6 +12911,7 @@ fn run_game(
                 // FUN_00452270 case 2 reads DAT_004fecdc selector 3 at draw
                 // time, after class-14 has already set the dying bit.
                 let census = em.fun_0042e210_capability_census();
+                gameplay_notifications.set_extra_lives(player_campaign_progress.extra_lives());
                 gameplay_notifications.set_people_left(fun_0042dd10_selector3_rescued(
                     census.cap_0x400,
                     census.cap_0x800,
