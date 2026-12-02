@@ -24,7 +24,7 @@ The following properties describe the audited **software filler** path:
 | Shading | Separate unlit, uniformly lit and Gouraud face families | Authored normals and solid near/far composition; RGB565 Gouraud packing after affine interpolation | Implemented; matched visual acceptance open |
 | Hidden surface | **Painter's algorithm** — depth-sorted queue, NO z-buffer | Geometric GL depth with explicit painter groups in selected paths | Partial; opaque geometry is not universally equivalent |
 | Backface cull | Authored anchor/normal plane, strict negative camera dot | Exact world-space equivalent | ✓ |
-| Color depth | 16 bpp RGB565 | Software renderer: RGB565 through the retail fill slots. OpenGL: RGBA8 composition | Software exact on receipts; OpenGL follows retail Hardware |
+| Color depth | 16 bpp RGB565 | Software renderer: RGB565 through the retail fill slots. OpenGL: RGBA8, or an RGB565 target with `fixes.full_colour` off | Software exact on receipts; OpenGL follows retail Hardware |
 
 ## Colour depth and resolution
 

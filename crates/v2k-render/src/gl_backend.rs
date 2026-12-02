@@ -76,6 +76,67 @@ struct ProjectionUniforms {
     viewport_size: i32,
 }
 
+/// The 16-bit (RGB565) buffer retail's Hardware renderer draws into.
+struct FrameTarget {
+    framebuffer: u32,
+    renderbuffers: [u32; 2],
+    size: (u32, u32),
+}
+
+impl FrameTarget {
+    unsafe fn new(size: (u32, u32)) -> Option<Self> {
+        if !crate::gl::GenFramebuffers::is_loaded() {
+            return None;
+        }
+        // GL_RGB565 is newer than the 2.1 bindings.
+        const RGB565: u32 = 0x8D62;
+        let mut target = Self {
+            framebuffer: 0,
+            renderbuffers: [0; 2],
+            size,
+        };
+        crate::gl::GenFramebuffers(1, &mut target.framebuffer);
+        crate::gl::BindFramebuffer(crate::gl::FRAMEBUFFER, target.framebuffer);
+        crate::gl::GenRenderbuffers(2, target.renderbuffers.as_mut_ptr());
+        for (index, (format, attachment)) in [
+            (RGB565, crate::gl::COLOR_ATTACHMENT0),
+            (crate::gl::DEPTH_COMPONENT24, crate::gl::DEPTH_ATTACHMENT),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let buffer = target.renderbuffers[index];
+            crate::gl::BindRenderbuffer(crate::gl::RENDERBUFFER, buffer);
+            crate::gl::RenderbufferStorage(
+                crate::gl::RENDERBUFFER,
+                format,
+                size.0 as i32,
+                size.1 as i32,
+            );
+            crate::gl::FramebufferRenderbuffer(
+                crate::gl::FRAMEBUFFER,
+                attachment,
+                crate::gl::RENDERBUFFER,
+                buffer,
+            );
+        }
+        if crate::gl::CheckFramebufferStatus(crate::gl::FRAMEBUFFER)
+            == crate::gl::FRAMEBUFFER_COMPLETE
+        {
+            Some(target)
+        } else {
+            target.delete();
+            None
+        }
+    }
+
+    unsafe fn delete(&self) {
+        crate::gl::BindFramebuffer(crate::gl::FRAMEBUFFER, 0);
+        crate::gl::DeleteFramebuffers(1, &self.framebuffer);
+        crate::gl::DeleteRenderbuffers(2, self.renderbuffers.as_ptr());
+    }
+}
+
 struct ModelProgram {
     id: u32,
     texture_sampler: i32,
@@ -2069,6 +2130,8 @@ pub struct GlRenderer {
     /// Textures from `create_hardware_texture`, filtered by the option.
     hardware_texture_ids: std::collections::HashSet<u32>,
     bilinear: bool,
+    full_colour: bool,
+    frame_target: Option<FrameTarget>,
     projection_effect: ProjectionEffect,
     scene_projection_authority: crate::projection::SceneProjectionAuthority,
     model_program: Option<ModelProgram>,
@@ -2195,6 +2258,8 @@ impl GlRenderer {
             world_fog_color: [0.0; 3],
             hardware_texture_ids: Default::default(),
             bilinear: true,
+            full_colour: true,
+            frame_target: None,
             projection_effect: ProjectionEffect::None,
             scene_projection_authority: crate::projection::SceneProjectionAuthority::default(),
             model_program,
@@ -2214,11 +2279,42 @@ impl GlRenderer {
         );
         self.width = self.viewport.logical_width;
         self.height = self.viewport.logical_height;
+        self.sync_frame_target();
+        self.bind_render_target();
+    }
+
+    /// Create, resize or drop the 16-bit target to match the setting.
+    fn sync_frame_target(&mut self) {
+        let size = (self.output_width, self.output_height);
+        let wanted = (!self.full_colour).then_some(size);
+        if self.frame_target.as_ref().map(|target| target.size) == wanted {
+            return;
+        }
+        unsafe {
+            if let Some(target) = self.frame_target.take() {
+                target.delete();
+            }
+            if !self.full_colour {
+                self.frame_target = FrameTarget::new(size);
+                if self.frame_target.is_none() {
+                    eprintln!("16-bit OpenGL target unavailable; drawing in full colour");
+                    self.full_colour = true;
+                }
+            }
+            if self.frame_target.is_some() {
+                crate::gl::Disable(crate::gl::DITHER);
+            } else {
+                crate::gl::Enable(crate::gl::DITHER);
+            }
+        }
         self.bind_render_target();
     }
 
     fn bind_render_target(&self) {
         unsafe {
+            if let Some(target) = &self.frame_target {
+                crate::gl::BindFramebuffer(crate::gl::FRAMEBUFFER, target.framebuffer);
+            }
             crate::gl::Viewport(
                 self.viewport.x,
                 self.viewport.y,
@@ -3398,7 +3494,35 @@ impl Renderer for GlRenderer {
         }
     }
 
+    fn set_full_colour(&mut self, on: bool) {
+        if self.full_colour != on {
+            self.full_colour = on;
+            self.sync_frame_target();
+        }
+    }
+
     fn present(&mut self) {
+        if let Some(target) = &self.frame_target {
+            let (width, height) = (target.size.0 as i32, target.size.1 as i32);
+            unsafe {
+                crate::gl::Disable(crate::gl::SCISSOR_TEST);
+                crate::gl::BindFramebuffer(crate::gl::READ_FRAMEBUFFER, target.framebuffer);
+                crate::gl::BindFramebuffer(crate::gl::DRAW_FRAMEBUFFER, 0);
+                crate::gl::BlitFramebuffer(
+                    0,
+                    0,
+                    width,
+                    height,
+                    0,
+                    0,
+                    width,
+                    height,
+                    crate::gl::COLOR_BUFFER_BIT,
+                    crate::gl::NEAREST,
+                );
+                crate::gl::BindFramebuffer(crate::gl::FRAMEBUFFER, 0);
+            }
+        }
         self.window.gl_swap_window();
         self.bind_render_target();
     }
@@ -3416,10 +3540,21 @@ impl Renderer for GlRenderer {
             // Presented reads the completed swap; CurrentScene reads the
             // unfinished BACK target without making an intermediate frame
             // visible. Both exclude any 4:3 letterbox bars.
-            crate::gl::ReadBuffer(match source {
-                FrameCaptureSource::Presented => crate::gl::FRONT,
-                FrameCaptureSource::CurrentScene => crate::gl::BACK,
-            });
+            // With a 16-bit target the unfinished frame is in it, and the
+            // presented one is in the window's front buffer as before.
+            let target = self.frame_target.as_ref();
+            match (source, target) {
+                (FrameCaptureSource::CurrentScene, Some(_)) => {
+                    crate::gl::ReadBuffer(crate::gl::COLOR_ATTACHMENT0)
+                }
+                (FrameCaptureSource::CurrentScene, None) => crate::gl::ReadBuffer(crate::gl::BACK),
+                (FrameCaptureSource::Presented, _) => {
+                    if target.is_some() {
+                        crate::gl::BindFramebuffer(crate::gl::FRAMEBUFFER, 0);
+                    }
+                    crate::gl::ReadBuffer(crate::gl::FRONT);
+                }
+            }
             crate::gl::PixelStorei(crate::gl::PACK_ALIGNMENT, 1);
             crate::gl::ReadPixels(
                 self.viewport.x,
@@ -3430,8 +3565,11 @@ impl Renderer for GlRenderer {
                 crate::gl::UNSIGNED_BYTE,
                 rgba.as_mut_ptr().cast(),
             );
-            crate::gl::ReadBuffer(crate::gl::BACK);
+            if self.frame_target.is_none() || source == FrameCaptureSource::Presented {
+                crate::gl::ReadBuffer(crate::gl::BACK);
+            }
         }
+        self.bind_render_target();
 
         // OpenGL readback starts at the lower-left; fullscreen images in the
         // renderer use top-to-bottom rows.

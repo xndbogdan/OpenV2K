@@ -1225,6 +1225,10 @@ pub trait Renderer {
     /// The Bilinear Filtering option.
     fn set_bilinear_filtering(&mut self, _on: bool) {}
 
+    /// Off draws OpenGL into retail's 16-bit buffer
+    /// (`PortFixes::full_colour`).
+    fn set_full_colour(&mut self, _on: bool) {}
+
     /// Upload a shaded indexed model texture. Backends without an indexed
     /// model shader retain the brightest-row RGBA fallback.
     fn create_indexed_model_texture(

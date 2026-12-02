@@ -3322,6 +3322,7 @@ fn run_game(
 
     'main_loop: loop {
         renderer.set_bilinear_filtering(config.bilinear_filtering);
+        renderer.set_full_colour(port_fixes.full_colour);
         // The frame just completed: its event lines, its snapshots, the end.
         if frames_done > 0 {
             if let Some(log) = probe.event_log.as_mut() {

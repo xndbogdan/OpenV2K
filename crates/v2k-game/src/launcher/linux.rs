@@ -152,6 +152,7 @@ struct Pending {
     fix_beam: bool,
     fix_trophy: bool,
     fix_ribbons: bool,
+    fix_colour: bool,
     skip: bool,
     crash_reports: bool,
 }
@@ -511,6 +512,7 @@ impl Launcher {
             fix_beam: config.fixes.beam_commands,
             fix_trophy: config.fixes.hidden_trophy_stops_clock,
             fix_ribbons: config.fixes.far_ribbons,
+            fix_colour: config.fixes.full_colour,
             skip: self.request.preferences.skip_launcher,
             crash_reports: v2k_game::crash_reports::available()
                 && self.request.preferences.send_crash_reports,
@@ -554,6 +556,7 @@ impl Launcher {
         config.fixes.beam_commands = pending.fix_beam;
         config.fixes.hidden_trophy_stops_clock = pending.fix_trophy;
         config.fixes.far_ribbons = pending.fix_ribbons;
+        config.fixes.full_colour = pending.fix_colour;
         let skip = pending.skip;
         let crash_reports = pending.crash_reports;
         let dir = self
@@ -764,6 +767,10 @@ impl Launcher {
                 ui.checkbox(
                     &mut p.fix_ribbons,
                     "Very long sprite ribbons don't wrap across the screen (OpenGL)",
+                );
+                ui.checkbox(
+                    &mut p.fix_colour,
+                    "OpenGL draws in full colour (retail: banded 16-bit)",
                 );
             });
             ui.checkbox(

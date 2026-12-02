@@ -289,6 +289,10 @@ pub struct PortFixes {
     /// OpenGL only: the software renderer draws it as retail does.
     #[serde(default = "default_true")]
     pub far_ribbons: bool,
+    /// OpenGL draws in full colour. Retail's Hardware renderer draws into a
+    /// 16-bit buffer without dither, which bands gradients and fog.
+    #[serde(default = "default_true")]
+    pub full_colour: bool,
 }
 
 impl Default for PortFixes {
@@ -297,6 +301,7 @@ impl Default for PortFixes {
             beam_commands: true,
             hidden_trophy_stops_clock: true,
             far_ribbons: true,
+            full_colour: true,
         }
     }
 }

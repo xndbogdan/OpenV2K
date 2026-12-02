@@ -416,6 +416,13 @@ fn port_fixes_are_on_by_default_and_saved_beside_the_native_words() {
     let empty: PortPreferences =
         serde_json::from_str(r#"{"renderer":"auto","width":800,"height":600,"fixes":{}}"#).unwrap();
     assert!(empty.fixes.beam_commands);
+    // Turned off, the 16-bit OpenGL choice stays off.
+    assert!(empty.fixes.full_colour);
+    let off: PortPreferences = serde_json::from_str(
+        r#"{"renderer":"auto","width":800,"height":600,"fixes":{"full_colour":false}}"#,
+    )
+    .unwrap();
+    assert!(!off.fixes.full_colour);
 }
 
 #[test]

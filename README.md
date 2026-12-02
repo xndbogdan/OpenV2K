@@ -98,6 +98,8 @@ original behavior:
 - **Very long sprite ribbons don't wrap across the screen (OpenGL):** the original draws a ribbon
   too long for its 16-bit arithmetic wrapped across the screen. Set `fixes.far_ribbons` in
   `port-config.json`. The software renderer draws it as the original does.
+- **OpenGL draws in full colour:** the original's Hardware renderer draws into a 16-bit buffer,
+  which bands gradients and fog. Set `fixes.full_colour` to false in `port-config.json` for that.
 
 ## Reverse-engineering notes
 

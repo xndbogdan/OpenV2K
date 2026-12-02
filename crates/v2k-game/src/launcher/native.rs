@@ -91,6 +91,7 @@ const ID_FIX_BEAM: usize = 212;
 const ID_CRASH_REPORTS: usize = 213;
 const ID_FIX_TROPHY: usize = 214;
 const ID_FIX_RIBBONS: usize = 215;
+const ID_FIX_COLOUR: usize = 216;
 const WORKER_TIMER: usize = 1;
 const HEADER_TIMER: usize = 2;
 
@@ -126,6 +127,7 @@ struct OptionControls {
     fix_beam: Handle,
     fix_trophy: Handle,
     fix_ribbons: Handle,
+    fix_colour: Handle,
     skip: Handle,
     crash_reports: Handle,
     save: Handle,
@@ -1378,7 +1380,7 @@ impl WindowState {
             OPTIONS_CLASS,
             "V2K Options",
             560,
-            806,
+            830,
             self.window,
             self.host,
             self.scale,
@@ -1507,7 +1509,7 @@ impl WindowState {
             12,
             404,
             536,
-            102,
+            126,
         );
         let fix_beam = self.checkbox(
             window,
@@ -1536,12 +1538,21 @@ impl WindowState {
             512,
             config.fixes.far_ribbons,
         );
+        let fix_colour = self.checkbox(
+            window,
+            "OpenGL draws in &full colour (retail: banded 16-bit)",
+            ID_FIX_COLOUR,
+            24,
+            500,
+            512,
+            config.fixes.full_colour,
+        );
         let skip = self.checkbox(
             window,
             "S&kip the launcher when this installation is ready",
             ID_SKIP,
             16,
-            518,
+            542,
             528,
             self.request.preferences.skip_launcher,
         );
@@ -1549,7 +1560,7 @@ impl WindowState {
             window,
             "Start with --launcher to open it again. Missing game files still open it.",
             34,
-            544,
+            568,
             510,
             20,
         );
@@ -1559,7 +1570,7 @@ impl WindowState {
             CRASH_REPORTS_LABEL,
             ID_CRASH_REPORTS,
             16,
-            570,
+            594,
             528,
             reporting && self.request.preferences.send_crash_reports,
         );
@@ -1569,27 +1580,27 @@ impl WindowState {
             EnableWindow(crash_reports, 0);
             let row = Rect {
                 left: self.pixel(16),
-                top: self.pixel(570),
+                top: self.pixel(594),
                 right: self.pixel(16 + 528),
-                bottom: self.pixel(570 + 23),
+                bottom: self.pixel(594 + 23),
             };
             self.tooltip(window, 0, row, CRASH_REPORTS_UNAVAILABLE);
         }
-        self.group(window, " Installation tools ", 12, 604, 536, 132);
-        let verify = self.button(window, "&Verify files", ID_VERIFY, 24, 628, 248, 30);
-        let extract = self.button(window, "E&xtract music...", ID_EXTRACT, 284, 628, 252, 30);
+        self.group(window, " Installation tools ", 12, 628, 536, 132);
+        let verify = self.button(window, "&Verify files", ID_VERIFY, 24, 652, 248, 30);
+        let extract = self.button(window, "E&xtract music...", ID_EXTRACT, 284, 652, 252, 30);
         let install = self.button(
             window,
             "&Install from disc image...",
             ID_INSTALL,
             24,
-            670,
+            694,
             512,
             30,
         );
-        let progress = self.label(window, "", 24, 709, 512, 22);
-        let save = self.button(window, "&Save", ID_SAVE, 308, 756, 112, 32);
-        self.button(window, "Cancel", ID_CANCEL, 436, 756, 112, 32);
+        let progress = self.label(window, "", 24, 733, 512, 22);
+        let save = self.button(window, "&Save", ID_SAVE, 308, 780, 112, 32);
+        self.button(window, "Cancel", ID_CANCEL, 436, 780, 112, 32);
         self.option_controls = OptionControls {
             resolution,
             renderer,
@@ -1604,6 +1615,7 @@ impl WindowState {
             fix_beam,
             fix_trophy,
             fix_ribbons,
+            fix_colour,
             skip,
             crash_reports,
             save,
@@ -1695,6 +1707,7 @@ impl WindowState {
         config.fixes.beam_commands = checked(controls.fix_beam);
         config.fixes.hidden_trophy_stops_clock = checked(controls.fix_trophy);
         config.fixes.far_ribbons = checked(controls.fix_ribbons);
+        config.fixes.full_colour = checked(controls.fix_colour);
         let skip = checked(controls.skip);
         let crash_reports = checked(controls.crash_reports);
         if let Err(error) = config.try_save(&self.root) {
