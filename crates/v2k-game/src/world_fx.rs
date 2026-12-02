@@ -5651,6 +5651,12 @@ fn uses_mode_one_surface_callback(source_class: u8) -> bool {
     })
 }
 
+fn frees_at_first_mode_one_contact(source_class: u8) -> bool {
+    particle_descriptor(source_class).is_some_and(|descriptor| {
+        descriptor.raw_byte(0x0e) == 1 && descriptor.raw_u32(0x18) == 0x0042_6F80
+    })
+}
+
 fn terrain_contact_mode_for_particle(source_class: u8) -> Option<TerrainContactMode> {
     let descriptor = particle_descriptor(source_class)?;
     if descriptor.raw_byte(0x0e) != 3 {
@@ -10502,6 +10508,31 @@ mod tests {
 
         fx.update(ParticleUpdateRequest::dry(0, 0));
         assert_eq!(fx.rng_state, expected_state);
+    }
+
+    #[test]
+    fn the_static_flame_dies_at_its_first_ground_contact() {
+        let terrain = flat_terrain(0, 0);
+        let context = TerrainCollisionContext {
+            terrain: &terrain,
+            terrain_objects: None,
+            ground_response_selectors: [0; 8],
+            water_response_selectors: [0; 8],
+        };
+        let survivors = |y: f32| {
+            let mut fx = WorldFx::new();
+            fx.queue(WorldEvent::ParticleBurst(single_descriptor_particle_burst(
+                [4.0, y, 5.0],
+                STATIC_FLAME_ABOVE_WATER_CLASS,
+                [0; 3],
+                None,
+            )));
+            fx.process_pending();
+            fx.update(ParticleUpdateRequest::terrain(0, 0, context));
+            fx.particle_count()
+        };
+        assert_eq!(survivors(10.0), 1);
+        assert_eq!(survivors(-1.0), 0);
     }
 
     #[test]

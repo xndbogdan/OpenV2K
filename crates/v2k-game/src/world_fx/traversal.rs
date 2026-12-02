@@ -1266,6 +1266,18 @@ impl WorldFx {
             }
         }
 
+        // Mode 1 with the return-1 contact (0x426F80, the static flame): the
+        // first water entry or ground touch frees the record.
+        if frees_at_first_mode_one_contact(particle.source_class)
+            && ((particle.step_start_water_state == 2 && particle.water_state < 2)
+                || terrain_context.is_some_and(|context| {
+                    super::virus_projectile::mode_three_touches_ground(context.terrain, &particle)
+                }))
+        {
+            self.particles.free(slot);
+            return ParticleSlotExit::Done;
+        }
+
         if uses_mode_one_surface_callback(particle.source_class)
             || uses_death_scatter_surface_callback(particle.source_class)
         {
