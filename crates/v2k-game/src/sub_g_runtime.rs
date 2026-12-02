@@ -290,6 +290,8 @@ pub struct Type13SubGFrameRequest<'a> {
     /// attenuation; only a body with capability bit 1 reads it.
     pub height_policy: crate::vtol::VtolHeightPolicy,
     pub terrain: &'a TerrainGrid,
+    /// Level descriptor `+0x84` (retail's wave flag at `[0x4FECE4]`).
+    pub waves_enabled: bool,
     pub retail_tick: u32,
     pub elapsed_micros: u32,
 }
@@ -368,6 +370,7 @@ pub(crate) fn plan_sub_g_frame_with_prefix(
             capability_flags,
             height_policy,
             terrain,
+            waves_enabled,
             retail_tick,
             elapsed_micros,
         } = request;
@@ -478,6 +481,7 @@ pub(crate) fn plan_sub_g_frame_with_prefix(
             position_raw[0],
             position_raw[2],
             surface_mode,
+            waves_enabled,
             retail_tick,
         );
         let projected_surface_raw = sub_g_surface_raw(
@@ -485,6 +489,7 @@ pub(crate) fn plan_sub_g_frame_with_prefix(
             projected_raw[0],
             projected_raw[2],
             surface_mode,
+            waves_enabled,
             retail_tick,
         );
         let attitude = plan_vtol_terrain_derived_attitude_raw(VtolTerrainDerivedAttitudeRequest {
@@ -560,6 +565,7 @@ pub(crate) fn plan_sub_g_frame_with_prefix(
             capability_flags,
             height_policy,
             terrain,
+            waves_enabled,
             retail_tick,
             elapsed_micros,
         })?;
@@ -699,6 +705,7 @@ fn plan_1a690_override_mode(
         capability_flags,
         height_policy,
         terrain,
+        waves_enabled,
         retail_tick,
         elapsed_micros,
     } = request;
@@ -777,6 +784,7 @@ fn plan_1a690_override_mode(
         capability_flags,
         height_policy,
         terrain,
+        waves_enabled,
         retail_tick,
         elapsed_micros,
     })?;
@@ -804,6 +812,7 @@ struct Type13B210ProjectionRequest<'a> {
     capability_flags: u32,
     height_policy: crate::vtol::VtolHeightPolicy,
     terrain: &'a TerrainGrid,
+    waves_enabled: bool,
     retail_tick: u32,
     elapsed_micros: u32,
 }
@@ -825,6 +834,7 @@ fn apply_type13_b210_projection(
             request.position_raw[0],
             request.position_raw[2],
             request.surface_mode,
+            request.waves_enabled,
             request.retail_tick,
         );
         if underside_raw.wrapping_sub(i32::from(surface_raw)) < 0x800 {
@@ -843,6 +853,7 @@ fn apply_type13_b210_projection(
                     x,
                     z,
                     0,
+                    request.waves_enabled,
                     request.retail_tick,
                 ))
             };
@@ -923,16 +934,21 @@ fn coarse_surface_raw(
     }
 }
 
-/// Retail `FUN_0041B020`: bilinear ground height, or the waved sea above it.
+/// Retail `FUN_0041B020` (reached only for descriptor `+0x2B == 0`): the
+/// bilinear ground height, never below the static sea, with the waved sea on
+/// top while the level wave flag is set.
 fn sub_g_surface_raw(
     terrain: &TerrainGrid,
     x_raw: i16,
     z_raw: i16,
     surface_mode: u8,
+    waves_enabled: bool,
     retail_tick: u32,
 ) -> i16 {
     let terrain_raw = terrain.bilinear_height_raw(x_raw, z_raw);
-    if surface_mode == 0 && terrain.water_enabled() {
+    if surface_mode != 0 {
+        terrain_raw
+    } else if waves_enabled {
         wave_surface_raw(
             x_raw,
             z_raw,
@@ -941,7 +957,7 @@ fn sub_g_surface_raw(
             terrain_raw,
         )
     } else {
-        terrain_raw
+        terrain_raw.max(terrain.sea_level_raw())
     }
 }
 
@@ -1105,10 +1121,44 @@ mod tests {
             capability_flags,
             height_policy,
             terrain: &terrain,
+            waves_enabled: terrain.water_enabled(),
             retail_tick: 0,
             elapsed_micros: 20_000,
         })
         .unwrap();
+    }
+
+    #[test]
+    fn surface_probe_floors_at_the_static_sea_when_the_wave_flag_is_clear() {
+        // 41B020: with [4FECE4] clear the probe returns max(ground, sea); only
+        // the wave flag, not the sea height, selects the waved surface.
+        let terrain = TerrainGrid {
+            header: [0x0010_0000, 0, 0, 0, 0],
+            cells: vec![
+                v2k_formats::terrain::TerrainCell {
+                    height: 0xEC,
+                    attribute: 0,
+                    terrain_type: 0,
+                };
+                256 * 256
+            ],
+        };
+        let sea = terrain.sea_level_raw();
+        assert!(sea > terrain.bilinear_height_raw(0x1234, 0x2345));
+        assert_eq!(
+            sub_g_surface_raw(&terrain, 0x1234, 0x2345, 0, false, 77),
+            sea
+        );
+        // Waves on: the waved surface (never below the ground).
+        assert_ne!(
+            sub_g_surface_raw(&terrain, 0x1234, 0x2345, 0, true, 77),
+            terrain.bilinear_height_raw(0x1234, 0x2345)
+        );
+        // A non-zero descriptor mode is not routed through 41B020.
+        assert_eq!(
+            sub_g_surface_raw(&terrain, 0x1234, 0x2345, 1, false, 77),
+            terrain.bilinear_height_raw(0x1234, 0x2345)
+        );
     }
 
     #[test]
@@ -1172,6 +1222,7 @@ mod tests {
             capability_flags: 1,
             height_policy: crate::vtol::VtolHeightPolicy::RetailAttenuation,
             terrain: &terrain,
+            waves_enabled: terrain.water_enabled(),
             retail_tick: u32::MAX,
             elapsed_micros: u32::MAX,
         })

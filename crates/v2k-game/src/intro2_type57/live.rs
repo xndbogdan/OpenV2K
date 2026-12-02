@@ -325,6 +325,12 @@ fn run_frame(
         elapsed_micros: dt,
         global_elapsed_micros: frame.elapsed_micros,
         retail_tick: frame.retail_tick,
+        waves_enabled: frame
+            .resources
+            .level_desc()
+            .and_then(|level| level.raw_u32(0x84))
+            .ok_or(Block::Runtime("world wave flag"))?
+            != 0,
     };
     let changed = if chasing {
         super::search::tick_primary(manager, id, mover_frame, frame.world_fx)?

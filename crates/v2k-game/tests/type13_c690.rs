@@ -46,6 +46,11 @@ fn primary_frame(session: &GameSession, elapsed_micros: u32) -> Intro2Type13Prim
         attached_cargo_mass: 0,
         elapsed_micros,
         global_elapsed_micros: elapsed_micros,
+        waves_enabled: session
+            .cache
+            .level_terrain()
+            .expect("Intro2 Section 10")
+            .water_enabled(),
         retail_tick: 0,
     }
 }

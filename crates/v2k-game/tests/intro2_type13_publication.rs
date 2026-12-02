@@ -98,6 +98,10 @@ fn primary_frame(session: &GameSession, elapsed_micros: u32) -> Intro2Type13Prim
         elapsed_micros,
         global_elapsed_micros: elapsed_micros,
         retail_tick: 0,
+        waves_enabled: session
+            .cache
+            .level_terrain()
+            .is_some_and(|terrain| terrain.water_enabled()),
     }
 }
 

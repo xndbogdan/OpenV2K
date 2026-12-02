@@ -1520,6 +1520,12 @@ impl<'a> FlyerTaskFrame<'a> {
             } else {
                 None
             },
+            waves_enabled: self
+                .resources
+                .level_desc()
+                .and_then(|level| level.raw_u32(0x84))
+                .unwrap_or(0)
+                != 0,
             retail_tick: self.retail_tick,
             elapsed_micros: self.elapsed_micros,
             global_elapsed_micros: self.global_elapsed_micros,

@@ -208,6 +208,7 @@ fn native_type10_direct_zero_mass_keeps_g_animation_prefix_without_output_dispat
                 capability_flags: 8,
                 height_policy: crate::vtol::VtolHeightPolicy::RetailAttenuation,
                 terrain: session.cache.level_terrain().unwrap(),
+                waves_enabled: session.cache.level_terrain().unwrap().water_enabled(),
                 retail_tick: 1,
                 elapsed_micros: 20_000,
             },

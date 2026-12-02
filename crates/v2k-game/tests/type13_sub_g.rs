@@ -48,6 +48,7 @@ fn frame<'a>(
         capability_flags: 8,
         height_policy: v2k_game::vtol::VtolHeightPolicy::RetailAttenuation,
         terrain,
+        waves_enabled: terrain.water_enabled(),
         retail_tick: 0,
         elapsed_micros,
     }

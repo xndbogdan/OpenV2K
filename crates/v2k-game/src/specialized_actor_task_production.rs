@@ -5401,6 +5401,11 @@ impl SpecializedActorTaskScheduler {
                             elapsed_micros,
                             global_elapsed_micros,
                             retail_tick,
+                            waves_enabled: resources
+                                .level_desc()
+                                .and_then(|level| level.raw_u32(0x84))
+                                .unwrap_or(0)
+                                != 0,
                         }),
                         _ => None,
                     };

@@ -87,6 +87,8 @@ pub struct Intro2FlyerCommonMoverRequest<'a> {
     pub sub_a_runtime: RetailRuntimeValue<Option<crate::common_mover::SubAPropulsionRuntime>>,
     /// Sub-E runtime `+0x10` for a Sub-O body (the craft).
     pub sub_e_method: Option<u32>,
+    /// Level descriptor `+0x84` (see `Type13SubGFrameRequest`).
+    pub waves_enabled: bool,
     pub retail_tick: u32,
     pub elapsed_micros: u32,
     pub global_elapsed_micros: u32,
@@ -331,6 +333,7 @@ pub fn evaluate_intro2_flyer_common_mover(
                     capability_flags: request.capability_flags,
                     height_policy: request.height_policy,
                     terrain: request.terrain,
+                    waves_enabled: request.waves_enabled,
                     retail_tick: request.retail_tick,
                     elapsed_micros,
                 })
@@ -528,6 +531,7 @@ mod tests {
             height_policy: crate::vtol::VtolHeightPolicy::RetailAttenuation,
             sub_a_runtime: RetailRuntimeValue::Known(None),
             sub_e_method: None,
+            waves_enabled: terrain.water_enabled(),
             retail_tick: 12,
             elapsed_micros: 20_000,
             global_elapsed_micros: 20_000,
@@ -567,6 +571,7 @@ mod tests {
                 capability_flags: 8,
                 height_policy: crate::vtol::VtolHeightPolicy::RetailAttenuation,
                 terrain: &terrain,
+                waves_enabled: request.waves_enabled,
                 retail_tick: request.retail_tick,
                 elapsed_micros: request.elapsed_micros,
             })
