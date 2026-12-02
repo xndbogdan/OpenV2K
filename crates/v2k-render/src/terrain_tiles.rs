@@ -289,7 +289,9 @@ pub fn vertex_shade(
     shade.clamp(0, 7) as u8
 }
 
-// The eight square symmetries in the exact order evaluated by FUN_00433180.
+// The eight square symmetries. FUN_00433180 evaluates them in another order
+// (abcd, adcb, dabc, dcba, cdab, cbad, bcda, badc); TRANSFORM_ROTATION below is
+// indexed by this order and makes up the difference.
 // Input/output corner words are little-to-big base-5 digits [a,b,c,d].
 const TRANSFORMS: [[usize; 4]; 8] = [
     [0, 1, 2, 3], // [a,b,c,d]

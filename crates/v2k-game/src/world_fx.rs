@@ -71,7 +71,9 @@ use crate::static_objects::StaticTerrainObjectInstance;
 use v2k_formats::anim_frames::TerrainObjectTable;
 use v2k_formats::fixed_math::retail_sine_q15;
 use v2k_formats::models::{AnimVars, CollisionModelPool, ModelEntry};
-use v2k_formats::terrain::{water_surface_raw, wave_surface_raw, TerrainGrid, WaterAnimation};
+#[cfg(test)]
+use v2k_formats::terrain::wave_surface_raw;
+use v2k_formats::terrain::{water_surface_raw, TerrainGrid, WaterAnimation};
 
 pub use crate::particle_descriptors::ParticleFrame;
 

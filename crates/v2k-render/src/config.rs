@@ -18,6 +18,12 @@ pub fn retail_save_directory() -> Option<std::path::PathBuf> {
     persistence::retail_save_directory()
 }
 
+/// The retail key's `Player Name` and `Player Initials` (`FUN_00449270`),
+/// each `None` when it is not stored.
+pub fn retail_profile() -> [Option<String>; 2] {
+    persistence::retail_profile()
+}
+
 /// Renderer preference in config file.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]

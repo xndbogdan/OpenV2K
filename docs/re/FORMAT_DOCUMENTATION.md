@@ -1172,7 +1172,7 @@ the model placed *on* a cell.
 
 ### Section 10: Terrain Heightmaps
 
-**Handler:** `FUN_00437E60` — Reads block, assigns entries at stride 0x30000 (196,608 bytes = 256 × 256 × 3).
+**Handler:** `FUN_00437E60` — Reads block, assigns entries at stride 0x30014 (196,628 bytes: the 20-byte header and 256 × 256 × 3).
 
 **Record size:** 196,628 bytes = 20-byte header + 196,608 bytes grid data (256 × 256 × 3 bytes per cell).
 

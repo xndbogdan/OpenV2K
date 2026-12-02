@@ -2649,6 +2649,10 @@ fn run_game(
 
     // --- Save manager ---
     let retail_save_directory = v2k_render::config::retail_save_directory();
+    // A --settings run reads no registry.
+    if probe.settings.is_none() {
+        v2k_game::network::arena::use_registry_profile(v2k_render::config::retail_profile());
+    }
     let executable = std::env::current_exe()?;
     let save_paths = match &probe.saves {
         // A replay reads and writes its copy of the recording's saves alone.

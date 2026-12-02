@@ -266,8 +266,8 @@ pub enum SelectAction {
     CheatSkipWorld { max: u32 },
     /// FUN_0043BF30 — save-slot select (memory-card flow).
     SaveSlot,
-    /// FUN_0043BFC0 — load-slot select (contains the hidden scancode
-    /// easter-egg check, FUN_00496DE0).
+    /// FUN_0043BFC0 — load-slot select. Retail first checks the CD's track
+    /// lengths (FUN_00496DE0, docs/re/MENU_SYSTEM.md).
     LoadSlot,
     /// FUN_0043CB20 — fire advances the cursor (message screens).
     AdvanceCursor,

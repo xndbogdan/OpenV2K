@@ -56,11 +56,27 @@ pub fn local_names() -> (String, String) {
     )
 }
 
-/// `FUN_00449270`: the profile's name and initials. The port keeps no
-/// registry name, so these are the values retail shows without one:
-/// "Novice" and the slot, "?" around it.
+/// The retail key's `Player Name` and `Player Initials`, read once at start.
+static REGISTRY_PROFILE: std::sync::OnceLock<[Option<String>; 2]> = std::sync::OnceLock::new();
+
+/// Takes the profile `FUN_00449270` would read; a run that must not read the
+/// registry leaves it unset.
+pub fn use_registry_profile(profile: [Option<String>; 2]) {
+    let _ = REGISTRY_PROFILE.set(profile);
+}
+
+/// `FUN_00449270`: the profile's name and initials. A value the retail key
+/// does not hold is made from the slot. Without the key retail stops with an
+/// error, so the port makes both up.
 pub fn profile_names(slot: u8) -> (String, String) {
-    (format!("Novice {slot}"), format!("?{slot}? "))
+    names_from(REGISTRY_PROFILE.get().unwrap_or(&[None, None]), slot)
+}
+
+fn names_from([name, initials]: &[Option<String>; 2], slot: u8) -> (String, String) {
+    (
+        name.clone().unwrap_or_else(|| format!("Novice {slot}")),
+        initials.clone().unwrap_or_else(|| format!("?{slot}? ")),
+    )
 }
 
 /// `FUN_00451AF0` in a network game: X and Z at random, Y 0x600 above the
@@ -126,6 +142,20 @@ pub fn entry_arrival(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `0x00449270`: a stored value wins; a missing one is made from the slot.
+    #[test]
+    fn the_retail_profile_values_replace_the_made_up_ones() {
+        let owned = |text: &str| Some(text.to_string());
+        assert_eq!(
+            names_from(&[owned("Ann"), None], 2),
+            ("Ann".to_string(), "?2? ".to_string())
+        );
+        assert_eq!(
+            names_from(&[None, owned("AN")], 3),
+            ("Novice 3".to_string(), "AN".to_string())
+        );
+    }
 
     #[test]
     fn the_host_picks_a_forced_or_random_arena() {

@@ -242,6 +242,17 @@ pub(super) fn retail_save_directory() -> Option<std::path::PathBuf> {
     }
 }
 
+pub(super) fn retail_profile() -> [Option<String>; 2] {
+    #[cfg(windows)]
+    {
+        registry::read_profile()
+    }
+    #[cfg(not(windows))]
+    {
+        [None, None]
+    }
+}
+
 fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
     serde_json::from_slice(&fs::read(path).ok()?).ok()
 }

@@ -105,6 +105,22 @@ pub(super) fn read(path: &str) -> Option<NativeSettings> {
 
 /// `FUN_004493D0` accepts REG_SZ only. This imported path is never a write target.
 pub(super) fn read_save_directory() -> Option<std::path::PathBuf> {
+    decode_save_directory(&read_retail_string("Save Path")?)
+}
+
+/// `FUN_00449270`'s two reads of the retail key.
+pub(super) fn read_profile() -> [Option<String>; 2] {
+    ["Player Name", "Player Initials"].map(|name| {
+        let words = read_retail_string(name)?;
+        let end = words.iter().position(|word| *word == 0);
+        Some(String::from_utf16_lossy(
+            &words[..end.unwrap_or(words.len())],
+        ))
+    })
+}
+
+/// One REG_SZ value of the retail key, as stored. The access is read-only.
+fn read_retail_string(value: &str) -> Option<Vec<u16>> {
     let path = wide(RETAIL_KEY);
     let mut handle = ptr::null_mut();
     // SAFETY: terminated path and writable handle; access is read-only.
@@ -112,7 +128,7 @@ pub(super) fn read_save_directory() -> Option<std::path::PathBuf> {
         return None;
     }
     let key = Key(handle);
-    let name = wide("Save Path");
+    let name = wide(value);
     let mut kind = 0;
     let mut size = 0;
     // SAFETY: null data asks for the required byte count only.
@@ -152,7 +168,7 @@ pub(super) fn read_save_directory() -> Option<std::path::PathBuf> {
         return None;
     }
     words.truncate(size as usize / 2);
-    decode_save_directory(&words)
+    Some(words)
 }
 
 fn decode_save_directory(words: &[u16]) -> Option<std::path::PathBuf> {
