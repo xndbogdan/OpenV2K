@@ -8948,6 +8948,12 @@ fn run_game(
                                 &mut world_fx,
                             ) {
                                 eprintln!("Respawn blocked: {reason:?}");
+                            } else {
+                                log!(
+                                    "Player respawned at the entry {:?}; spare craft left: {}",
+                                    entry.position_raw,
+                                    player_campaign_progress.extra_lives()
+                                );
                             }
                             let hover_target = em
                                 .player()
