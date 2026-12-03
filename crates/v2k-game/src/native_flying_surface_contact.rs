@@ -101,7 +101,7 @@ pub(crate) fn run_native_flying_standard_death(
         || frame
             .entities
             .iter_all()
-            .any(|entity| entity.id == id && matches!(entity.entity_type, 13 | 14))
+            .any(|entity| entity.id == id && matches!(entity.entity_type, 13 | 14 | 39))
     {
         crate::class49_terminal::run_class49_standard_death(frame, id)
             .map(|result| LiveActorDeathResult {
