@@ -1283,8 +1283,11 @@ fn damage_modifier_closes_with_the_low_hull_cue() {
             outcome,
             PlayerCheckedDamageOutcome::Applied { dying: false, .. }
         ));
+        let cues = fx.take_centered_sounds();
         assert_eq!(
-            fx.take_centered_sounds(),
+            cues.iter()
+                .map(|&(_, id, gain)| (id, gain))
+                .collect::<Vec<_>>(),
             if cued {
                 vec![(
                     crate::world_fx::HULL_LOW_SOUND_ID,

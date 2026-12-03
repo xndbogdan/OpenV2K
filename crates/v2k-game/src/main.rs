@@ -15993,12 +15993,6 @@ fn play_world_audio(
     sound_manager: &mut Option<SoundManager>,
     entity_audio: &mut EntityPositionalAudio,
 ) {
-    // FUN_004958C0 plays at once, outside the positional mask.
-    for (sound_id, gain) in world_fx.take_centered_sounds() {
-        if let Some(manager) = sound_manager.as_mut() {
-            manager.play_centered_sound_with_gain(sound_id, gain);
-        }
-    }
     let pool = SoundPool::from_tables(&frame.cache.global_sound_tables());
     let listener = world_sound_listener(frame.camera);
     frame
@@ -16007,6 +16001,10 @@ fn play_world_audio(
     if frame.positional_masked {
         // 4C970 skips mixing, sound-11 warble and alias draws under the
         // mask, but 4C940 still discards the disposable one-shots.
+        // FUN_004958C0's centred cues play outside it.
+        for (_, sound_id, gain) in world_fx.take_centered_sounds() {
+            play_centred_cue(sound_manager, sound_id, gain);
+        }
         world_fx.garbage_collect_disposable_positional_sounds();
         return;
     }
@@ -16025,7 +16023,12 @@ fn play_world_audio(
     ) {
         eprintln!("Entity audio: {error:?}");
     }
-    for sound in world_fx.take_positional_sounds() {
+    // Centred cues keep their place among the one-shots.
+    let mut centred = world_fx.take_centered_sounds().into_iter().peekable();
+    for (index, sound) in world_fx.take_positional_sounds().into_iter().enumerate() {
+        while let Some((_, sound_id, gain)) = centred.next_if(|cue| cue.0 <= index) {
+            play_centred_cue(sound_manager, sound_id, gain);
+        }
         let request = PositionalSoundRequest {
             position_raw: world_position_raw(sound.position),
             playback: SoundPlaybackRequest {
@@ -16044,6 +16047,15 @@ fn play_world_audio(
             Ok(None) => {}
             Err(error) => eprintln!("Positional sound {}: {error:?}", sound.sound_id),
         }
+    }
+    for (_, sound_id, gain) in centred {
+        play_centred_cue(sound_manager, sound_id, gain);
+    }
+}
+
+fn play_centred_cue(sound_manager: &mut Option<SoundManager>, sound_id: usize, gain: f32) {
+    if let Some(manager) = sound_manager.as_mut() {
+        manager.play_centered_sound_with_gain(sound_id, gain);
     }
 }
 

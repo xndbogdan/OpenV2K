@@ -23739,9 +23739,10 @@ mod tests {
 
         assert_eq!(type47_scheduler.registered_len(), 3);
         assert_eq!(type17_scheduler.registered_len(), 4);
-        assert_eq!(world_fx.pending_event_count(), 15);
+        // The sound queued before an immediate one has left the queue ahead of it.
+        assert_eq!(world_fx.pending_event_count(), 14);
         assert!(world_fx.particle_count() >= 2);
-        assert_eq!(world_fx.take_positional_sounds().len(), 1);
+        assert_eq!(world_fx.take_positional_sounds().len(), 2);
 
         let mut player_hull = PlayerHull::default();
         for (source_offset, captured) in LEVEL_ONE_TYPE61_CAPTURED_SPAWNS.into_iter().enumerate() {

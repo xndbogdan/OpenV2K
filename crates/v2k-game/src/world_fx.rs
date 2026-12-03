@@ -2406,7 +2406,8 @@ pub struct WorldFx {
     damage_modifier_hull_cue: crate::player_hull::DamageModifierHullCue,
     /// Non-positional global cues (`FUN_004958C0`) submitted from owners
     /// without the sound device, with their Q16 gain, in submission order.
-    centered_sounds: Vec<(usize, f32)>,
+    /// Centred cues as (ready positional sounds before it, sample, gain).
+    centered_sounds: Vec<(usize, usize, f32)>,
 }
 
 /// What these effects send to the other machines of a network game.
@@ -3172,7 +3173,7 @@ impl WorldFx {
             position_raw[1].wrapping_add(COMMON_EXPLOSION_DEBRIS_Y_LIFT_RAW),
             position_raw[2],
         ];
-        self.ready_sounds.push(PositionalSoundEvent {
+        self.push_ready_sound(PositionalSoundEvent {
             sound_id: COMMON_EXPLOSION_SOUND_ID,
             position: raw_position_to_world(debris_origin_raw),
             frequency_q16: sound_rate_q16,
@@ -3711,7 +3712,7 @@ impl WorldFx {
 
         let randomized_rate =
             METEOR_IMPACT_RATE_MIN_16_16 + u32::from(self.next_shared_retail_random_u16() >> 3);
-        self.ready_sounds.push(PositionalSoundEvent {
+        self.push_ready_sound(PositionalSoundEvent {
             sound_id: METEOR_IMPACT_SOUND_ID,
             position: raw_position_to_world(sound_position_raw),
             frequency_q16: randomized_rate,
@@ -3779,7 +3780,7 @@ impl WorldFx {
             position_raw,
             PLAYER_WRECK_FIXED_RATE_16_16,
         );
-        self.ready_sounds.push(PositionalSoundEvent {
+        self.push_ready_sound(PositionalSoundEvent {
             sound_id: PLAYER_WRECK_SOUND_ID,
             position: origin,
             frequency_q16: PLAYER_WRECK_FIXED_RATE_16_16,
@@ -4143,7 +4144,7 @@ impl WorldFx {
                     self.materialize_particle_burst_with_birth_context(burst, Some(birth_context));
                     let rate = PRIMARY_TERRAIN_IMPACT_RATE_MIN_16_16
                         + u32::from(retail_random_u16(&mut self.rng_state) >> 2);
-                    self.ready_sounds.push(PositionalSoundEvent {
+                    self.push_ready_sound(PositionalSoundEvent {
                         sound_id: PRIMARY_TERRAIN_IMPACT_SOUND_ID,
                         position: sound_position,
                         frequency_q16: rate,
@@ -4204,7 +4205,7 @@ impl WorldFx {
     fn emit_fun_0044f450_hit_sound(&mut self, sound_id: usize, position: [f32; 3]) {
         let sample = retail_random_u16(&mut self.rng_state);
         let rate = 0x1_0000 + u32::from(sample >> 3);
-        self.ready_sounds.push(PositionalSoundEvent {
+        self.push_ready_sound(PositionalSoundEvent {
             sound_id,
             position,
             frequency_q16: rate,
@@ -4785,7 +4786,7 @@ impl WorldFx {
         };
         let rate =
             SPECIAL_SURFACE_RATE_MIN_16_16 + u32::from(retail_random_u16(&mut self.rng_state) >> 2);
-        self.ready_sounds.push(PositionalSoundEvent {
+        self.push_ready_sound(PositionalSoundEvent {
             sound_id,
             position,
             frequency_q16: rate,
@@ -4854,13 +4855,36 @@ impl WorldFx {
             .damage_modifier_hull_cue
             .poll(health_raw, pre_health_buffer_raw, damage_raw, tick)
         {
-            self.centered_sounds
-                .push((HULL_LOW_SOUND_ID, HULL_LOW_SOUND_GAIN));
+            self.flush_queued_sounds();
+            self.centered_sounds.push((
+                self.ready_sounds.len(),
+                HULL_LOW_SOUND_ID,
+                HULL_LOW_SOUND_GAIN,
+            ));
         }
     }
 
-    /// The non-positional cues submitted since the last call.
-    pub fn take_centered_sounds(&mut self) -> Vec<(usize, f32)> {
+    /// Retail dispatches each sound where it is emitted, so sounds still
+    /// queued go ahead of one submitted now.
+    fn flush_queued_sounds(&mut self) {
+        let ready = &mut self.ready_sounds;
+        self.pending.retain(|event| match event {
+            WorldEvent::PositionalSound(sound) => {
+                ready.push(*sound);
+                false
+            }
+            _ => true,
+        });
+    }
+
+    fn push_ready_sound(&mut self, sound: PositionalSoundEvent) {
+        self.flush_queued_sounds();
+        self.ready_sounds.push(sound);
+    }
+
+    /// The non-positional cues submitted since the last call, each with the
+    /// count of positional one-shots emitted before it.
+    pub fn take_centered_sounds(&mut self) -> Vec<(usize, usize, f32)> {
         std::mem::take(&mut self.centered_sounds)
     }
 
@@ -4878,7 +4902,7 @@ impl WorldFx {
     /// Class49's 10C10 death cue precedes BAF0's scatter/sound suffix; deferring
     /// this request through `pending` would reverse those audible requests.
     pub fn emit_fixed_positional_sound_raw(&mut self, sound_id: u16, position_raw: [i16; 3]) {
-        self.ready_sounds.push(PositionalSoundEvent::fixed(
+        self.push_ready_sound(PositionalSoundEvent::fixed(
             usize::from(sound_id),
             raw_position_to_world(position_raw),
         ));
@@ -10566,6 +10590,20 @@ mod tests {
 
         assert_eq!(fx.pending_event_count(), 0);
         assert_eq!(fx.rng_state, 0x1234_5678);
+    }
+
+    #[test]
+    fn queued_centred_and_immediate_sounds_keep_emit_order() {
+        let mut fx = WorldFx::new();
+        fx.queue_fixed_positional_sound_raw(1, [0; 3]);
+        fx.poll_damage_modifier_hull_cue(10_000, 0, 1, 200);
+        fx.queue_fixed_positional_sound_raw(2, [0; 3]);
+        fx.emit_fixed_positional_sound_raw(3, [0; 3]);
+
+        let cues = fx.take_centered_sounds();
+        assert_eq!(cues.iter().map(|cue| cue.0).collect::<Vec<_>>(), [1]);
+        let ids = fx.take_positional_sounds().into_iter().map(|s| s.sound_id);
+        assert_eq!(ids.collect::<Vec<_>>(), [1, 2, 3]);
     }
 
     #[test]
