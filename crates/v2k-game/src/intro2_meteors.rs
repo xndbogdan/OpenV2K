@@ -147,7 +147,7 @@ fn q31(lhs: i32, rhs: i32) -> i32 {
 }
 
 /// 457A90/457C30/457DD0 duplicate the unsigned table word into both halves.
-fn sine_q31(angle: i32) -> i32 {
+pub(crate) fn sine_q31(angle: i32) -> i32 {
     let sine = retail_sine_q15(angle as u32);
     let word = sine.unsigned_abs();
     let duplicated = (word | (word << 16)) as i32;

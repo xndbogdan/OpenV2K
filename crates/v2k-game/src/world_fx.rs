@@ -1483,9 +1483,6 @@ pub struct WorldParticle {
     /// Particle `+0x1D` bit `0x10`: allocation sets it, the draw sweep clears
     /// it and `FUN_0043D410` sets it again for a sprite on screen.
     pub on_screen: bool,
-    /// Particle `+0x18`, the ground height `FUN_0043DB60` caches on its
-    /// first sample (bit `0x20`); read by class 35's update.
-    pub ground_sample_raw: Option<i16>,
 }
 
 /// Live type-60 `Exploding Ring` presentation.
@@ -5445,7 +5442,6 @@ fn world_particle(origin: [f32; 3], spawn: ParticleSpawn) -> WorldParticle {
         draw_scale_raw: spawn.draw_scale_raw,
         size_jitter_divisor_raw: spawn.size_jitter_divisor_raw,
         on_screen: true,
-        ground_sample_raw: None,
     }
 }
 
@@ -5582,10 +5578,9 @@ fn particle_water(
     retail_tick: u32,
     on_screen: bool,
 ) -> Option<(u8, i32)> {
+    // 440D2B has no water-enabled test: a dry world classifies against its
+    // parked sea plane.
     let terrain = context.terrain;
-    if !terrain.water_enabled() {
-        return None;
-    }
     let [x, y, z] = world_position_to_raw(position);
     let radius = (radius * 256.0).round() as i32;
     let (top, bottom) = (i32::from(y) + radius, i32::from(y) - radius);

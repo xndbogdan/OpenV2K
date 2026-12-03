@@ -8,7 +8,8 @@
 //! the beginning when they become audible again.
 
 use v2k_render::{
-    original_positional_mix, LoopingVoiceParams, SoundListener, SoundManager, VoiceHandle,
+    sound::{positional_sound_mix, PositionalSoundListener},
+    LoopingVoiceParams, SoundManager, VoiceHandle,
 };
 
 use crate::player::{PlayerFanSoundFrame, PLAYER_FAN_LOWER_SOUND_ID, PLAYER_FAN_UPPER_SOUND_ID};
@@ -32,8 +33,8 @@ struct FanLoopState {
 
 impl PlayerFanAudio {
     /// `44F3E0(8) -> 44CE70`: stop physical fan voices on modal entry while
-    /// preserving the two C830 records and their creation/update distinction.
-    /// The next active world callback re-admits each voice at its current gain.
+    /// preserving the two C830 records and their creation/update distinction
+    /// (`FUN_0044C810` releases only each record's buffer). The next active world callback re-admits each voice at its current gain.
     pub fn suspend_physical_voices(&mut self, mut sound_manager: Option<&mut SoundManager>) {
         for state in [&mut self.upper, &mut self.lower] {
             if let Some(handle) = state.physical.take() {
@@ -45,44 +46,64 @@ impl PlayerFanAudio {
     }
 
     /// Submit the current callback's fan state at the craft's callback-entry
-    /// position. Out-of-range logical records remain alive, but their physical
-    /// voices are stopped exactly as `FUN_0044C970/FUN_0044C810` require.
+    /// position through `FUN_0044C970`'s integer mix. A record out of range
+    /// or at zero gain stays alive, but its physical voice is stopped.
     pub fn update(
         &mut self,
         sound_manager: &mut SoundManager,
         frame: PlayerFanSoundFrame,
-        emitter_position: [f32; 3],
-        listener: SoundListener,
+        emitter_position_raw: [i16; 3],
+        listener: PositionalSoundListener,
     ) {
-        let Some(mix) = original_positional_mix(listener, emitter_position) else {
-            suspend_physical_loop(sound_manager, &mut self.upper);
-            suspend_physical_loop(sound_manager, &mut self.lower);
-            // FUN_00420920 has still created/updated both logical records even
-            // when the later positional walker declines to create a buffer.
-            self.upper.logical_created = true;
-            self.lower.logical_created = true;
-            return;
-        };
-        let (positional_gain, pan) = (mix.gain, mix.pan);
-        let controls = fan_loop_controls(frame, positional_gain, pan);
+        let controls = self.controls(frame, emitter_position_raw, listener);
+        for (state, sound_id, controls) in [
+            (&mut self.upper, PLAYER_FAN_UPPER_SOUND_ID, controls[0]),
+            (&mut self.lower, PLAYER_FAN_LOWER_SOUND_ID, controls[1]),
+        ] {
+            // FUN_00420920 has still created/updated the logical record when
+            // the positional walker declines to create a buffer.
+            state.logical_created = true;
+            let Some(controls) = controls else {
+                suspend_physical_loop(sound_manager, state);
+                continue;
+            };
+            if state
+                .physical
+                .is_some_and(|voice| sound_manager.update_looping(voice, sound_id, controls))
+            {
+                continue;
+            }
+            state.physical = sound_manager.play_looping(sound_id, controls);
+        }
+    }
 
-        let upper_start = upper_physical_start_controls(self.upper.logical_created, controls);
-        maintain_loop(
-            sound_manager,
-            &mut self.upper.physical,
-            PLAYER_FAN_UPPER_SOUND_ID,
-            upper_start,
-            controls.upper_update,
-        );
-        maintain_loop(
-            sound_manager,
-            &mut self.lower.physical,
-            PLAYER_FAN_LOWER_SOUND_ID,
-            controls.lower,
-            controls.lower,
-        );
-        self.upper.logical_created = true;
-        self.lower.logical_created = true;
+    /// The upper and lower records' mixed controls, `None` when inaudible.
+    /// The upper record's creation carries the full envelope, later updates
+    /// the divided one.
+    fn controls(
+        &self,
+        frame: PlayerFanSoundFrame,
+        emitter_position_raw: [i16; 3],
+        listener: PositionalSoundListener,
+    ) -> [Option<LoopingVoiceParams>; 2] {
+        let upper_gain_q16 = if self.upper.logical_created {
+            frame.upper_update_gain_q16
+        } else {
+            frame.upper_start_gain_q16
+        };
+        [
+            (upper_gain_q16, frame.upper_rate_q16),
+            (frame.lower_gain_q16, frame.lower_rate_q16),
+        ]
+        .map(|(gain_q16, rate_q16)| {
+            positional_sound_mix(listener, emitter_position_raw, gain_q16.max(0) as u32).map(
+                |mix| LoopingVoiceParams {
+                    rate: q16(rate_q16),
+                    gain: q16(mix.volume_q16 as i32),
+                    pan: mix.pan as f32 / 10_000.0,
+                },
+            )
+        })
     }
 
     /// Forget handles after an explicit world/audio teardown. The sound
@@ -101,65 +122,6 @@ fn suspend_physical_loop(sound_manager: &mut SoundManager, state: &mut FanLoopSt
     }
 }
 
-fn upper_physical_start_controls(
-    logical_created: bool,
-    controls: FanLoopControls,
-) -> LoopingVoiceParams {
-    if logical_created {
-        controls.upper_update
-    } else {
-        controls.upper_start
-    }
-}
-
-fn maintain_loop(
-    sound_manager: &mut SoundManager,
-    handle: &mut Option<VoiceHandle>,
-    sound_id: usize,
-    start: LoopingVoiceParams,
-    update: LoopingVoiceParams,
-) {
-    if handle.is_some_and(|voice| sound_manager.update_looping(voice, sound_id, update)) {
-        return;
-    }
-    *handle = sound_manager.play_looping(sound_id, start);
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct FanLoopControls {
-    upper_start: LoopingVoiceParams,
-    upper_update: LoopingVoiceParams,
-    lower: LoopingVoiceParams,
-}
-
-fn fan_loop_controls(
-    frame: PlayerFanSoundFrame,
-    positional_gain: f32,
-    pan: f32,
-) -> FanLoopControls {
-    let upper_rate = q16(frame.upper_rate_q16);
-    let upper_start = LoopingVoiceParams {
-        rate: upper_rate,
-        gain: q16(frame.upper_start_gain_q16) * positional_gain,
-        pan,
-    };
-    let upper_update = LoopingVoiceParams {
-        rate: upper_rate,
-        gain: q16(frame.upper_update_gain_q16) * positional_gain,
-        pan,
-    };
-    let lower = LoopingVoiceParams {
-        rate: q16(frame.lower_rate_q16),
-        gain: q16(frame.lower_gain_q16) * positional_gain,
-        pan,
-    };
-    FanLoopControls {
-        upper_start,
-        upper_update,
-        lower,
-    }
-}
-
 fn q16(value: i32) -> f32 {
     value as f32 / 65_536.0
 }
@@ -168,95 +130,55 @@ fn q16(value: i32) -> f32 {
 mod tests {
     use super::*;
 
-    #[test]
-    fn retail_fan_controls_preserve_creation_asymmetry_and_shared_position() {
-        let controls = fan_loop_controls(
-            PlayerFanSoundFrame {
-                upper_rate_q16: 0x2_4000,
-                upper_start_gain_q16: 0x1_0000,
-                upper_update_gain_q16: 0x1_0000 / 6,
-                lower_rate_q16: 0x8000,
-                lower_gain_q16: 0xA000,
-            },
-            0.5,
-            -0.25,
-        );
+    const FRAME: PlayerFanSoundFrame = PlayerFanSoundFrame {
+        upper_rate_q16: 0x2_4000,
+        upper_start_gain_q16: 0x1_0000,
+        upper_update_gain_q16: 0x1_0000 / 6,
+        lower_rate_q16: 0x8000,
+        lower_gain_q16: 0xA000,
+    };
 
-        assert_eq!(controls.upper_start.rate, 2.25);
-        assert_eq!(controls.upper_start.gain, 0.5);
-        assert!((controls.upper_update.gain - (1.0 / 12.0)).abs() < 1.0e-5);
-        assert_eq!(controls.lower.rate, 0.5);
-        assert_eq!(controls.lower.gain, 0.3125);
-        assert_eq!(controls.upper_start.pan, -0.25);
-        assert_eq!(controls.upper_update.pan, -0.25);
-        assert_eq!(controls.lower.pan, -0.25);
-    }
-
-    #[test]
-    fn zero_positional_gain_still_produces_valid_controls_inside_the_radius() {
-        let controls = fan_loop_controls(
-            PlayerFanSoundFrame {
-                upper_rate_q16: 0x1_8000,
-                upper_start_gain_q16: 0x2000,
-                upper_update_gain_q16: 0x2000 / 6,
-                lower_rate_q16: 0x8000,
-                lower_gain_q16: 0x3000,
-            },
-            0.0,
-            0.0,
-        );
-        assert_eq!(controls.upper_start.gain, 0.0);
-        assert_eq!(controls.upper_update.gain, 0.0);
-        assert_eq!(controls.lower.gain, 0.0);
-    }
-
-    #[test]
-    fn reentering_range_after_logical_creation_uses_steady_upper_gain() {
-        let controls = fan_loop_controls(
-            PlayerFanSoundFrame {
-                upper_rate_q16: 0x2_4000,
-                upper_start_gain_q16: 0x1_0000,
-                upper_update_gain_q16: 0x1_0000 / 6,
-                lower_rate_q16: 0x8000,
-                lower_gain_q16: 0xA000,
-            },
-            1.0,
-            0.0,
-        );
-        let first_audible_start = upper_physical_start_controls(false, controls);
-        let reentry_start = upper_physical_start_controls(true, controls);
-
-        assert_eq!(first_audible_start.gain, 1.0);
-        assert_eq!(reentry_start.gain, q16(0x1_0000 / 6));
-    }
-
-    #[test]
-    fn modal_suspension_preserves_fan_creation_gain_across_repeated_entry() {
-        let controls = fan_loop_controls(
-            PlayerFanSoundFrame {
-                upper_rate_q16: 0x2_4000,
-                upper_start_gain_q16: 0x1_0000,
-                upper_update_gain_q16: 0x1_0000 / 6,
-                lower_rate_q16: 0x8000,
-                lower_gain_q16: 0xA000,
-            },
-            1.0,
-            0.0,
-        );
-        for logical_created in [false, true] {
-            let mut audio = PlayerFanAudio::default();
-            audio.upper.logical_created = logical_created;
-            audio.lower.logical_created = logical_created;
-            let before = upper_physical_start_controls(logical_created, controls);
-            audio.suspend_physical_voices(None);
-            audio.suspend_physical_voices(None);
-            assert_eq!(audio.upper.logical_created, logical_created);
-            assert_eq!(audio.lower.logical_created, logical_created);
-            assert_eq!(
-                upper_physical_start_controls(audio.upper.logical_created, controls),
-                before,
-                "resuming a retained fan must not replay the louder creation gain"
-            );
+    fn listener() -> PositionalSoundListener {
+        PositionalSoundListener {
+            position_raw: [0; 3],
+            world_to_view_q31: [[i32::MIN, 0, 0], [0, i32::MIN, 0], [0, 0, i32::MIN]],
         }
+    }
+
+    #[test]
+    fn creation_uses_the_full_envelope_and_later_updates_the_divided_one() {
+        let mut audio = PlayerFanAudio::default();
+        let [upper, lower] = audio
+            .controls(FRAME, [0; 3], listener())
+            .map(Option::unwrap);
+        assert_eq!((upper.rate, upper.gain), (2.25, 1.0));
+        assert_eq!((lower.rate, lower.gain), (0.5, 0.625));
+        audio.upper.logical_created = true;
+        audio.lower.logical_created = true;
+        // Modal suspension keeps the logical records' creation state.
+        audio.suspend_physical_voices(None);
+        let [upper, _] = audio
+            .controls(FRAME, [0; 3], listener())
+            .map(Option::unwrap);
+        assert_eq!(upper.gain, q16(0x1_0000 / 6));
+    }
+
+    #[test]
+    fn the_integer_mix_cuts_at_the_radius_and_zero_gain() {
+        let audio = PlayerFanAudio::default();
+        // 0x44C970: the last audible unit is 8191, panned fully past 4096.
+        let [upper, _] = audio.controls(FRAME, [8191, 0, 0], listener());
+        assert_eq!(upper.unwrap().gain, q16(8));
+        assert_eq!(upper.unwrap().pan.abs(), 1.0);
+        assert_eq!(
+            audio.controls(FRAME, [8192, 0, 0], listener()),
+            [None, None]
+        );
+        let silent = PlayerFanSoundFrame {
+            upper_start_gain_q16: 0,
+            lower_gain_q16: 0,
+            ..FRAME
+        };
+        assert_eq!(audio.controls(silent, [0; 3], listener()), [None, None]);
     }
 }

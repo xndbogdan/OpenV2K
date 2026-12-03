@@ -786,6 +786,8 @@ fn ground_program_host_runs_between_physical_slots_without_replaying_submission(
         terrain: terrain(0),
         submissions: Vec::new(),
     };
+    // A dry world parks its sea plane below the terrain floor.
+    host.terrain.header[0] = -6144 << 8;
     let mut fx = WorldFx::new();
     let environment = host.context().environment;
     let later = particle(&mut fx, 38, [100, 30, 200], [0; 3], environment);

@@ -47,7 +47,7 @@ use sdl2::mouse::MouseButton;
 
 use v2k_formats::anim_sound::SoundPool;
 use v2k_formats::avi::AviPlayer;
-use v2k_formats::fixed_math::retail_sine_q15;
+use v2k_formats::fixed_math::{retail_integer_sqrt, retail_sine_q15};
 use v2k_formats::models::AnimVars;
 use v2k_game::actor_standard_death_live::Type17CommonDyingPublicationOutcome;
 use v2k_game::campaign_failure::{
@@ -246,9 +246,8 @@ use v2k_render::{
     mat3_mul, orientation_from_ypr, project_particle_center, AudioPlayer, Camera, CapturedFrame,
     ControllerLayout, ExternalFrameMode, FrameCaptureSource, GameConfig, GameEvent, GameWindow,
     ModelDepthFade, ModelNearClip, MusicPlayer, NativePalette, NativeSprite, NativeTexels,
-    PointerMode, ProjectionEffect, RenderScene, Renderer, RendererChoice, SoundListener,
-    SoundManager, SpriteFog, TextureId, ViewPinMode, WindowMode, WorldSprite, WorldSpriteBlend,
-    HALF_ADDITIVE_ALPHA,
+    PointerMode, ProjectionEffect, RenderScene, Renderer, RendererChoice, SoundManager, SpriteFog,
+    TextureId, ViewPinMode, WindowMode, WorldSprite, WorldSpriteBlend, HALF_ADDITIVE_ALPHA,
 };
 
 /// Sea-plane tint for the translucent water pass. A flat sea blue stands in
@@ -9314,8 +9313,8 @@ fn run_game(
                         player_fan_audio.update(
                             sound_manager,
                             player_craft.fan_sound_frame(),
-                            player.position,
-                            SoundListener::new(camera.position, camera.right()),
+                            player.position_raw(),
+                            world_sound_listener(&camera),
                         );
                     }
                     // The empty-fuel cue is sourced at callback entry, before
@@ -15288,11 +15287,14 @@ fn draw_targetter_overlay(
             let Some(terrain) = cache.terrain() else {
                 return;
             };
-            targetter_terrain_orientation(
-                terrain,
-                crosshair.position_raw,
-                player_model_orientation(player_craft, player),
-            )
+            let orientation = player_model_orientation(player_craft, player);
+            let forward_q31 = match player.physical_body_basis_q31() {
+                RetailRuntimeValue::Known(basis) => [basis.forward[0], basis.forward[2]],
+                RetailRuntimeValue::Unresolved => {
+                    [orientation[0][2], orientation[2][2]].map(|v| (v * 2_147_483_648.0) as i32)
+                }
+            };
+            targetter_terrain_orientation(terrain, crosshair.position_raw, orientation, forward_q31)
         }
         TargetterCrosshairKind::ExactEntity | TargetterCrosshairKind::NearEntity => {
             player_model_orientation(player_craft, player)
@@ -15336,15 +15338,28 @@ fn targetter_terrain_orientation(
     terrain: &v2k_formats::terrain::TerrainGrid,
     point_raw: [i16; 3],
     owner_orientation: [[f32; 3]; 3],
+    owner_forward_q31: [i32; 2],
 ) -> [[f32; 3]; 3] {
-    let forward_x = owner_orientation[0][2];
-    let forward_z = owner_orientation[2][2];
-    let length = (forward_x * forward_x + forward_z * forward_z).sqrt();
-    if length <= f32::EPSILON {
+    let [mut forward_x, mut forward_z] = owner_forward_q31;
+    // 0x44DF00 halves the owner's Q31 forward words until both fit 0x6882,
+    // then divides by their integer length plus one: at most 255.
+    let mut larger = forward_x.wrapping_abs() | forward_z.wrapping_abs();
+    while larger > 0x6882 {
+        forward_x >>= 1;
+        forward_z >>= 1;
+        larger >>= 1;
+    }
+    if forward_x == 0 && forward_z == 0 {
         return owner_orientation;
     }
-    let forward_x_raw = (forward_x * 256.0 / length).round() as i16;
-    let forward_z_raw = (forward_z * 256.0 / length).round() as i16;
+    let divisor = retail_integer_sqrt(
+        forward_x
+            .wrapping_mul(forward_x)
+            .wrapping_add(forward_z.wrapping_mul(forward_z)),
+    ) as i32
+        + 1;
+    let forward_x_raw = ((forward_x << 8) / divisor) as i16;
+    let forward_z_raw = ((forward_z << 8) / divisor) as i16;
     let base_height = targetter_cell_height_raw(terrain, point_raw[0], point_raw[2]);
     let forward_height = targetter_cell_height_raw(
         terrain,
@@ -23305,6 +23320,29 @@ mod menu_visual_tests {
 
         assert!((screen_y - (310.0 + focal_y * 3.2 / 23.0)).abs() < 0.01);
         assert!(screen_y > center_y + 100.0);
+    }
+
+    #[test]
+    fn terrain_crosshair_steps_by_the_retail_integer_normalise() {
+        use v2k_formats::terrain::{TerrainCell, TerrainGrid, GRID_SIZE};
+        let mut terrain = TerrainGrid {
+            header: [0; 5],
+            cells: vec![
+                TerrainCell {
+                    height: 0,
+                    attribute: 0,
+                    terrain_type: 0,
+                };
+                GRID_SIZE * GRID_SIZE
+            ],
+        };
+        // Raise cell (x 0, z 1). A full +Z forward word steps 255, not 256,
+        // so from z 0 it still samples cell (0, 0) and reads flat ground.
+        terrain.cells[1].height = 8;
+        assert_eq!(terrain.cell(0, 1).unwrap().height, 8);
+        let orientation = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let basis = targetter_terrain_orientation(&terrain, [0; 3], orientation, [0, i32::MAX]);
+        assert_eq!([basis[0][1], basis[1][1], basis[2][1]], [0.0, 0.0, 1.0]);
     }
 
     #[test]

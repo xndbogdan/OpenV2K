@@ -9,7 +9,7 @@
 //! The controller survives later behavior-style changes, but it does not own
 //! the Sub-N allocation or its alternate-cleanup state.
 
-use v2k_formats::{fixed_math::retail_sine_q15, levels::EntityAnimation, models::AnimVars};
+use v2k_formats::{levels::EntityAnimation, models::AnimVars};
 
 pub use crate::component_update::ComponentUpdateMode;
 use crate::entity_behavior::BehaviorProgram;
@@ -54,14 +54,11 @@ const HIVE_WRECK_INNER_XZ_SQ: i32 = 0x1_0000;
 const HIVE_WRECK_NORMALIZE_XZ_SQ: i32 = 0x4_0000;
 const HIVE_WRECK_Y_TARGET_RAW: i16 = -1_000;
 
-/// Exact `FUN_00425EA0` Sub-K output from the live phase accumulator.
-///
-/// Retail zero-extends the quarter-sine table word, duplicates it into both
-/// 16-bit halves, arithmetic-shifts 19, then adds `0x1000`.
+/// Exact `FUN_00425EA0` Sub-K output from the live phase accumulator: the
+/// duplicated table word, negated as a whole for the second half cycle,
+/// shifted by 19 and biased by `0x1000`.
 pub fn fun_00425ea0_sub_k_word(phase: u32) -> u16 {
-    let table_word = retail_sine_q15(phase) as u16;
-    let duplicated = u32::from(table_word) | (u32::from(table_word) << 16);
-    (duplicated as i32 >> 19).wrapping_add(HIVE_SUB_K_SINE_BIAS) as u16
+    (crate::intro2_meteors::sine_q31(phase as i32) >> 19).wrapping_add(HIVE_SUB_K_SINE_BIAS) as u16
 }
 
 /// Exact `FUN_004260F0` below-cap gate, wrapping add and unsigned `0xD000` cap.
@@ -900,9 +897,22 @@ mod tests {
 
     #[test]
     fn live_sub_k_word_matches_fun_00425ea0() {
+        use v2k_formats::fixed_math::retail_sine_q15;
+
         assert_eq!(fun_00425ea0_sub_k_word(0), 0x1000);
         let peak = fun_00425ea0_sub_k_word(0x4000);
         assert_eq!(peak, (0x1000 + (0x7fff >> 3)) as u16);
+        // The second half negates the duplicated dword, not the word: a table
+        // word of 8k rounds down one more.
+        let (phase, word) = (0x8000..0x1_0000u32)
+            .step_by(4)
+            .map(|phase| (phase, -retail_sine_q15(phase)))
+            .find(|&(_, word)| word != 0 && word % 8 == 0)
+            .unwrap();
+        assert_eq!(
+            fun_00425ea0_sub_k_word(phase),
+            (0x1000 - word / 8 - 1) as u16
+        );
         let mut controller = controller();
         controller.advance_sub_k(32, ComponentUpdateMode::Detailed);
         assert_eq!(controller.sub_k_output(), fun_00425ea0_sub_k_word(1));

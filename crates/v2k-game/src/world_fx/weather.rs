@@ -40,7 +40,7 @@ impl WorldFx {
     }
 
     /// `FUN_00442E10`, after the traversal's ordinary integration. A fully
-    /// submerged flake, one below the ground first sampled under it, or one
+    /// submerged flake, one below the ground under it, or one
     /// the last draw did not put on screen is marked for removal (it still
     /// draws this frame); the rest fall by the frame's gravity word and count.
     pub(super) fn update_weather_fall(
@@ -54,12 +54,10 @@ impl WorldFx {
             return;
         }
         let position = world_position_to_raw(particle.position);
-        // 43DB60 fills the +18 cache once (flag 0x20); the first sample comes
-        // here, while the allocation's flag 0x10 still selects bilinear.
-        let ground = *particle.ground_sample_raw.get_or_insert_with(|| {
-            terrain.map_or(0, |terrain| {
-                bilinear_terrain_height_raw(terrain, position[0], position[2])
-            })
+        // Every visit clears 43DB60's cache bit (0x440346), so this samples
+        // anew, while the allocation's flag 0x10 still selects bilinear.
+        let ground = terrain.map_or(0, |terrain| {
+            bilinear_terrain_height_raw(terrain, position[0], position[2])
         });
         if ground > position[1] || !particle.on_screen {
             particle.pending_destruction = true;
@@ -191,12 +189,11 @@ mod tests {
     }
 
     #[test]
-    fn a_flake_on_screen_above_its_first_ground_falls_and_counts() {
+    fn a_flake_on_screen_above_the_ground_under_it_falls_and_counts() {
         let mut fx = WorldFx::new();
         let mut particle = flake(0, -0x100);
         fx.update_weather_fall(&mut particle, Some(&flat_terrain(-10)), 20_000);
         assert!(!particle.pending_destruction);
-        assert_eq!(particle.ground_sample_raw, Some(-10 * 0x20));
         // DAT_004DCEE0 at 20 ms: (20000 * 0x300000) >> 31 = 29.
         assert_eq!(
             world_velocity_component_to_raw(particle.velocity[1]),
@@ -204,10 +201,10 @@ mod tests {
         );
         assert_eq!(fx.weather.falling_live, 1);
 
-        // The cached ground stays, even over higher terrain.
+        // Higher ground under the next visit ends it.
         fx.update_weather_fall(&mut particle, Some(&flat_terrain(100)), 20_000);
-        assert!(!particle.pending_destruction);
-        assert_eq!(fx.weather.falling_live, 2);
+        assert!(particle.pending_destruction);
+        assert_eq!(fx.weather.falling_live, 1);
     }
 
     #[test]
@@ -227,10 +224,6 @@ mod tests {
         submerged.water_state = 0;
         fx.update_weather_fall(&mut submerged, Some(&terrain), 20_000);
         assert!(submerged.pending_destruction);
-        assert_eq!(
-            submerged.ground_sample_raw, None,
-            "no ground sample under water"
-        );
         assert_eq!(fx.weather.falling_live, 0);
     }
 
