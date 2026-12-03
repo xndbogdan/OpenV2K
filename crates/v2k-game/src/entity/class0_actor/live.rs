@@ -885,8 +885,7 @@ fn run_callback(
             // 06390 ignores the coarse argument: every callback draws twice.
             // FUN_00448720 copies the player's position through the controller.
             let player = manager
-                .player()
-                .map(|player| player.position_raw())
+                .controller_body_position_raw()
                 .ok_or(Class0ActorError::Runtime("flare origin player"))?;
             let terrain = frame
                 .resources

@@ -486,6 +486,10 @@ mod tests {
         .unwrap();
         let craft = manager.iter_all().next().unwrap();
         assert_eq!(manager.attract_craft_id(), Some(craft.id));
+        assert_eq!(
+            manager.controller_body_position_raw(),
+            Some(craft.position_raw())
+        );
         // A blast's walk passes the craft: its 4484A0 holds no list here.
         let blast = crate::radial_damage::RadialDamageTemplate {
             inner_radius_raw: 0x100,

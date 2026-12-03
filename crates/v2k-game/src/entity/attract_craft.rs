@@ -52,6 +52,18 @@ impl EntityManager {
             .map(|entity| entity.id)
     }
 
+    /// `FUN_00448720`: the controller's body, phase 4's craft included.
+    pub fn controller_body_position_raw(&self) -> Option<[i16; 3]> {
+        if let Some(player) = self.player() {
+            return Some(player.position_raw());
+        }
+        let id = self.attract_craft_id()?;
+        self.entities
+            .iter()
+            .find(|entity| entity.id == id)
+            .map(|entity| entity.position_raw())
+    }
+
     /// `FUN_004438A0(controller, 1)` then `FUN_00443560`. Returns the body.
     pub(super) fn append_attract_craft(
         &mut self,

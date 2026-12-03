@@ -905,7 +905,7 @@ fn begin_main_base_abort_transaction_body(
     entities: &mut EntityManager,
     world_fx: &mut WorldFx,
 ) -> MainBaseAbortAdmission {
-    if let Some(position_raw) = entities.player().map(|player| player.position_raw()) {
+    if let Some(position_raw) = entities.controller_body_position_raw() {
         world_fx.queue_networked_positional_sound_raw(MAIN_BASE_ABORT_SOUND_ID, position_raw);
     } else {
         log!("Main Base terminal: player position unavailable for resource 0x3E");
