@@ -385,7 +385,9 @@ taking over from a departed host. It hands the layer above what
 `FUN_0046C300` reads (players created and destroyed, the session lost,
 becoming the host). Its wire format is its own, so retail cannot join a port
 session. It is Infestation's port transport with V2000's application GUID,
-limit and names.
+limit and names. Every packet carries a version byte, and a peer drops any
+other version, so builds that compute differently do not see each other's
+sessions. It is raised once per release, not per fix (v0.9.0 and earlier sent 1).
 
 The port sends every cue a `FUN_0044F480` caller it has ported plays, and
 the bursts of `FUN_00440950`. `FUN_00402850`'s cue is zero in the shipped
