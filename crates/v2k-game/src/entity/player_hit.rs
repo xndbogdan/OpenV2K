@@ -78,6 +78,7 @@ impl PlayerDyingContactRuntime {
             request.source_extent_raw,
             request.sea_level_raw,
             self.player_id,
+            46,
         );
         self.next_burst_retail_tick =
             tick.wrapping_add(i32::from(fx.next_shared_retail_random_u16() >> 11));
@@ -364,7 +365,8 @@ impl EntityManager {
         }
         // 447280: empty cargo release, synchronous 475F0, then controller208
         // seed. The seed consumes its RNG word even without a later contact.
-        fx.emit_player_wreck_burst_raw(position, plan.source_extent_raw, plan.sea_level_raw, id);
+        let (extent, sea) = (plan.source_extent_raw, plan.sea_level_raw);
+        fx.emit_player_wreck_burst_raw(position, extent, sea, id, 46);
         // 447468..447484: after the burst and the authenticated null +6C,
         // submit CA/D9 before the controller+208 RNG seed.
         notifications.queue_player_destroyed(extra_lives, retail_tick as i32);

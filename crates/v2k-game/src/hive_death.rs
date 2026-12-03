@@ -110,6 +110,7 @@ pub fn emit_hive_dying_surface_burst(
         source_extent_raw,
         sea_level_raw,
         hive_entity_id,
+        HIVE_ENTITY_TYPE as u8,
     );
 }
 
@@ -504,6 +505,7 @@ pub(crate) fn apply_hive_death_burst_and_radial(
         source_extent_raw,
         sea_level_raw,
         blast.target_id,
+        HIVE_ENTITY_TYPE as u8,
     );
     let template = hive_death_radial_template(blast.target_id);
     let static_outcomes = crate::intro2_radial::apply_static_radial_damage(

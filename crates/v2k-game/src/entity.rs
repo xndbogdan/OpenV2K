@@ -11850,6 +11850,7 @@ impl EntityManager {
                 active_model_extent_raw,
                 Some(sea_level_raw),
                 entity_id,
+                self.entities[entity_index].entity_type as u8,
             );
         }
         let entity = &mut self.entities[entity_index];

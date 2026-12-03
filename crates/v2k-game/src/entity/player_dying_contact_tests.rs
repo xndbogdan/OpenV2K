@@ -249,6 +249,7 @@ fn lethal_material_constructor_is_visible_before_retained_terrain_tail_and_water
         session.cache.global_model(67).unwrap().radius >> 1,
         Some(ground.sea_level_raw()),
         player_id,
+        46,
     );
     let expected_latch =
         4793 + i32::from(expected_constructor.next_shared_retail_random_u16() >> 13);

@@ -114,7 +114,7 @@ impl DisplayFixture {
             .layers
             .iter()
             .any(|layer| layer.role == GameplayHudLayerRole::HullTrail));
-        fx.emit_player_wreck_burst_raw([0; 3], 128, None, 46);
+        fx.emit_player_wreck_burst_raw([0; 3], 128, None, 46, 46);
         let particles = fx.prepare_presentation([640, 480], 0x1800, |_| {
             v2k_render::ParticleCenterProjection {
                 screen: [50, 50],

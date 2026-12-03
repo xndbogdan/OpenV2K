@@ -339,6 +339,7 @@ pub(super) fn initialize_living_change_sea_level(
         active_model_extent_raw,
         Some((terrain.header[0] >> 8) as i16),
         entity.id,
+        entity.entity_type as u8,
     );
     entity.actor_tasks.clear_slot(ActorTaskSlot::Secondary);
     entity.actor_tasks.clear_slot(ActorTaskSlot::Tertiary);

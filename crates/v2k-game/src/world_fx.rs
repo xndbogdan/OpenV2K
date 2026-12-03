@@ -3596,6 +3596,7 @@ impl WorldFx {
         source_extent_raw: u16,
         sea_level_raw: Option<i16>,
         owner_entity_id: u32,
+        owner_entity_type: u8,
     ) {
         self.emit_direction_table_scatter_raw(
             position_raw,
@@ -3605,7 +3606,8 @@ impl WorldFx {
                 source_classes: [METEOR_SCATTER_CLASS; 2],
                 velocity_scale_raw: 8,
                 owner_id: Some(owner_entity_id),
-                source_entity_type_at_birth: None,
+                // A hit's delivery record needs the owner's type.
+                source_entity_type_at_birth: Some(owner_entity_type),
                 suppresses_impact_damage: false,
             },
         );
@@ -3621,7 +3623,7 @@ impl WorldFx {
             position_raw,
             sea_level_raw,
             Some(owner_entity_id),
-            None,
+            Some(owner_entity_type),
             false,
         );
     }
@@ -3767,12 +3769,14 @@ impl WorldFx {
         source_extent_raw: u16,
         sea_level_raw: Option<i16>,
         owner_entity_id: u32,
+        owner_entity_type: u8,
     ) {
         self.emit_scatter_surface_burst_raw(
             position_raw,
             source_extent_raw,
             sea_level_raw,
             owner_entity_id,
+            owner_entity_type,
         );
         let origin = raw_position_to_world(position_raw);
         self.send_network_sound(
@@ -7547,7 +7551,7 @@ mod tests {
 
         let mut wreck = WorldFx::new();
         wreck.frame_pacing.count_scale_q16 = 0xffff;
-        wreck.emit_player_wreck_burst_raw([0; 3], 0x100, None, 46);
+        wreck.emit_player_wreck_burst_raw([0; 3], 0x100, None, 46, 46);
         let wreck_particles = wreck.test_particles_in_virgin_birth_order();
         assert_eq!(
             wreck_particles
@@ -13993,7 +13997,7 @@ mod tests {
         fx.queue_networked_positional_sound_raw(88, [0x1234, 0x100, 0x7F00]);
         // FUN_0044F450's cues stay on this machine.
         fx.queue_fixed_positional_sound_raw(90, [0; 3]);
-        fx.emit_player_wreck_burst_raw([100, -20, 300], 0x100, Some(-512), 7);
+        fx.emit_player_wreck_burst_raw([100, -20, 300], 0x100, Some(-512), 7, 46);
         let sends = fx.take_network_sends();
         assert_eq!(
             sends.first(),
@@ -14135,7 +14139,7 @@ mod tests {
         // The retail capture reached direction indices 9..=18, so the shared
         // pre-increment cursor was 8 when FUN_004475F0 ran.
         fx.direction_cursor = 8;
-        fx.emit_player_wreck_burst_raw(ORIGIN_RAW, 1_100, Some(-525), OWNER);
+        fx.emit_player_wreck_burst_raw(ORIGIN_RAW, 1_100, Some(-525), OWNER, 46);
 
         assert_eq!(fx.direction_cursor, 18);
         assert_eq!(fx.rng_state, expected_rng);
@@ -14185,7 +14189,7 @@ mod tests {
     #[test]
     fn player_wreck_surface_branch_attempts_underwater_classes_at_and_below_sea() {
         let mut fx = full_rate_world_fx();
-        fx.emit_player_wreck_burst_raw([100, -20, 300], 0, Some(-20), 7);
+        fx.emit_player_wreck_burst_raw([100, -20, 300], 0, Some(-20), 7, 46);
 
         let particles = fx.test_particles_in_virgin_birth_order();
         assert_eq!(particles.len(), METEOR_IMPACT_SCATTER_COUNT + 2);
@@ -14405,7 +14409,7 @@ mod tests {
         let mut fx = full_rate_world_fx();
         fx.rng_state = seed;
 
-        fx.emit_scatter_surface_burst_raw([100, 200, 300], 0x10, None, 0x04A3_0001);
+        fx.emit_scatter_surface_burst_raw([100, 200, 300], 0x10, None, 0x04A3_0001, 46);
 
         assert_eq!(fx.rng_state, expected_rng);
         assert_eq!(
@@ -14419,7 +14423,9 @@ mod tests {
         assert!(fx
             .test_particles_in_virgin_birth_order()
             .iter()
-            .all(|particle| particle.owner_id == Some(0x04A3_0001)));
+            // Each carries the type a Main Base's hit asks for.
+            .all(|particle| particle.owner_id == Some(0x04A3_0001)
+                && particle.source_entity_type_at_birth == Some(46)));
     }
 
     #[test]
@@ -14441,7 +14447,7 @@ mod tests {
                 let mut expected_rng = fx.rng_state;
                 let expected_rate = METEOR_IMPACT_RATE_MIN_16_16
                     + u32::from(retail_random_u16(&mut expected_rng) >> 3);
-                fx.emit_scatter_surface_burst_raw(position_raw, 0x100, sea_level_raw, 9);
+                fx.emit_scatter_surface_burst_raw(position_raw, 0x100, sea_level_raw, 9, 46);
                 assert_eq!(
                     fx.take_positional_sounds(),
                     vec![PositionalSoundEvent {
@@ -14462,7 +14468,7 @@ mod tests {
         let mut expected_rng = fx.rng_state;
         let expected_rate =
             METEOR_IMPACT_RATE_MIN_16_16 + u32::from(retail_random_u16(&mut expected_rng) >> 3);
-        fx.emit_player_wreck_burst_raw([100, -20, 300], 0x100, Some(-20), 9);
+        fx.emit_player_wreck_burst_raw([100, -20, 300], 0x100, Some(-20), 9, 46);
         assert_eq!(
             fx.take_positional_sounds(),
             vec![
@@ -14493,7 +14499,7 @@ mod tests {
         let expected_random_rate =
             METEOR_IMPACT_RATE_MIN_16_16 + u32::from(retail_random_u16(&mut expected_rng) >> 3);
 
-        fx.emit_player_wreck_burst_raw([0; 3], 1_100, None, 9);
+        fx.emit_player_wreck_burst_raw([0; 3], 1_100, None, 9, 46);
 
         assert_eq!(fx.particle_count(), MAX_WORLD_PARTICLES);
         assert_eq!(

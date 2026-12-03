@@ -63,7 +63,7 @@ fn frozen_overlay_relayout_preflights_without_advancing_or_replacing_other_comma
         damage_flash_level: 3,
     };
     let mut fx = v2k_game::world_fx::WorldFx::new();
-    fx.emit_player_wreck_burst_raw([0; 3], 128, None, 46);
+    fx.emit_player_wreck_burst_raw([0; 3], 128, None, 46, 46);
     let particles = fx.prepare_presentation([640, 480], 0x1800, |_| {
         v2k_render::ParticleCenterProjection {
             screen: [50, 50],

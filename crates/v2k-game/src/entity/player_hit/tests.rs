@@ -32,6 +32,7 @@ fn lethal_cure_commits_the_native_constructor_effects_before_returning() {
             resources.global_model(67).unwrap().radius >> 1,
             None,
             7,
+            46,
         );
         expected_notifications.queue_player_destroyed(extra_lives, 100);
         let next_burst = 100 + i32::from(expected_fx.next_shared_retail_random_u16() >> 13);
@@ -124,7 +125,13 @@ fn contact_burst_uses_strict_signed_latch_and_reseeds_after_the_shared_burst() {
             ..request
         }
     ));
-    expected.emit_player_wreck_burst_raw(request.position_raw, request.source_extent_raw, None, 7);
+    expected.emit_player_wreck_burst_raw(
+        request.position_raw,
+        request.source_extent_raw,
+        None,
+        7,
+        46,
+    );
     let next = 101 + i32::from(expected.next_shared_retail_random_u16() >> 11);
     assert_eq!(runtime.next_burst_tick(), next);
     assert_eq!(

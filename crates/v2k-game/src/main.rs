@@ -497,6 +497,7 @@ fn apply_ordinary_hive_death_burst_and_radial(
         source_extent_raw,
         sea_level_raw,
         started.target_id,
+        v2k_game::hive_controller::HIVE_ENTITY_TYPE as u8,
     );
 
     let template = hive_death_radial_template(started.target_id);

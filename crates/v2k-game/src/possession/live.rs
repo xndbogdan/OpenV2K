@@ -337,6 +337,7 @@ pub fn die(
         .state_flags_at_0x08
         .overwrite(DYING_STATE_BIT, DYING_STATE_BIT);
     let position = entity.position_raw();
+    let body_type = entity.entity_type as u8;
     if let Some(sound) = death_sound {
         world
             .world_fx
@@ -361,7 +362,7 @@ pub fn die(
         .and_then(|terrain| terrain.water_enabled().then(|| terrain.sea_level_raw()));
     world
         .world_fx
-        .emit_player_wreck_burst_raw(position, extent, sea_level, body);
+        .emit_player_wreck_burst_raw(position, extent, sea_level, body, body_type);
     Ok(release(world, resources, custody))
 }
 
