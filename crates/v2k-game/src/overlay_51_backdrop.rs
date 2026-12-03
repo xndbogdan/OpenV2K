@@ -477,6 +477,31 @@ pub fn overlay_51_pair_links(
         .collect()
 }
 
+/// `FUN_00454FF0` flags the link just travelled: `FUN_00454460` draws it only
+/// on odd hundreds of the map clock, and its end at the destination loses
+/// the cap.
+fn overlay_51_travelled_link(
+    link: (u32, u32, bool, bool),
+    route: Option<[usize; 2]>,
+    age_ms: i32,
+) -> Option<(u32, u32, bool, bool)> {
+    let (left, right, cap_left, cap_right) = link;
+    let slot = |type_id| overlay_51_campaign_slot(type_id).map(|slot| slot as usize);
+    let ends = [slot(left), slot(right)];
+    let Some([from, to]) = route else {
+        return Some(link);
+    };
+    if ends != [Some(from), Some(to)] && ends != [Some(to), Some(from)] {
+        return Some(link);
+    }
+    ((age_ms / 100) % 2 != 0).then_some((
+        left,
+        right,
+        cap_left && ends[1] != Some(to),
+        cap_right && ends[0] != Some(to),
+    ))
+}
+
 fn overlay_51_q31_component(component: i32, length: i32) -> i32 {
     if component.wrapping_abs() < length.wrapping_abs() {
         ((i64::from(component) << 31) / i64::from(length)) as i32
@@ -871,6 +896,7 @@ impl Overlay51Backdrop {
     pub fn visible_pair_links<'a>(
         &'a self,
         progress: &'a PlayerCampaignProgress,
+        age_ms: i32,
     ) -> Vec<Overlay51PairLinkDraw<'a>> {
         let Some(graph) = self.pair_graph.as_ref() else {
             return Vec::new();
@@ -883,6 +909,7 @@ impl Overlay51Backdrop {
         }
         overlay_51_pair_links(graph, progress)
             .into_iter()
+            .filter_map(|link| overlay_51_travelled_link(link, progress.last_route(), age_ms))
             .filter_map(|(left, right, cap_left, cap_right)| {
                 let left_record = OVERLAY_51_TYPE_RECORDS.get(left as usize)?;
                 let right_record = OVERLAY_51_TYPE_RECORDS.get(right as usize)?;
@@ -1094,6 +1121,22 @@ mod tests {
             overlay_51_pair_links(&graph, &progress),
             vec![(1, 18, false, true), (1, 2, false, true)]
         );
+    }
+
+    #[test]
+    fn the_travelled_link_blinks_without_its_destination_cap() {
+        let slot = |type_id| overlay_51_campaign_slot(type_id).unwrap() as usize;
+        let link = (1, 2, true, true);
+        let route = Some([slot(1), slot(2)]);
+        assert_eq!(overlay_51_travelled_link(link, route, 0), None);
+        assert_eq!(
+            overlay_51_travelled_link(link, route, 100),
+            Some((1, 2, false, true))
+        );
+        assert_eq!(overlay_51_travelled_link(link, route, 200), None);
+        assert_eq!(overlay_51_travelled_link(link, None, 0), Some(link));
+        let other = (1, 18, false, true);
+        assert_eq!(overlay_51_travelled_link(other, route, 0), Some(other));
     }
 
     #[test]

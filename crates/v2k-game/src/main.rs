@@ -12635,7 +12635,7 @@ fn run_game(
                     // builds the map's current-world blink node. Secret
                     // pads use the same phase-5 map as ordinary exits.
                     player_campaign_progress
-                        .set_current_control_slot(world_control_slot(route.destination_level_id()));
+                        .travel_to_control_slot(world_control_slot(route.destination_level_id()));
                     // Event 2 selects 4D0A30: Klaus closes over this world
                     // (453BA0/453C20) before 453E00 opens the map. A route's
                     // +290 waits for the next visit; the Cheats selector's
@@ -16278,7 +16278,7 @@ fn draw_overlay_51_backdrop(
             }
         }
     }
-    for link in backdrop.visible_pair_links(progress) {
+    for link in backdrop.visible_pair_links(progress, age_ms) {
         let map_corners = |corners: [(i32, i32); 4]| {
             corners.map(|(x, y)| {
                 let (mx, my, _, _) = map_gameplay_hud_rect(x, y, 1, 1, mapping);

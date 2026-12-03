@@ -78,6 +78,9 @@ pub struct PlayerCampaignProgress {
     control_slot_state_bits: [u32; RETAIL_CONTROL_SLOT_COUNT],
     extra_lives: u8,
     trophy_count: u8,
+    /// Controller `+0x2B4`/`+0x2B8`: the slots of the last chosen route, for
+    /// the map's blinking link. Not saved.
+    last_route: Option<[usize; 2]>,
 }
 
 impl PlayerCampaignProgress {
@@ -96,6 +99,7 @@ impl PlayerCampaignProgress {
             control_slot_state_bits,
             extra_lives,
             trophy_count,
+            last_route: None,
         }
     }
 
@@ -105,7 +109,20 @@ impl PlayerCampaignProgress {
             control_slot_state_bits: [0; RETAIL_CONTROL_SLOT_COUNT],
             extra_lives: 0,
             trophy_count: 0,
+            last_route: None,
         }
+    }
+
+    /// `FUN_00453EE0` on a chosen route: remember the world left and the
+    /// destination, then select the destination (`FUN_0042E960`).
+    pub fn travel_to_control_slot(&mut self, slot: Option<usize>) {
+        let from = self.current_control_slot;
+        self.set_current_control_slot(slot);
+        self.last_route = from.zip(self.current_control_slot).map(|(a, b)| [a, b]);
+    }
+
+    pub const fn last_route(&self) -> Option<[usize; 2]> {
+        self.last_route
     }
 
     /// Select the current loaded world's retail control-state slot.

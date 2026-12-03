@@ -509,7 +509,7 @@ fn overlay_51_backdrop_loads_from_selected_tier() {
     assert_eq!(graph[0][0], 18);
     assert_eq!(graph[0][1], 2);
     assert!(backdrop
-        .visible_pair_links(&PlayerCampaignProgress::new())
+        .visible_pair_links(&PlayerCampaignProgress::new(), 0)
         .is_empty());
 }
 
