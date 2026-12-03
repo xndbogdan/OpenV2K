@@ -7,6 +7,8 @@
 //! destroys those buffers outside the positional radius and restarts them from
 //! the beginning when they become audible again.
 
+use std::collections::BTreeMap;
+
 use v2k_render::{
     sound::{positional_sound_mix, PositionalSoundListener},
     LoopingVoiceParams, SoundManager, VoiceHandle,
@@ -19,6 +21,8 @@ use crate::player::{PlayerFanSoundFrame, PLAYER_FAN_LOWER_SOUND_ID, PLAYER_FAN_U
 pub struct PlayerFanAudio {
     upper: FanLoopState,
     lower: FanLoopState,
+    /// The loops of the peers' craft, by body.
+    peers: BTreeMap<u32, PlayerFanAudio>,
 }
 
 #[derive(Debug, Default)]
@@ -42,6 +46,32 @@ impl PlayerFanAudio {
                     manager.stop(handle);
                 }
             }
+        }
+        for peer in self.peers.values_mut() {
+            peer.suspend_physical_voices(sound_manager.as_deref_mut());
+        }
+    }
+
+    /// The bit-31 branch's `FUN_00420920` for each peer body with a fan; a
+    /// body no longer listed loses its loops.
+    pub fn update_peers(
+        &mut self,
+        sound_manager: &mut SoundManager,
+        fans: &[(u32, [i16; 3], PlayerFanSoundFrame)],
+        listener: PositionalSoundListener,
+    ) {
+        self.peers.retain(|id, peer| {
+            let live = fans.iter().any(|fan| fan.0 == *id);
+            if !live {
+                peer.suspend_physical_voices(Some(&mut *sound_manager));
+            }
+            live
+        });
+        for &(id, position_raw, frame) in fans {
+            self.peers
+                .entry(id)
+                .or_default()
+                .update(sound_manager, frame, position_raw, listener);
         }
     }
 

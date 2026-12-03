@@ -176,6 +176,43 @@ pub struct PlayerHoverAttitudeRequest<'a> {
     pub elapsed_micros: u32,
 }
 
+/// `FUN_00420920`'s drive over a Sub-O's `+20` (rate) and `+24` (gain).
+pub(crate) fn step_fan_drive(
+    rpm_state_q16: &mut i32,
+    gain_envelope_q16: &mut i32,
+    elapsed_micros: u32,
+    powered: bool,
+) {
+    // The native delta is first divided by 16; the signed shifts reduce to
+    // these integer steps for a positive, frame-capped delta.
+    let quantum = (elapsed_micros >> 4) as i32;
+    let mut rpm_excess = (*rpm_state_q16 - FAN_RPM_IDLE_Q16).max(0);
+    if powered {
+        rpm_excess = (rpm_excess + (quantum << 2)).min(FAN_RPM_EXCESS_MAX_Q16);
+        *gain_envelope_q16 = FAN_GAIN_POWERED_Q16;
+    } else {
+        let gain_step = if *gain_envelope_q16 <= FAN_GAIN_RELEASE_THRESHOLD_Q16 {
+            quantum >> 2
+        } else {
+            quantum << 1
+        };
+        *gain_envelope_q16 = (*gain_envelope_q16 - gain_step).max(FAN_GAIN_IDLE_Q16);
+        rpm_excess = (rpm_excess - (quantum << 1)).max(0);
+    }
+    *rpm_state_q16 = FAN_RPM_IDLE_Q16 + rpm_excess;
+}
+
+/// The two loops' rates and gains for that state.
+pub(crate) fn fan_sound_frame(rpm_state_q16: i32, gain_envelope_q16: i32) -> PlayerFanSoundFrame {
+    PlayerFanSoundFrame {
+        upper_rate_q16: rpm_state_q16 * 3 / 2,
+        upper_start_gain_q16: gain_envelope_q16,
+        upper_update_gain_q16: gain_envelope_q16 / 6,
+        lower_rate_q16: 0x8000,
+        lower_gain_q16: gain_envelope_q16 / 2 + 0x2000,
+    }
+}
+
 // ── Authored PLAYER4 mode joints (Sub-O / FUN_00420A50) ─────────────────────
 
 /// Hover writes one and VTOL writes zero to the two Sub-O mode targets. The
@@ -497,6 +534,8 @@ pub struct PlayerCraft {
     fan_rpm_state_q16: i32,
     /// Sub-O +0x24: shared gain envelope for globals 47 and 31.
     fan_gain_envelope_q16: i32,
+    /// The last fan tick's throttle word was nonzero.
+    fan_powered: bool,
     /// Type-46 Sub-O animation callback words 5 and 6. Hover eases both toward
     /// 0xFFFF (deployed gear / horizontal fan); VTOL eases both toward zero.
     mode_joint_5: u16,
@@ -546,6 +585,7 @@ impl PlayerCraft {
             spin_angle: 0.0,
             fan_rpm_state_q16: 0,
             fan_gain_envelope_q16: 0,
+            fan_powered: false,
             mode_joint_5: 0,
             mode_joint_6: 0,
             fuel_raw: 0,
@@ -742,35 +782,23 @@ impl PlayerCraft {
 
     /// Current fixed-point requests for the two retail fan loops.
     pub fn fan_sound_frame(&self) -> PlayerFanSoundFrame {
-        PlayerFanSoundFrame {
-            upper_rate_q16: self.fan_rpm_state_q16 * 3 / 2,
-            upper_start_gain_q16: self.fan_gain_envelope_q16,
-            upper_update_gain_q16: self.fan_gain_envelope_q16 / 6,
-            lower_rate_q16: 0x8000,
-            lower_gain_q16: self.fan_gain_envelope_q16 / 2 + 0x2000,
-        }
+        fan_sound_frame(self.fan_rpm_state_q16, self.fan_gain_envelope_q16)
+    }
+
+    /// Whether the last fan tick saw a nonzero throttle word (`+288`), which
+    /// a network game sends as state bit `0x40`.
+    pub fn fan_powered(&self) -> bool {
+        self.fan_powered
     }
 
     fn advance_fan_drive(&mut self, elapsed_micros: u32, powered: bool) {
-        // FUN_00420920 first divides the native delta by 16. Its subsequent
-        // signed shifts reduce to the exact integer steps below for the
-        // positive, frame-capped gameplay delta.
-        let quantum = (elapsed_micros >> 4) as i32;
-        let mut rpm_excess = (self.fan_rpm_state_q16 - FAN_RPM_IDLE_Q16).max(0);
-        if powered {
-            rpm_excess = (rpm_excess + (quantum << 2)).min(FAN_RPM_EXCESS_MAX_Q16);
-            self.fan_gain_envelope_q16 = FAN_GAIN_POWERED_Q16;
-        } else {
-            let gain_step = if self.fan_gain_envelope_q16 <= FAN_GAIN_RELEASE_THRESHOLD_Q16 {
-                quantum >> 2
-            } else {
-                quantum << 1
-            };
-            self.fan_gain_envelope_q16 =
-                (self.fan_gain_envelope_q16 - gain_step).max(FAN_GAIN_IDLE_Q16);
-            rpm_excess = (rpm_excess - (quantum << 1)).max(0);
-        }
-        self.fan_rpm_state_q16 = FAN_RPM_IDLE_Q16 + rpm_excess;
+        self.fan_powered = powered;
+        step_fan_drive(
+            &mut self.fan_rpm_state_q16,
+            &mut self.fan_gain_envelope_q16,
+            elapsed_micros,
+            powered,
+        );
     }
 
     /// EC60 may change the retained angles after the last F70 writer. Force

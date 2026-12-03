@@ -10,10 +10,11 @@ use v2k_game::entity::{
     EntityManager, PlayerCheckedDamageFrame, PlayerCheckedDamageOutcome,
     PlayerCheckedDamageRequest, PlayerDamageEntry,
 };
+use v2k_game::entity_collision_state::RetailRuntimeValue;
 use v2k_game::network::game::{LocalBodyState, NetworkEvent, NetworkGame, WorldFrame};
 use v2k_game::network::protocol::GameRecord;
 use v2k_game::player::PlayerCraft;
-use v2k_game::player_hull::PlayerHull;
+use v2k_game::player_hull::{PlayerHull, HULL_LOW_WARNING_BELOW_RAW};
 use v2k_game::world_fx::{
     NetworkParticleBirth, NetworkSend, ParticleEnvironment, TerrainCollisionContext, WorldFx,
 };
@@ -267,6 +268,11 @@ pub fn advance_network_world(
             .map(|selector| vars.dynamic[selector] as u16)
             .collect(),
         shield: hull.pre_health_damage_buffer_raw.max(0) as u32,
+        throttle: craft.fan_powered(),
+        low_hull: em.player().is_some_and(|player| {
+            matches!(player.collision.health_raw,
+                RetailRuntimeValue::Known(health) if health < HULL_LOW_WARNING_BELOW_RAW)
+        }),
     };
     {
         let model_extent = |id: usize| cache.global_model(id).map(|model| model.radius);
@@ -539,7 +545,6 @@ pub fn advance_network_world(
                 entity_type,
                 reason,
             } => report_held(format!("a peer's Type{entity_type} copy ({reason})")),
-            NetworkEvent::HeldPeerBodyPass(what) => report_held(what.into()),
             NetworkEvent::UnknownAttachmentList => {
                 report_held("a peer's body named by an unresolved attachment list".into())
             }

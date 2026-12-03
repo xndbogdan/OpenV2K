@@ -2,21 +2,24 @@
 //! "Bodies between machines").
 //!
 //! Every machine keeps every body. A body another machine owns carries
-//! state bit 31: `FUN_00412DA0` runs none of its callbacks; of its bit-31
-//! branch the port runs the sync timeout and the integration of the
-//! replicated velocity (the rest is held, MULTIPLAYER.md), and its fields
-//! come from the owner's sync records (`FUN_00417680`). Damage to it goes to
+//! state bit 31: `FUN_00412DA0` runs none of its callbacks, only its bit-31
+//! branch ([`EntityManager::advance_network_bodies`]), and its fields come
+//! from the owner's sync records (`FUN_00417680`). Damage to it goes to
 //! its owner instead (`FUN_00414E90`). Its birth is the full constructor, so
 //! a hit on it runs the copy's own callbacks.
 
 use super::*;
 use crate::entity_behavior::BehaviorContextRuntime;
+use crate::entity_scheduler::{CommonSchedulerPrefixFlow, CALLBACK_SCHEDULER_RANDOM_SPAN_US};
 use crate::impact_reaction::IMPACT_REACTION_SUPPRESSED_STATE_BIT;
 use crate::intro2_flyers_live::{
     authenticate_native_flyer_body, authenticate_native_flyer_metadata, publish_native_flyer,
     NativeFlyerConstructionRequest, TYPE51_ENTITY_TYPE,
 };
+use crate::intro2_meteors::emit_4061a0_trail;
 use crate::network::protocol::BodySync;
+use crate::player::{fan_sound_frame, step_fan_drive, PlayerFanSoundFrame};
+use crate::sub_h_external_frame::completion_sound_pitch_16_16;
 use crate::type60_exploding_ring::{
     HostType60Allocator, Type60ConstructionOutcome, Type60ConstructionRequest,
     TYPE60_RING_ENTITY_TYPE,
@@ -24,6 +27,19 @@ use crate::type60_exploding_ring::{
 use class0_actor::{construct_class0_actor, Class0ActorConstruction, Class0SpawnInput};
 
 const GATE_HELPER_ENTITY_TYPE: u32 = 111;
+
+/// State bit `0x40`: the craft's throttle is on.
+pub const THROTTLE_STATE_BIT: u32 = 0x40;
+/// `+84` bits `FUN_00412DA0` reads on a peer's body.
+pub const CHANGE_PLUME: u16 = 0x8;
+pub const CHANGE_SMOKE_TRAIL: u16 = 0x10;
+pub const CHANGE_WAKE_TRAIL: u16 = 0x20;
+/// `+08` bits of the motion tail: moves, is fixed, decays (both), moved.
+const MOVES_STATE_BIT: u32 = 0x0004_0000;
+const FIXED_STATE_BIT: u32 = 0x0800_0000;
+const DECAY_STATE_BITS: u32 = 0x0088_0000;
+const DECAY_ONCE_STATE_BIT: u32 = 0x0080_0000;
+const MOVED_STATE_BIT: u32 = 0x20;
 
 /// What a peer's birth reads of this machine's world: `FUN_00438080`'s
 /// constructor places the body on this terrain and draws the shared words.
@@ -92,6 +108,8 @@ pub struct NetworkBody {
     pub change: u16,
     /// `+80` while it names a body this machine does not know.
     pub unresolved_parent: Option<u32>,
+    /// Sub-O's `+20`/`+24` once the bit-31 branch has run its fans.
+    pub fan: Option<[i32; 2]>,
     /// The Sub-K model variables.
     pub model_variables: Vec<u16>,
     /// `+50`.
@@ -158,6 +176,12 @@ impl Entity {
 
     pub fn network_body(&self) -> Option<&NetworkBody> {
         self.network_body.as_deref()
+    }
+
+    pub(crate) fn model_effect_bits(&self) -> u16 {
+        self.native_entity_weapon_runtime
+            .as_ref()
+            .map_or(0, |weapon| weapon.model_effect_bits_at_0x84)
     }
 }
 
@@ -653,6 +677,14 @@ impl EntityManager {
         if f & 8 != 0 {
             entity.physical_body_basis_q31 = RetailRuntimeValue::Known(basis_from_rows(sync.basis));
         }
+        // FUN_00417D30 clears a newly dying body's Sub-H on word (`+8`).
+        if previous_state & 0x4000 == 0 && state & 0x4000 != 0 {
+            if let RetailRuntimeValue::Known(Some(frames)) =
+                &mut entity.sub_h_external_frame_runtime
+            {
+                frames.set_enabled(false);
+            }
+        }
         let body = entity.network_body.as_deref_mut()?;
         // A stale or repeated record still writes its fields, but not these.
         if sync.resend > body.resend {
@@ -812,39 +844,163 @@ impl EntityManager {
         requests
     }
 
-    /// `FUN_00412DA0`'s branch for a peer's body: no callbacks; its sync
-    /// timeout runs down and a lapsed body is staged for removal; it moves by
-    /// its replicated velocity (`(elapsed >> 5) * v >> 15` a word). The
-    /// branch's frames, fan loops and `+84` effects are held
-    /// (MULTIPLAYER.md). Returns the lapsed bodies.
-    pub fn advance_network_bodies(&mut self, elapsed_us: u32) -> Vec<u32> {
-        let step = elapsed_us.min(0x1E848) >> 5;
+    /// `FUN_00412DA0` for a peer's body: the common scheduler prefix (its
+    /// waits and their draws), then the bit-31 branch, no callbacks: Sub-H's
+    /// frames, the fan drive, the sync timeout, the `+84` change effects, and
+    /// the motion by the replicated velocity. Returns the lapsed bodies, which
+    /// are staged for removal.
+    pub fn advance_network_bodies(
+        &mut self,
+        elapsed_us: u32,
+        world_fx: &mut WorldFx,
+        sea_level_raw: Option<i16>,
+    ) -> Vec<u32> {
         let mut lapsed = Vec::new();
         for entity in &mut self.entities {
+            if entity.network_body.is_none() {
+                continue;
+            }
+            let step = match entity
+                .collision
+                .advance_common_scheduler_prefix(elapsed_us, &mut || {
+                    u32::from(world_fx.next_shared_retail_random_u16())
+                }) {
+                RetailRuntimeValue::Known(CommonSchedulerPrefixFlow::Continue {
+                    callback_elapsed_us,
+                }) => callback_elapsed_us,
+                RetailRuntimeValue::Known(CommonSchedulerPrefixFlow::WaitingAtCallbackGate) => {
+                    continue
+                }
+                // Only a hollow body lacks the scheduler's words.
+                RetailRuntimeValue::Unresolved => elapsed_us.min(CALLBACK_SCHEDULER_RANDOM_SPAN_US),
+            };
+            let metadata = self.type_metadata.get(entity.entity_type as usize);
+            let position_raw = entity.position_raw();
+            // FUN_0041D0A0; a finished step plays its cue here (FUN_0044F450).
+            if let (RetailRuntimeValue::Known(Some(frames)), Some(descriptor)) = (
+                &mut entity.sub_h_external_frame_runtime,
+                metadata.and_then(|metadata| match &metadata.sub_h_external_frame_descriptor {
+                    RetailRuntimeValue::Known(descriptor) => descriptor.as_ref(),
+                    RetailRuntimeValue::Unresolved => None,
+                }),
+            ) {
+                for cue in frames.update(descriptor, step as i32).unwrap_or_default() {
+                    let rate = completion_sound_pitch_16_16(u32::from(
+                        world_fx.next_shared_retail_random_u16(),
+                    ));
+                    world_fx.queue_fixed_positional_sound_raw_at_rate(
+                        cue.sound_id,
+                        position_raw,
+                        rate,
+                    );
+                }
+            }
+            let state = entity.collision.state_flags_at_0x08.known_value_bits();
+            let fan = metadata.is_some_and(|metadata| {
+                matches!(metadata.common_mover_topology,
+                    RetailRuntimeValue::Known(parts) if parts.sub_o)
+            });
+            let basis = entity.physical_body_basis_q31();
             let Some(body) = entity.network_body.as_deref_mut() else {
                 continue;
             };
-            if body.sync_timeout_us > elapsed_us {
-                body.sync_timeout_us -= elapsed_us;
+            if fan {
+                // FUN_00420920 from state bit 0x40, the owner's throttle.
+                let [rpm, gain] = body.fan.get_or_insert([0; 2]);
+                step_fan_drive(rpm, gain, step, state & THROTTLE_STATE_BIT != 0);
+            }
+            if body.sync_timeout_us > step {
+                body.sync_timeout_us -= step;
             } else {
                 body.sync_timeout_us = 0;
                 lapsed.push(entity.id);
             }
-            if let RetailRuntimeValue::Known(age) =
-                &mut entity.collision.recent_relation_elapsed_us_at_0x68
-            {
-                *age = age.wrapping_add(elapsed_us);
+            // The change word stands until a newer record replaces it.
+            let (id, entity_type) = (entity.id, entity.entity_type);
+            if body.change & CHANGE_PLUME != 0 {
+                if let RetailRuntimeValue::Known(basis) = basis {
+                    world_fx.peer_births(|fx| {
+                        fx.emit_player_low_hull_smoke_raw(
+                            position_raw,
+                            basis.forward,
+                            id,
+                            sea_level_raw,
+                        )
+                    });
+                }
             }
-            if entity.attached_to.is_some() || body.velocity_raw == [0; 3] {
+            if body.change & (CHANGE_SMOKE_TRAIL | CHANGE_WAKE_TRAIL) != 0 {
+                let smoke = body.change & CHANGE_SMOKE_TRAIL != 0;
+                let velocity_raw = body.velocity_raw;
+                world_fx.peer_births(|fx| {
+                    emit_4061a0_trail(
+                        fx,
+                        position_raw,
+                        velocity_raw,
+                        step,
+                        // Only code 0x28 falls.
+                        if smoke { 0 } else { 43 },
+                        &mut |fx| u32::from(fx.next_shared_retail_random_u16()),
+                        |fx, at| {
+                            let class = match smoke {
+                                true if sea_level_raw.is_none_or(|sea| sea < at[1]) => 0x1F,
+                                true => 0x2A,
+                                false => 0x28,
+                            };
+                            fx.materialize_owned_descriptor_particle_raw(
+                                at,
+                                class,
+                                [0; 3],
+                                id,
+                                Some(entity_type as u8),
+                            );
+                        },
+                    );
+                });
+            }
+            entity.collision.animation_offset_at_0xb2 = RetailRuntimeValue::Known(0);
+            let state = entity.collision.state_flags_at_0x08;
+            if state.masked(MOVES_STATE_BIT) != RetailRuntimeValue::Known(MOVES_STATE_BIT)
+                || state.masked(FIXED_STATE_BIT) != RetailRuntimeValue::Known(0)
+            {
+                continue;
+            }
+            if state.masked(DECAY_STATE_BITS) == RetailRuntimeValue::Known(DECAY_STATE_BITS) {
+                let drag = (step >> 8) as i16;
+                body.velocity_raw = body
+                    .velocity_raw
+                    .map(|word| word - word.signum() * drag.min(word.saturating_abs()));
+                entity.velocity = raw_position_world(body.velocity_raw);
+                entity
+                    .collision
+                    .state_flags_at_0x08
+                    .overwrite(DECAY_ONCE_STATE_BIT, 0);
+            }
+            if body.velocity_raw == [0; 3] {
                 continue;
             }
             for axis in 0..3 {
-                let delta = (step as i32 * i32::from(body.velocity_raw[axis])) >> 15;
+                let delta = ((step >> 5) as i32 * i32::from(body.velocity_raw[axis])) >> 15;
                 body.position_raw[axis] = body.position_raw[axis].wrapping_add(delta as i16);
             }
             entity.position = raw_position_world(body.position_raw);
+            entity
+                .collision
+                .state_flags_at_0x08
+                .overwrite(MOVED_STATE_BIT, MOVED_STATE_BIT);
         }
         lapsed
+    }
+
+    /// The fan loops the peers' craft are playing, at their positions.
+    pub fn network_peer_fans(&self) -> Vec<(u32, [i16; 3], PlayerFanSoundFrame)> {
+        self.entities
+            .iter()
+            .filter_map(|entity| {
+                let [rpm, gain] = entity.network_body.as_ref()?.fan?;
+                Some((entity.id, entity.position_raw(), fan_sound_frame(rpm, gain)))
+            })
+            .collect()
     }
 
     /// Removes a peer's body (`FUN_00410B70` then the sweep): a sync timeout,
@@ -864,6 +1020,16 @@ impl EntityManager {
         }
         self.remove_live_entity_ids(&[id]);
         true
+    }
+
+    /// A weapon body's trail bits, which a sent record consumes.
+    pub fn clear_model_effect_bits(&mut self, id: u32) {
+        if let Some(weapon) = self
+            .entity_mut(id)
+            .and_then(|entity| entity.native_entity_weapon_runtime.as_mut())
+        {
+            weapon.model_effect_bits_at_0x84 = 0;
+        }
     }
 
     /// The local bodies a machine syncs: every live allocation it owns.

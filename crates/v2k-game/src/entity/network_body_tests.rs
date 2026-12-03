@@ -50,12 +50,64 @@ fn a_sync_record_moves_the_body_and_its_velocity_carries_it_on() {
     let body = em.network_entity(id).unwrap();
     assert_eq!(body.position_raw(), [256, 512, -256]);
     assert_eq!(body.network_body().unwrap().model_variables, vec![1, 2, 3]);
-    // 20 ms: (20000 >> 5) * 3200 >> 15 = 61.
-    assert!(em.advance_network_bodies(20_000).is_empty());
+    let mut fx = WorldFx::new();
+    // Without state bit 0x40000 it stays.
+    assert!(em.advance_network_bodies(20_000, &mut fx, None).is_empty());
     assert_eq!(
         em.network_entity(id).unwrap().position_raw(),
-        [317, 512, -256]
+        [256, 512, -256]
     );
+    detailed_and_moving(&mut em, id);
+    // 20 ms: (20000 >> 5) * 3200 >> 15 = 61.
+    assert!(em.advance_network_bodies(20_000, &mut fx, None).is_empty());
+    let body = em.network_entity(id).unwrap();
+    assert_eq!(body.position_raw(), [317, 512, -256]);
+    assert_eq!(
+        body.collision.state_flags_at_0x08.masked(0x20),
+        RetailRuntimeValue::Known(0x20)
+    );
+}
+
+/// Motion on, and no random scheduler waits.
+fn detailed_and_moving(em: &mut EntityManager, id: u32) {
+    em.entity_mut(id)
+        .unwrap()
+        .collision
+        .state_flags_at_0x08
+        .overwrite(0x0204_0000, 0x0204_0000);
+}
+
+/// The bit-31 branch tests `+84` on every visit, until a newer record.
+#[test]
+fn a_change_word_smokes_each_visit_until_replaced() {
+    let mut em = manager();
+    let id = em
+        .append_network_body(REMOTE_CRAFT_TYPE, None, None)
+        .unwrap()
+        .id();
+    detailed_and_moving(&mut em, id);
+    let record = |resend, extras| BodySync {
+        flags: 0x2 | 0x4,
+        resend,
+        extras,
+        ..BodySync::default()
+    };
+    let mut fx = WorldFx::new();
+    em.apply_network_sync(id, &record(1, CHANGE_PLUME), &|_| None);
+    em.advance_network_bodies(20_000, &mut fx, None);
+    em.advance_network_bodies(20_000, &mut fx, None);
+    assert_eq!(fx.particle_count(), 2);
+    em.apply_network_sync(id, &record(2, 0), &|_| None);
+    em.advance_network_bodies(20_000, &mut fx, None);
+    assert_eq!(fx.particle_count(), 2);
+    // 20 ms of a 0x10 word: one class-31 particle a visit.
+    em.apply_network_sync(id, &record(3, CHANGE_SMOKE_TRAIL), &|_| None);
+    em.advance_network_bodies(20_000, &mut fx, None);
+    assert_eq!(fx.particle_count(), 3);
+    // Code 0x28 is a class the copy may not birth: its owner sends them.
+    em.apply_network_sync(id, &record(4, CHANGE_WAKE_TRAIL), &|_| None);
+    em.advance_network_bodies(20_000, &mut fx, None);
+    assert_eq!(fx.particle_count(), 3);
 }
 
 #[test]
@@ -65,8 +117,13 @@ fn a_silent_body_lapses_and_is_removed() {
         .append_network_body(REMOTE_CRAFT_TYPE, None, None)
         .unwrap()
         .id();
-    assert!(em.advance_network_bodies(REMOTE_TIMEOUT_US - 1).is_empty());
-    assert_eq!(em.advance_network_bodies(1), vec![id]);
+    detailed_and_moving(&mut em, id);
+    let mut fx = WorldFx::new();
+    // The timeout runs by the scheduler's step, 125 ms at most a visit.
+    for _ in 1..REMOTE_TIMEOUT_US / 125_000 {
+        assert!(em.advance_network_bodies(125_000, &mut fx, None).is_empty());
+    }
+    assert_eq!(em.advance_network_bodies(125_000, &mut fx, None), vec![id]);
     assert!(em.remove_network_body(id));
     assert!(em.network_entity(id).is_none());
 }
@@ -378,6 +435,16 @@ fn a_peers_craft_is_built_by_its_constructor() {
     let expected = fx.fork_for_main_base_abort_transaction();
     let id = peer_craft(&session, &mut manager, &mut fx);
     assert_eq!(fx.next_shared_retail_random_u16(), advanced(expected, 4));
+    // The bit-31 branch moves it by the replicated velocity.
+    assert_eq!(
+        manager
+            .network_entity(id)
+            .unwrap()
+            .collision
+            .state_flags_at_0x08
+            .masked(0x0804_0000),
+        RetailRuntimeValue::Known(0x0004_0000)
+    );
     let craft = manager.network_entity(id).unwrap();
     assert_eq!(craft.entity_type, REMOTE_CRAFT_TYPE);
     assert!(craft.is_network_remote());

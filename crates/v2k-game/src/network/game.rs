@@ -19,8 +19,8 @@ use super::scoring::{LineTables, Scoring, ScoringEffect};
 use super::slots::{SlotRecord, SlotTable, SLOTS};
 use super::transport::{NetSession, NetSessionError, Received, SessionInfo, SystemMessage};
 use crate::entity::network_body::{
-    basis_rows, NetworkRelationRepair, PeerBirth, PeerBirthWorld, PLAYER_CRAFT_TYPE,
-    REMOTE_CRAFT_TYPE,
+    basis_rows, NetworkRelationRepair, PeerBirth, PeerBirthWorld, CHANGE_PLUME, CHANGE_SMOKE_TRAIL,
+    CHANGE_WAKE_TRAIL, PLAYER_CRAFT_TYPE, REMOTE_CRAFT_TYPE, THROTTLE_STATE_BIT,
 };
 use crate::entity::EntityManager;
 use crate::entity_collision_state::{RetailRuntimeValue, BODY_BASIS_REBUILT_STATE_BIT};
@@ -100,8 +100,6 @@ pub enum NetworkEvent {
     UnknownAttachmentList,
     /// A peer's body the port built without its constructor.
     HollowPeerBody { entity_type: u32, reason: String },
-    /// A part of `FUN_00412DA0`'s bit-31 branch the port does not run.
-    HeldPeerBodyPass(&'static str),
     /// `FUN_00456750`: a winner was named.
     WinnerFlash,
     /// `FUN_00450CC0`: the session was lost, or this machine became the host
@@ -134,6 +132,10 @@ struct LocalBody {
 pub struct LocalBodyState {
     pub model_variables: Vec<u16>,
     pub shield: u32,
+    /// The throttle word `+288` is nonzero.
+    pub throttle: bool,
+    /// The hull is low enough to smoke.
+    pub low_hull: bool,
 }
 
 /// The world a game frame runs on.
@@ -350,7 +352,11 @@ impl NetworkGame {
         while let Some(message) = self.inbound.pop_front() {
             self.read_message(&message, Some(frame));
         }
-        let lapsed = frame.entities.advance_network_bodies(frame.elapsed_us);
+        let sea_level_raw = frame.terrain.map(|terrain| terrain.sea_level_raw());
+        let lapsed =
+            frame
+                .entities
+                .advance_network_bodies(frame.elapsed_us, frame.fx, sea_level_raw);
         for id in lapsed {
             self.forget_peer_body(frame.entities, id);
         }
@@ -609,6 +615,8 @@ impl NetworkGame {
                         body.capability = Some(record.capability);
                     }
                 }
+                // FUN_00417240 clears the change word it packed.
+                frame.entities.clear_model_effect_bits(id);
                 self.send(GameRecord::Body(record));
             }
         }
@@ -689,7 +697,16 @@ impl NetworkGame {
             flags |= 0x1000;
             sync.parent = parent;
         }
+        // The weapon trails' change bits (`+84`).
+        sync.extras |= entity.model_effect_bits() & (CHANGE_SMOKE_TRAIL | CHANGE_WAKE_TRAIL);
         if let Some(player) = player {
+            // FUN_00420A50 and the low-hull plume (`0x446A38`).
+            if player.throttle {
+                flags |= THROTTLE_STATE_BIT as u16;
+            }
+            if player.low_hull {
+                sync.extras |= CHANGE_PLUME;
+            }
             if !player.model_variables.is_empty() {
                 flags |= 0x80;
                 sync.model_variables = player.model_variables.clone();
@@ -992,24 +1009,6 @@ impl NetworkGame {
                     return;
                 };
                 let id = birth.id();
-                // FUN_00412DA0's bit-31 branch steps Sub-H (FUN_0041D0A0)
-                // and runs Sub-O's fan loops (FUN_00420920).
-                if let Some(RetailRuntimeValue::Known(parts)) = frame
-                    .entities
-                    .type_runtime_metadata(entity_type)
-                    .map(|metadata| metadata.common_mover_topology)
-                {
-                    if parts.sub_h {
-                        self.events.push(NetworkEvent::HeldPeerBodyPass(
-                            "a peer's Sub-H frames (FUN_0041D0A0)",
-                        ));
-                    }
-                    if parts.sub_o {
-                        self.events.push(NetworkEvent::HeldPeerBodyPass(
-                            "a peer craft's fan loops (FUN_00420920)",
-                        ));
-                    }
-                }
                 if let PeerBirth::Hollow { reason, .. } = birth {
                     self.events.push(NetworkEvent::HollowPeerBody {
                         entity_type,
@@ -1024,12 +1023,6 @@ impl NetworkGame {
                 id
             }
         };
-        // FUN_00412DA0 reads +84's bit 8 (plume) and 0x30 (FUN_004061A0).
-        if sync.flags & 2 != 0 && sync.extras & 0x38 != 0 {
-            self.events.push(NetworkEvent::HeldPeerBodyPass(
-                "a peer's change word (FUN_00412DA0's +84 bits 8, 0x10 and 0x20)",
-            ));
-        }
         let handles = &self.handles;
         let lookup = |handle| handles.lookup(handle);
         match frame.entities.apply_network_sync(id, &sync, &lookup) {

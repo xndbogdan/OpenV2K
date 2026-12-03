@@ -47,6 +47,7 @@ struct Pair {
     host_world: EntityManager,
     guest_world: EntityManager,
     ticks: u32,
+    throttle: bool,
 }
 
 impl Pair {
@@ -78,6 +79,7 @@ impl Pair {
             host_world: world([10.0, 1.0, 10.0]),
             guest_world: world([20.0, 1.0, 20.0]),
             ticks: 0,
+            throttle: false,
         }
     }
 
@@ -104,6 +106,8 @@ impl Pair {
                 player: LocalBodyState {
                     model_variables: vec![1, 2, 3],
                     shield: 0,
+                    throttle: self.throttle,
+                    low_hull: false,
                 },
                 terrain: None,
                 terrain_objects: None,
@@ -176,22 +180,20 @@ fn a_peer_copy_takes_its_owners_models() {
     assert_eq!(peer_crafts(&pair.guest_world)[0].model_index, Some(965));
 }
 
-/// A peer craft's birth reports its held fan loops (`FUN_00412DA0`'s
-/// bit-31 branch runs `FUN_00420920` for it).
+/// A peer craft's record carries the owner's throttle (state bit `0x40`), and
+/// the bit-31 branch runs its fans from it.
 #[test]
-fn a_peer_crafts_birth_holds_its_fan() {
+fn a_peer_crafts_fans_follow_its_throttle() {
     let mut pair = Pair::new();
-    let mut held = false;
-    for _ in 0..400 {
-        let (_, guest) = pair.frame();
-        held |= guest.iter().any(|event| {
-            matches!(event, NetworkEvent::HeldPeerBodyPass(what) if what.contains("FUN_00420920"))
-        });
-        if !peer_crafts(&pair.guest_world).is_empty() {
-            break;
-        }
-    }
-    assert!(held);
+    pair.throttle = true;
+    pair.run_until(|p| {
+        p.guest_world
+            .network_peer_fans()
+            .iter()
+            .any(|(_, _, fan)| fan.upper_start_gain_q16 == 0x1_0000)
+    });
+    pair.throttle = false;
+    pair.run_until(|p| p.guest_world.network_peer_fans()[0].2.upper_start_gain_q16 < 0x1_0000);
 }
 
 /// The guest's hit on the host's craft reaches the host as damage from slot

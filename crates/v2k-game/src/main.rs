@@ -12826,6 +12826,15 @@ fn run_game(
                         },
                     );
                     specialized_actor_tasks.requested_detail = net.requested_detail();
+                    if let Some(sound_manager) =
+                        sound_manager.as_mut().filter(|_| !window_suspended)
+                    {
+                        player_fan_audio.update_peers(
+                            sound_manager,
+                            &em.network_peer_fans(),
+                            world_sound_listener(&camera),
+                        );
+                    }
                     if outcome.player_died {
                         // FUN_00447280 in network play clears the active slot.
                         weapon_inventory.clear_network_selection();

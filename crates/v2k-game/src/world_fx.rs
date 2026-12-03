@@ -2580,11 +2580,19 @@ impl WorldFx {
     }
 
     /// A static effect's network byte (`FUN_004281A0`, `FUN_0042F650`,
-    /// `FUN_00419D90`): on a network client its particles do no damage and no
-    /// class whose descriptor flags hold 2 is born.
+    /// `FUN_00419D90`): a network client's are [`Self::peer_births`].
     fn static_births<T>(&mut self, births: impl FnOnce(&mut Self) -> T) -> T {
-        let outer = self.client_births;
-        self.client_births |= self.network_client;
+        if self.network_client {
+            self.peer_births(births)
+        } else {
+            births(self)
+        }
+    }
+
+    /// `FUN_00440A60` with network byte 1: the particles do no damage, are not
+    /// sent, and no class whose descriptor flags hold 2 is born.
+    pub(crate) fn peer_births<T>(&mut self, births: impl FnOnce(&mut Self) -> T) -> T {
+        let outer = std::mem::replace(&mut self.client_births, true);
         let result = births(self);
         self.client_births = outer;
         result
@@ -3744,7 +3752,7 @@ impl WorldFx {
         });
     }
 
-    fn materialize_owned_descriptor_particle_raw(
+    pub(crate) fn materialize_owned_descriptor_particle_raw(
         &mut self,
         position_raw: [i16; 3],
         source_class: u8,

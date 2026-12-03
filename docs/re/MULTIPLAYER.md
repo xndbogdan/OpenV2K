@@ -300,8 +300,9 @@ emits a plume (`FUN_00441670`), as the owner's craft does below 20000 health
 for any body, `FUN_0044C920` moves its `+8C` emitter to it, and with state
 `0x40000` and without `0x08000000` it moves on by its last velocity,
 `((elapsed >> 5) * v) >> 15` per axis (first decaying that velocity by
-`elapsed >> 8` a word under `0x880000`). The port runs the timeout and the
-motion; the rest is held (below).
+`elapsed >> 8` a word under `0x880000`). The visit has first run the common
+scheduler prefix, so `elapsed` is the callback step (at most 125,000) and a
+body without full detail waits for its turn.
 
 The record `FUN_00417680` hands `FUN_00438080` is the 0x4C request an
 authored record's `FUN_0042E440` builds, but zero after the handle, the type
@@ -460,8 +461,15 @@ A peer's copy is built by the port's constructor for its type's authored
 record, given the empty record above (the Sub-M's null template included),
 with bit 31 set: its components, its behavior chosen at birth and the shared
 words those draw. A peer's craft (type 51) is built by its constructor as
-above. No copy is ever scheduled: no task owner adopts one, and the actor
-pass skips its visit. Its contacts skip the surface and static phases. With
+above. No copy runs a task: no task owner adopts one, and the actor pass
+skips its visit. The network step visits it instead (the bit-31 branch above:
+scheduler prefix, Sub-H frames and their cue, fan drive and loops, timeout,
+change effects and motion), after the actor pass rather than interleaved with
+it, and without `FUN_00412DA0`'s group-mask skip. The owner's craft sends
+state bit `0x40` while its throttle is on and change bit 8 while its hull is
+low, and any body sends its weapon's trail bits `0x10` and `0x20`, which the
+send then clears. The effects a copy's change word births are harmless and not
+sent on. Its contacts skip the surface and static phases. With
 two processes on loopback in each of the six arenas, every type the host
 sent but those held below was built so: 6, 8, 9, 14, 15, 27, 35, 39, 55, 61,
 66, 68, 71, 79, 82, 86, 87, 90, 91, 94, 95, 102, 103, 116, 126, 127, 128
@@ -488,8 +496,8 @@ its class-0 constructor without `FUN_00416FF0`'s writes. The port sends a
 ring's control word to no one (only the player's Sub-K words travel), so a
 ring copy does not animate.
 
-A peer's craft is never scheduled either.
-A particle's hit on it runs the wrapper its class takes on the copy:
+A particle's hit on a peer's craft runs the wrapper its class takes on the
+copy:
 `FUN_00410EB0` (stamping `+34`), the static route's `FUN_00411180` (`+80`
 first, eight times the impulse), an infection's `FUN_00411250` or a cure's
 `FUN_00411320` (the `0x2000` bit and its cue). The type's hit hook is class
@@ -605,10 +613,4 @@ Held, each with a logged stop ("Network: ... is held"):
   (`FUN_00421910`);
 - a peer's damage to an owned creature whose type's hit callback or death the
   port's shared damage phase has not ported (the same types its blasts stop
-  at), reported per type ("a peer's damage to an owned TypeN");
-- the rest of `FUN_00412DA0`'s bit-31 branch (above), which runs on this
-  machine for a peer's body: its Sub-H frames (`FUN_0041D0A0`; "a peer's
-  Sub-H frames"), a peer craft's fan loops (`FUN_00420920`; "a peer craft's
-  fan loops"), and the change word `+84`, which the port neither sends
-  (flag 2) nor reads, so a damaged peer craft trails no plume ("a peer's
-  change word"); and the dying record's `FUN_00417D30`.
+  at), reported per type ("a peer's damage to an owned TypeN").

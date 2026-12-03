@@ -662,17 +662,33 @@ pub(crate) fn tick_intro2_meteor_with_random(
 pub(crate) fn emit_meteor_trail(
     fx: &mut WorldFx,
     id: u32,
-    mut position: [i16; 3],
+    position: [i16; 3],
     velocity: [i16; 3],
     dt: u32,
     random: &mut impl FnMut(&mut WorldFx) -> u32,
+) -> usize {
+    emit_4061a0_trail(fx, position, velocity, dt, 43, random, |fx, position| {
+        fx.emit_intro2_meteor_trail_raw(position, id)
+    })
+}
+
+/// `FUN_004061A0`: one particle per 30 ms of `dt` along the body's velocity,
+/// whose vertical word loses `fall` before each.
+pub(crate) fn emit_4061a0_trail(
+    fx: &mut WorldFx,
+    mut position: [i16; 3],
+    velocity: [i16; 3],
+    dt: u32,
+    fall: i16,
+    random: &mut impl FnMut(&mut WorldFx) -> u32,
+    mut emit: impl FnMut(&mut WorldFx, [i16; 3]),
 ) -> usize {
     let mut remaining = dt as i32;
     let mut vertical = velocity[1];
     let mut attempts = 0;
     loop {
-        vertical = vertical.wrapping_sub(43);
-        fx.emit_intro2_meteor_trail_raw(position, id);
+        vertical = vertical.wrapping_sub(fall);
+        emit(fx, position);
         attempts += 1;
         remaining = remaining.wrapping_sub(30_000);
         for (axis, speed) in [
