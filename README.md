@@ -110,6 +110,13 @@ original behavior:
 - **Button names:** after a pad press, the save/continue prompt under the progress map names
   pad buttons instead of keys (`fixes.pad_prompts`).
 
+**Cheats and extras** go beyond the original, and are off until you turn them on in the launcher's
+Options:
+
+- **Depth buffer (OpenGL):** the original has no depth buffer and paints the world back to front,
+  so a far shape can show through a near one. This tests the world against depth
+  (`extras.depth_buffer`).
+
 ## Reverse-engineering notes
 
 [`docs/re/`](docs/re/) holds the reverse-engineering writeups behind the port:

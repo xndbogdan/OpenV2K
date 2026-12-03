@@ -259,6 +259,9 @@ pub struct GameConfig {
     /// The port's fixes for retail bugs; each is on unless turned off.
     #[serde(default)]
     pub fixes: PortFixes,
+    /// The port's extras; each is off, as retail, unless turned on.
+    #[serde(default)]
+    pub extras: PortExtras,
 
     // Game
     #[serde(default)]
@@ -323,6 +326,15 @@ impl Default for PortFixes {
             pad_prompts: true,
         }
     }
+}
+
+/// What the port adds that retail never did. Each is off by default.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PortExtras {
+    /// OpenGL tests the world against a depth buffer. Retail has none and
+    /// paints back to front, so large shapes can overlap wrongly.
+    #[serde(default)]
+    pub depth_buffer: bool,
 }
 
 fn default_true() -> bool {
@@ -405,6 +417,7 @@ impl Default for GameConfig {
             language: 0,
             controller_layout: ControllerLayout::Remastered,
             fixes: PortFixes::default(),
+            extras: PortExtras::default(),
             difficulty: Difficulty::Medium,
             detail: GraphicsDetail::High,
         }

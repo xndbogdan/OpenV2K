@@ -1062,6 +1062,7 @@ pub(crate) fn queue_world_sprites(
             payload[0x18..0x1C].copy_from_slice(&fog_colour.to_le_bytes());
             payload[0x1C..0x20].fill(fade);
         }
+        queue.set_depth([sprite.sort_key_raw; 4]);
     }
     Ok(())
 }

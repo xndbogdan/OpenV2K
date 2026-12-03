@@ -156,6 +156,7 @@ struct Pending {
     pad_pause: bool,
     pad_notice: bool,
     pad_prompts: bool,
+    depth_buffer: bool,
     skip: bool,
     crash_reports: bool,
 }
@@ -519,6 +520,7 @@ impl Launcher {
             pad_pause: config.fixes.pad_removal_pause,
             pad_notice: config.fixes.pad_notice,
             pad_prompts: config.fixes.pad_prompts,
+            depth_buffer: config.extras.depth_buffer,
             skip: self.request.preferences.skip_launcher,
             crash_reports: v2k_game::crash_reports::available()
                 && self.request.preferences.send_crash_reports,
@@ -566,6 +568,7 @@ impl Launcher {
         config.fixes.pad_removal_pause = pending.pad_pause;
         config.fixes.pad_notice = pending.pad_notice;
         config.fixes.pad_prompts = pending.pad_prompts;
+        config.extras.depth_buffer = pending.depth_buffer;
         let skip = pending.skip;
         let crash_reports = pending.crash_reports;
         let dir = self
@@ -793,6 +796,10 @@ impl Launcher {
                     &mut p.fix_colour,
                     "OpenGL draws in full colour (retail: banded 16-bit)",
                 );
+            });
+            group(ui, |ui| {
+                ui.strong("Cheats and extras (off is retail)");
+                ui.checkbox(&mut p.depth_buffer, "Depth buffer (OpenGL)");
             });
             ui.checkbox(
                 &mut p.skip,

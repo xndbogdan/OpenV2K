@@ -156,6 +156,8 @@ pub fn queue_particle(
         payload[0x18..0x1C].copy_from_slice(&scene.fog_colour.to_le_bytes());
         payload[0x1C..0x20].fill(centre.fade);
     }
+    // Retail's sort bias too: it means to draw as if that much nearer.
+    queue.set_depth([key; 4]);
     if let Some(shadow) = particle.shadow {
         queue_shadow(queue, scene, particle, shadow, depth, dx, dz, centre.fade)?;
     }
@@ -225,5 +227,10 @@ fn queue_shadow(
     let step_y: i16 = if ax < bx { 1 } else { -1 };
     set_word(payload, 10, by.wrapping_add(step_y));
     set_word(payload, 14, ay.wrapping_add(step_y));
+    let ground = scene
+        .projection
+        .project(&mut GroundPoint::default(), [i32::from(dx), y, z]);
+    // In front of the ground and whatever covers it.
+    queue.set_depth([ground - ground / 64 - 0x10; 4]);
     Ok(())
 }

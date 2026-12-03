@@ -2293,8 +2293,8 @@ impl GlRenderer {
         self.bind_render_target();
         let clip = self.screen_clip();
         let Self { scene, hw, .. } = self;
-        scene.drain(|slot, packet, materials| unsafe {
-            hw.push(slot, packet, materials, clip);
+        scene.drain(|slot, packet, materials, depth| unsafe {
+            hw.push(slot, packet, depth, materials, clip);
         });
         unsafe {
             // Queued draws take the whole screen, whatever clips 2-D now.
@@ -3526,6 +3526,11 @@ impl Renderer for GlRenderer {
         }
     }
 
+    fn set_depth_buffer(&mut self, on: bool) {
+        self.flush();
+        self.hw.depth_test = on;
+    }
+
     fn set_full_colour(&mut self, on: bool) {
         if self.full_colour != on {
             self.flush();
@@ -3621,6 +3626,17 @@ impl Renderer for GlRenderer {
     fn clear_depth(&mut self) {
         // Retail has no depth buffer; what is queued stays under what follows.
         self.flush();
+        if self.hw.depth_test {
+            // The extra's buffer starts over; 2-D scissors do not clip it.
+            unsafe {
+                let clipped = crate::gl::IsEnabled(crate::gl::SCISSOR_TEST) != 0;
+                crate::gl::Disable(crate::gl::SCISSOR_TEST);
+                crate::gl::Clear(crate::gl::DEPTH_BUFFER_BIT);
+                if clipped {
+                    crate::gl::Enable(crate::gl::SCISSOR_TEST);
+                }
+            }
+        }
     }
 
     fn resize(&mut self, width: u32, height: u32) {
@@ -3745,8 +3761,13 @@ impl Renderer for GlRenderer {
         let clip = self.screen_clip();
         // Immediate, so under the 2-D clip.
         unsafe {
-            self.hw
-                .push(FillSlot::TexturedQuad, &packet, &self.scene.materials, clip);
+            self.hw.push(
+                FillSlot::TexturedQuad,
+                &packet,
+                None,
+                &self.scene.materials,
+                clip,
+            );
             self.draw_batch();
         }
     }

@@ -427,6 +427,26 @@ fn port_fixes_are_on_by_default_and_saved_beside_the_native_words() {
 }
 
 #[test]
+fn port_extras_are_off_by_default_and_saved() {
+    let dir = Directory::new();
+    assert!(!load_from_sources(&dir.0, None, None).extras.depth_buffer);
+    let mut config = GameConfig::default();
+    config.extras.depth_buffer = true;
+    let mut written = None;
+    save_with_registry(&mut config, &dir.0, |native| {
+        written = Some(native.clone());
+        Ok(())
+    })
+    .unwrap();
+    // A port choice: it never reaches the native table.
+    assert_eq!(
+        written.clone().unwrap(),
+        native_to_save(&GameConfig::default())
+    );
+    assert!(load_from_sources(&dir.0, written, None).extras.depth_buffer);
+}
+
+#[test]
 fn low_detail_uses_minimum_window_while_preserving_native_low_tier_on_save() {
     let dir = Directory::new();
     let mut retail = NativeSettings::default();

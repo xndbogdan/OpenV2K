@@ -1231,6 +1231,10 @@ pub trait Renderer {
         false
     }
 
+    /// OpenGL tests the queued world against a depth buffer
+    /// (`PortExtras::depth_buffer`).
+    fn set_depth_buffer(&mut self, _on: bool) {}
+
     /// Off draws OpenGL into retail's 16-bit buffer
     /// (`PortFixes::full_colour`).
     fn set_full_colour(&mut self, _on: bool) {}

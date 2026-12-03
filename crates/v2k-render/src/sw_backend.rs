@@ -211,7 +211,7 @@ impl SoftwareRenderer {
             surface,
             ..
         } = self;
-        scene.drain(|slot, payload, materials| {
+        scene.drain(|slot, payload, materials, _| {
             raster.draw(slot, payload, surface, materials, &NoWordImages);
         });
     }

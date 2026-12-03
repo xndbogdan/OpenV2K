@@ -19,6 +19,9 @@ pub(super) struct HwVertex {
     pub fog: u8,
     /// Texels of the material, whose rectangle is `0..width` by `0..height`.
     pub uv: [f32; 2],
+    /// Near plane over view depth, linear across the screen; zero where the
+    /// packet has no depth. Only the depth buffer extra reads it.
+    pub nearness: f32,
 }
 
 /// The states of one packet's triangles.
@@ -33,8 +36,8 @@ pub(super) struct HwDraw {
     pub filtered: bool,
 }
 
-/// Append the triangles of `packet` to `out`. `None` if the slot draws
-/// nothing or the clip rectangle leaves nothing.
+/// [`fill_at_depth`] without depths, as retail draws.
+#[cfg(test)]
 pub(super) fn fill(
     slot: FillSlot,
     packet: &[u8],
@@ -42,12 +45,29 @@ pub(super) fn fill(
     clip: ClipRect,
     out: &mut Vec<HwVertex>,
 ) -> Option<HwDraw> {
+    fill_at_depth(slot, packet, None, materials, clip, out)
+}
+
+/// Append the triangles of `packet` to `out`, its corners at `depth` (view
+/// depths in packet corner order). `None` if the slot draws nothing or the
+/// clip rectangle leaves nothing.
+pub(super) fn fill_at_depth(
+    slot: FillSlot,
+    packet: &[u8],
+    depth: Option<[i32; 4]>,
+    materials: &dyn MaterialSource,
+    clip: ClipRect,
+    out: &mut Vec<HwVertex>,
+) -> Option<HwDraw> {
     use FillSlot::*;
+    let nearness = depth.map_or([0.0; 4], |depth| {
+        depth.map(|depth| 64.0 / depth.max(64) as f32)
+    });
     match slot {
         // `+0x1024` returns at once. No port producer queues the other three.
         Line | FadedLine | SetClip | FillRows | WordImage => None,
         Sprite => sprite(packet, materials, clip, out),
-        _ => polygon(slot, packet, materials, clip, out),
+        _ => polygon(slot, packet, nearness, materials, clip, out),
     }
 }
 
@@ -94,6 +114,8 @@ fn sprite(
         diffuse: [vertex.grey, vertex.grey, vertex.grey, vertex.alpha],
         fog: vertex.fog_alpha,
         uv,
+        // Only 2-D screen blits queue this slot.
+        nearness: 0.0,
     });
     draw_polygon(&corners, clip, out).then_some(HwDraw {
         material: Some(id),
@@ -108,6 +130,7 @@ fn sprite(
 fn polygon(
     slot: FillSlot,
     packet: &[u8],
+    nearness: [f32; 4],
     materials: &dyn MaterialSource,
     clip: ClipRect,
     out: &mut Vec<HwVertex>,
@@ -203,6 +226,7 @@ fn polygon(
             diffuse,
             fog,
             uv,
+            nearness: nearness[corner],
         }
     });
     let [a, b, c, d] = vertices;
@@ -293,6 +317,7 @@ fn crossing(from: &HwVertex, to: &HwVertex, axis: usize, edge: f32, leaving: boo
         diffuse: std::array::from_fn(|index| byte(from.diffuse[index], to.diffuse[index])),
         fog: byte(from.fog, to.fog),
         uv: std::array::from_fn(|index| lerp(from.uv[index], to.uv[index])),
+        nearness: lerp(from.nearness, to.nearness),
     }
 }
 

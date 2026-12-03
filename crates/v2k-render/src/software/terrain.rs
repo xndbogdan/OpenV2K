@@ -71,6 +71,8 @@ pub struct GroundPoint {
     pub shade: u8,
     /// The Section-10 cell's type byte.
     pub cell: u8,
+    /// View depth, at least the near plane, for the depth buffer extra.
+    pub depth: i32,
 }
 
 impl GroundPoint {
@@ -185,6 +187,7 @@ impl GroundProjection {
     /// Perspective, the 0x1FFF screen cap and the fade byte, shared by the
     /// projectors and `FUN_0042FFF0`; returns the outcode without bit 0x40.
     fn finish(&self, point: &mut GroundPoint, x: i32, y: i32, depth: i32) -> u8 {
+        point.depth = depth;
         let mut sx = quotient(x, self.focal[0], depth).wrapping_add(self.centre[0]);
         let mut sy = self.centre[1].wrapping_sub(quotient(y, self.focal[1], depth));
         let mut control = sx.wrapping_abs() | sy.wrapping_abs();
@@ -212,6 +215,7 @@ impl GroundProjection {
         let [x, y, depth] = self.view(delta);
         if depth < 0x40 {
             point.clip = 0x40;
+            point.depth = 0x40;
             return depth;
         }
         point.clip = self.finish(point, x, y, depth);
@@ -225,6 +229,7 @@ impl GroundProjection {
         let [x, y, depth] = self.view(delta);
         if depth < 0x40 {
             point.clip = 0x40;
+            point.depth = 0x40;
         } else {
             let dry = Self {
                 wet_clock: None,
@@ -263,6 +268,7 @@ impl GroundProjection {
         let [x, y, depth] = view;
         if depth < 0x40 {
             point.clip = 0x40;
+            point.depth = 0x40;
         } else {
             point.clip = self.finish(&mut point, x, y, depth);
         }
@@ -640,9 +646,9 @@ impl Scan<'_, '_> {
             self.write_material_and_uvs(at, material, slots, edge, fraction);
             Some((at, slots))
         };
-        self.write_corners(base, &corners, slots, fogged, 0x4C, 0x48);
+        self.write_corners(base, &corners, slots, fogged, (0x4C, 0x48), false);
         if let Some((at, slots)) = overlay {
-            self.write_corners(at, &corners, slots, fogged, 0x4C, 0x48);
+            self.write_corners(at, &corners, slots, fogged, (0x4C, 0x48), true);
         }
         Ok(())
     }
@@ -673,8 +679,8 @@ impl Scan<'_, '_> {
         corners: &[GroundPoint; 4],
         slots: [usize; 4],
         fogged: bool,
-        fades: usize,
-        colour: usize,
+        (fades, colour): (usize, usize),
+        overlay: bool,
     ) {
         let shade_words = self.scene.shade_words;
         let fog_colour = self.scene.fog_colour;
@@ -690,6 +696,8 @@ impl Scan<'_, '_> {
         if fogged {
             payload[colour..colour + 4].copy_from_slice(&fog_colour.to_le_bytes());
         }
+        self.queue
+            .set_depth_at(at, ground_depths(corners, slots, overlay));
     }
 
     /// An interior cell: a shaded quad with implicit UVs.
@@ -717,7 +725,7 @@ impl Scan<'_, '_> {
             let material =
                 (self.scene.sprite)(self.scene.infection_base + u32::from(SHORE_TABLE[0xF].frame));
             self.write_shaded_material(at, material);
-            self.write_corners(at, &corners, [0, 1, 2, 3], fogged, 0x2C, 0x28);
+            self.write_corners(at, &corners, [0, 1, 2, 3], fogged, (0x2C, 0x28), false);
             return Ok(());
         }
         let base = self.queue.allocate_sorted(key, slot, bytes)?;
@@ -731,9 +739,9 @@ impl Scan<'_, '_> {
             self.write_shaded_material(at, material);
             Some((at, slots))
         };
-        self.write_corners(base, &corners, slots, fogged, 0x2C, 0x28);
+        self.write_corners(base, &corners, slots, fogged, (0x2C, 0x28), false);
         if let Some((at, slots)) = overlay {
-            self.write_corners(at, &corners, slots, fogged, 0x2C, 0x28);
+            self.write_corners(at, &corners, slots, fogged, (0x2C, 0x28), true);
         }
         Ok(())
     }
@@ -743,6 +751,29 @@ impl Scan<'_, '_> {
         payload[0x10..0x14].copy_from_slice(&material.id.to_le_bytes());
         payload[0x24..0x28].copy_from_slice(&0u32.to_le_bytes());
     }
+}
+
+/// A ground or water cell's corner depths for the depth buffer extra, in
+/// payload order. The ground is pushed back so that what lies on it passes in
+/// front. A covering (infection, water) keeps its true depth, less the
+/// difference between the two ways of splitting the cell, as its corner order
+/// may take the other diagonal; with less of a gap the two fight along shores.
+pub(crate) fn ground_depths(
+    corners: &[GroundPoint; 4],
+    slots: [usize; 4],
+    covering: bool,
+) -> [i32; 4] {
+    let [a, b, c, d] = corners.map(|point| point.depth);
+    let lift = (a + c - b - d).abs() / 2;
+    let mut depths = [0; 4];
+    for (point, slot) in corners.iter().zip(slots) {
+        depths[slot] = if covering {
+            point.depth - lift
+        } else {
+            point.depth + 0x10 + point.depth / 128
+        };
+    }
+    depths
 }
 
 /// The first or last cell of a strip.

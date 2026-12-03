@@ -295,6 +295,9 @@ fn emit(
             payload[at + offset] = corner.fade;
         }
     }
+    queue.set_depth(std::array::from_fn(|at| {
+        corners.get(at).map_or(0, |corner| corner.view[2])
+    }));
     Ok(())
 }
 
@@ -431,6 +434,7 @@ pub fn construct_billboard(
         payload[0x18..0x1C].copy_from_slice(&context.fog_colour.to_le_bytes());
         payload[0x1C..0x20].fill(anchor.fade);
     }
+    queue.set_depth([depth; 4]);
     Ok(())
 }
 
@@ -555,6 +559,7 @@ pub fn construct_edge(
                 payload[0x18..0x1C].copy_from_slice(&context.fog_colour.to_le_bytes());
                 payload[0x1C..0x20].copy_from_slice(&[a.fade, b.fade, b.fade, a.fade]);
             }
+            queue.set_depth([a.view[2], b.view[2], b.view[2], a.view[2]]);
         }
     }
     Ok(())

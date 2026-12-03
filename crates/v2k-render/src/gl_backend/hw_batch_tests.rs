@@ -61,11 +61,13 @@ fn untextured_draws_join_runs_and_only_a_new_page_starts_one() {
         stream.runs,
         [
             Run {
+                depth: Depth::Off,
                 page: Some(0),
                 start: 0,
                 end: 12
             },
             Run {
+                depth: Depth::Off,
                 page: Some(1),
                 start: 12,
                 end: 18
@@ -79,6 +81,28 @@ fn untextured_draws_join_runs_and_only_a_new_page_starts_one() {
     assert_eq!(textured.position, [10.5, 10.5]);
     assert_eq!(stream.vertices[0].mode, [0; 4]);
     assert_eq!(stream.vertices[0].fog[3], 255);
+}
+
+#[test]
+fn noted_depths_test_and_only_opaque_draws_write() {
+    let mut store = MaterialStore::default();
+    let glow = store.insert(material(4, material_flags::ADDITIVE));
+    let mut stream = Stream::default();
+    for (depth, slot, word) in [
+        (Some([64, 128, 256, 0]), FillSlot::FlatTriangle, 0xF800_F800),
+        (Some([128; 4]), FillSlot::TexturedTriangle, glow),
+        (None, FillSlot::FlatTriangle, 0xF800_F800),
+    ] {
+        stream.corner_depth = depth;
+        stream.push(slot, &triangle(word), &store, CLIP);
+    }
+    assert_eq!(
+        stream.runs.iter().map(|run| run.depth).collect::<Vec<_>>(),
+        [Depth::Write, Depth::Test, Depth::Off]
+    );
+    // Near plane -1, farther corners toward 1.
+    let z: Vec<f32> = stream.vertices.iter().map(|vertex| vertex.z).collect();
+    assert_eq!(z, [-1.0, 0.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
 }
 
 #[test]

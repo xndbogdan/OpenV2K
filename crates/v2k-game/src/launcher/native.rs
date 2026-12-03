@@ -95,6 +95,7 @@ const ID_FIX_COLOUR: usize = 216;
 const ID_PAD_PAUSE: usize = 217;
 const ID_PAD_NOTICE: usize = 218;
 const ID_PAD_PROMPTS: usize = 219;
+const ID_EXTRA_DEPTH: usize = 220;
 const WORKER_TIMER: usize = 1;
 const HEADER_TIMER: usize = 2;
 
@@ -134,6 +135,7 @@ struct OptionControls {
     pad_pause: Handle,
     pad_notice: Handle,
     pad_prompts: Handle,
+    depth_buffer: Handle,
     skip: Handle,
     crash_reports: Handle,
     save: Handle,
@@ -1580,6 +1582,24 @@ impl WindowState {
             512,
             config.fixes.full_colour,
         );
+        // Beyond retail: off by default.
+        self.group(
+            window,
+            " Cheats and extras (off is retail) ",
+            560,
+            150,
+            536,
+            54,
+        );
+        let depth_buffer = self.checkbox(
+            window,
+            "Depth b&uffer (OpenGL)",
+            ID_EXTRA_DEPTH,
+            572,
+            174,
+            512,
+            config.extras.depth_buffer,
+        );
         let skip = self.checkbox(
             window,
             "S&kip the launcher when this installation is ready",
@@ -1652,6 +1672,7 @@ impl WindowState {
             pad_pause,
             pad_notice,
             pad_prompts,
+            depth_buffer,
             skip,
             crash_reports,
             save,
@@ -1747,6 +1768,7 @@ impl WindowState {
         config.fixes.pad_removal_pause = checked(controls.pad_pause);
         config.fixes.pad_notice = checked(controls.pad_notice);
         config.fixes.pad_prompts = checked(controls.pad_prompts);
+        config.extras.depth_buffer = checked(controls.depth_buffer);
         let skip = checked(controls.skip);
         let crash_reports = checked(controls.crash_reports);
         if let Err(error) = config.try_save(&self.root) {

@@ -149,11 +149,16 @@ impl SceneQueue {
         self.water = None;
         self.authority = SceneProjectionAuthority::default();
         self.effect = ProjectionEffect::None;
+        // Only the world takes depth: menu and HUD models keep painter order.
+        self.queue.flat = scene == RenderScene::Menu || self.ordered_run.is_some();
     }
 
     /// Drain queued primitives into `fill` in retail's order
     /// (`FUN_004948F0`), then reset the queue (`FUN_004948C0`).
-    pub(crate) fn drain(&mut self, mut fill: impl FnMut(FillSlot, &[u8], &MaterialStore)) {
+    pub(crate) fn drain(
+        &mut self,
+        mut fill: impl FnMut(FillSlot, &[u8], &MaterialStore, Option<[i32; 4]>),
+    ) {
         self.settle_models();
         if !self.queued {
             return;
@@ -161,8 +166,8 @@ impl SceneQueue {
         let Self {
             queue, materials, ..
         } = self;
-        queue.flush(&mut |slot, payload| {
-            fill(slot, payload, materials);
+        queue.flush_with_depth(&mut |slot, payload, depth| {
+            fill(slot, payload, materials, depth);
             0
         });
         queue.reset();
@@ -560,6 +565,7 @@ impl SceneQueue {
                 }
                 payload[0x10..0x14].copy_from_slice(&id.to_le_bytes());
                 payload[0x14..0x18].copy_from_slice(&8u32.to_le_bytes());
+                self.queue.set_depth([key; 4]);
             }
             Err(error) => self.report_model_error(Err(error)),
         }
@@ -597,7 +603,10 @@ impl SceneQueue {
         self.close_ordered_run();
         if let Some(key) = key {
             match self.queue.begin_fifo_group(key) {
-                Ok(()) => self.ordered_run = Some(key),
+                Ok(()) => {
+                    self.ordered_run = Some(key);
+                    self.queue.flat = true;
+                }
                 Err(error) => self.report_model_error(Err(error)),
             }
         }
@@ -605,6 +614,7 @@ impl SceneQueue {
 
     pub(crate) fn close_ordered_run(&mut self) {
         if self.ordered_run.take().is_some() {
+            self.queue.flat = self.scene == RenderScene::Menu;
             let result = self.queue.end_group();
             self.report_model_error(result);
         }

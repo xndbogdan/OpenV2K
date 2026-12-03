@@ -6,6 +6,10 @@
 //! The one blend is `ONE, ONE_MINUS_SRC_ALPHA` over premultiplied output:
 //! `SRCALPHA/INVSRCALPHA` writes `(rgb x a, a)` and `ONE/ONE` writes
 //! `(rgb, 0)`.
+//!
+//! With the depth buffer extra on, packets with noted depths are tested
+//! against it: opaque ones write it, blended ones only test, and a change
+//! between the two also starts a draw call.
 
 use super::compile_shader;
 use super::hw_atlas::{HwAtlas, Upload};
@@ -18,6 +22,8 @@ use crate::software::{ClipRect, FillSlot};
 struct Vertex {
     /// Screen pixels.
     position: [f32; 2],
+    /// Clip-space depth, following `position` as its third component.
+    z: f32,
     /// Atlas page texels.
     uv: [f32; 2],
     diffuse: [u8; 4],
@@ -27,10 +33,20 @@ struct Vertex {
     mode: [u8; 4],
 }
 
+/// How a run uses the depth buffer.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Depth {
+    #[default]
+    Off,
+    Test,
+    Write,
+}
+
 /// Vertices drawn with one atlas page bound.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Run {
     page: Option<usize>,
+    depth: Depth,
     start: usize,
     end: usize,
 }
@@ -42,6 +58,8 @@ struct Stream {
     vertices: Vec<Vertex>,
     runs: Vec<Run>,
     scratch: Vec<HwVertex>,
+    /// The next packet's corner depths.
+    corner_depth: Option<[i32; 4]>,
 }
 
 impl Stream {
@@ -54,7 +72,8 @@ impl Stream {
         clip: ClipRect,
     ) -> Option<Upload> {
         self.scratch.clear();
-        let draw = hw_fill::fill(slot, packet, materials, clip, &mut self.scratch)?;
+        let noted = self.corner_depth.take();
+        let draw = hw_fill::fill_at_depth(slot, packet, noted, materials, clip, &mut self.scratch)?;
         let mut upload = None;
         let mut place = None;
         if let Some(id) = draw.material {
@@ -63,12 +82,23 @@ impl Stream {
             place = Some(slot);
         }
         let page = place.map(|slot| slot.page);
+        let depth = match noted {
+            None => Depth::Off,
+            Some(_) if draw.additive || self.scratch.iter().any(|v| v.diffuse[3] < 255) => {
+                Depth::Test
+            }
+            Some(_) => Depth::Write,
+        };
         match self.runs.last_mut() {
-            Some(run) if page.is_none() || run.page.is_none() || run.page == page => {
+            Some(run)
+                if run.depth == depth
+                    && (page.is_none() || run.page.is_none() || run.page == page) =>
+            {
                 run.page = run.page.or(page);
             }
             _ => self.runs.push(Run {
                 page,
+                depth,
                 start: self.vertices.len(),
                 end: self.vertices.len(),
             }),
@@ -81,6 +111,11 @@ impl Stream {
         self.vertices
             .extend(self.scratch.iter().map(|vertex| Vertex {
                 position: vertex.position.map(|axis| axis + centre),
+                z: if depth == Depth::Off {
+                    0.0
+                } else {
+                    1.0 - 2.0 * vertex.nearness
+                },
                 uv: place.map_or([0.0; 2], |slot| {
                     [slot.x as f32 + vertex.uv[0], slot.y as f32 + vertex.uv[1]]
                 }),
@@ -115,7 +150,7 @@ impl Stream {
 }
 
 const VERTEX: &str = r#"#version 120
-attribute vec2 position;
+attribute vec3 position;
 attribute vec2 uv;
 attribute vec4 diffuse;
 attribute vec4 fog;
@@ -126,8 +161,8 @@ varying vec4 colour;
 varying vec4 haze;
 varying vec3 kind;
 void main() {
-    vec2 ndc = position / screen * 2.0 - 1.0;
-    gl_Position = vec4(ndc.x, -ndc.y, 0.0, 1.0);
+    vec2 ndc = position.xy / screen * 2.0 - 1.0;
+    gl_Position = vec4(ndc.x, -ndc.y, position.z, 1.0);
     texel = uv;
     colour = diffuse;
     haze = fog;
@@ -138,6 +173,7 @@ void main() {
 const FRAGMENT: &str = r#"#version 120
 uniform sampler2D atlas;
 uniform vec2 page;
+uniform float cutout;
 varying vec2 texel;
 varying vec4 colour;
 varying vec4 haze;
@@ -147,6 +183,10 @@ void main() {
     if (kind.x > 0.5) {
         vec2 at = kind.z > 0.5 ? floor(texel) + 0.5 : texel;
         source *= texture2D(atlas, at / page);
+    }
+    // Keyed texels must not hide what is drawn behind them later.
+    if (source.a < cutout) {
+        discard;
     }
     vec3 rgb = mix(haze.rgb, source.rgb, haze.a);
     gl_FragColor = kind.y > 0.5 ? vec4(rgb, 0.0) : vec4(rgb * source.a, source.a);
@@ -160,9 +200,12 @@ pub(super) struct HwBatch {
     program: u32,
     screen: i32,
     page: i32,
+    cutout: i32,
     buffer: u32,
     textures: Vec<u32>,
     bilinear: bool,
+    /// The depth buffer extra.
+    pub depth_test: bool,
 }
 
 impl HwBatch {
@@ -196,6 +239,7 @@ impl HwBatch {
         crate::gl::UseProgram(program);
         crate::gl::Uniform1i(uniform(b"atlas\0"), 0);
         let (screen, page) = (uniform(b"screen\0"), uniform(b"page\0"));
+        let cutout = uniform(b"cutout\0");
         crate::gl::UseProgram(0);
         let mut buffer = 0;
         crate::gl::GenBuffers(1, &mut buffer);
@@ -204,9 +248,11 @@ impl HwBatch {
             program,
             screen,
             page,
+            cutout,
             buffer,
             textures: Vec::new(),
             bilinear: true,
+            depth_test: false,
         })
     }
 
@@ -229,9 +275,11 @@ impl HwBatch {
         &mut self,
         slot: FillSlot,
         packet: &[u8],
+        depth: Option<[i32; 4]>,
         materials: &MaterialStore,
         clip: ClipRect,
     ) {
+        self.stream.corner_depth = depth.filter(|_| self.depth_test);
         if let Some(upload) = self.stream.push(slot, packet, materials, clip) {
             self.upload(&upload);
         }
@@ -303,7 +351,7 @@ impl HwBatch {
         let stride = std::mem::size_of::<Vertex>() as i32;
         let layout = [
             (
-                2,
+                3,
                 crate::gl::FLOAT,
                 0,
                 std::mem::offset_of!(Vertex, position),
@@ -339,7 +387,18 @@ impl HwBatch {
                 offset as *const _,
             );
         }
+        crate::gl::DepthFunc(crate::gl::LEQUAL);
         for run in &self.stream.runs {
+            if run.depth == Depth::Off {
+                crate::gl::Disable(crate::gl::DEPTH_TEST);
+                crate::gl::Uniform1f(self.cutout, 0.0);
+            } else {
+                crate::gl::Enable(crate::gl::DEPTH_TEST);
+                crate::gl::DepthMask(u8::from(run.depth == Depth::Write));
+                // Only what writes depth must drop its keyed texels.
+                let cutout = if run.depth == Depth::Write { 0.25 } else { 0.0 };
+                crate::gl::Uniform1f(self.cutout, cutout);
+            }
             if let Some(page) = run.page {
                 let (width, height) = self.stream.atlas.page_size(page);
                 crate::gl::BindTexture(crate::gl::TEXTURE_2D, self.textures[page]);
@@ -351,6 +410,9 @@ impl HwBatch {
                 (run.end - run.start) as i32,
             );
         }
+        // A depth clear obeys the mask.
+        crate::gl::DepthMask(1);
+        crate::gl::Disable(crate::gl::DEPTH_TEST);
         for location in 0..layout.len() {
             crate::gl::DisableVertexAttribArray(location as u32);
         }

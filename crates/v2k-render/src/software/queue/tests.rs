@@ -157,3 +157,19 @@ fn arenas_below_128_bytes_are_rejected() {
         QueueError::ArenaTooSmall
     );
 }
+
+#[test]
+fn noted_depths_follow_their_records_through_the_sort_and_flat_ones_have_none() {
+    let mut queue = PrimitiveQueue::new(0x200).unwrap();
+    for (key, id, flat) in [(1, 10u8, false), (5, 20, false), (3, 30, true)] {
+        queue.flat = flat;
+        queue.push(key, SLOT, 4).unwrap()[0] = id;
+        queue.set_depth([i32::from(id); 4]);
+    }
+    let mut drawn = Vec::new();
+    queue.flush_with_depth(&mut |_, payload, depth| {
+        drawn.push((payload[0], depth.map(|corners| corners[0])));
+        0
+    });
+    assert_eq!(drawn, [(20, Some(20)), (30, None), (10, Some(10))]);
+}
