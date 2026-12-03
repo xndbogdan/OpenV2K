@@ -2625,6 +2625,16 @@ fn apply_pair_checked_damage(
             committed,
         );
     }
+    // A fish's own 10C10 deaths, as a blast reaches them.
+    if actor(frame.entities, target)?.shared_fish_runtime.is_some() {
+        return apply_native_pair_checked_damage(
+            frame,
+            target,
+            delivery,
+            playing_player,
+            committed,
+        );
+    }
     if matches!(kind, 47 | 71)
         && !frame
             .actor_tasks

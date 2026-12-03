@@ -114,3 +114,93 @@ fn type38_family_lethal_pair_runs_the_row_terminal() {
         );
     }
 }
+
+/// A lethal collision on a Type39 runs its class1 explosion (G64).
+#[v2k_test_support::retail_test]
+fn a_lethal_pair_explodes_a_type39() {
+    let (mut session, mut entities, mut fx) =
+        crate::native_type122::construction_tests::native_fixture_with_player(31);
+    entities.cleanup_pending_actor_deferred_destroys();
+    let target = entities
+        .iter_all()
+        .find(|entity| entity.entity_type == 39)
+        .unwrap()
+        .id;
+    let mut tasks = SpecializedActorTaskScheduler::new();
+    assert!(tasks.adopt_intro2_flyers(&entities) > 0);
+    apply_pair_checked_damage(
+        &mut Intro2ContactFrame {
+            entities: &mut entities,
+            resources: &mut session.cache,
+            world_fx: &mut fx,
+            static_damage: &mut StaticDamageScheduler::new(),
+            notifications: &mut GameplayNotifications::new(),
+            retail_tick: 600,
+            actor_tasks: &mut tasks,
+        },
+        target,
+        DamageDeliveryRecord {
+            packet: DamagePacket {
+                channels: [2, 0],
+                amounts_raw: [1_000_000, 0],
+            },
+            source_entity_type_raw: 34,
+            owner_handle: 0,
+        },
+        Some(PlayingPlayerContact {
+            craft: None,
+            hull: &mut PlayerHull::default(),
+            extra_lives: RetailRuntimeValue::Known(3),
+        }),
+        &mut false,
+    )
+    .unwrap_or_else(|error| panic!("{error:?}"));
+    assert!(crate::class49_death::finished_terminal_hit_authenticates(
+        &entities, target
+    ));
+}
+
+/// A lethal collision on a fish enters the fish's own 10C10 death (G66).
+#[v2k_test_support::retail_test]
+fn a_lethal_pair_kills_a_fish() {
+    let (mut session, mut entities, mut fx) =
+        crate::native_type122::construction_tests::native_fixture_with_player(34);
+    entities.cleanup_pending_actor_deferred_destroys();
+    let target = entities
+        .iter_all()
+        .find(|entity| entity.entity_type == 22)
+        .unwrap()
+        .id;
+    let mut tasks = SpecializedActorTaskScheduler::new();
+    assert!(tasks.adopt_shared_fish(&entities) > 0);
+    apply_pair_checked_damage(
+        &mut Intro2ContactFrame {
+            entities: &mut entities,
+            resources: &mut session.cache,
+            world_fx: &mut fx,
+            static_damage: &mut StaticDamageScheduler::new(),
+            notifications: &mut GameplayNotifications::new(),
+            retail_tick: 600,
+            actor_tasks: &mut tasks,
+        },
+        target,
+        DamageDeliveryRecord {
+            packet: DamagePacket {
+                channels: [2, 0],
+                amounts_raw: [1_000_000, 0],
+            },
+            source_entity_type_raw: 34,
+            owner_handle: 0,
+        },
+        Some(PlayingPlayerContact {
+            craft: None,
+            hull: &mut PlayerHull::default(),
+            extra_lives: RetailRuntimeValue::Known(3),
+        }),
+        &mut false,
+    )
+    .unwrap_or_else(|error| panic!("{error:?}"));
+    assert!(crate::shared_fish::death::completed_shared_fish_death(
+        &entities, target
+    ));
+}
