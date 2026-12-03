@@ -167,6 +167,9 @@ D beam commands work at high frame rates** fires a C or D beam command whose
 countdown lands exactly on zero, which retail ignores at its 125-fps cap
 ([beam timing](docs/re/PLAYER_CRAFT.md#beam-attachment-and-weight-interaction-resolved-2026-07-13)).
 `--beam-commands <BOOL>` overrides it for a single run.
+Cheats and extras (off is retail) lists what goes beyond retail, each off
+unless ticked and saved under `extras`. **Depth buffer (OpenGL)** tests the
+world against depth; the software renderer ignores it.
 **Send crash reports** is off until ticked. With it on, each desktop start
 sends the crash logs the last runs left in `logs` beside the executable to the
 project's Sentry, each with its run's recording, settings and saves, so the
