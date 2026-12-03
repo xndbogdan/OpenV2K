@@ -10262,6 +10262,20 @@ fn run_game(
                     // FUN_00419B50 stage 32, param_3 == 0: FUN_00456750.
                     main_base_level_abort.outer_frame_sequence.request();
                 }
+                // A Hive's forced death (a hard pair hit) with no objective left.
+                if specialized_pass.hive_completion {
+                    record_world_complete_after_hive_death(
+                        &mut gameplay_notifications,
+                        &mut world_complete_results,
+                        &mut main_base_level_abort,
+                        &mut player_campaign_progress,
+                        em,
+                        &mut world_complete_tally,
+                        session.cache.level_terrain(),
+                        retail_tick as i32,
+                        &mut world_fx,
+                    );
+                }
                 // The dying Queen's FUN_00456F20: FUN_00456750's flash, then
                 // cheats 1 and 0 on (FUN_00450FC0, each with its sound), and
                 // session +290 leaves for logical world 0x25 in phase 3.

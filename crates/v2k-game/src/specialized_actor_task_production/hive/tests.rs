@@ -1129,3 +1129,37 @@ fn world32_hive_births_type81_through_the_type10_family_constructor() {
             if context.active_style().style_address() == 0x004c_7bb8
     ));
 }
+
+/// A latched Sub-N `+44`: the walk's own blast (which reaches the Hive too),
+/// and the Hive dying by the next walk.
+#[v2k_test_support::retail_test]
+fn a_forced_hive_death_blasts_then_dies_on_the_next_walk() {
+    let mut f = Fixture::new();
+    f.aborted = false;
+    f.tick_playing(20_000);
+    let hive = f.manager.entity_mut(f.hive).unwrap();
+    let RetailRuntimeValue::Known(Some(sub_n)) = &mut hive.sub_n_runtime else {
+        panic!()
+    };
+    sub_n.request_forced_death();
+    let objective = objective_hostile_present(f.manager.iter_all()).unwrap();
+    f.fx.take_positional_sounds();
+    let pass = f.tick_playing(20_000);
+    assert_eq!(pass.hive_completion, !objective);
+    assert!(!f.fx.take_positional_sounds().is_empty());
+    let state = |f: &mut Fixture| {
+        let hive = f.manager.entity_mut(f.hive).unwrap();
+        let emitter = hive.authored_radial_emitter.as_ref().unwrap();
+        (hive.collision.health_raw, emitter.controller_state())
+    };
+    assert_eq!(state(&mut f), (RetailRuntimeValue::Known(0), 0));
+    let pass = f.tick_playing(20_000);
+    assert!(!pass.hive_completion);
+    let hive = f.manager.entity_mut(f.hive).unwrap();
+    assert!(hive.authored_radial_emitter.as_ref().unwrap().dying_slot0());
+    assert!(
+        f.scheduler.hive_diagnostics.is_empty(),
+        "{:?}",
+        f.scheduler.hive_diagnostics
+    );
+}

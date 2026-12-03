@@ -449,15 +449,19 @@ impl AuthoredRadialEmitterController {
             );
             // 1BEB0 advances infection first, then the live lock/unlock, then
             // decides whether state 1 still permits this callback's class5.
-            if let HiveComponentHealth::Live(live) = health {
-                if let Some(transition) = advance_live_health(
-                    &mut self.controller_state,
-                    live,
-                    objective_hostile_present,
-                    elapsed_us,
-                ) {
-                    notify_health_transition(transition, mode, frame);
+            match health {
+                HiveComponentHealth::Live(live) => {
+                    if let Some(transition) = advance_live_health(
+                        &mut self.controller_state,
+                        live,
+                        objective_hostile_present,
+                        elapsed_us,
+                    ) {
+                        notify_health_transition(transition, mode, frame);
+                    }
                 }
+                HiveComponentHealth::Forced => self.controller_state = HIVE_CONTROLLER_DEAD,
+                HiveComponentHealth::Dying => {}
             }
         }
         self.advance_wreck_timer(elapsed_us);

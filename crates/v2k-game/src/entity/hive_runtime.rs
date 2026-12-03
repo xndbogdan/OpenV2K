@@ -106,7 +106,31 @@ impl EntityManager {
     }
 }
 
+/// `1BEB0`'s two death branches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HiveWalkDeath {
+    /// Sub-N `+44` (a hard pair hit): the walk's own burst and radial.
+    Forced,
+    /// A controller word already zero on a body not yet dying: `10C10`.
+    Wreck,
+}
+
 impl EntityManager {
+    /// The death branch this walk of a Hive takes.
+    pub(crate) fn hive_walk_death_due(&self, entity_id: u32) -> Option<HiveWalkDeath> {
+        let entity = self.entities.iter().find(|entity| entity.id == entity_id)?;
+        let emitter = entity.authored_radial_emitter.as_ref()?;
+        if !emitter.behavior_enabled() || emitter.dying_slot0() {
+            None
+        } else if emitter.controller_state() == 0 {
+            Some(HiveWalkDeath::Wreck)
+        } else {
+            matches!(entity.sub_n_runtime,
+                RetailRuntimeValue::Known(Some(runtime)) if runtime.forced_death_requested())
+            .then_some(HiveWalkDeath::Forced)
+        }
+    }
+
     /// One live-list callback prefix over the caller's terrain view; each
     /// write reaches `effects` as it happens (`frame.terrain` is unread).
     pub(crate) fn advance_authored_hive_component_prefix(
@@ -136,16 +160,7 @@ impl EntityManager {
         }) else {
             return Ok(());
         };
-        // The 1BEB0 forced branch emits at retained Sub-N+54 before its later
-        // state 0 visit enters 10C10. Keep that pending until the complete nested
-        // effect host exists; a damage packet/instant 25F60 would change ordering.
-        if matches!(self.entities[index].sub_n_runtime,
-            RetailRuntimeValue::Known(Some(runtime)) if runtime.forced_death_requested())
-        {
-            return Err(
-                AuthoredHiveInfectionBlock::UnsupportedHiveComponentDeathEffects { entity_id },
-            );
-        }
+        let forced = self.hive_walk_death_due(entity_id) == Some(HiveWalkDeath::Forced);
         if !self.entities[index]
             .authored_radial_emitter
             .as_ref()
@@ -192,6 +207,9 @@ impl EntityManager {
                             source_id,
                             health: if dying {
                                 HiveComponentHealth::Dying
+                            } else if forced {
+                                health_raw = 0;
+                                HiveComponentHealth::Forced
                             } else {
                                 let RetailRuntimeValue::Known(Some(sub_n)) =
                                     &mut entity.sub_n_runtime

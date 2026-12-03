@@ -1305,6 +1305,8 @@ pub struct SpecializedActorTaskProductionPass {
     pub terrain_flash: bool,
     /// A Megablast's `FUN_00456750` (session `+295`) in this pass.
     pub full_frame_flash: bool,
+    /// A Hive's forced death completed the world (`FUN_004567B0`).
+    pub hive_completion: bool,
 }
 
 /// Receipt scheduler whose storage order is never execution order.
@@ -4736,6 +4738,7 @@ impl SpecializedActorTaskScheduler {
                 closing_scene: None,
                 terrain_flash: false,
                 full_frame_flash: false,
+                hive_completion: false,
             };
         }
         let actor_resource_block = if resources.level_terrain().is_none() {
@@ -4767,6 +4770,8 @@ impl SpecializedActorTaskScheduler {
                         retail_tick,
                         notification_phase,
                         main_base_abort_active,
+                        // No death branch runs without the level's terrain.
+                        &mut |_, _, _, _, _| {},
                     );
                     pass.terrain_changed |= hive_pass.terrain_changed;
                     self.record_hive_diagnostics(hive_pass.diagnostics);
@@ -4793,6 +4798,7 @@ impl SpecializedActorTaskScheduler {
         let mut full_frame_flash = false;
         let mut terrain_changed = false;
         let mut closing_scene = None;
+        let mut hive_completion = false;
 
         // 13500 reloads current->next after 12DA0 returns, including new tails.
         let mut previous_id = None;
@@ -4819,7 +4825,49 @@ impl SpecializedActorTaskScheduler {
                 continue;
             }
             if let Some(context) = hive_components.as_mut() {
-                let hive_pass = hive::tick_hive_component(
+                let mut death_diagnostic = None;
+                let mut on_death =
+                    |due,
+                     manager: &mut EntityManager,
+                     resources: &mut ResourceCache,
+                     world_fx: &mut WorldFx,
+                     notifications: &mut GameplayNotifications| {
+                        let SpecializedActorTaskWorld::Playing {
+                            player_hull,
+                            extra_lives,
+                        } = &mut world
+                        else {
+                            death_diagnostic = Some(String::from("no playing world"));
+                            return;
+                        };
+                        // The blast reaches every actor's owner.
+                        self.owners.append(&mut pending);
+                        self.owners.append(&mut retained);
+                        let result = hive::run_hive_walk_death(
+                            due,
+                            entity_id,
+                            crate::main_base_abort_production::GenericDeathFrame {
+                                entities: manager,
+                                resources,
+                                static_damage: &mut *static_damage,
+                                player_hull,
+                                world_fx,
+                                scheduler: &mut *self,
+                                notifications,
+                                retail_tick,
+                                extra_lives: *extra_lives,
+                            },
+                        );
+                        self.return_lent_owners(manager, entity_id, &mut pending, &mut retained);
+                        match result {
+                            Ok(outcome) => {
+                                terrain_changed |= outcome.terrain_changed;
+                                hive_completion |= outcome.completion;
+                            }
+                            Err(block) => death_diagnostic = Some(block),
+                        }
+                    };
+                let mut hive_pass = hive::tick_hive_component(
                     manager,
                     entity_id,
                     resources,
@@ -4830,7 +4878,13 @@ impl SpecializedActorTaskScheduler {
                     retail_tick,
                     notification_phase,
                     main_base_abort_active,
+                    &mut on_death,
                 );
+                if let Some(block) = death_diagnostic {
+                    hive_pass
+                        .diagnostics
+                        .push(format!("Hive{entity_id}: death branch blocked: {block}"));
+                }
                 terrain_changed |= hive_pass.terrain_changed;
                 self.record_hive_diagnostics(hive_pass.diagnostics);
                 pending.extend(
@@ -7206,6 +7260,7 @@ impl SpecializedActorTaskScheduler {
             progressive_death_presentation_requested,
             terrain_flash,
             full_frame_flash,
+            hive_completion,
             terrain_changed,
             closing_scene,
         }
@@ -8282,6 +8337,7 @@ fn blocked_production_pass(
         closing_scene: None,
         terrain_flash: false,
         full_frame_flash: false,
+        hive_completion: false,
     }
 }
 
@@ -11735,6 +11791,7 @@ mod tests {
                 closing_scene: None,
                 terrain_flash: false,
                 full_frame_flash: false,
+                hive_completion: false,
             }
         );
         assert_eq!(

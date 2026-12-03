@@ -940,7 +940,7 @@ fn resolve(
         }
         if let Some(counterpart) = hive_impact_counterpart(subject, candidate) {
             let opposite = actor(frame.entities, counterpart)?;
-            if !requires_body_custody(opposite) {
+            if !general_body_custody(opposite) {
                 return Err(NativeCaptorPairBlock::UnsupportedHiveImpactCounterpart {
                     entity_id: counterpart,
                     entity_type: opposite.entity_type,
@@ -1759,7 +1759,7 @@ fn behavior(
                     Ok(NativeCaptorPairBehaviorResult::Null)
                 }
                 HivePairCallbackBranch::Impact => {
-                    if !requires_body_custody(counterpart) {
+                    if !general_body_custody(counterpart) {
                         return Err(NativeCaptorPairBlock::UnsupportedHiveImpactCounterpart {
                             entity_id: opposite,
                             entity_type: counterpart.entity_type,
@@ -2214,8 +2214,9 @@ fn is_native_queen(entity: &Entity) -> bool {
 
 /// A body whose owner takes a pair visit's response and collision damage:
 /// the native owners, and a native Rolling Boulder, whose 15040 runs its own
-/// class1 or class18 death. Callbacks that reach the opposite body (the
-/// Hive's impact, a ball's hit) still ask [`requires_body_custody`].
+/// class1 or class18 death. The Hive's impact only reads the opposite body
+/// (4259F0 -> 41CE10), so it asks this too; a ball's hit still asks
+/// [`requires_body_custody`].
 fn general_body_custody(entity: &Entity) -> bool {
     requires_body_custody(entity)
         || crate::rolling_boulder::rolling_boulder_allocation_authenticates(entity)

@@ -3,9 +3,8 @@
 //! The wrapper consumes `0x0C00` actors before consulting `0x2000`; callers
 //! must retain that order. This helper changes no health, motion, tasks, sound
 //! or RNG. Source writes Sub-N +44 and the next `1BEB0` visit owns component
-//! death. The manager authenticates current allocation/component custody;
-//! production pair dispatch blocks Type3/27 until their complete native body
-//! and the subsequent forced-effect host are owned.
+//! death (`specialized_actor_task_production/hive.rs`). The manager
+//! authenticates current allocation and component custody.
 
 use v2k_formats::fixed_math::retail_integer_sqrt;
 

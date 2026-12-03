@@ -102,6 +102,8 @@ pub(crate) struct HiveLiveHealth<'a> {
 }
 
 pub(crate) enum HiveComponentHealth<'a> {
+    /// `1BEB0`'s Sub-N `+44` branch: no health logic, controller word 0.
+    Forced,
     Live(HiveLiveHealth<'a>),
     Dying,
 }

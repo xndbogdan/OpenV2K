@@ -2,7 +2,9 @@
 
 use super::*;
 use crate::{
-    entity::{EntityConstructionResources, HiveBirthManagerContext, HiveBirthManagerHost},
+    entity::{
+        EntityConstructionResources, HiveBirthManagerContext, HiveBirthManagerHost, HiveWalkDeath,
+    },
     entity_emitters::{AuthoredHiveComponentEffects, AuthoredRadialEmission, ComponentUpdateMode},
     hive_birth::HiveBirthVisit,
     hive_controller::AuthoredHiveComponentFrame,
@@ -65,6 +67,103 @@ impl AuthoredHiveComponentEffects for LiveHiveEffects<'_> {
     }
 }
 
+/// The scheduler's world for a death branch, run between the walk's health
+/// logic and its creature rows.
+pub(super) type HiveWalkDeathHost<'a> = dyn FnMut(
+        HiveWalkDeath,
+        &mut EntityManager,
+        &mut ResourceCache,
+        &mut WorldFx,
+        &mut GameplayNotifications,
+    ) + 'a;
+
+/// What a death branch reached.
+#[derive(Debug, Default, Clone, Copy)]
+pub(super) struct HiveWalkDeathOutcome {
+    pub terrain_changed: bool,
+    /// `4568B0(3)`/`4567B0`: the world is complete.
+    pub completion: bool,
+}
+
+/// `FUN_0041BEB0`'s death branch on one Hive; the frame's scheduler holds
+/// every actor's owner.
+pub(super) fn run_hive_walk_death(
+    due: HiveWalkDeath,
+    hive_id: u32,
+    frame: crate::main_base_abort_production::GenericDeathFrame<'_>,
+) -> Result<HiveWalkDeathOutcome, String> {
+    let mut outcome = HiveWalkDeathOutcome::default();
+    if due == HiveWalkDeath::Wreck {
+        outcome.terrain_changed =
+            crate::main_base_abort_production::run_generic_death(hive_id, frame)
+                .map_err(|block| format!("{block:?}"))?;
+        return Ok(outcome);
+    }
+    let crate::main_base_abort_production::GenericDeathFrame {
+        entities,
+        resources,
+        static_damage,
+        player_hull,
+        world_fx,
+        scheduler,
+        notifications,
+        retail_tick,
+        extra_lives,
+    } = frame;
+    // A forced death completes the world only with no objective left.
+    outcome.completion =
+        crate::hive_controller::objective_hostile_present(entities.iter_all()) == Ok(false);
+    let hive = entities
+        .iter_all()
+        .find(|entity| entity.id == hive_id)
+        .ok_or("Hive missing")?;
+    let sound = entities
+        .type_runtime_metadata(hive.entity_type)
+        .and_then(|metadata| metadata.sub_n_payload)
+        .map(|payload| u16::from_le_bytes([payload[0], payload[1]]))
+        .ok_or("Sub-N descriptor")?;
+    let RetailRuntimeValue::Known(Some(sub_n)) = hive.sub_n_runtime else {
+        return Err("Sub-N runtime".into());
+    };
+    let RetailRuntimeValue::Known(anchor_raw) = sub_n.anchor_raw() else {
+        return Err("Sub-N anchor".into());
+    };
+    let RetailRuntimeValue::Known(slot_bits) = hive.collision.state_flags_at_0x08.masked(0x6000)
+    else {
+        return Err("model slot".into());
+    };
+    let model = hive
+        .model_in_slot(crate::entity_collision_state::active_model_slot_from_state_flags(slot_bits))
+        .ok_or("active model")?;
+    world_fx.queue_networked_positional_sound_raw(sound.into(), hive.position_raw());
+    let radial = crate::hive_death::apply_hive_death_burst_and_radial(
+        crate::hive_death::HiveDeathBlastFrame {
+            entities,
+            cache: resources,
+            world_fx,
+            static_damage,
+            player_hull,
+            extra_lives,
+            actor_tasks: scheduler,
+            notifications,
+            retail_tick,
+        },
+        crate::hive_death::HiveDeathBlast {
+            target_id: hive_id,
+            position_raw: anchor_raw,
+            model_after: model,
+        },
+    );
+    radial
+        .static_outcomes
+        .map_err(|block| format!("{block:?}"))?;
+    if let Some(block) = radial.dynamic.blocked {
+        return Err(format!("{block:?}"));
+    }
+    outcome.terrain_changed = radial.terrain_changed;
+    Ok(outcome)
+}
+
 pub(super) fn tick_hive_component(
     manager: &mut EntityManager,
     entity_id: u32,
@@ -76,6 +175,7 @@ pub(super) fn tick_hive_component(
     retail_tick: u32,
     notification_phase: GameplayNotificationPhase,
     session_aborted: bool,
+    on_death: &mut HiveWalkDeathHost<'_>,
 ) -> HiveComponentProductionPass {
     let mut pass = HiveComponentProductionPass {
         newborn_owners: Vec::new(),
@@ -100,6 +200,7 @@ pub(super) fn tick_hive_component(
     let terrain = resources
         .level_terrain()
         .map(InfectionTerrainSnapshot::from_terrain);
+    let death = manager.hive_walk_death_due(entity_id);
     let mut effects = LiveHiveEffects {
         resources: &mut *resources,
         world_fx: &mut *world_fx,
@@ -137,6 +238,9 @@ pub(super) fn tick_hive_component(
             false
         }
     };
+    if let (Some(death), true) = (death, birth_prefix_admitted) {
+        on_death(death, manager, resources, world_fx, notifications);
+    }
     let emitter = manager
         .entity_mut(entity_id)
         .unwrap()

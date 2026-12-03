@@ -38,6 +38,7 @@ mod gate_helpers;
 mod hive_birth_host;
 mod hive_child;
 mod hive_runtime;
+pub(crate) use hive_runtime::HiveWalkDeath;
 pub use hive_runtime::{HiveGenericDeath, HiveGenericDeathBlock, HiveMouthSwallow};
 mod native_type105_construction;
 mod native_type69_construction;
@@ -2878,7 +2879,6 @@ pub enum AuthoredHiveInfectionBlock {
     MissingTerrain,
     UnresolvedObjectiveState { entity_id: u32 },
     UnauthenticatedHiveComponent { entity_id: u32 },
-    UnsupportedHiveComponentDeathEffects { entity_id: u32 },
     UnresolvedHiveHealth { entity_id: u32 },
     MissingAuthoredHiveHealth { entity_id: u32 },
     HiveDeathContinuationRequired { entity_id: u32 },

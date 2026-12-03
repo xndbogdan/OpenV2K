@@ -515,6 +515,40 @@ fn general_pair(
     (entities, ids, visit)
 }
 
+/// 259F0 reads a capability-0x2000 body's words only, so a Rolling Boulder
+/// takes the Hive's impact (1CE10) like any other body.
+#[v2k_test_support::retail_test]
+fn the_hive_takes_a_rolling_boulders_impact() {
+    for level in [27, 31] {
+        let (mut session, mut entities, mut fx) =
+            crate::native_type122::construction_tests::native_fixture_with_player(level);
+        let mut tasks = adopt_authored(&mut entities);
+        let [hive, boulder] = [67, 27].map(|kind| {
+            entities
+                .iter_all()
+                .find(|e| e.entity_type == kind)
+                .unwrap()
+                .id
+        });
+        let mut hull = player_hull(&session, &entities);
+        let pair = in_live_order(&entities, hive, boulder);
+        overlap(&mut entities, &session, pair);
+        let outcome = walk_playing(
+            &mut session,
+            &mut entities,
+            &mut fx,
+            &mut tasks,
+            &mut hull,
+            pair[0],
+        );
+        assert!(visit_of(&outcome, pair).stages.iter().any(|stage| matches!(
+            stage,
+            NativeCaptorPairStage::Behavior { owner, result: NativeCaptorPairBehaviorResult::Null, .. }
+                if *owner == hive
+        )));
+    }
+}
+
 /// 40CF00, both Mobbing styles' +18, hits only a capability-bit0 body: a
 /// Type29 against any other body takes the general visit.
 #[v2k_test_support::retail_test]
