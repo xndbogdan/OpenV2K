@@ -5,7 +5,7 @@
 use super::combat_projectiles::{
     integrate_particle_words, CombatProjectileProgram, CombatSurfaceOutcome,
 };
-use super::virus_projectile::{apply_virus_projectile_gravity, uses_virus_projectile_callbacks};
+use super::virus_projectile::{apply_word_gravity, uses_virus_projectile_callbacks};
 use super::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -639,7 +639,7 @@ impl WorldFx {
                 birth_context,
             );
         } else if virus_projectile || shell {
-            apply_virus_projectile_gravity(&mut particle, elapsed_micros);
+            apply_word_gravity(&mut particle, elapsed_micros);
         } else if weather_fall {
             self.update_weather_fall(
                 &mut particle,
@@ -750,12 +750,7 @@ impl WorldFx {
             // descriptor slot is independent of collision mode: class 5,
             // for example, uses this update with its distinct mode-3
             // FUN_0043E180 collision callback rather than mode-1/E230.
-            let gravity = if particle.water_state == 0 {
-                METEOR_SCATTER_GRAVITY_WORLD_PER_SEC2 * 0.5
-            } else {
-                METEOR_SCATTER_GRAVITY_WORLD_PER_SEC2
-            };
-            particle.velocity[1] -= gravity * dt_secs;
+            apply_word_gravity(&mut particle, elapsed_micros);
         } else if attached_update {
             // Mode0 has no contact tail. End the geometry borrow before B2
             // mutation, follow, inline allocator calls and damage admission.
@@ -775,13 +770,8 @@ impl WorldFx {
                     METEOR_TRAIL_CLASS
                 };
             inline_trail = Some((particle.position, trail_class));
-            // It ends in 0x43F260(p, submerged, n): half gravity when fully below.
-            let gravity = if particle.water_state == 0 {
-                METEOR_SCATTER_GRAVITY_WORLD_PER_SEC2 * 0.5
-            } else {
-                METEOR_SCATTER_GRAVITY_WORLD_PER_SEC2
-            };
-            particle.velocity[1] -= gravity * dt_secs;
+            // It ends in 0x43F260(p, submerged, n).
+            apply_word_gravity(&mut particle, elapsed_micros);
         } else if uses_wind_trail_update_callback(particle.source_class) {
             // FUN_0043F290 -> FUN_0044F0C0 (mass 5) after the word
             // integration: the world's wind, or its plain drag.

@@ -9430,6 +9430,11 @@ mod tests {
         }
     }
 
+    /// `velocity` with `words` of gravity off its velocity word.
+    fn fallen(velocity: f32, words: i32) -> f32 {
+        raw_velocity_to_world([0, world_velocity_component_to_raw(velocity) - words, 0])[1]
+    }
+
     #[test]
     fn ballistic_scatter_falls_at_half_gravity_while_fully_submerged() {
         // 0x43ECD0 ends in 0x43F260(p, submerged, n): half gravity below the sea.
@@ -9444,9 +9449,9 @@ mod tests {
             fx.update(ParticleUpdateRequest::flat_water(20_000, 1, 0.0));
             fx.test_particles_in_virgin_birth_order()[0].velocity[1]
         };
-        let dt = 0.02;
-        assert!((fall(40.0) + METEOR_SCATTER_GRAVITY_WORLD_PER_SEC2 * dt).abs() < 1.0e-6);
-        assert!((fall(-40.0) + METEOR_SCATTER_GRAVITY_WORLD_PER_SEC2 * 0.5 * dt).abs() < 1.0e-6);
+        // Whole words: 29 of a 20 ms step's 29.3, and half of them below.
+        assert_eq!(fall(40.0), fallen(0.0, 29));
+        assert_eq!(fall(-40.0), fallen(0.0, 14));
     }
 
     #[test]
@@ -9791,12 +9796,7 @@ mod tests {
         let after = fx.test_particles_in_virgin_birth_order()[0];
         assert!((after.velocity[0] - before.velocity[0]).abs() < f32::EPSILON);
         assert!((after.velocity[2] - before.velocity[2]).abs() < f32::EPSILON);
-        assert!(
-            (after.velocity[1]
-                - (before.velocity[1] - METEOR_SCATTER_GRAVITY_WORLD_PER_SEC2 * 0.02))
-                .abs()
-                < 1e-6
-        );
+        assert_eq!(after.velocity[1], fallen(before.velocity[1], 29));
     }
 
     #[test]
@@ -15019,11 +15019,9 @@ mod tests {
                 .abs()
                 < 1e-5
         );
-        assert!(
-            (scatter_after.velocity[1]
-                - (scatter_before.velocity[1] - METEOR_SCATTER_GRAVITY_WORLD_PER_SEC2 * dt))
-                .abs()
-                < 1e-5
+        assert_eq!(
+            scatter_after.velocity[1],
+            fallen(scatter_before.velocity[1], 146)
         );
 
         assert!(
@@ -16281,12 +16279,7 @@ mod tests {
             .find(|particle| particle.source_class == COMMON_EXPLOSION_SCATTER_CLASS)
             .unwrap();
         assert_eq!(parent.owner_id, Some(66));
-        assert!(
-            (parent.velocity[1]
-                - (initial_velocity_y - METEOR_SCATTER_GRAVITY_WORLD_PER_SEC2 * 0.02))
-                .abs()
-                < 1.0e-6
-        );
+        assert_eq!(parent.velocity[1], fallen(initial_velocity_y, 29));
         assert!(particles
             .iter()
             .any(|particle| particle.source_class == METEOR_TRAIL_CLASS));

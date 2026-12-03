@@ -14,7 +14,8 @@ pub(super) fn uses_virus_projectile_callbacks(class: u8) -> bool {
     })
 }
 
-pub(super) fn apply_virus_projectile_gravity(particle: &mut WorldParticle, elapsed_micros: u32) {
+/// `FUN_0043F260`'s gravity on the record's velocity word.
+pub(super) fn apply_word_gravity(particle: &mut WorldParticle, elapsed_micros: u32) {
     // 40120 publishes DAT_004DCEE0 before traversal; F260 subtracts its
     // signed low word, or its arithmetic half when water classification is 0.
     let gravity = ((i64::from(elapsed_micros) * 0x30_0000) >> 31) as i16;
