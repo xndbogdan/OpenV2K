@@ -379,3 +379,107 @@ fn hive_type94_takes_its_ordinary_constructor_with_a_zeroed_record() {
         RetailRuntimeValue::Known(0x0100_0000)
     );
 }
+
+/// A player's shot reaches a Hive-born bat in a playing world, and its Tumble
+/// meets the ground and finishes through the playing blast.
+#[v2k_test_support::retail_test]
+fn a_shot_hive_born_bat_falls_and_blows_up_in_a_playing_world() {
+    use crate::{
+        damage::DamagePacket,
+        intro2_flyer_contacts::resolve_native_flyer_contacts_with_playing,
+        native_actor_capture::pair::PlayingPlayerContact,
+        shared_actor_impact::{
+            apply_playing_actor_particle_hit, PlayingActorImpactFrame, SharedActorImpactOutcome,
+        },
+        world_fx::{BallisticDamageRequest, ParticleEntityImpact},
+    };
+    let (mut session, mut manager, mut fx, mut request) = fixture();
+    request.entity_type = 57;
+    let [x, _, z] = request.position_raw;
+    let ground = session
+        .cache
+        .terrain()
+        .unwrap()
+        .cell(usize::from((x as u16) >> 8), usize::from((z as u16) >> 8))
+        .map(|cell| i16::from(cell.height as i8) * 32)
+        .unwrap();
+    let id = manager
+        .append_native_hive_child(request, context(&session), &mut fx)
+        .unwrap()
+        .entity_id();
+    // Only the bat is in the blast: nothing else here has a scheduler owner.
+    for other in &mut manager.entities {
+        if other.id != id {
+            other.collision.state_flags_at_0x08 = RetailStateWord::exact(0);
+        }
+    }
+    let mut tasks = crate::specialized_actor_task_production::SpecializedActorTaskScheduler::new();
+    assert_eq!(tasks.adopt_intro2_type57(&manager), 1);
+    let mut notifications = crate::gameplay_notifications::GameplayNotifications::new();
+    let mut static_damage = crate::static_damage::StaticDamageScheduler::new();
+    let mut hull = crate::player_hull::PlayerHull::default();
+    let outcome = apply_playing_actor_particle_hit(
+        PlayingActorImpactFrame {
+            resources: &mut session.cache,
+            entities: &mut manager,
+            world_fx: &mut fx,
+            scheduler: &mut tasks,
+            notifications: &mut notifications,
+            static_damage: &mut static_damage,
+            player_hull: &mut hull,
+            extra_lives: RetailRuntimeValue::Known(3),
+            retail_tick: 200,
+        },
+        ParticleEntityImpact {
+            no_packet: false,
+            source_particle_class: 38,
+            impact_position_argument_va: 0,
+            target_entity_id: id,
+            position_world: [0.0; 3],
+            velocity_raw: [0, 0, 8192],
+            damage: Some(BallisticDamageRequest {
+                packet: DamagePacket {
+                    channels: [1, 0],
+                    amounts_raw: [24_000, 0],
+                },
+                source_entity_type_at_birth: Some(46),
+                source_owner_id: Some(1),
+            }),
+        },
+    );
+    let Some(SharedActorImpactOutcome::Type57(outcome)) = outcome else {
+        panic!("{outcome:?}")
+    };
+    assert!(
+        matches!(
+            &outcome,
+            crate::intro2_type57::Intro2Type57ImpactOutcome::Applied(_)
+        ),
+        "{outcome:?}"
+    );
+    let bat = manager.entity_mut(id).unwrap();
+    assert_eq!(bat.collision.health_raw, RetailRuntimeValue::Known(0));
+    bat.set_position_raw([x, ground, z]);
+    bat.collision.subject_scan_gate_at_0x70 = RetailRuntimeValue::Known(0);
+    let contacts = resolve_native_flyer_contacts_with_playing(
+        &mut crate::intro2_contacts::Intro2ContactFrame {
+            entities: &mut manager,
+            resources: &mut session.cache,
+            actor_tasks: &mut tasks,
+            world_fx: &mut fx,
+            static_damage: &mut static_damage,
+            notifications: &mut notifications,
+            retail_tick: 220,
+        },
+        id,
+        Some(PlayingPlayerContact {
+            craft: None,
+            hull: &mut hull,
+            extra_lives: RetailRuntimeValue::Known(3),
+        }),
+    );
+    assert!(!contacts.blocks_later_contacts(), "{contacts:?}");
+    let report = format!("{contacts:?}");
+    assert!(report.contains("radial: Playing"), "{report}");
+    assert!(report.contains("finalized: true"), "{report}");
+}

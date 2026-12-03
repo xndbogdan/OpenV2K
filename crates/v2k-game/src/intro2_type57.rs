@@ -13,8 +13,8 @@ mod search;
 mod world;
 
 pub use contact::{
-    resolve_intro2_type57_tumble_contact, Intro2Type57ContactBlock, Intro2Type57ContactOutcome,
-    Intro2Type57ContactReport,
+    resolve_intro2_type57_tumble_contact, resolve_intro2_type57_tumble_contact_with_playing,
+    Intro2Type57ContactBlock, Intro2Type57ContactOutcome, Intro2Type57ContactReport,
 };
 pub use death::{
     publish_intro2_type57_standard_death, tick_intro2_type57_tumble, Intro2Type57DeathBlock,

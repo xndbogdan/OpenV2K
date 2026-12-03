@@ -58,6 +58,7 @@ pub enum SharedActorImpactOutcome {
     Type30(Type30ImpactOutcome),
     Type40(Type40ImpactOutcome),
     Type56(crate::native_type56::impact::Type56ImpactOutcome),
+    Type57(crate::intro2_type57::Intro2Type57ImpactOutcome),
     Type31Family(crate::native_type31::impact::Type31ImpactOutcome),
     Type123(NativeType123ImpactOutcome),
     Type86(NativeType86ImpactOutcome),
@@ -109,6 +110,7 @@ impl SharedActorImpactOutcome {
             Type30,
             Type40,
             Type56,
+            Type57,
             Type31Family,
             Type123,
             Type86,
@@ -434,6 +436,19 @@ pub fn apply_shared_actor_particle_hit(
     {
         return Some(SharedActorImpactOutcome::Type16(
             crate::intro2_type16::impact::apply_intro2_type16_particle_hit(
+                frame.entities,
+                frame.resources,
+                frame.world_fx,
+                frame.scheduler,
+                frame.notifications,
+                impact,
+                frame.retail_tick,
+            ),
+        ));
+    }
+    if entity.entity_type == 57 && entity.intro2_type57_runtime.is_some() {
+        return Some(SharedActorImpactOutcome::Type57(
+            crate::intro2_type57::apply_intro2_type57_particle_hit(
                 frame.entities,
                 frame.resources,
                 frame.world_fx,

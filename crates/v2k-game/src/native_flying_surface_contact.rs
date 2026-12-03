@@ -450,10 +450,6 @@ fn resolve(
                     )
                     .map_err(NativeFlyingSurfaceDeathBlock::Type10Water)
                 }
-                // Intro2-only Type57's C750 radial owns only its cinematic walk.
-                57 if playing.is_some() => Err(NativeFlyingSurfaceDeathBlock::Runtime(
-                    "Playing Type57 Tumble water radial",
-                )),
                 57 => {
                     let owner = Intro2Type57TumbleOwner::adopt(frame.entities, id)
                         .map_err(NativeFlyingSurfaceDeathBlock::Type57)?;
@@ -463,6 +459,7 @@ fn resolve(
                         owner,
                         Intro2Type57TumbleContact::Water,
                         &mut Default::default(),
+                        &mut playing,
                         committed,
                     )
                     .map_err(NativeFlyingSurfaceDeathBlock::Type57Water)
