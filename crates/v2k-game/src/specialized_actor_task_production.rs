@@ -75,8 +75,9 @@ use crate::intro2_type26_defecate_virus::{
     Intro2Type26WorldOwner,
 };
 use crate::intro2_type47_live::world::{
-    tick_intro2_type47_world_owner, Intro2Type47WorldDrop, Intro2Type47WorldFrame,
-    Intro2Type47WorldOutcome, Intro2Type47WorldOwner,
+    finish_type71_drowning, tick_intro2_type47_world_owner, Intro2Type47WorldBlock,
+    Intro2Type47WorldDrop, Intro2Type47WorldFrame, Intro2Type47WorldOutcome,
+    Intro2Type47WorldOwner,
 };
 use crate::main_base_abort::MainBaseAbortActorLease;
 use crate::main_base_type54_abort::{
@@ -5447,7 +5448,8 @@ impl SpecializedActorTaskScheduler {
                     ));
                 }
                 SpecializedActorTaskOwner::Intro2Type47Scheduler(owner) => {
-                    let tick = {
+                    let entity_id = owner.entity_id();
+                    let mut tick = {
                         let terrain_collision =
                             TerrainCollisionContext::from_current_level_cache(resources);
                         let gunner = manager
@@ -5489,8 +5491,85 @@ impl SpecializedActorTaskScheduler {
                         )
                     };
                     let replacement_common_dying = tick.outcome.replacement_common_dying_owner();
+                    if let Some((drowning, owner)) = tick
+                        .drowning
+                        .and_then(|drowning| Some((drowning, tick.retained_owner.take()?)))
+                    {
+                        // 162B0 runs the class63 terminal inside the visit:
+                        // lend it every owner, as Type38's drowning.
+                        self.lend_owners(
+                            &mut pending,
+                            &mut retained,
+                            SpecializedActorTaskOwner::Intro2Type47Scheduler(owner),
+                        );
+                        // E370 keeps its entry model extent across 162B0.
+                        let extent = manager
+                            .iter_all()
+                            .find(|entity| entity.id == entity_id)
+                            .and_then(|entity| entity.model_index)
+                            .and_then(|model| resources.global_model(model))
+                            .map_or(0, |model| model.radius);
+                        let player = match &mut world {
+                            SpecializedActorTaskWorld::Playing {
+                                player_hull,
+                                extra_lives,
+                            } => Some(crate::native_actor_capture::pair::PlayingPlayerContact {
+                                craft: None,
+                                hull: player_hull,
+                                extra_lives: *extra_lives,
+                            }),
+                            SpecializedActorTaskWorld::Cinematic => None,
+                        };
+                        let drowned = crate::class49_terminal::run_class49_standard_death(
+                            crate::class49_terminal::Class49TerminalFrame {
+                                entities: manager,
+                                resources,
+                                world_fx,
+                                static_damage,
+                                notifications,
+                                retail_tick,
+                                world: crate::class49_terminal::Class49WorldContext::for_contact(
+                                    self, player,
+                                ),
+                            },
+                            entity_id,
+                        )
+                        .map_err(|error| {
+                            Intro2Type47WorldBlock::Surface(
+                                crate::intro2_common_dying::Intro2CommonDyingBlock::Terminal(
+                                    Box::new(error),
+                                ),
+                            )
+                        })
+                        .and_then(|_| {
+                            let terrain =
+                                TerrainCollisionContext::from_current_level_cache(resources)
+                                    .ok_or(Intro2Type47WorldBlock::FrameUnavailable)?;
+                            finish_type71_drowning(
+                                manager,
+                                entity_id,
+                                drowning,
+                                terrain,
+                                extent,
+                                retail_tick,
+                                world_fx,
+                            )
+                        });
+                        self.owners.retain(|owner| owner.entity_id() != entity_id);
+                        self.return_lent_owners(manager, entity_id, &mut pending, &mut retained);
+                        if let Err(reason) = drowned {
+                            tick.outcome = Intro2Type47WorldOutcome::Blocked { entity_id, reason };
+                        }
+                    }
                     if let Some(owner) = tick.retained_owner {
                         retained.push(SpecializedActorTaskOwner::Intro2Type47Scheduler(owner));
+                    }
+                    if let Intro2Type47WorldOutcome::Task {
+                        surface_death: Some(owner),
+                        ..
+                    } = &tick.outcome
+                    {
+                        retained.push(SpecializedActorTaskOwner::Intro2CommonDying(*owner));
                     }
                     if let Some(owner) = replacement_common_dying {
                         // Native and explicit Intro2 allocations use the same complete

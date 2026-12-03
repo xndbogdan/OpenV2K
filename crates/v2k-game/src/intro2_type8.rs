@@ -20,7 +20,7 @@ use crate::{
 #[cfg(test)]
 mod animation_tests;
 #[cfg(test)]
-mod authored_tests;
+pub(crate) mod authored_tests;
 mod birth;
 pub(crate) mod cargo;
 #[cfg(test)]

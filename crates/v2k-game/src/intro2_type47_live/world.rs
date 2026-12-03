@@ -19,33 +19,29 @@ use crate::common_mover::component_dispatch::CommonMoverDispatchMode;
 use crate::common_mover::type9_attitude::{
     plan_type9_terrain_attitude_raw, Type9BodyBasis, Type9TerrainAttitudeInput,
 };
-use crate::common_mover::type9_surface::{
-    classify_actor_surface_timer_phase, plan_actor_surface_bubble,
-    plan_ordinary_type9_surface_sound, ActorSurfaceBubbleFrame, ActorSurfaceTimerFrame,
-    ActorSurfaceTimerPhase, Type9SurfaceFrame, ACTOR_SURFACE_OWNER_DISABLED_STATE_BIT,
-};
+use crate::common_mover::type9_surface::ACTOR_SURFACE_OWNER_DISABLED_STATE_BIT;
 use crate::common_mover::type9_tail::{
     plan_common_master_motion, COMMON_MASTER_MOTION_REQUIRED_STATE_MASK,
 };
 use crate::entity::{
     apply_type13_common_environment_raw, commit_common_master_motion, Entity, EntityManager,
 };
-use crate::entity_behavior::ReleaseCallbackPolicy;
 use crate::entity_collision_state::{
     EntityCollisionRuntimeState, EntityTypeRuntimeMetadata, RetailRuntimeValue,
     BODY_BASIS_REBUILT_STATE_BIT,
 };
-use crate::entity_relation_release::relation_release_state_word_after;
 use crate::entity_scheduler::{
     commit_common_scheduler_post_callback, commit_common_scheduler_prefix,
     common_scheduler_callback_mass, plan_common_scheduler_prefix, CommonSchedulerPrefixFlow,
     COMMON_SCHEDULER_CALLBACK_ENABLED_STATE_BIT, SCHEDULER_RANDOM_WAIT_DISABLED_STATE_BIT,
 };
-use crate::main_base_abort::MainBaseAbortActorLease;
-use crate::ordinary_type47_death_live::{
-    publish_fresh_level_one_type47_standard_death, FreshLevelOneType47CommonDyingOwner,
-    Type47CommonDyingPublicationError, Type47StandardDeathOutcome,
+use crate::intro2_common_dying::{
+    publish_intro2_common_standard_death, release_surface_relation, run_actor_surface_head,
+    run_actor_surface_tail, ActorSurfaceHead, Intro2ActorSurfaceFrame, Intro2CommonDyingBlock,
+    Intro2CommonDyingOwner,
 };
+use crate::main_base_abort::MainBaseAbortActorLease;
+use crate::ordinary_type47_death_live::FreshLevelOneType47CommonDyingOwner;
 use crate::world_fx::{ParticleEnvironment, TerrainCollisionContext, WorldFx};
 
 const MASTER_MOTION: u32 = 0x0004_0000;
@@ -79,7 +75,7 @@ pub enum Intro2Type47WorldBlock {
     SurfaceStateUnavailable,
     SurfaceTimerUnavailable,
     MasterMotionStateUnavailable,
-    SurfaceDeath(Type47CommonDyingPublicationError),
+    Surface(Intro2CommonDyingBlock),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,7 +103,7 @@ pub enum Intro2Type47WorldOutcome {
         entity_id: u32,
         outcome: Intro2Type47SchedulerProductionOutcome,
         completed: bool,
-        surface_death: Option<FreshLevelOneType47CommonDyingOwner>,
+        surface_death: Option<Intro2CommonDyingOwner>,
     },
     IncompletePending {
         entity_id: u32,
@@ -140,10 +136,10 @@ impl Intro2Type47WorldOutcome {
         match self {
             Self::Task {
                 outcome,
-                surface_death,
+                surface_death: None,
                 completed: true,
                 ..
-            } => surface_death.or_else(|| outcome.replacement_common_dying_owner()),
+            } => outcome.replacement_common_dying_owner(),
             _ => None,
         }
     }
@@ -312,6 +308,18 @@ impl Intro2Type47WorldOwner {
 pub struct Intro2Type47WorldTick {
     pub outcome: Intro2Type47WorldOutcome,
     pub retained_owner: Option<Intro2Type47WorldOwner>,
+    /// The visit stopped inside 162B0, at a death only the scheduler's world
+    /// can run.
+    pub drowning: Option<Type71Drowning>,
+}
+
+/// A drowned Type71: its 10C10 is the class63 blast (BC90), after which
+/// [`finish_type71_drowning`] completes the visit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Type71Drowning {
+    /// E370's bubble and sound gate after the lifecycle.
+    remaining: Option<u32>,
+    callback_elapsed_micros: u32,
 }
 fn blocked(owner: Intro2Type47WorldOwner, reason: Intro2Type47WorldBlock) -> Intro2Type47WorldTick {
     Intro2Type47WorldTick {
@@ -320,12 +328,14 @@ fn blocked(owner: Intro2Type47WorldOwner, reason: Intro2Type47WorldBlock) -> Int
             reason,
         },
         retained_owner: Some(owner),
+        drowning: None,
     }
 }
 fn dropped(entity_id: u32, reason: Intro2Type47WorldDrop) -> Intro2Type47WorldTick {
     Intro2Type47WorldTick {
         outcome: Intro2Type47WorldOutcome::Dropped { entity_id, reason },
         retained_owner: None,
+        drowning: None,
     }
 }
 fn effective_flags(entity: &Entity) -> Result<u32, Intro2Type47WorldBlock> {
@@ -426,6 +436,7 @@ pub fn tick_intro2_type47_world_owner(
         return Intro2Type47WorldTick {
             outcome: Intro2Type47WorldOutcome::IncompletePending { entity_id: id },
             retained_owner: Some(owner),
+            drowning: None,
         };
     }
     if let Some(pending) = &owner.pending {
@@ -435,6 +446,7 @@ pub fn tick_intro2_type47_world_owner(
         return Intro2Type47WorldTick {
             outcome: Intro2Type47WorldOutcome::IncompletePending { entity_id: id },
             retained_owner: Some(owner),
+            drowning: None,
         };
     }
     let Some(frame) = frame else {
@@ -496,6 +508,7 @@ pub fn tick_intro2_type47_world_owner(
         return Intro2Type47WorldTick {
             outcome: Intro2Type47WorldOutcome::Waiting { entity_id: id },
             retained_owner: Some(owner),
+            drowning: None,
         };
     };
     if enabled {
@@ -529,6 +542,7 @@ pub fn tick_intro2_type47_world_owner(
                 }
             },
             retained_owner: Some(owner),
+            drowning: None,
         };
     }
     if flags & 0x2000 != 0 && flags & 0x1000 == 0 {
@@ -571,6 +585,7 @@ pub fn tick_intro2_type47_world_owner(
                 surface_death: None,
             },
             retained_owner: tick.retained_owner.map(|_| owner),
+            drowning: None,
         };
     }
     let surface_death = match commit_tail(
@@ -584,7 +599,19 @@ pub fn tick_intro2_type47_world_owner(
         metadata.as_ref().unwrap(),
         next_random,
     ) {
-        Ok(death) => death,
+        Ok(Tail::Done(death)) => death,
+        Ok(Tail::Type71Drowning(drowning)) => {
+            return Intro2Type47WorldTick {
+                outcome: Intro2Type47WorldOutcome::Task {
+                    entity_id: id,
+                    outcome: tick.outcome,
+                    completed: true,
+                    surface_death: None,
+                },
+                retained_owner: Some(owner),
+                drowning: Some(drowning),
+            }
+        }
         Err(error) => {
             owner.pending = manager
                 .iter_all()
@@ -608,6 +635,7 @@ pub fn tick_intro2_type47_world_owner(
             surface_death,
         },
         retained_owner: retain.then_some(owner),
+        drowning: None,
     }
 }
 
@@ -673,13 +701,10 @@ fn commit_tail(
     detailed: bool,
     metadata: &EntityTypeRuntimeMetadata,
     next_random: &mut impl FnMut(&mut WorldFx) -> u32,
-) -> Result<Option<FreshLevelOneType47CommonDyingOwner>, Intro2Type47WorldBlock> {
+) -> Result<Tail, Intro2Type47WorldBlock> {
     let environment = manager.intro2_type13_environment();
     let entity = manager.intro2_type47_entity_mut(id).unwrap();
     preflight_tail(entity, metadata, environment)?;
-    let RetailRuntimeValue::Known(effects) = metadata.common_world_effects else {
-        unreachable!()
-    };
     let RetailRuntimeValue::Known(health) = entity.collision.health_raw else {
         return Err(Intro2Type47WorldBlock::SurfaceStateUnavailable);
     };
@@ -751,122 +776,86 @@ fn commit_tail(
         environment.1,
     );
     entity.set_velocity_raw(velocity);
-    let surface_bits = state_bits(
-        entity,
-        SURFACE_MASK,
-        Intro2Type47WorldBlock::SurfaceStateUnavailable,
-    )?;
+    // E370: the timer, 162B0's release and 10C10, then the bubble and sound.
+    let surface = Intro2ActorSurfaceFrame {
+        metadata,
+        terrain: frame.terrain_collision.terrain,
+        active_model_extent_raw: frame.active_model_extent_raw,
+        elapsed_micros: dt,
+        retail_tick: frame.retail_tick,
+        particle_environment: ParticleEnvironment::Terrain(frame.terrain_collision),
+    };
+    let head = run_actor_surface_head(
+        manager,
+        id,
+        &surface,
+        intro2_type47_cohort_runtime_authenticates,
+    )
+    .map_err(Intro2Type47WorldBlock::Surface)?;
     let mut death = None;
-    if surface_bits & ACTOR_SURFACE_OWNER_DISABLED_STATE_BIT == 0 {
-        let RetailRuntimeValue::Known(timer) = entity.surface_lifetime_timer_ms_at_0x48 else {
-            unreachable!()
-        };
-        let phase = classify_actor_surface_timer_phase(
-            timer,
-            ActorSurfaceTimerFrame {
-                state_flags: surface_bits,
-                position_y_raw: entity.position_raw()[1],
-                active_model_extent_raw: frame.active_model_extent_raw,
-                flat_surface_y_raw: frame.terrain_collision.terrain.sea_level_raw(),
-                elapsed_us: dt,
-                authored_lifetime_ms: effects.surface_lifetime_ms,
-            },
-        )
-        .expect("preflighted nonzero lifetime");
-        let remaining = match phase {
-            ActorSurfaceTimerPhase::OwnerDisabled => None,
-            ActorSurfaceTimerPhase::NonDeep { timer_after_ms }
-            | ActorSurfaceTimerPhase::DeepBeforeRandomEffects { timer_after_ms, .. } => {
-                entity.surface_lifetime_timer_ms_at_0x48 =
-                    RetailRuntimeValue::Known(timer_after_ms);
-                None
+    let remaining = match head {
+        ActorSurfaceHead::Tail(remaining) => remaining,
+        ActorSurfaceHead::Lifecycle(after) => {
+            release_surface_relation(manager, id, metadata)
+                .map_err(Intro2Type47WorldBlock::Surface)?;
+            let remaining = (after < 75).then_some(after);
+            // Type71's alternate is the class63 blast, Type47's the common 12.
+            if manager.intro2_type47_entity_mut(id).unwrap().entity_type == 71 {
+                return Ok(Tail::Type71Drowning(Type71Drowning {
+                    remaining,
+                    callback_elapsed_micros: dt,
+                }));
             }
-            ActorSurfaceTimerPhase::DeepRandomEffects {
-                timer_after_ms,
-                remaining_percent,
-            } => {
-                entity.surface_lifetime_timer_ms_at_0x48 =
-                    RetailRuntimeValue::Known(timer_after_ms);
-                Some(remaining_percent)
-            }
-            ActorSurfaceTimerPhase::DeepLifecycle {
-                timer_after_ms,
-                remaining_percent_after_lifecycle,
-            } => {
-                let RetailRuntimeValue::Known(Some(context)) = entity.current_behavior_context
-                else {
-                    return Err(Intro2Type47WorldBlock::UnsupportedStyle);
-                };
-                if context.active_style().release_callback_policy() != ReleaseCallbackPolicy::None {
-                    return Err(Intro2Type47WorldBlock::UnsupportedRelation);
-                }
-                entity.surface_lifetime_timer_ms_at_0x48 =
-                    RetailRuntimeValue::Known(timer_after_ms);
-                entity.collision.state_flags_at_0x08 =
-                    relation_release_state_word_after(entity.collision.state_flags_at_0x08, 0x2039);
-                entity.collision.default_state_flags_at_0xc8 = RetailRuntimeValue::Known(0x2039);
-                entity.attached_to = None;
-                if let Type47StandardDeathOutcome::Published(publication) =
-                    publish_fresh_level_one_type47_standard_death(manager, id, metadata, world_fx)
-                        .map_err(Intro2Type47WorldBlock::SurfaceDeath)?
-                {
-                    death = Some(publication.owner);
-                }
-                (remaining_percent_after_lifecycle < 75)
-                    .then_some(remaining_percent_after_lifecycle)
-            }
-        };
-        if let Some(remaining) = remaining {
-            let entity = manager.intro2_type47_entity_mut(id).unwrap();
-            let flags = state_bits(
-                entity,
-                SURFACE_MASK,
-                Intro2Type47WorldBlock::SurfaceStateUnavailable,
-            )?;
-            let RetailRuntimeValue::Known(basis) = entity.physical_body_basis_q31 else {
-                unreachable!()
-            };
-            let surface_frame = Type9SurfaceFrame {
-                entity_id: id,
-                entity_type: 47,
-                state_flags: flags,
-                position_raw: entity.position_raw(),
-                emission_axis_q31: basis.forward,
-                active_model_extent_raw: frame.active_model_extent_raw,
-                flat_surface_y_raw: frame.terrain_collision.terrain.sea_level_raw(),
-                elapsed_us: dt,
-                authored_lifetime_ms: effects.surface_lifetime_ms,
-            };
-            if let Some(bubble) = plan_actor_surface_bubble(
-                remaining,
-                ActorSurfaceBubbleFrame {
-                    entity_id: id,
-                    entity_type: 47,
-                    state_flags: flags,
-                    position_raw: surface_frame.position_raw,
-                    emission_axis_q31: basis.forward,
-                    active_model_extent_raw: frame.active_model_extent_raw,
-                },
-                &mut || next_random(world_fx),
-            ) {
-                world_fx.materialize_actor_surface_bubble_request(
-                    bubble,
-                    ParticleEnvironment::Terrain(frame.terrain_collision),
-                    frame.retail_tick,
-                );
-            }
-            if let Some(sound) =
-                plan_ordinary_type9_surface_sound(surface_frame.into(), &mut || {
-                    next_random(world_fx)
-                })
-            {
-                world_fx.queue_networked_positional_sound_raw(sound.sound_id, sound.position_raw);
-            }
+            death = publish_intro2_common_standard_death(manager, id, world_fx)
+                .map_err(Intro2Type47WorldBlock::Surface)?;
+            remaining
         }
-    }
+    };
+    run_actor_surface_tail(
+        manager,
+        id,
+        remaining,
+        frame.active_model_extent_raw,
+        surface.particle_environment,
+        frame.retail_tick,
+        world_fx,
+    )
+    .map_err(Intro2Type47WorldBlock::Surface)?;
     let entity = manager.intro2_type47_entity_mut(id).unwrap();
     commit_master(entity, dt)?;
-    Ok(death)
+    Ok(Tail::Done(death))
+}
+
+enum Tail {
+    Done(Option<Intro2CommonDyingOwner>),
+    Type71Drowning(Type71Drowning),
+}
+
+/// The rest of a drowned Type71's visit, after its class63 death: E370's
+/// bubble and sound, then the master motion.
+pub(crate) fn finish_type71_drowning(
+    manager: &mut EntityManager,
+    id: u32,
+    drowning: Type71Drowning,
+    terrain_collision: TerrainCollisionContext<'_>,
+    active_model_extent_raw: u16,
+    retail_tick: u32,
+    world_fx: &mut WorldFx,
+) -> Result<(), Intro2Type47WorldBlock> {
+    run_actor_surface_tail(
+        manager,
+        id,
+        drowning.remaining,
+        active_model_extent_raw,
+        ParticleEnvironment::Terrain(terrain_collision),
+        retail_tick,
+        world_fx,
+    )
+    .map_err(Intro2Type47WorldBlock::Surface)?;
+    let entity = manager
+        .entity_mut(id)
+        .ok_or(Intro2Type47WorldBlock::MasterMotionStateUnavailable)?;
+    commit_master(entity, drowning.callback_elapsed_micros)
 }
 
 #[cfg(test)]
@@ -940,6 +929,85 @@ mod tests {
             waves_enabled: session.cache.level_desc().unwrap().raw_u32(0x84).unwrap() != 0,
         }
     }
+    /// 162B0 has no type or style test: every Type47 style dies the common
+    /// death, and a Type71 its class63 blast.
+    #[v2k_test_support::retail_test]
+    fn every_gunner_drowns() {
+        use crate::specialized_actor_task_production::{
+            SpecializedActorTaskProductionFrame, SpecializedActorTaskScheduler,
+            SpecializedActorTaskWorld,
+        };
+        for level in [13, 15, 25, 28] {
+            let mut fx = WorldFx::new();
+            let Some((mut session, mut manager)) =
+                crate::intro2_type8::authored_tests::load(level, &mut fx)
+            else {
+                return;
+            };
+            let mut scheduler = SpecializedActorTaskScheduler::default();
+            scheduler.adopt_intro2_type47_guards(&manager);
+            // Raise the sea over the whole map.
+            session.cache.level_terrain_mut().unwrap().header[0] = 4000 << 8;
+            let gunners: Vec<u32> = manager
+                .iter_all()
+                .filter(|entity| intro2_type47_cohort_runtime_authenticates(entity))
+                .map(|entity| entity.id)
+                .collect();
+            assert!(!gunners.is_empty(), "world {level}");
+            assert_eq!(
+                manager.iter_all().any(|entity| entity.entity_type == 71),
+                level >= 25,
+                "world {level}"
+            );
+            for &id in &gunners {
+                let entity = manager.entity_mut(id).unwrap();
+                entity.surface_lifetime_timer_ms_at_0x48 = RetailRuntimeValue::Known(2000);
+                entity.collision.state_flags_at_0x08.overwrite(
+                    SCHEDULER_RANDOM_WAIT_DISABLED_STATE_BIT,
+                    SCHEDULER_RANDOM_WAIT_DISABLED_STATE_BIT,
+                );
+            }
+            let mut static_damage = Default::default();
+            let mut notifications = Default::default();
+            for step in 1..=3 {
+                let pass = scheduler.tick(
+                    &mut manager,
+                    SpecializedActorTaskProductionFrame {
+                        world: SpecializedActorTaskWorld::Cinematic,
+                        hive_components: None,
+                        notification_phase:
+                            crate::gameplay_notifications::GameplayNotificationPhase::Playing,
+                        resources: &mut session.cache,
+                        world_fx: &mut fx,
+                        static_damage: &mut static_damage,
+                        elapsed_micros: 100_000,
+                        global_elapsed_micros: 100_000,
+                        retail_tick: step * 5,
+                        main_base_abort_active: false,
+                    },
+                    &mut notifications,
+                );
+                assert!(pass.block.is_none(), "world {level}: {:?}", pass.block);
+                for outcome in &pass.outcomes {
+                    let text = format!("{outcome:?}");
+                    assert!(
+                        !text.contains("Intro2Type47Scheduler(Blocked"),
+                        "world {level}: {text}"
+                    );
+                }
+            }
+            for &id in &gunners {
+                let dead = manager
+                    .iter_all()
+                    .find(|entity| entity.id == id)
+                    .is_none_or(|entity| {
+                        entity.collision.health_raw == RetailRuntimeValue::Known(0)
+                    });
+                assert!(dead, "world {level}: gunner {id} did not drown");
+            }
+        }
+    }
+
     #[v2k_test_support::retail_test]
     fn completed_native_aim_retains_counter_and_exact_graph_for_external_mutation() {
         let Some((session, mut manager, id)) = crate::shared_type47::tests::native_fixture() else {

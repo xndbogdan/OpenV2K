@@ -23,7 +23,7 @@ use crate::{
     world_fx::{BallisticDamageRequest, ParticleEntityImpact},
 };
 
-pub(super) fn load(level_id: u32, fx: &mut WorldFx) -> Option<(GameSession, EntityManager)> {
+pub(crate) fn load(level_id: u32, fx: &mut WorldFx) -> Option<(GameSession, EntityManager)> {
     load_with_arrival(level_id, fx, None)
 }
 
