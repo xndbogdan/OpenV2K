@@ -96,7 +96,6 @@ struct OwnedBody {
     surface_resolution: ModelSurfaceResolution,
     surface_waves_enabled: Option<bool>,
     external_frame: ExternalFrameMode,
-    overlay: ModelOverlayKind,
     /// The node's painter program and parent instance, when it is a tree node.
     painter: Option<(Vec<v2k_formats::models::ModelPainterOp>, Option<usize>)>,
 }
@@ -143,7 +142,6 @@ impl OwnedBody {
             surface_resolution: draw.surface_resolution,
             surface_waves_enabled: draw.world_surface.map(|surface| surface.waves_enabled()),
             external_frame: draw.external_frame,
-            overlay: draw.overlay,
             painter: draw
                 .painter
                 .map(|node| (node.program.to_vec(), node.parent_instance)),
@@ -192,7 +190,6 @@ impl OwnedBody {
                 .surface_waves_enabled
                 .and_then(|enabled| surface.map(|surface| surface.with_waves_enabled(enabled))),
             external_frame: self.external_frame,
-            overlay: self.overlay,
             painter: self
                 .painter
                 .as_ref()
@@ -300,7 +297,6 @@ mod tests {
                     WorldSurfaceProjection::new(&terrain, 42).with_waves_enabled(false),
                 ),
                 external_frame: ExternalFrameMode::Raw,
-                overlay: ModelOverlayKind::TerrainSurface,
                 painter: None,
             };
             let mut later = OwnedBody::new(ModelDraw {
@@ -314,7 +310,6 @@ mod tests {
                 surface_resolution: draw.surface_resolution,
                 world_surface: None,
                 external_frame: draw.external_frame,
-                overlay: draw.overlay,
                 painter: None,
             });
             later.shade_shift = 19;
@@ -414,7 +409,6 @@ mod native_edge_buffer_tests {
             surface_resolution: ModelSurfaceResolution::ContextResolved,
             world_surface: None,
             external_frame: ExternalFrameMode::Raw,
-            overlay: ModelOverlayKind::None,
             painter: None,
         });
         snapshots[0] = ModelEdgeEndpointSnapshot::Compatibility;

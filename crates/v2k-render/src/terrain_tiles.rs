@@ -34,7 +34,6 @@ pub struct TerrainTile {
     pub slots: [u8; 4],
 }
 
-use crate::renderer::TextureId;
 use v2k_formats::fixed_math::retail_sine_q15;
 
 fn scaled_retail_sine(angle: u32, amplitude: i32) -> i8 {
@@ -79,18 +78,6 @@ impl InfectionMotionFrame {
     /// `0x004CAB88`: the selector bytes.
     pub(crate) fn selectors(&self) -> &[u8; 256] {
         &self.selectors
-    }
-
-    /// Apply `FUN_00430140`'s obfuscated 16x16 selector lookup. Its expression
-    /// reduces to low-nibble X in bits 0..3 and low-nibble Z in bits 4..7.
-    pub(crate) fn vertex_offset_raw(&self, world_x_cell: i32, world_z_cell: i32) -> [i8; 2] {
-        let selector =
-            (world_x_cell.rem_euclid(16) as u8) | ((world_z_cell.rem_euclid(16) as u8) << 4);
-        let choices = self.selectors[usize::from(selector)];
-        [
-            self.offsets[usize::from(choices & 0x0f)],
-            self.offsets[usize::from(choices >> 4)],
-        ]
     }
 }
 
@@ -188,17 +175,7 @@ impl InfectionTerrainAnimation {
 /// orientation for each four-corner material combination.
 #[derive(Debug)]
 pub struct TerrainFrames {
-    /// Atlas of the 120 tiles as Direct3D textures, borders included.
-    pub texture: TextureId,
-    /// Fixed-shade-row-28 RGBA infection shapes at terrain base +120..124.
-    /// Frames 0..3 are zero-keyed; frame 4 is the authored opaque full tile.
-    pub infection_texture: TextureId,
-    pub infection_frame_uvs: [[f32; 4]; INFECTION_FRAME_COUNT],
-    pub frame_uvs: Vec<[f32; 4]>,
     pub lookup: Vec<TerrainTile>,
-    /// Section-6 primary table: terrain/water shade input 0..7 maps to these
-    /// actual 0..31 rows in each Section-3 shade palette.
-    pub shade_rows: [u8; 8],
     /// Per-level opaque terrain footprint recovered from Section 13 +0x88.
     pub scan_columns: u32,
     pub scan_rows: u32,
@@ -239,22 +216,6 @@ mod scan_tests {
         assert_eq!(scan_dimensions(22), (34, 22));
         assert_eq!(scan_dimensions(30), (48, 30));
         assert_eq!(scan_dimensions(40), (52, 30));
-    }
-}
-
-impl TerrainFrames {
-    pub fn tile(&self, corners: [u8; 4]) -> Option<(TerrainTile, [f32; 4])> {
-        let tile = *self.lookup.get(corner_index(corners)?)?;
-        let uv = *self.frame_uvs.get(tile.frame as usize)?;
-        Some((tile, uv))
-    }
-
-    pub fn palette_shade(&self, shade: u8) -> u8 {
-        self.shade_rows[shade.min(7) as usize]
-    }
-
-    pub fn textures(&self) -> [TextureId; 2] {
-        [self.texture, self.infection_texture]
     }
 }
 
@@ -475,25 +436,6 @@ mod tests {
         assert_eq!(animation.amplitude, 0);
         assert_eq!(animation.direction, 1);
         assert_eq!(animation.selector_refreshes, 2);
-    }
-
-    #[test]
-    fn infection_motion_is_bounded_and_repeats_its_spatial_selector() {
-        let mut animation = InfectionTerrainAnimation::default();
-        for _ in 0..150 {
-            animation.advance(20_000);
-        }
-        let frame = animation.frame();
-        let first = frame.vertex_offset_raw(3, 5);
-        assert_eq!(first, frame.vertex_offset_raw(19, 21));
-        assert_ne!(first, frame.vertex_offset_raw(4, 5));
-        for x in 0..16 {
-            for z in 0..16 {
-                let [dx, dz] = frame.vertex_offset_raw(x, z);
-                assert!(i16::from(dx).abs() <= 32);
-                assert!(i16::from(dz).abs() <= 32);
-            }
-        }
     }
 
     #[test]

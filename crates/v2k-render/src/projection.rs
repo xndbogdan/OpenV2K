@@ -190,6 +190,7 @@ impl NativeScreenProjection {
         self.centre_pixels
     }
 
+    /// `FUN_0046CD90`: a point nearer than raw depth 0x40 gets clip 0x40.
     /// Source signed DIV truncates the perspective quotient before adding
     /// centre X or subtracting from centre Y. The extreme-input branch divides
     /// first, then multiplies; ordinary multiplication wraps as x86 IMUL does.
@@ -222,23 +223,6 @@ impl NativeScreenProjection {
                 self.viewport_pixels.map(|value| value as u32),
             ),
         }
-    }
-
-    /// Exact 4594C0 width helper; the unsigned-looking decompile retains
-    /// signed SAR/comparisons and does not use abs for this width cap.
-    pub(crate) fn half_width(self, value: i32, depth_raw: i32) -> (i16, i16) {
-        if depth_raw < 0x40 {
-            return (0, 0);
-        }
-        let mut x = native_perspective_quotient(value, self.focal_pixels[0], depth_raw);
-        let mut y = native_perspective_quotient(value, self.focal_pixels[1], depth_raw);
-        let mut control = x | y;
-        while control > 0x1fff {
-            control >>= 1;
-            x >>= 1;
-            y >>= 1;
-        }
-        (x as i16, y as i16)
     }
 }
 
@@ -394,16 +378,6 @@ fn viewport_clip(x: i32, y: i32, viewport: [u32; 2]) -> u8 {
     x_clip | y_clip
 }
 
-/// Build the 64-entry displacement table used by the GL vertex stage for one
-/// retail tick. The phase includes `2 * (screen_x + screen_y)`, so only the
-/// sum modulo 64 remains after the wrapping 16-bit angle conversion.
-pub(crate) fn retail_underwater_offset_table(tick: i32) -> [[f32; 2]; 64] {
-    std::array::from_fn(|sum| {
-        let (x, y) = retail_underwater_offset(tick, sum as i32);
-        [x as f32, y as f32]
-    })
-}
-
 fn stabilize_projected_point(mut x: i32, mut y: i32) -> (i32, i32) {
     let abs_x = if x < 0 { x.wrapping_neg() } else { x };
     let abs_y = if y < 0 { y.wrapping_neg() } else { y };
@@ -433,9 +407,9 @@ fn repeated_sine_shift(angle: u32) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::{
-        project_particle_center, retail_underwater_offset, retail_underwater_offset_table,
-        retail_underwater_projected_point, retail_underwater_projection, stabilize_projected_point,
-        ParticleCenterProjection, ProjectedPoint, UnderwaterProjection,
+        project_particle_center, retail_underwater_offset, retail_underwater_projected_point,
+        retail_underwater_projection, stabilize_projected_point, ParticleCenterProjection,
+        ProjectedPoint, UnderwaterProjection,
     };
     use crate::camera::Camera;
 
@@ -483,16 +457,6 @@ mod tests {
             retail_underwater_offset(i32::MAX, 23),
             retail_underwater_offset(i32::MIN + 127, 23)
         );
-    }
-
-    #[test]
-    fn all_table_offsets_stay_inside_the_recovered_four_value_domain() {
-        for tick in [-17, 0, 1, 63, 127, i32::MAX] {
-            for [x, y] in retail_underwater_offset_table(tick) {
-                assert!(matches!(x as i32, -2..=1));
-                assert!(matches!(y as i32, -2..=1));
-            }
-        }
     }
 
     #[test]
@@ -625,8 +589,6 @@ mod native_screen_tests {
         assert_eq!(native_perspective_quotient(0x50000, 512, 64), 0x280000);
         assert_eq!(native_perspective_quotient(-0x50000, 512, 64), -0x280000);
         assert_eq!(projection().project([0x50001, 0, 64]).screen, [5120, 0]);
-        assert_eq!(projection().half_width(4, 1280), (1, 1));
-        assert_eq!(projection().half_width(-4, 1280), (-1, -1));
     }
     #[test]
     fn native_effect_uses_the_integer_point_once_and_invalid_lens_is_unowned() {

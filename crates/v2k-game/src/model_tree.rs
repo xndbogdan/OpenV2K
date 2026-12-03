@@ -22,8 +22,8 @@ use v2k_render::renderer::{
 };
 use v2k_render::{
     mat3_mul, orientation_f32, BillboardMaterial, ExternalFrameMode, FaceMaterial,
-    ModelBillboardDraw, ModelDepthFade, ModelDraw, ModelMesh, ModelNearClip, ModelOverlayKind,
-    ModelPainterNode, ModelTransform, Renderer, ViewPinMode, WorldSurfaceProjection,
+    ModelBillboardDraw, ModelDepthFade, ModelDraw, ModelMesh, ModelNearClip, ModelPainterNode,
+    ModelTransform, Renderer, ViewPinMode, WorldSurfaceProjection,
 };
 
 use crate::model_color::ModelMaterialCache;
@@ -853,7 +853,6 @@ pub struct ModelTreeRenderer<'a> {
     view_pin: ViewPinMode,
     world_surface: Option<WorldSurfaceProjection<'a>>,
     external_frame: ModelTreeExternalFrame<'a>,
-    overlay: ModelOverlayKind,
     style: ModelTreeStyle,
     palette_override: Option<&'a [PaletteEntry]>,
     light_direction_raw: [i32; 3],
@@ -892,7 +891,6 @@ impl<'a> ModelTreeRenderer<'a> {
             view_pin,
             world_surface: None,
             external_frame: ModelTreeExternalFrame::Fixed(ExternalFrameMode::Raw),
-            overlay: ModelOverlayKind::None,
             style: ModelTreeStyle::default(),
             palette_override: None,
             light_direction_raw: RETAIL_ORDINARY_MODEL_LIGHT_DIRECTION_RAW,
@@ -1052,16 +1050,6 @@ impl<'a> ModelTreeRenderer<'a> {
         presentation: crate::actor_emitter_external_frame::ActorEmitterModelPresentation<'a>,
     ) -> Self {
         self.external_frame = ModelTreeExternalFrame::Emitter(presentation);
-        self
-    }
-
-    /// Opt this hierarchy into the terrain-overlay depth policy.
-    ///
-    /// Use for draws that sit on the recovered terrain hit without authored
-    /// type-13 vertices (the Targetter terrain crosshair). All-type-13 world
-    /// surfaces already detect themselves from vertex flags.
-    pub fn with_overlay(mut self, overlay: ModelOverlayKind) -> Self {
-        self.overlay = overlay;
         self
     }
 
@@ -1326,7 +1314,6 @@ impl<'a> ModelTreeRenderer<'a> {
             surface_resolution: ModelSurfaceResolution::Intrinsic,
             world_surface: None,
             external_frame: ExternalFrameMode::Raw,
-            overlay: ModelOverlayKind::None,
             painter: None,
         });
     }
@@ -1451,7 +1438,6 @@ impl<'a> ModelTreeRenderer<'a> {
             surface_resolution,
             world_surface: self.world_surface,
             external_frame,
-            overlay: self.overlay,
             painter: match painter {
                 NodePainter::Tree { parent_instance } => Some(ModelPainterNode {
                     program: geometry.painter_program,
@@ -2535,7 +2521,6 @@ mod tests {
         surface_resolution: ModelSurfaceResolution,
         has_world_surface: bool,
         external_frame: ExternalFrameMode,
-        overlay: ModelOverlayKind,
     }
 
     #[derive(Debug)]
@@ -2642,7 +2627,6 @@ mod tests {
                 surface_resolution: draw.surface_resolution,
                 has_world_surface: draw.world_surface.is_some(),
                 external_frame: draw.external_frame,
-                overlay: draw.overlay,
             });
         }
 
@@ -3624,39 +3608,7 @@ mod tests {
             "the diagnostic shadow toggle must not duplicate WorldSurface faces"
         );
         assert_eq!(renderer.bodies[0].view_pin, ViewPinMode::WorldSurface);
-        assert_eq!(renderer.bodies[0].overlay, ModelOverlayKind::None);
         assert!(renderer.bodies[0].has_world_surface);
-    }
-
-    #[test]
-    fn with_overlay_tags_the_hierarchy_as_a_terrain_surface_draw() {
-        let model = model_entry(
-            0,
-            "terrain-overlay",
-            vec![[0, 0, 0, 0], [0, 100, 0, 0], [0, 0, 0, 100]],
-            vec![0x03, 1, 0, 0, 2, 4, 0x00],
-        );
-        let cache = synthetic_cache_with_terrain(vec![model], None);
-        let colors = ModelMaterialCache::new();
-        let mut renderer = RecordingRenderer::default();
-        ModelTreeRenderer::new(
-            &mut renderer,
-            &cache,
-            &colors,
-            1.0,
-            None,
-            ViewPinMode::WorldSurface,
-        )
-        .with_overlay(ModelOverlayKind::TerrainSurface)
-        .draw_static(
-            0,
-            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
-            [0.0; 3],
-            0,
-            None,
-        );
-        assert_eq!(renderer.bodies.len(), 1);
-        assert_eq!(renderer.bodies[0].overlay, ModelOverlayKind::TerrainSurface);
     }
 
     #[test]

@@ -330,14 +330,7 @@ impl SceneQueue {
 
     /// `FUN_00431A40 -> FUN_00431A60`: queue the sea through the water pass with the
     /// light, counts and shoreline sprites of this frame's ground scan.
-    pub(crate) fn draw_water(
-        &mut self,
-        terrain: &TerrainGrid,
-        _sea_level_y: f32,
-        _color: [f32; 3],
-        retail_tick: i32,
-        _frames: Option<&crate::water::WaterFrames>,
-    ) {
+    pub(crate) fn draw_water(&mut self, terrain: &TerrainGrid, retail_tick: i32) {
         self.settle_models();
         let (Some(inputs), Some(viewport), SceneProjectionAuthority::Native(lens)) =
             (self.water.as_ref(), self.native_viewport, self.authority)

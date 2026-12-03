@@ -22,7 +22,7 @@ The following properties describe the audited **software filler** path:
 | Texture filtering | **Point sampling** (1 texel/pixel) | Software: point. OpenGL: retail Hardware textures | ✓ |
 | **"Bilinear Filtering" menu toggle** | Software reads no setting; the Hardware renderer filters (default on) | OpenGL filters Direct3D textures when on | ✓ |
 | Shading | Separate unlit, uniformly lit and Gouraud face families | Authored normals and solid near/far composition; RGB565 Gouraud packing after affine interpolation | Implemented; matched visual acceptance open |
-| Hidden surface | **Painter's algorithm** — depth-sorted queue, NO z-buffer | Geometric GL depth with explicit painter groups in selected paths | Partial; opaque geometry is not universally equivalent |
+| Hidden surface | **Painter's algorithm** — depth-sorted queue, NO z-buffer | Both renderers drain retail's queue in its order; the OpenGL Depth buffer extra (off by default) adds a depth test | ✓ |
 | Backface cull | Authored anchor/normal plane, strict negative camera dot | Exact world-space equivalent | ✓ |
 | Color depth | 16 bpp RGB565 | Software renderer: RGB565 through the retail fill slots. OpenGL: RGBA8, or an RGB565 target with `fixes.full_colour` off | Software exact on receipts; OpenGL follows retail Hardware |
 
@@ -338,7 +338,6 @@ do not invent a second copy.
 | **Sub-H / draw basis** | Type-14 callbacks run in the same object basis the body uses. `FUN_0046ECF0` then **bypasses** the model transform and projects that world point. | Selector world points feed the edge gate directly. Do not invert type-14 into raw-local and back through `O` for `0x02`/`0x22`. Newant authors six type-13 `0x22` ribbons whose source slots are type-14 primary feet; resolve that callback before terrain projection. The visible legs are twelve type-14 `0x22` plus fourteen `0x02`. | Type-13 blobs on the ground with no insect (newant); spider legs still work because their 40 edges are type-14 | Invert type-14 through the body matrix to "fix" one insect |
 | **Edge width domain** | `FUN_004594C0` divides by 8.8 raw depth (world × 256) | Edge path keeps raw 8.8 end-to-end, `0x3F` near guard, `0x2000` cap | Legs 256× too wide, ribbons across the viewport | Divide by float world depth |
 | **Implicit UVs** | Textured tri `(0,0)/(Umax,0)/(Umax,Vmax)`; quad full rectangle; mirror opcodes keep corner order | Parser stores authored UVs. Handedness lives in the scene basis above. | Purple hut-roof wedges; Klaus masks off the bone | Reverse UVs because one prop looked mirrored |
-| **Overlay depth** | No z-buffer; painter overwrites coplanar terrain | `--overlay-depth-policy terrain-recede` is a window-Z bias | `player4` shadow / Targetter crosshair lose fragments on dry ground | World-Y nudge, global polygon offset, depth-test off |
 | **World alias dependencies** | World tf12/tf13 callbacks run before generators and linked imports | Recursive slots carry raw-local coordinates, optional authoritative callback world points, semantic clip and surface provenance; intrinsic/collision decoding stays separate | Tall fence endpoint or dark dragon quads stretch from wing height to ground | Scale assets, clamp shadow length or project only final draw corners |
 | **Model painter groups** | Signed camera-Z queue keys; sorted/unsorted nested lists | `MaterializedModel.painter_program` → tree queue; isolated `Painter` or validated `OpaqueSceneGroup` → `PainterGroup` depth | Handoff mattes hide Klaus's body; frontend body clips the emblem | Move vertices in Z, draw every black face first, or flatten descendant Z into the enclosing queue |
 | **Klaus matte extent** | Logical aspect expands only outer linked supports in Native | `ModelTreeRootLinkPolicy::KlausMatte`, root slots 2–5 | World leaks at widescreen edges while Klaus is closed | Zoom the camera or stretch the body |
@@ -906,80 +905,22 @@ program is described in [FORMAT_DOCUMENTATION](FORMAT_DOCUMENTATION.md); neither
 render correction nor the user's corrected shooting observation changes
 weapon damage admission.
 
-#### Open ground-surface overlay depth gap
+#### Ground-surface overlays
 
-A port observation on 2026-08-09 reports position-dependent missing
-fragments in both the `player4` ground shadow and the acquired Targetter's
-terrain crosshair. Both remain visually complete over water. This is strongly
-consistent with the known hidden-surface mismatch: retail queues primitives
-through its painter sorter without a z-buffer, while the GL port depth-tests
-these surface presentations against terrain as ordinary geometry.
+The `player4` ground shadow and the Targetter's terrain crosshair lie on the
+ground and paint over it because retail has no z-buffer: view-space Z is only
+the painter sort key (`FUN_00494930` stable merge sort, then the
+`FUN_00494A50` drain), world type-13 callbacks put overlay corners on the
+sampled surface without a world-Y bias, and `FUN_0044DF00` writes the
+crosshair's terrain-facing basis without raising it. Hills in front have
+nearer keys and still occlude. OpenGL drains the same queue, so it needs no
+overlay depth policy (the depth-buffered OpenGL path, which lost fragments of
+both on dry ground, is gone). Under the Depth buffer extra, ground shadows and
+the covering water and infection layers are biased instead.
 
-Check source custody before diagnosing raster depth: missing native tf5 VIEW
-midpoints can reject `player4`'s entire main footprint before submission. That
-separate failure is repaired in [model draw custody](MODEL_DRAW_CUSTODY.md);
-`overlay-always` cannot recover geometry that was never submitted.
-
-The two paths reach that mismatch differently:
-
-- `player4` owns six type-13 source records feeding eight authored footprint
-  triangles. Their corners use the recovered bilinear world-surface callback,
-  while the visible terrain is rasterized as hardware triangles. The surfaces
-  can cross between sampled corners. Commit `40d5ba45` added `LEQUAL` plus
-  `PolygonOffset(-1, -1)` for all-type-13 world-surface faces; that resolves
-  small depth ties but does not guarantee visibility where the two geometric
-  surfaces genuinely cross.
-- Global model 236 is level-3 local model 223, `crosshair1`: a flat
-  twelve-vertex/eight-triangle model with no type-13 records. The Targetter
-  draw path places it directly at the recovered signed-8.8 terrain hit and
-  applies `FUN_0044DF00`'s terrain-facing basis. That draw now opts into
-  `ModelOverlayKind::TerrainSurface` so it shares the type-13 decal depth
-  policy instead of remaining an ordinary world mesh that can lose fragments
-  against terrain. Entity-locked and near-entity crosshairs stay untagged.
-
-Treat this as a shared renderer-policy gap, not an asset-parser correction or
-permission for a global height nudge. Retail evidence, not a guessed lift:
-
-- the software rasterizer has **no z-buffer**. View-space Z is only the
-  painter sort key (`FUN_00494930` stable merge-sort, then `FUN_00494A50`
-  drain). A later primitive overwrites earlier pixels.
-- world type-13 callbacks plant overlay corners **on** the sampled surface
-  (`endpoint Y` is the second terrain/wave/seabed sample). They do not add a
-  world-Y bias.
-- `FUN_0044DF00` builds the Targetter terrain-facing basis from cell-height
-  deltas at the recovered hit. It writes a 3×3; it does not raise the
-  crosshair.
-- therefore retail never "clips into" coplanar ground: the overlay paints
-  after terrain at the same sort depth. Hills in front have nearer keys and
-  still occlude.
-
-The GL depth buffer is a strict occlusion improvement, but testing overlay
-triangles against the hardware terrain mesh reintroduces a test the filler
-never ran (bilinear type-13 / cell-hit Y ≠ terrain-triangle interpolation;
-the Targetter mesh is a rigid `FUN_0044DF00` plane and extends below those
-triangles). `PolygonOffset(1, 1)` is one depth-buffer ULP and does not cover
-that cell-scale mismatch (~one Section-10 height byte is hundreds of ULPs at
-typical gameplay depth). Live default is `terrain-recede`: the opaque terrain
-fill recedes by `PolygonOffset(1, 512)` and classified overlays pull toward
-the eye by `PolygonOffset(-1, -512)`. That is a window-Z bias, not a world-Y
-lift. Foreground geometry and water stay unoffset. `--overlay-depth-policy
-<terrain-recede|decal-offset|overlay-always>`
-(`v2k_render::OverlayDepthPolicy`, GL backend only; presentation-only):
-
-- `terrain-recede` (omitted) is the live policy described above.
-- `decal-offset` recedes nothing on terrain and only pulls classified overlay
-  faces. Use it if a large terrain recede makes hull or feet poke through.
-- `overlay-always` is diagnosis only: overlay faces skip the depth test
-  (foreground hills can no longer occlude them). Missing fragments under this
-  policy would rule out depth as the cause.
-
-Acceptance requires complete, stable `player4` shadow and terrain-crosshair
-coverage across slopes and terrain-cell boundaries, unchanged water behavior,
-and preserved occlusion by foreground terrain and world geometry. Validate
-other authored type-13 footprints as a regression set. Do not use blanket
-depth-test suppression, a global polygon offset, or a model/world Y offset;
-`terrain-recede` is scoped to the opaque terrain fill precisely so it does not
-become that forbidden global offset.
+A missing footprint can also be a custody failure before any rasterizing:
+missing native tf5 VIEW midpoints can reject `player4`'s main footprint (see
+[model draw custody](MODEL_DRAW_CUSTODY.md)).
 
 The Level-1 cargo weight illustrates the distinction between projected model
 geometry and baked terrain lighting. Model 81 includes a type-13 quad textured

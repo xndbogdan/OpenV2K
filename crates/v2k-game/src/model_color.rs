@@ -251,23 +251,6 @@ impl ModelMaterialCache {
         }
 
         let (atlas, entry) = cache.global_sprite(sprite_id)?;
-        if renderer.hardware_textures() {
-            // Retail's Direct3D texture without its border: clamping a
-            // texture of its own reads the same texels.
-            let (width, height, bordered) =
-                crate::terrain_render::hardware_rgba(atlas.hardware_texture(entry).ok()?);
-            let row = ((width + 2) * 4) as usize;
-            let inner: Vec<u8> = bordered
-                .chunks_exact(row)
-                .skip(1)
-                .take(height as usize)
-                .flat_map(|line| &line[4..row - 4])
-                .copied()
-                .collect();
-            let texture = renderer.create_hardware_texture(&inner, width, height)?;
-            self.sprite_textures.borrow_mut().insert(sprite_id, texture);
-            return Some(texture);
-        }
         // Raw RGB555 texels have no palette rows. Decode their intrinsic
         // colour and retain the direct RGBA upload; draw policy owns lighting.
         let decoded = atlas

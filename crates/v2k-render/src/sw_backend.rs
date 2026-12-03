@@ -415,16 +415,8 @@ impl Renderer for SoftwareRenderer {
             .draw_terrain(terrain, colors, frames, lights, elapsed_micros);
     }
 
-    fn draw_water(
-        &mut self,
-        terrain: &TerrainGrid,
-        sea_level_y: f32,
-        color: [f32; 3],
-        retail_tick: i32,
-        frames: Option<&crate::water::WaterFrames>,
-    ) {
-        self.scene
-            .draw_water(terrain, sea_level_y, color, retail_tick, frames);
+    fn draw_water(&mut self, terrain: &TerrainGrid, retail_tick: i32) {
+        self.scene.draw_water(terrain, retail_tick);
     }
 
     fn draw_world_sprites(&mut self, sprites: &[crate::renderer::WorldSprite]) {

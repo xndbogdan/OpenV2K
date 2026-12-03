@@ -245,16 +245,15 @@ use v2k_render::sound::{
 use v2k_render::{
     mat3_mul, orientation_from_ypr, project_particle_center, AudioPlayer, Camera, CapturedFrame,
     ControllerLayout, ExternalFrameMode, FrameCaptureSource, GameConfig, GameEvent, GameWindow,
-    ModelDepthFade, ModelNearClip, ModelOverlayKind, MusicPlayer, NativePalette, NativeSprite,
-    NativeTexels, PointerMode, ProjectionEffect, RenderScene, Renderer, RendererChoice,
-    SoundListener, SoundManager, SpriteFog, TextureId, ViewPinMode, WindowMode, WorldSprite,
-    WorldSpriteBlend, HALF_ADDITIVE_ALPHA,
+    ModelDepthFade, ModelNearClip, MusicPlayer, NativePalette, NativeSprite, NativeTexels,
+    PointerMode, ProjectionEffect, RenderScene, Renderer, RendererChoice, SoundListener,
+    SoundManager, SpriteFog, TextureId, ViewPinMode, WindowMode, WorldSprite, WorldSpriteBlend,
+    HALF_ADDITIVE_ALPHA,
 };
 
 /// Sea-plane tint for the translucent water pass. A flat sea blue stands in
 /// for the engine's animated Section 9 water sprite frames (not yet wired);
 /// the ~50% alpha is applied in the renderer to match the engine's blend.
-const WATER_COLOR: [f32; 3] = [0.12, 0.32, 0.52];
 
 /// The render-context far word `FUN_0043D410` reads in Intro2, as captured
 /// (`0x004D0560`; Intro2's Section-13 +0x88 is 24 cells). It is deliberately
@@ -1747,10 +1746,6 @@ struct Cli {
     vtol_trace: Option<PathBuf>,
 
     /// Controlled depth policy for ground-surface overlays (RENDER_PIPELINE.md).
-    /// Presentation-only. Omitted uses retail painter analogue (`terrain-recede`).
-    #[arg(long, value_enum)]
-    overlay_depth_policy: Option<OverlayDepthPolicyArg>,
-
     /// Game-controller layout for this run, overriding the saved one
     /// (`controller_layout` in port-config.json).
     #[arg(long, value_enum)]
@@ -1940,27 +1935,6 @@ impl ControllerLayoutArg {
             Self::PcOriginal => ControllerLayout::PcOriginal,
             Self::ConsoleOriginal => ControllerLayout::ConsoleOriginal,
             Self::Remastered => ControllerLayout::Remastered,
-        }
-    }
-}
-
-/// CLI spelling of [`v2k_render::OverlayDepthPolicy`].
-#[derive(Copy, Clone, Debug, ValueEnum)]
-enum OverlayDepthPolicyArg {
-    /// Previous port workaround: overlay-side LEQUAL plus a small polygon offset.
-    DecalOffset,
-    /// Recede the opaque terrain fill so later overlays win ties (retail painter).
-    TerrainRecede,
-    /// Diagnosis only: terrain-conformant overlay faces skip the depth test.
-    OverlayAlways,
-}
-
-impl OverlayDepthPolicyArg {
-    const fn to_policy(self) -> v2k_render::OverlayDepthPolicy {
-        match self {
-            Self::DecalOffset => v2k_render::OverlayDepthPolicy::DecalOffset,
-            Self::TerrainRecede => v2k_render::OverlayDepthPolicy::TerrainRecede,
-            Self::OverlayAlways => v2k_render::OverlayDepthPolicy::OverlayAlways,
         }
     }
 }
@@ -2155,9 +2129,6 @@ fn run_cli_game(
         cli.skip_intro || enter_world_immediately,
         enter_world_immediately,
         cli.vtol_trace.as_deref(),
-        cli.overlay_depth_policy
-            .unwrap_or(OverlayDepthPolicyArg::TerrainRecede)
-            .to_policy(),
         RunOverrides {
             controller_layout: cli.controller_layout.map(ControllerLayoutArg::to_layout),
             beam_commands: cli.beam_commands,
@@ -2406,7 +2377,6 @@ fn run_game(
     skip_intro: bool,
     enter_world_immediately: bool,
     vtol_trace_path: Option<&Path>,
-    overlay_depth_policy: v2k_render::OverlayDepthPolicy,
     overrides: RunOverrides,
     mut probe: probe::ProbeRun,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -2520,10 +2490,6 @@ fn run_game(
 
     let initial_menu_size = config.detail.menu_virtual_size();
     renderer.set_scaling_mode(config.scaling, initial_menu_size.0, initial_menu_size.1);
-    renderer.set_overlay_depth_policy(overlay_depth_policy);
-    if overlay_depth_policy == v2k_render::OverlayDepthPolicy::OverlayAlways {
-        log!("Overlay depth diagnosis policy active: {overlay_depth_policy:?} (presentation only)");
-    }
     let mut display_modes = start_display(&game_window, renderer.as_mut(), &mut config);
     tape.display(config.resolution());
     if let Some(recorded) = replay_display.filter(|&size| size != config.resolution()) {
@@ -2982,8 +2948,6 @@ fn run_game(
     let mut pending_failed_world_interior_request = false;
     let mut main_base_level_abort = MainBaseAbortBridgeState::default();
     let mut next_world_control_load_generation = NonZeroU64::new(1).unwrap();
-    // Per-level shoreline frame set (GPU texture); rebuilt on level load.
-    let mut water_frames: Option<v2k_render::WaterFrames> = None;
     // Per-level opaque terrain transition frames (120 canonical sprites).
     let mut terrain_frames: Option<v2k_render::TerrainFrames> = None;
     // Original scrolling 32×32 signed terrain-light field.
@@ -3275,7 +3239,6 @@ fn run_game(
                         match replace_renderer(&game_window, &mut renderer, &config) {
                             Ok(backend) => {
                                 actual_backend = backend;
-                                renderer.set_overlay_depth_policy(overlay_depth_policy);
                                 if let Err(error) =
                                     renderer.set_display(run_display(&config, probe.hidden))
                                 {
@@ -3292,12 +3255,6 @@ fn run_game(
                                             &session.cache,
                                             renderer.as_mut(),
                                         );
-                                }
-                                if water_frames.is_some() {
-                                    water_frames = v2k_game::water::build_water_frames(
-                                        &session.cache,
-                                        renderer.as_mut(),
-                                    );
                                 }
                                 log!("Renderer: {}", renderer.backend_name());
                             }
@@ -4434,11 +4391,8 @@ fn run_game(
                                         retail_tick,
                                         extra_lives,
                                     }) {
-                                        Ok(terrain_changed) => {
+                                        Ok(_) => {
                                             log!("Cheat: Complete this World");
-                                            if terrain_changed {
-                                                renderer.invalidate_terrain_cache();
-                                            }
                                         }
                                         Err(block) => {
                                             eprintln!(
@@ -4717,7 +4671,6 @@ fn run_game(
                                     projection: world_projection,
                                     sky: sky_background.as_ref(),
                                     terrain_frames: terrain_frames.as_ref(),
-                                    water_frames: water_frames.as_ref(),
                                     abort_frame: main_base_level_abort.submitted_frame_request(),
                                     craft: &player_craft,
                                     hull: &player_hull,
@@ -5452,18 +5405,12 @@ fn run_game(
                 }
                 // Drop the previous level's cached terrain mesh so this level
                 // rebuilds its own (the cache is not keyed on the grid).
-                renderer.invalidate_terrain_cache();
                 terrain_lights.clear();
-                if let Some(old) = terrain_frames.take() {
-                    for texture in old.textures() {
-                        renderer.destroy_texture(texture);
-                    }
-                }
                 card_yield!("level checks and music");
                 let cache = &session.cache;
                 let prepared_terrain =
                     beside_card!(v2k_game::terrain_render::prepare_terrain_frames(cache));
-                terrain_frames = prepared_terrain.and_then(|prepared| {
+                terrain_frames = prepared_terrain.map(|prepared| {
                     v2k_game::terrain_render::upload_terrain_frames(
                         prepared,
                         &session.cache,
@@ -5471,7 +5418,10 @@ fn run_game(
                     )
                 });
                 card_yield!("terrain upload");
-                match &terrain_frames {
+                match terrain_frames
+                    .as_ref()
+                    .and_then(|frames| frames.native.as_ref())
+                {
                     Some(_) => log!("Terrain: 120 canonical + 5 infection shapes loaded"),
                     None => log!("Terrain: transition sprites unavailable — diagnostic fallback"),
                 }
@@ -5492,24 +5442,7 @@ fn run_game(
                     ),
                     _ => log!("Sky: authored background colour unavailable"),
                 }
-                // Rebuild the shoreline frame set for this level (5 shape
-                // sprites at terrain_sprite_base+125, see v2k_game::water).
-                if let Some(old) = water_frames.take() {
-                    for texture in old.textures() {
-                        renderer.destroy_texture(texture);
-                    }
-                }
-                water_frames =
-                    v2k_game::water::build_water_frames(&session.cache, renderer.as_mut());
-                match &water_frames {
-                    Some(_) => log!("Water: textured shoreline frames loaded"),
-                    None => {
-                        if session.cache.terrain().is_some_and(|t| t.water_enabled()) {
-                            log!("Water: shoreline sprites unavailable — flat-color fallback");
-                        }
-                    }
-                }
-                card_yield!("sky and water frames");
+                card_yield!("sky");
                 let load_time = start.elapsed();
                 log!(
                     "Level {} loaded in {:.1}ms",
@@ -5753,7 +5686,6 @@ fn run_game(
                         .cache
                         .level_terrain_mut()
                         .expect("native world terrain") = terrain;
-                    renderer.invalidate_terrain_cache();
                 }
                 // 42E570 finishes authored construction and completed-world terrain
                 // writes before 44AFB0 builds the persistent radar. 451710 restores
@@ -6620,9 +6552,6 @@ fn run_game(
                             specialized_actor_task_error_reported = true;
                         }
                     }
-                    if specialized_pass.terrain_changed {
-                        renderer.invalidate_terrain_cache();
-                    }
                     if specialized_pass.progressive_death_presentation_requested {
                         main_base_level_abort.outer_frame_sequence.request();
                     }
@@ -6826,9 +6755,6 @@ fn run_game(
                     let completed = static_damage.complete_node_batch(token);
                     debug_assert!(completed, "applied static node remains registered");
                 }
-                if session.cache.take_level_terrain_presentation_dirty() {
-                    renderer.invalidate_terrain_cache();
-                }
                 // ED10 precedes physical particles and active contacts. Its
                 // current eye is retained even if a later contact moves or
                 // destroys the Section-2 camera subject.
@@ -6950,9 +6876,6 @@ fn run_game(
                         other => log!("Intro2 contact: {other:?}"),
                     }
                 }
-                if session.cache.take_level_terrain_presentation_dirty() {
-                    renderer.invalidate_terrain_cache();
-                }
                 world_fx.process_pending();
 
                 // Retail's Intro2 clock, actors, effects, and hidden camera
@@ -7021,7 +6944,6 @@ fn run_game(
                             menu_fonts.as_ref(),
                             sky_background.as_ref(),
                             terrain_frames.as_ref(),
-                            water_frames.as_ref(),
                             OpeningWorldEffects {
                                 terrain_lights: &mut terrain_lights,
                                 world_fx: &mut world_fx,
@@ -7055,7 +6977,6 @@ fn run_game(
                             menu_fonts.as_ref(),
                             sky_background.as_ref(),
                             terrain_frames.as_ref(),
-                            water_frames.as_ref(),
                             OpeningWorldEffects {
                                 terrain_lights: &mut terrain_lights,
                                 world_fx: &mut world_fx,
@@ -7157,9 +7078,6 @@ fn run_game(
                 for delivery in &effects.entity_deliveries {
                     log!("Intro2 closing impact: {delivery:?}");
                 }
-                if session.cache.take_level_terrain_presentation_dirty() {
-                    renderer.invalidate_terrain_cache();
-                }
                 world_fx.process_pending();
                 // 453E00 switches to 4D0918 once Klaus is closed; FUN_004942E0
                 // skips the draw chain of a pass whose tick switched.
@@ -7201,7 +7119,6 @@ fn run_game(
                             menu_fonts.as_ref(),
                             sky_background.as_ref(),
                             terrain_frames.as_ref(),
-                            water_frames.as_ref(),
                             OpeningWorldEffects {
                                 terrain_lights: &mut terrain_lights,
                                 world_fx: &mut world_fx,
@@ -7309,9 +7226,6 @@ fn run_game(
                 for delivery in &effects.entity_deliveries {
                     log!("Closing leg impact: {delivery:?}");
                 }
-                if session.cache.take_level_terrain_presentation_dirty() {
-                    renderer.invalidate_terrain_cache();
-                }
                 world_fx.process_pending();
                 // 453E00 follows 50C00's visit and switches once Klaus is
                 // closed; FUN_004942E0 skips the draw chain of that pass.
@@ -7351,7 +7265,6 @@ fn run_game(
                             projection: world_projection,
                             sky: sky_background.as_ref(),
                             terrain_frames: terrain_frames.as_ref(),
-                            water_frames: water_frames.as_ref(),
                             abort_frame: main_base_level_abort.submitted_frame_request(),
                             craft: &player_craft,
                             hull: &player_hull,
@@ -7541,9 +7454,6 @@ fn run_game(
                             &mut particle_collision_error_reported,
                         );
                     }
-                    if session.cache.take_level_terrain_presentation_dirty() {
-                        renderer.invalidate_terrain_cache();
-                    }
                     world_fx.process_pending();
                     // The visit follows 450C00: the eye saw the proxy before
                     // this frame's step.
@@ -7584,7 +7494,6 @@ fn run_game(
                             world_projection: Some(world_projection),
                             sky: sky_background.as_ref(),
                             terrain_frames: terrain_frames.as_ref(),
-                            water_frames: water_frames.as_ref(),
                             terrain_lights: &mut terrain_lights,
                             world_fx: &mut world_fx,
                             explosion_lights: &[],
@@ -9314,9 +9223,6 @@ fn run_game(
                                 stop.phase, stop.terrain_changed
                             );
                         }
-                        if session.cache.take_level_terrain_presentation_dirty() {
-                            renderer.invalidate_terrain_cache();
-                        }
                     };
                 }
                 let mut emitter_angle_words = None;
@@ -10306,9 +10212,6 @@ fn run_game(
                         extra_lives: player_campaign_progress.extra_lives(),
                     },
                 );
-                if live_mouths.terrain_changed {
-                    renderer.invalidate_terrain_cache();
-                }
                 for event in live_mouths.events {
                     match event {
                         v2k_game::hive_mouth::LiveHiveMouthEvent::Blocked { hive, body, block } => {
@@ -12164,10 +12067,6 @@ fn run_game(
                     }
                 }
 
-                if session.cache.take_level_terrain_presentation_dirty() {
-                    renderer.invalidate_terrain_cache();
-                }
-
                 // Retail walks every active entity pair after the particle
                 // pass. The bounded Main Base adapter owns the proven
                 // native-person conversion transaction before the player-subject
@@ -12563,7 +12462,6 @@ fn run_game(
                                 let world_effects = report.world_effects.summary();
                                 if report.world_effects.terrain_dirty() || report.terrain.is_some()
                                 {
-                                    renderer.invalidate_terrain_cache();
                                 }
                                 if let Some(outcome) = report.terrain {
                                     log!(
@@ -12627,7 +12525,6 @@ fn run_game(
                                 }
 
                                 if let Some(outcome) = fallback.terrain {
-                                    renderer.invalidate_terrain_cache();
                                     log!(
                                         "Main Base terminal fallback: darkened {} terrain light cells, activated {} object cells ({} calls, {} kind-10 RNG draws)",
                                         outcome.darkened_light_cells,
@@ -12897,7 +12794,6 @@ fn run_game(
                         world_projection: Some(world_projection),
                         sky: sky_background.as_ref(),
                         terrain_frames: terrain_frames.as_ref(),
-                        water_frames: water_frames.as_ref(),
                         terrain_lights: &mut terrain_lights,
                         world_fx: &mut world_fx,
                         explosion_lights: &base_factory_progression.explosion_lights,
@@ -13627,7 +13523,6 @@ struct GameplayWorldFrame<'a> {
     world_projection: Option<WorldProjection>,
     sky: Option<&'a v2k_game::sky::SkyBackground>,
     terrain_frames: Option<&'a v2k_render::TerrainFrames>,
-    water_frames: Option<&'a v2k_render::WaterFrames>,
     terrain_lights: &'a mut v2k_render::TerrainLightWindow,
     world_fx: &'a mut WorldFx,
     explosion_lights: &'a [TerrainExplosionLight],
@@ -13726,7 +13621,6 @@ fn draw_gameplay_world(
         world_projection,
         sky,
         terrain_frames,
-        water_frames,
         terrain_lights,
         world_fx,
         explosion_lights,
@@ -14523,13 +14417,7 @@ fn draw_gameplay_world(
     if let Some(terrain) = cache.terrain() {
         if terrain.water_enabled() {
             lend(renderer, true);
-            renderer.draw_water(
-                terrain,
-                terrain.sea_level_world_y(),
-                WATER_COLOR,
-                retail_tick as i32,
-                water_frames,
-            );
+            renderer.draw_water(terrain, retail_tick as i32);
             lend(renderer, false);
         }
     }
@@ -14603,7 +14491,6 @@ fn render_opening_cinematic(
     fonts: Option<&v2k_game::menu_text::MenuFonts>,
     sky: Option<&v2k_game::sky::SkyBackground>,
     terrain_frames: Option<&v2k_render::TerrainFrames>,
-    water_frames: Option<&v2k_render::WaterFrames>,
     effects: OpeningWorldEffects<'_>,
     billboard_sprite_id: u16,
     retail_tick: u32,
@@ -15047,13 +14934,7 @@ fn render_opening_cinematic(
 
     if let Some(terrain) = cache.terrain() {
         if terrain.water_enabled() {
-            renderer.draw_water(
-                terrain,
-                terrain.sea_level_world_y(),
-                WATER_COLOR,
-                retail_tick as i32,
-                water_frames,
-            );
+            renderer.draw_water(terrain, retail_tick as i32);
         }
     }
 
@@ -15401,24 +15282,20 @@ fn draw_targetter_overlay(
     let Some(player) = entities.player() else {
         return;
     };
-    let (orientation, overlay_kind) = match crosshair.kind {
+    let orientation = match crosshair.kind {
         TargetterCrosshairKind::Terrain => {
             let Some(terrain) = cache.terrain() else {
                 return;
             };
-            (
-                targetter_terrain_orientation(
-                    terrain,
-                    crosshair.position_raw,
-                    player_model_orientation(player_craft, player),
-                ),
-                ModelOverlayKind::TerrainSurface,
+            targetter_terrain_orientation(
+                terrain,
+                crosshair.position_raw,
+                player_model_orientation(player_craft, player),
             )
         }
-        TargetterCrosshairKind::ExactEntity | TargetterCrosshairKind::NearEntity => (
-            player_model_orientation(player_craft, player),
-            ModelOverlayKind::None,
-        ),
+        TargetterCrosshairKind::ExactEntity | TargetterCrosshairKind::NearEntity => {
+            player_model_orientation(player_craft, player)
+        }
     };
     let mut vars = AnimVars::default();
     vars.dynamic[0] = (retail_tick & 0xffff) as i32;
@@ -15441,7 +15318,6 @@ fn draw_targetter_overlay(
         retail_tick as i32,
     )
     .with_view(camera.into())
-    .with_overlay(overlay_kind)
     .draw_linked(
         crosshair.model_id,
         orientation,

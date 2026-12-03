@@ -1145,8 +1145,8 @@ impl PreparedNode {
 mod tests {
     use super::*;
     use crate::renderer::{
-        ExternalFrameMode, FaceMaterial, ModelDepthPolicy, ModelMesh, ModelOverlayKind,
-        ModelSurfaceResolution, ModelTransform, ViewPinMode,
+        ExternalFrameMode, FaceMaterial, ModelDepthPolicy, ModelMesh, ModelSurfaceResolution,
+        ModelTransform, ViewPinMode,
     };
     use v2k_formats::models::ModelEntry;
 
@@ -1206,7 +1206,6 @@ mod tests {
             surface_resolution: ModelSurfaceResolution::Intrinsic,
             world_surface: None,
             external_frame: ExternalFrameMode::Raw,
-            overlay: ModelOverlayKind::None,
             painter: None,
         };
         let scene = PreparedNode::test_triangles(&[]).scene;
@@ -1254,7 +1253,6 @@ mod tests {
             surface_resolution: ModelSurfaceResolution::Intrinsic,
             world_surface: None,
             external_frame: ExternalFrameMode::Raw,
-            overlay: ModelOverlayKind::None,
             painter: None,
         };
         let mut scene = PreparedNode::test_triangles(&[]).scene;

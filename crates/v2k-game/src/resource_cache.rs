@@ -36,8 +36,8 @@ pub struct ResourceCache {
     level_abort_terrain_transformed: bool,
     /// Persistent 4AFB0/4AB20 terrain raster; its refreshes share world RNG.
     level_terrain_radar: Option<crate::gameplay_radar::TerrainRadar>,
-    /// A live material/light write requires the next terrain submission to
-    /// rebuild its cached mesh, including after a later radar refresh block.
+    /// A live material/light write happened. Both renderers now read the
+    /// terrain every frame, so only the mutation tests consume this.
     level_terrain_presentation_dirty: bool,
     /// `FUN_00438F60`'s subscriptions in network play; `None` outside it and
     /// while a peer's terrain is applied (`004DC9B4`).
@@ -739,7 +739,7 @@ impl ResourceCache {
         self.level_terrain_presentation_dirty = true;
     }
 
-    /// Consume the terrain rebuild request made by a live program write.
+    /// Consume the record of a live terrain write.
     pub fn take_level_terrain_presentation_dirty(&mut self) -> bool {
         std::mem::take(&mut self.level_terrain_presentation_dirty)
     }

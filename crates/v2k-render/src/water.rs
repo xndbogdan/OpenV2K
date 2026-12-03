@@ -28,8 +28,6 @@
 //! and cross-checked by the decoded sprites: shape 0 has water in its (0,H)
 //! corner, matching code 8's identity rotation.
 
-use crate::renderer::TextureId;
-
 /// One marching-squares table entry: which of the 5 shoreline shape frames to
 /// draw, and which texture slot each of the 4 quad corners maps to.
 #[derive(Debug, Clone, Copy)]
@@ -125,60 +123,6 @@ pub const SHORELINE_BASE_OFFSET: u32 = 125;
 /// Shoreline shape sprites per level.
 pub const SHORELINE_FRAME_COUNT: u32 = 5;
 
-/// GPU-resident shoreline frame set for one level: the 5 shape sprites packed
-/// into a single texture, plus each frame's UV sub-rect (u0, v0, u1, v1).
-///
-/// Retail's water span is `dst = texel + dst/2`: the backend blends it with
-/// alpha 0.5 over the converter's doubled texels. Palette index zero is the
-/// transparent dry part of the partial tiles.
-#[derive(Debug)]
-pub struct WaterFrames {
-    /// Strip of the 5 shapes as Direct3D textures, borders included.
-    pub texture: TextureId,
-    /// Per-shape UV rect in the packed texture, half-texel inset.
-    pub frame_uvs: [[f32; 4]; 5],
-    /// Section-6 mapping from water shade input 0..7 to palette row 0..31.
-    pub shade_rows: [u8; 8],
-    /// The water pass traverses the same per-level bounded scan as terrain.
-    pub scan_columns: u32,
-    pub scan_rows: u32,
-}
-
-impl WaterFrames {
-    pub fn palette_shade(&self, shade: u8) -> u8 {
-        self.shade_rows[shade.min(7) as usize]
-    }
-
-    pub fn textures(&self) -> [TextureId; 1] {
-        [self.texture]
-    }
-}
-
-/// Evaluate one integer water-lattice point with the executable's signed
-/// wrapping 50 Hz tick. Keeping the tick integral all the way into
-/// `water_surface_raw` avoids the loss of individual ticks once a floating
-/// elapsed-seconds clock grows beyond `f32` integer precision.
-pub(crate) fn surface_y_at_cell(
-    x_cell: i32,
-    z_cell: i32,
-    retail_tick: i32,
-    sea_y: f32,
-    terrain_y: f32,
-) -> f32 {
-    if !sea_y.is_finite() || !terrain_y.is_finite() {
-        return terrain_y;
-    }
-
-    let position_raw = |cell: i32| cell.wrapping_mul(256) as i16;
-    let height_raw = |height: f32| ((height * 256.0).round() as i32) as i16;
-    f32::from(v2k_formats::terrain::water_surface_raw(
-        [position_raw(x_cell), position_raw(z_cell)],
-        height_raw(sea_y),
-        height_raw(terrain_y),
-        v2k_formats::terrain::WaterAnimation::Animated { tick: retail_tick },
-    )) / 256.0
-}
-
 /// Water-vertex palette shade from `FUN_004321E0`:
 /// `clamp(((wave_y - previous_wave_y) >> 5) + 3 + light, 0, 7)`.
 /// Heights are signed engine world-Y values (one port cell = 256 units).
@@ -197,50 +141,6 @@ mod tests {
         assert_eq!(vertex_shade(68, 100, 0), 2);
         assert_eq!(vertex_shade(100, 100, 4), 7);
         assert_eq!(vertex_shade(-1000, 1000, 0), 0);
-    }
-
-    #[test]
-    fn water_surface_keeps_the_retail_tick_integral_past_f32_precision() {
-        let exact_tick = 16_777_217;
-        let rounded_tick = exact_tick as f32 as i32;
-        assert_ne!(exact_tick, rounded_tick);
-
-        let exact = surface_y_at_cell(0x12, 0x34, exact_tick, 16.0, -16.0);
-        let rounded = surface_y_at_cell(0x12, 0x34, rounded_tick, 16.0, -16.0);
-        assert_ne!(exact, rounded);
-    }
-
-    #[test]
-    fn water_surface_tick_preserves_signed_wrapping_semantics() {
-        let expected = v2k_formats::terrain::wave_surface_raw(
-            (0x1234_i32 * 256) as i16,
-            (-0x2345_i32 * 256) as i16,
-            i32::MIN,
-            (16_i32 * 256) as i16,
-            (-16_i32 * 256) as i16,
-        );
-        assert_eq!(
-            surface_y_at_cell(0x1234, -0x2345, i32::MIN, 16.0, -16.0),
-            f32::from(expected) / 256.0
-        );
-    }
-
-    #[test]
-    fn dry_shoreline_corners_remain_on_the_sea_plane() {
-        // Original PE 445920 at the hut crater's X/Z and tick 342 returns
-        // -847 for these dry neighbours, not their terrain heights.
-        let sea = -847.0 / 256.0;
-        for terrain_raw in [-847, -832, -800, -256, 0, 1024] {
-            assert_eq!(
-                surface_y_at_cell(144, 128, 342, sea, terrain_raw as f32 / 256.0),
-                sea,
-            );
-        }
-        // The same PE call at the wet crater centre still displaces the sea.
-        assert_eq!(
-            surface_y_at_cell(144, 128, 342, sea, -896.0 / 256.0),
-            -855.0 / 256.0,
-        );
     }
 
     /// Frame class must match the popcount structure of the code:
@@ -297,5 +197,74 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Evaluate one integer water-lattice point with the executable's signed
+    /// wrapping 50 Hz tick. Keeping the tick integral all the way into
+    /// `water_surface_raw` avoids the loss of individual ticks once a floating
+    /// elapsed-seconds clock grows beyond `f32` integer precision.
+    fn surface_y_at_cell(
+        x_cell: i32,
+        z_cell: i32,
+        retail_tick: i32,
+        sea_y: f32,
+        terrain_y: f32,
+    ) -> f32 {
+        if !sea_y.is_finite() || !terrain_y.is_finite() {
+            return terrain_y;
+        }
+
+        let position_raw = |cell: i32| cell.wrapping_mul(256) as i16;
+        let height_raw = |height: f32| ((height * 256.0).round() as i32) as i16;
+        f32::from(v2k_formats::terrain::water_surface_raw(
+            [position_raw(x_cell), position_raw(z_cell)],
+            height_raw(sea_y),
+            height_raw(terrain_y),
+            v2k_formats::terrain::WaterAnimation::Animated { tick: retail_tick },
+        )) / 256.0
+    }
+
+    #[test]
+    fn water_surface_keeps_the_retail_tick_integral_past_f32_precision() {
+        let exact_tick = 16_777_217;
+        let rounded_tick = exact_tick as f32 as i32;
+        assert_ne!(exact_tick, rounded_tick);
+
+        let exact = surface_y_at_cell(0x12, 0x34, exact_tick, 16.0, -16.0);
+        let rounded = surface_y_at_cell(0x12, 0x34, rounded_tick, 16.0, -16.0);
+        assert_ne!(exact, rounded);
+    }
+
+    #[test]
+    fn water_surface_tick_preserves_signed_wrapping_semantics() {
+        let expected = v2k_formats::terrain::wave_surface_raw(
+            (0x1234_i32 * 256) as i16,
+            (-0x2345_i32 * 256) as i16,
+            i32::MIN,
+            (16_i32 * 256) as i16,
+            (-16_i32 * 256) as i16,
+        );
+        assert_eq!(
+            surface_y_at_cell(0x1234, -0x2345, i32::MIN, 16.0, -16.0),
+            f32::from(expected) / 256.0
+        );
+    }
+
+    #[test]
+    fn dry_shoreline_corners_remain_on_the_sea_plane() {
+        // Original PE 445920 at the hut crater's X/Z and tick 342 returns
+        // -847 for these dry neighbours, not their terrain heights.
+        let sea = -847.0 / 256.0;
+        for terrain_raw in [-847, -832, -800, -256, 0, 1024] {
+            assert_eq!(
+                surface_y_at_cell(144, 128, 342, sea, terrain_raw as f32 / 256.0),
+                sea,
+            );
+        }
+        // The same PE call at the wet crater centre still displaces the sea.
+        assert_eq!(
+            surface_y_at_cell(144, 128, 342, sea, -896.0 / 256.0),
+            -855.0 / 256.0,
+        );
     }
 }
