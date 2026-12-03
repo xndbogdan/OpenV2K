@@ -70,6 +70,10 @@ fn combat_410b0_birth_selects_own_underwater_descriptor_at_sea_equality() {
         (56, 1, 56),
         (38, 0, 46),
         (38, 1, 38),
+        (3, 0, 46),
+        (39, 0, 46),
+        (57, 0, 46),
+        (57, 1, 57),
     ] {
         let mut fx = WorldFx::new();
         let rng = fx.rng_state;
@@ -116,30 +120,14 @@ fn combat_410b0_birth_selects_own_underwater_descriptor_at_sea_equality() {
 }
 
 #[test]
-fn combat_bolt_scope_keeps_distinct_57_out_of_constructor_and_callbacks() {
+fn combat_bolt_scope_keeps_distinct_57_out_of_the_bolt_callbacks() {
     for class in [57] {
-        let mut fx = WorldFx::new();
-        assert!(fx
-            .materialize_combat_projectile_410b0(
-                DescriptorParticleRequest {
-                    source_class: class,
-                    position_raw: [0; 3],
-                    velocity_raw: [0; 3],
-                    owner: None,
-                    suppresses_impact_damage: false,
-                },
-                ParticleEnvironment::Dry,
-                0,
-            )
-            .is_none());
         assert!(CombatProjectileProgram::for_class(class).is_none());
         // Class 57 gained its own F590 sweep (G39), unrelated to the bolts.
         assert!(matches!(
             super::super::projectile_sweep::ProjectileModelSweepProgram::for_class(class),
             Some(super::super::projectile_sweep::ProjectileModelSweepProgram::FreedOnStatic { .. })
         ));
-        assert_eq!(fx.particle_count(), 0);
-        assert_eq!(fx.rng_state, 0);
     }
 }
 

@@ -54,6 +54,26 @@ impl TurretBoltPair {
     }
 }
 
+/// `FUN_004410B0`: the class and raw height shift 440A60 receives for a birth
+/// above, or at/below, the flat sea; `None` where retail births nothing. Its
+/// plasma pairs (17/18) and class35's above-sea velocity have no caller here.
+pub(super) const fn retag_410b0(class: u8, submerged: bool) -> Option<(u8, i16)> {
+    if !submerged {
+        return match class {
+            42..=46 => None,
+            _ => Some((class, 0)),
+        };
+    }
+    match class {
+        3 | 38 | 39 | 57 => Some((TYPE13_PROJECTILE_UNDERWATER_PARTICLE_CLASS, -100)),
+        49 => Some((TurretBoltPair::Class49.submerged(), 0)),
+        55 => Some((TurretBoltPair::Class55.submerged(), 0)),
+        56 => Some((TurretBoltPair::Class56.submerged(), 0)),
+        32 | 34 | 35 | 40 => None,
+        _ => Some((class, 0)),
+    }
+}
+
 impl CombatProjectileProgram {
     pub(super) fn for_class(class: u8) -> Option<Self> {
         let descriptor = particle_descriptor(class)?;
@@ -140,36 +160,17 @@ fn flat_sea_raw(environment: ParticleEnvironment<'_>) -> Option<i16> {
 }
 
 impl WorldFx {
-    /// The proven 4E770 particle rows for methods10/12/13/14 call 410B0 before
-    /// 40A60. Other 410B0 input classes have distinct policies and are not
-    /// admitted through this combat-projectile constructor.
+    /// A birth through `FUN_004410B0`: [`retag_410b0`], then 440A60.
     pub fn materialize_combat_projectile_410b0(
         &mut self,
         mut request: DescriptorParticleRequest,
         environment: ParticleEnvironment<'_>,
         retail_tick: u32,
     ) -> Option<CombatProjectileBirth> {
-        // Method 18's class2 passes unchanged; the method-15 auxiliary's
-        // class32 is dropped at or below the sea plane (4410EB).
-        if !matches!(request.source_class, 2 | 32 | 38 | 49 | 55 | 56) {
-            return None;
-        }
-        if flat_sea_raw(environment).is_some_and(|sea| request.position_raw[1] <= sea) {
-            match request.source_class {
-                2 => {}
-                32 => return None,
-                38 => {
-                    request.source_class = TYPE13_PROJECTILE_UNDERWATER_PARTICLE_CLASS;
-                    request.position_raw[1] = request.position_raw[1].wrapping_sub(100);
-                }
-                // 4410F3 class 0x31 selects 0x50; 441111 class 0x37 selects 0x51;
-                // 441102 class 0x38 selects 0x52, retaining green's own packet.
-                49 => request.source_class = TurretBoltPair::Class49.submerged(),
-                55 => request.source_class = TurretBoltPair::Class55.submerged(),
-                56 => request.source_class = TurretBoltPair::Class56.submerged(),
-                _ => unreachable!("admitted constructor class"),
-            }
-        }
+        let submerged = flat_sea_raw(environment).is_some_and(|sea| request.position_raw[1] <= sea);
+        let (class, y_shift) = retag_410b0(request.source_class, submerged)?;
+        request.source_class = class;
+        request.position_raw[1] = request.position_raw[1].wrapping_add(y_shift);
         self.materialize_descriptor_particle_request(request, environment, retail_tick)
             .map(|slot| CombatProjectileBirth {
                 slot,
@@ -568,13 +569,8 @@ impl WorldFx {
         birth: ParticleBirthContext<'_>,
     ) {
         let below_sea = flat_sea_raw(birth.environment).is_some_and(|sea| position[1] <= sea);
-        // These are the only two 410B0 inputs used by F350 and 42140.
-        let admitted = match class {
-            40 => !below_sea,
-            42 => below_sea,
-            _ => unreachable!("combat child is an authenticated 410B0 input"),
-        };
-        if admitted {
+        // F350 and 42140 pass 40 and 42; neither is replaced.
+        if retag_410b0(class, below_sea).is_some() {
             self.materialize_descriptor_particle_request(
                 DescriptorParticleRequest {
                     source_class: class,

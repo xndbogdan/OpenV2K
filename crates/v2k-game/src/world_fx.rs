@@ -5114,12 +5114,9 @@ impl WorldFx {
     ///
     /// Retail's firing transaction attempts the descriptor-selected
     /// projectile before finite-ammunition commit and submits one sound after
-    /// the catch-up loop, even when it emits multiple shots. The selector-2
-    /// class-3 flare nevertheless has no
-    /// visible particle at or below the water plane; preserve the discharge
-    /// (and therefore caller-owned ammunition and audio) while condensing that
-    /// immediate underwater lifecycle to no queued class-3 particle. The
-    /// default and rapid class-1/2 bullets remain valid underwater.
+    /// the catch-up loop, even when it emits multiple shots. At or below the
+    /// water plane 4410B0 turns the selector-2 class-3 flare into a class-46
+    /// bubble.
     ///
     /// The separate class-15 command resolves to class-32 flash/smoke only
     /// while the shooter origin is strictly above the water plane; dry levels
@@ -5174,23 +5171,10 @@ impl WorldFx {
                 let above_water = sea_level
                     .map(|water_y| water_y < event.projectile.origin_world[1])
                     .unwrap_or(true);
-                let visible_projectile =
-                    projectile_class != UPGRADED_PRIMARY_PARTICLE_CLASS || above_water;
-                if visible_projectile {
-                    // 424650 -> 44E770 -> 4410B0 selects each plasma's own
-                    // submerged descriptor at/below the flat sea plane. Keep
-                    // this birth policy shared with native turret emissions.
-                    let projectile_class = if above_water {
-                        projectile_class
-                    } else if let Some(combat_projectiles::CombatProjectileProgram::TurretBolt(
-                        pair,
-                    )) =
-                        combat_projectiles::CombatProjectileProgram::for_class(projectile_class)
-                    {
-                        pair.submerged()
-                    } else {
-                        projectile_class
-                    };
+                // 424650 -> 44E770 -> 4410B0, as native emitters.
+                if let Some((projectile_class, y_shift_raw)) =
+                    combat_projectiles::retag_410b0(projectile_class, !above_water)
+                {
                     let descriptor = particle_descriptor(projectile_class)
                         .expect("resolved primary projectile has a retail descriptor");
                     let bullet_frame = first_particle_frame(projectile_class);
@@ -5207,7 +5191,8 @@ impl WorldFx {
                             source_class: projectile_class,
                             offset: [
                                 0.0,
-                                f32::from(descriptor.spawn_position_y_bias_raw()) / 256.0,
+                                f32::from(descriptor.spawn_position_y_bias_raw() + y_shift_raw)
+                                    / 256.0,
                                 0.0,
                             ],
                             velocity,
@@ -10820,16 +10805,19 @@ mod tests {
     }
 
     #[test]
-    fn upgraded_primary_underwater_discharge_keeps_sound_but_has_no_particle() {
+    fn upgraded_primary_underwater_discharge_is_a_bubble() {
         for origin_y in [-4.5, -4.0] {
             let mut fx = WorldFx::new();
             fx.queue_primary_fire_batch(&[upgraded_primary_event(origin_y, [0.0; 3])], Some(-4.0));
 
-            // The firing transaction survives; only its immediately rejected
-            // class-3/class-15 particle presentation is absent underwater.
-            assert_eq!(fx.pending_event_count(), 1);
+            // One class-46 bubble, whose +100 birth bias undoes 4410B0's -100;
+            // the class-15 record's smoke is still dropped.
+            assert_eq!(fx.pending_event_count(), 2);
             fx.process_pending();
-            assert!(fx.test_particles_in_virgin_birth_order().is_empty());
+            let particles = fx.test_particles_in_virgin_birth_order();
+            assert_eq!(particles.len(), 1);
+            assert_eq!(particles[0].source_class, 46);
+            assert_eq!(particles[0].position[1], origin_y);
             assert_eq!(
                 fx.take_positional_sounds(),
                 vec![PositionalSoundEvent::fixed(
