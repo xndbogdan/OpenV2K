@@ -93,6 +93,7 @@ fn native_type10_both_births_reselect_on_every_primary_or_infected_hit_in_source
                 &session.cache,
                 &mut fx,
                 &mut scheduler,
+                &mut Default::default(),
                 impact(
                     id,
                     infected,
@@ -194,6 +195,7 @@ fn native_type10_nonzero_filtered_suffix_survives_buffer_negative_and_lethal_res
             &session.cache,
             &mut fx,
             &mut scheduler,
+            &mut Default::default(),
             impact(id, false, packet),
             444,
         );
@@ -223,6 +225,7 @@ fn native_type10_nonzero_filtered_suffix_survives_buffer_negative_and_lethal_res
                 &session.cache,
                 &mut fx,
                 &mut scheduler,
+                &mut Default::default(),
                 impact(
                     id,
                     false,
@@ -269,6 +272,7 @@ fn native_type10_hit_unresolved_initializer_retains_stamp_and_blocks_without_rng
         &session.cache,
         &mut fx,
         &mut scheduler,
+        &mut Default::default(),
         hit,
         5,
     );
@@ -300,6 +304,7 @@ fn native_type10_hit_unresolved_initializer_retains_stamp_and_blocks_without_rng
         &session.cache,
         &mut fx,
         &mut scheduler,
+        &mut Default::default(),
         hit,
         6,
     );
@@ -368,6 +373,7 @@ fn native_type10_hits_require_current_living_or_tumble_custody_before_any_prefix
                     &session.cache,
                     &mut fx,
                     &mut scheduler,
+                    &mut Default::default(),
                     impact(
                         id,
                         infected,
@@ -452,6 +458,7 @@ fn native_type10_late_hit_failure_parks_the_committed_reaction_for_both_entries(
                 &session.cache,
                 &mut fx,
                 &mut scheduler,
+                &mut Default::default(),
                 hit,
                 901,
             );
@@ -489,6 +496,7 @@ fn native_type10_late_hit_failure_parks_the_committed_reaction_for_both_entries(
                 &session.cache,
                 &mut fx,
                 &mut scheduler,
+                &mut Default::default(),
                 hit,
                 902,
             );

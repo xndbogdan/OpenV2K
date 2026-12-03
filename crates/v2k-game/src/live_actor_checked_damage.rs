@@ -65,6 +65,16 @@ pub struct LiveActorDamageFeedback<'a> {
     pub retail_tick: u32,
 }
 
+/// The sink a death callback gets back from a request that supplied one; the
+/// request holds the caller's borrow, so the callback reaches it through here.
+pub(crate) fn death_sink<'a>(
+    feedback: Option<&'a mut LiveActorDamageFeedback<'_>>,
+) -> &'a mut GameplayNotifications {
+    feedback
+        .expect("the request supplied the sink")
+        .notifications
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LiveActorDamageEntry {
     /// 415040: admission bit and filtered-zero player feedback.

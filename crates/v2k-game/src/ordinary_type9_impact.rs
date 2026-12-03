@@ -199,19 +199,22 @@ fn run(
         LiveActorDamageRequest {
             ratio_numerator: 0,
             ratio_denominator: 0,
-            feedback: None,
+            feedback: Some(crate::live_actor_checked_damage::LiveActorDamageFeedback {
+                notifications: &mut *notifications,
+                retail_tick: retail_tick,
+            }),
             entity_id: id,
             delivery,
             entry: LiveActorDamageEntry::Checked,
         },
-        |manager, fx, _feedback| {
+        |manager, fx, feedback| {
             let death = manager.publish_ordinary_type9_standard_death(
                 id,
                 OrdinaryType9StandardDeathEntry::GenericDeath,
                 MainBaseType9ResultScreenState::NotShown,
                 fx,
                 retail_tick as i32,
-                Some(notifications),
+                Some(crate::live_actor_checked_damage::death_sink(feedback)),
             )?;
             let publication =
                 manager

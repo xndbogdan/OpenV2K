@@ -354,19 +354,22 @@ fn run(
         LiveActorDamageRequest {
             ratio_numerator: 0,
             ratio_denominator: 0,
-            feedback: None,
+            feedback: Some(crate::live_actor_checked_damage::LiveActorDamageFeedback {
+                notifications: &mut *notifications,
+                retail_tick: retail_tick,
+            }),
             entity_id: id,
             delivery,
             entry: LiveActorDamageEntry::Checked,
         },
-        |manager, world_fx, _feedback| {
+        |manager, world_fx, feedback| {
             crate::class49_terminal::run_class49_standard_death(
                 crate::class49_terminal::Class49TerminalFrame {
                     entities: manager,
                     resources,
                     world_fx,
                     static_damage,
-                    notifications,
+                    notifications: crate::live_actor_checked_damage::death_sink(feedback),
                     retail_tick,
                     world: match playing {
                         None => crate::class49_terminal::Class49WorldContext::Cinematic {
@@ -692,19 +695,22 @@ fn run_static(
         LiveActorDamageRequest {
             ratio_numerator: 0,
             ratio_denominator: 0,
-            feedback: None,
+            feedback: Some(crate::live_actor_checked_damage::LiveActorDamageFeedback {
+                notifications: &mut *notifications,
+                retail_tick: retail_tick,
+            }),
             entity_id: id,
             delivery,
             entry: LiveActorDamageEntry::Checked,
         },
-        |manager, world_fx, _feedback| {
+        |manager, world_fx, feedback| {
             crate::class49_terminal::run_class49_standard_death(
                 crate::class49_terminal::Class49TerminalFrame {
                     entities: manager,
                     resources,
                     world_fx,
                     static_damage,
-                    notifications,
+                    notifications: crate::live_actor_checked_damage::death_sink(feedback),
                     retail_tick,
                     world: crate::class49_terminal::Class49WorldContext::Cinematic {
                         actor_tasks: *scheduler,

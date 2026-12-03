@@ -210,19 +210,22 @@ fn run(
         LiveActorDamageRequest {
             ratio_numerator: 0,
             ratio_denominator: 0,
-            feedback: None,
+            feedback: Some(crate::live_actor_checked_damage::LiveActorDamageFeedback {
+                notifications: &mut *notifications,
+                retail_tick: retail_tick,
+            }),
             entity_id: id,
             delivery,
             entry: LiveActorDamageEntry::Checked,
         },
-        |manager, world_fx, _feedback| match profile {
+        |manager, world_fx, feedback| match profile {
             RollingBoulderProfile::Small => run_class49_standard_death(
                 Class49TerminalFrame {
                     entities: manager,
                     resources,
                     world_fx,
                     static_damage,
-                    notifications,
+                    notifications: crate::live_actor_checked_damage::death_sink(feedback),
                     retail_tick,
                     world: Class49WorldContext::Playing {
                         scheduler,

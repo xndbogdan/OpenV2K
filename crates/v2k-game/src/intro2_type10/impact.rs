@@ -92,7 +92,6 @@ fn callback_policy(style: ActiveBehaviorStyle, entry: HitEntry) -> Option<Impact
 pub(crate) struct Type10AutoPilotWorld<'a> {
     pub resources: &'a mut ResourceCache,
     pub static_damage: &'a mut crate::static_damage::StaticDamageScheduler,
-    pub notifications: &'a mut crate::gameplay_notifications::GameplayNotifications,
     pub player: Option<crate::native_actor_capture::pair::PlayingPlayerContact<'a>>,
 }
 
@@ -115,6 +114,7 @@ pub(crate) fn apply_intro2_type10_particle_hit(
     resources: &ResourceCache,
     world_fx: &mut WorldFx,
     scheduler: &mut SpecializedActorTaskScheduler,
+    notifications: &mut crate::gameplay_notifications::GameplayNotifications,
     impact: ParticleEntityImpact,
     retail_tick: u32,
 ) -> Intro2Type10ImpactOutcome {
@@ -123,6 +123,7 @@ pub(crate) fn apply_intro2_type10_particle_hit(
         HitResources::Shared(resources),
         world_fx,
         scheduler,
+        notifications,
         impact,
         retail_tick,
     )
@@ -138,7 +139,6 @@ pub(crate) fn apply_playing_type10_family_particle_hit(
         HitResources::AutoPilot(Type10AutoPilotWorld {
             resources: frame.resources,
             static_damage: frame.static_damage,
-            notifications: frame.notifications,
             player: Some(crate::native_actor_capture::pair::PlayingPlayerContact {
                 craft: None,
                 hull: frame.player_hull,
@@ -147,6 +147,7 @@ pub(crate) fn apply_playing_type10_family_particle_hit(
         }),
         frame.world_fx,
         frame.scheduler,
+        frame.notifications,
         impact,
         frame.retail_tick,
     )
@@ -157,6 +158,7 @@ fn apply(
     resources: HitResources<'_>,
     world_fx: &mut WorldFx,
     scheduler: &mut SpecializedActorTaskScheduler,
+    notifications: &mut crate::gameplay_notifications::GameplayNotifications,
     impact: ParticleEntityImpact,
     retail_tick: u32,
 ) -> Intro2Type10ImpactOutcome {
@@ -172,6 +174,7 @@ fn apply(
         resources,
         world_fx,
         scheduler,
+        notifications,
         impact,
         retail_tick,
         &mut committed,
@@ -211,6 +214,7 @@ fn run(
     mut resources: HitResources<'_>,
     world_fx: &mut WorldFx,
     scheduler: &mut SpecializedActorTaskScheduler,
+    notifications: &mut crate::gameplay_notifications::GameplayNotifications,
     impact: ParticleEntityImpact,
     retail_tick: u32,
     committed: &mut bool,
@@ -347,12 +351,16 @@ fn run(
         LiveActorDamageRequest {
             ratio_numerator: 0,
             ratio_denominator: 0,
-            feedback: None,
+            feedback: Some(crate::live_actor_checked_damage::LiveActorDamageFeedback {
+                notifications: &mut *notifications,
+                retail_tick: retail_tick,
+            }),
             entity_id: id,
             delivery,
             entry: LiveActorDamageEntry::Checked,
         },
-        |manager, world_fx, _feedback| {
+        |manager, world_fx, feedback| {
+            let notifications = crate::live_actor_checked_damage::death_sink(feedback);
             if profile.alternate_behavior_class() == 63 {
                 let HitResources::AutoPilot(world) = &mut resources else {
                     return Err(Intro2Type10DeathBlock::AutoPilotCarrier);
@@ -363,7 +371,7 @@ fn run(
                         resources: &mut *world.resources,
                         world_fx,
                         static_damage: &mut *world.static_damage,
-                        notifications: &mut *world.notifications,
+                        notifications,
                         retail_tick,
                         world: crate::class49_terminal::Class49WorldContext::for_contact(
                             &mut *scheduler,

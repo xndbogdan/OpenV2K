@@ -87,6 +87,7 @@ fn type57_lethal_hit_transitions_to_alternate11_tumble() {
         &session.cache,
         &mut fx,
         &mut scheduler,
+        &mut Default::default(),
         impact,
         2201,
     );

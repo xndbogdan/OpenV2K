@@ -2340,7 +2340,10 @@ fn apply_pair_checked_damage(
                 entity_id: target,
                 delivery,
                 entry: crate::live_actor_checked_damage::LiveActorDamageEntry::Checked,
-                feedback: None,
+                feedback: Some(crate::live_actor_checked_damage::LiveActorDamageFeedback {
+                    notifications: &mut *frame.notifications,
+                    retail_tick: frame.retail_tick,
+                }),
             },
             |manager, world_fx, _| {
                 manager.apply_autobot_death(target, world_fx).map(|()| {
@@ -2373,7 +2376,10 @@ fn apply_pair_checked_damage(
                 entity_id: target,
                 delivery,
                 entry: crate::live_actor_checked_damage::LiveActorDamageEntry::Checked,
-                feedback: None,
+                feedback: Some(crate::live_actor_checked_damage::LiveActorDamageFeedback {
+                    notifications: &mut *frame.notifications,
+                    retail_tick: frame.retail_tick,
+                }),
             },
             |manager, world_fx, _| {
                 crate::main_base_runtime::publish_main_base_standard_death(
@@ -2414,7 +2420,10 @@ fn apply_pair_checked_damage(
                 entity_id: target,
                 delivery,
                 entry: crate::live_actor_checked_damage::LiveActorDamageEntry::Checked,
-                feedback: None,
+                feedback: Some(crate::live_actor_checked_damage::LiveActorDamageFeedback {
+                    notifications: &mut *frame.notifications,
+                    retail_tick: frame.retail_tick,
+                }),
             },
             |manager, world_fx, _| {
                 crate::intro2_type66::death::publish_intro2_type66_standard_death(
@@ -2457,16 +2466,19 @@ fn apply_pair_checked_damage(
                 entity_id: target,
                 delivery,
                 entry: crate::live_actor_checked_damage::LiveActorDamageEntry::Checked,
-                feedback: None,
+                feedback: Some(crate::live_actor_checked_damage::LiveActorDamageFeedback {
+                    notifications: &mut *frame.notifications,
+                    retail_tick: frame.retail_tick,
+                }),
             },
-            |manager, world_fx, _| {
+            |manager, world_fx, feedback| {
                 crate::native_flying_surface_contact::run_native_flying_standard_death(
                     crate::class49_terminal::Class49TerminalFrame {
                         entities: manager,
                         resources: frame.resources,
                         world_fx,
                         static_damage: frame.static_damage,
-                        notifications: frame.notifications,
+                        notifications: crate::live_actor_checked_damage::death_sink(feedback),
                         retail_tick: frame.retail_tick,
                         // A death's class1/49 radial reaches Playing's player.
                         world: crate::class49_terminal::Class49WorldContext::for_contact(

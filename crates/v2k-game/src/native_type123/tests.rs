@@ -223,6 +223,7 @@ fn type123_lifecycle_runs_move_hit_death_and_class14_removal() {
         &mut manager,
         &mut fx,
         &mut scheduler,
+        &mut notifications,
         ParticleEntityImpact {
             no_packet: false,
             source_particle_class: 38,
@@ -235,7 +236,7 @@ fn type123_lifecycle_runs_move_hit_death_and_class14_removal() {
                     channels: [2, 3],
                     amounts_raw: [500, 6000],
                 },
-                source_entity_type_at_birth: Some(10),
+                source_entity_type_at_birth: Some(46),
                 source_owner_id: Some(0x045f_0001),
             }),
         },
@@ -245,6 +246,13 @@ fn type123_lifecycle_runs_move_hit_death_and_class14_removal() {
         matches!(hit, impact::NativeType123ImpactOutcome::Applied(ref result)
         if result.filtered_damage_raw == 12100 && result.death_publication.is_some()),
         "world49: {hit:?}"
+    );
+    // A craft's killing shot on a mission target raises notice 4 (14E90).
+    let mut again = notifications.clone();
+    again.queue_player_kill(200);
+    assert_eq!(
+        again, notifications,
+        "the kill notice is raised once per session"
     );
     let actor = manager.entity_mut(target).unwrap();
     assert_eq!(actor.collision.health_raw, RetailRuntimeValue::Known(0));

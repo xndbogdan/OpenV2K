@@ -94,6 +94,7 @@ pub(crate) fn apply_intro2_type94_particle_hit(
     resources: &ResourceCache,
     world_fx: &mut WorldFx,
     scheduler: &mut SpecializedActorTaskScheduler,
+    notifications: &mut crate::gameplay_notifications::GameplayNotifications,
     impact: ParticleEntityImpact,
     retail_tick: u32,
 ) -> Intro2Type94ImpactOutcome {
@@ -109,6 +110,7 @@ pub(crate) fn apply_intro2_type94_particle_hit(
         resources,
         world_fx,
         scheduler,
+        notifications,
         impact,
         retail_tick,
         &mut committed,
@@ -133,6 +135,7 @@ fn run(
     resources: &ResourceCache,
     world_fx: &mut WorldFx,
     scheduler: &mut SpecializedActorTaskScheduler,
+    notifications: &mut crate::gameplay_notifications::GameplayNotifications,
     impact: ParticleEntityImpact,
     retail_tick: u32,
     committed: &mut bool,
@@ -245,7 +248,10 @@ fn run(
         LiveActorDamageRequest {
             ratio_numerator: 0,
             ratio_denominator: 0,
-            feedback: None,
+            feedback: Some(crate::live_actor_checked_damage::LiveActorDamageFeedback {
+                notifications: notifications,
+                retail_tick: retail_tick,
+            }),
             entity_id: id,
             delivery,
             entry: LiveActorDamageEntry::Checked,

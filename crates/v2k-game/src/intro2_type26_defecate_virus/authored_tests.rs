@@ -202,6 +202,7 @@ fn authored_type26_castle_and_prehistoric_hits_bleed_die_and_keep_corpse_owner()
                     &session.cache,
                     &mut fx,
                     &mut scheduler,
+                    &mut Default::default(),
                     primary_impact(id),
                     2000 + shot,
                 );
@@ -277,6 +278,7 @@ fn authored_type26_foreign_allocation_receipt_rejects_before_any_hit_prefix() {
         &session.cache,
         &mut fx,
         &mut SpecializedActorTaskScheduler::new(),
+        &mut Default::default(),
         primary_impact(id),
         9999,
     );

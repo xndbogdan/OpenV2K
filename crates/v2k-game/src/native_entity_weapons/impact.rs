@@ -199,19 +199,22 @@ fn run(
         LiveActorDamageRequest {
             ratio_numerator: 0,
             ratio_denominator: 0,
-            feedback: None,
+            feedback: Some(crate::live_actor_checked_damage::LiveActorDamageFeedback {
+                notifications: &mut *frame.notifications,
+                retail_tick: frame.retail_tick,
+            }),
             entity_id: id,
             delivery,
             entry: LiveActorDamageEntry::Checked,
         },
-        |manager, fx, _feedback| {
+        |manager, fx, feedback| {
             run_class49_standard_death(
                 Class49TerminalFrame {
                     entities: manager,
                     resources: frame.resources,
                     world_fx: fx,
                     static_damage: frame.static_damage,
-                    notifications: frame.notifications,
+                    notifications: crate::live_actor_checked_damage::death_sink(feedback),
                     retail_tick: frame.retail_tick,
                     world: Class49WorldContext::Playing {
                         scheduler: frame.scheduler,

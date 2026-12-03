@@ -155,6 +155,7 @@ fn native_type94_own_birth_reselect_before_primary_or_filtered_zero_infected_dam
                 &session.cache,
                 &mut fx,
                 &mut scheduler,
+                &mut Default::default(),
                 delivery,
                 251,
             );
@@ -250,6 +251,7 @@ fn native_type94_unaudited_style_keeps_only_the_hit_entry_prefix() {
             &session.cache,
             &mut fx,
             &mut SpecializedActorTaskScheduler::new(),
+            &mut Default::default(),
             impact(id, infected, 2500),
             251,
         );
@@ -298,6 +300,7 @@ fn native_type94_lethal_primary_publishes_class12_before_later_hits() {
         &session.cache,
         &mut fx,
         &mut scheduler,
+        &mut Default::default(),
         impact(id, false, 4500),
         251,
     );
@@ -333,6 +336,7 @@ fn native_type94_lethal_primary_publishes_class12_before_later_hits() {
         &session.cache,
         &mut fx,
         &mut scheduler,
+        &mut Default::default(),
         impact(id, false, 4500),
         252,
     );
@@ -367,6 +371,7 @@ fn native_type94_late_checked_block_preserves_reselected_scheduler_owner() {
         &session.cache,
         &mut WorldFx::new(),
         &mut scheduler,
+        &mut Default::default(),
         impact(id, false, 4500),
         251,
     );
@@ -439,6 +444,7 @@ fn native_type94_pending_actor_prefix_rejects_both_hits_without_mutation() {
                 &session.cache,
                 &mut fx,
                 &mut scheduler,
+                &mut Default::default(),
                 impact(id, infected, 2500),
                 251,
             );
@@ -508,6 +514,7 @@ fn native_type94_wrong_allocation_cannot_commit_either_hit_prefix() {
             &session.cache,
             &mut fx,
             &mut SpecializedActorTaskScheduler::new(),
+            &mut Default::default(),
             impact(id, infected, 2500),
             251,
         );

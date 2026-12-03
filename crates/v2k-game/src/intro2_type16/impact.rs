@@ -94,29 +94,19 @@ fn callback_policy(style: ActiveBehaviorStyle, entry: HitEntry) -> Option<Impact
 pub(crate) struct Type16AutoPilotWorld<'a> {
     pub resources: &'a mut ResourceCache,
     pub static_damage: &'a mut crate::static_damage::StaticDamageScheduler,
-    pub notifications: &'a mut crate::gameplay_notifications::GameplayNotifications,
     pub player: Option<crate::native_actor_capture::pair::PlayingPlayerContact<'a>>,
 }
 
 enum HitResources<'a> {
-    Shared(
-        &'a ResourceCache,
-        &'a mut crate::gameplay_notifications::GameplayNotifications,
-    ),
+    Shared(&'a ResourceCache),
     AutoPilot(Type16AutoPilotWorld<'a>),
 }
 
 impl HitResources<'_> {
     fn cache(&self) -> &ResourceCache {
         match self {
-            Self::Shared(resources, _) => resources,
+            Self::Shared(resources) => resources,
             Self::AutoPilot(world) => world.resources,
-        }
-    }
-    fn notifications(&mut self) -> &mut crate::gameplay_notifications::GameplayNotifications {
-        match self {
-            Self::Shared(_, notifications) => notifications,
-            Self::AutoPilot(world) => world.notifications,
         }
     }
 }
@@ -132,9 +122,10 @@ pub(crate) fn apply_intro2_type16_particle_hit(
 ) -> Intro2Type16ImpactOutcome {
     apply(
         manager,
-        HitResources::Shared(resources, notifications),
+        HitResources::Shared(resources),
         world_fx,
         scheduler,
+        notifications,
         impact,
         retail_tick,
     )
@@ -150,7 +141,6 @@ pub(crate) fn apply_playing_type16_family_particle_hit(
         HitResources::AutoPilot(Type16AutoPilotWorld {
             resources: frame.resources,
             static_damage: frame.static_damage,
-            notifications: frame.notifications,
             player: Some(crate::native_actor_capture::pair::PlayingPlayerContact {
                 craft: None,
                 hull: frame.player_hull,
@@ -159,6 +149,7 @@ pub(crate) fn apply_playing_type16_family_particle_hit(
         }),
         frame.world_fx,
         frame.scheduler,
+        frame.notifications,
         impact,
         frame.retail_tick,
     )
@@ -169,6 +160,7 @@ fn apply(
     resources: HitResources<'_>,
     world_fx: &mut WorldFx,
     scheduler: &mut SpecializedActorTaskScheduler,
+    notifications: &mut crate::gameplay_notifications::GameplayNotifications,
     impact: ParticleEntityImpact,
     retail_tick: u32,
 ) -> Intro2Type16ImpactOutcome {
@@ -184,6 +176,7 @@ fn apply(
         resources,
         world_fx,
         scheduler,
+        notifications,
         impact,
         retail_tick,
         &mut committed,
@@ -208,6 +201,7 @@ fn run(
     mut resources: HitResources<'_>,
     world_fx: &mut WorldFx,
     scheduler: &mut SpecializedActorTaskScheduler,
+    notifications: &mut crate::gameplay_notifications::GameplayNotifications,
     impact: ParticleEntityImpact,
     retail_tick: u32,
     committed: &mut bool,
@@ -293,7 +287,7 @@ fn run(
                     resources: None,
                     tasks: scheduler,
                     world_fx,
-                    notifications: resources.notifications(),
+                    notifications,
                     retail_tick,
                     result_screen:
                         crate::main_base_type9_abort::MainBaseType9ResultScreenState::NotShown,
@@ -347,12 +341,16 @@ fn run(
         LiveActorDamageRequest {
             ratio_numerator: 0,
             ratio_denominator: 0,
-            feedback: None,
+            feedback: Some(crate::live_actor_checked_damage::LiveActorDamageFeedback {
+                notifications: &mut *notifications,
+                retail_tick: retail_tick,
+            }),
             entity_id: id,
             delivery,
             entry: LiveActorDamageEntry::Checked,
         },
-        |manager, world_fx, _feedback| {
+        |manager, world_fx, feedback| {
+            let notifications = crate::live_actor_checked_damage::death_sink(feedback);
             if row.alternate_behavior_class() == 63 {
                 let HitResources::AutoPilot(world) = &mut resources else {
                     return Err(Intro2CommonDyingBlock::Runtime("class63 radial owner"));
@@ -363,7 +361,7 @@ fn run(
                         resources: &mut *world.resources,
                         world_fx,
                         static_damage: &mut *world.static_damage,
-                        notifications: &mut *world.notifications,
+                        notifications,
                         retail_tick,
                         world: crate::class49_terminal::Class49WorldContext::for_contact(
                             &mut *scheduler,
@@ -388,7 +386,7 @@ fn run(
                     resources: None,
                     tasks: &mut *scheduler,
                     world_fx,
-                    notifications: resources.notifications(),
+                    notifications,
                     retail_tick,
                     result_screen:
                         crate::main_base_type9_abort::MainBaseType9ResultScreenState::NotShown,

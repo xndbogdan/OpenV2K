@@ -405,6 +405,7 @@ fn corpse_hit(
             &f.session.cache,
             &mut f.fx,
             &mut f.scheduler,
+            &mut Default::default(),
             impact,
             f.tick,
         ) {
