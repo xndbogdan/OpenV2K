@@ -158,6 +158,72 @@ fn level_one_bombs_write_retails_cells() {
     }
 }
 
+/// 14C50 reaches every body in range, a Power Up and a Hive included.
+#[v2k_test_support::retail_test]
+fn a_bomb_infects_and_cures_power_ups_and_hives() {
+    let mut visited = Vec::new();
+    for level in 13..50 {
+        let (mut session, mut manager, mut fx) =
+            crate::native_type122::construction_tests::native_fixture_with_player(level);
+        session
+            .cache
+            .initialize_level_terrain_radar(&mut || 0)
+            .unwrap();
+        let Some((id, kind, origin_raw)) = manager
+            .iter_all()
+            .find(|entity| {
+                matches!(entity.entity_type, 61 | 67)
+ && !visited.contains(&entity.entity_type)
+ // Only a live, free, uninfected body is visited.
+ && entity.collision.state_flags_at_0x08.masked(BODY_STATE_MASK)
+ == RetailRuntimeValue::Known(0x8800)
+            })
+            .map(|entity| (entity.id, entity.entity_type, entity.position_raw()))
+        else {
+            continue;
+        };
+        visited.push(kind);
+        for infected in [true, false] {
+            let outcome = apply_playing_infection_radial(
+                crate::shared_actor_impact::PlayingActorImpactFrame {
+                    resources: &mut session.cache,
+                    entities: &mut manager,
+                    world_fx: &mut fx,
+                    scheduler: &mut Default::default(),
+                    notifications: &mut Default::default(),
+                    static_damage: &mut Default::default(),
+                    player_hull: &mut Default::default(),
+                    extra_lives: RetailRuntimeValue::Known(3),
+                    retail_tick: 363,
+                },
+                ParticleInfectionRadial {
+                    origin_raw,
+                    infected,
+                },
+            );
+            assert!(
+                !matches!(
+                    outcome.blocked,
+                    Some(InfectionRadialBlock::UnownedBody {
+                        entity_type: 61 | 67,
+                        ..
+                    })
+                ),
+                "world {level}: {:?}",
+                outcome.blocked
+            );
+            assert!(
+                outcome.bodies.contains(&id),
+                "world {level} type {kind} infected={infected}: {outcome:?}"
+            );
+        }
+        if visited.len() == 2 {
+            return;
+        }
+    }
+    panic!("authored a Power Up and a Hive: {visited:?}");
+}
+
 /// Retail lab (Level 1, master code, F9, the player moved to `(20480, -596,
 /// 13710)` at tick 657, the Virus Bomb fired at tick 664): the bomb's life
 /// ends at `(20615, -768, 15664)`, and `FUN_00414C50` infects one body, the
