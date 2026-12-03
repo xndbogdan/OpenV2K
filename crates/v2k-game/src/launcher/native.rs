@@ -98,6 +98,9 @@ const ID_PAD_PROMPTS: usize = 219;
 const ID_EXTRA_DEPTH: usize = 220;
 const ID_FIX_SOLID_BLEND: usize = 221;
 const ID_FIX_SOLID_FOG: usize = 222;
+const ID_FIX_MUSIC_LOOP: usize = 223;
+const ID_FIX_MAP_COLOUR: usize = 224;
+const ID_FIX_WINDOW_MONITOR: usize = 225;
 const WORKER_TIMER: usize = 1;
 const HEADER_TIMER: usize = 2;
 
@@ -136,6 +139,9 @@ struct OptionControls {
     fix_colour: Handle,
     fix_solid_blend: Handle,
     fix_solid_fog: Handle,
+    fix_music_loop: Handle,
+    fix_map_colour: Handle,
+    fix_window_monitor: Handle,
     pad_pause: Handle,
     pad_notice: Handle,
     pad_prompts: Handle,
@@ -1548,7 +1554,7 @@ impl WindowState {
             560,
             12,
             536,
-            174,
+            246,
         );
         let fix_beam = self.checkbox(
             window,
@@ -1604,12 +1610,39 @@ impl WindowState {
             512,
             config.fixes.solid_fog,
         );
+        let fix_music_loop = self.checkbox(
+            window,
+            "CD music loops without a brea&k",
+            ID_FIX_MUSIC_LOOP,
+            572,
+            180,
+            512,
+            config.fixes.seamless_music_loop,
+        );
+        let fix_map_colour = self.checkbox(
+            window,
+            "Full-screen &map blends in full colour (retail: coarser)",
+            ID_FIX_MAP_COLOUR,
+            572,
+            204,
+            512,
+            config.fixes.smooth_map_colour,
+        );
+        let fix_window_monitor = self.checkbox(
+            window,
+            "A &window stays on its own monitor (retail: the main one)",
+            ID_FIX_WINDOW_MONITOR,
+            572,
+            228,
+            512,
+            config.fixes.window_keeps_monitor,
+        );
         // Beyond retail: off by default.
         self.group(
             window,
             " Cheats and extras (off is retail) ",
             560,
-            198,
+            270,
             536,
             54,
         );
@@ -1618,7 +1651,7 @@ impl WindowState {
             "Depth b&uffer (OpenGL)",
             ID_EXTRA_DEPTH,
             572,
-            222,
+            294,
             512,
             config.extras.depth_buffer,
         );
@@ -1693,6 +1726,9 @@ impl WindowState {
             fix_colour,
             fix_solid_blend,
             fix_solid_fog,
+            fix_music_loop,
+            fix_map_colour,
+            fix_window_monitor,
             pad_pause,
             pad_notice,
             pad_prompts,
@@ -1791,6 +1827,9 @@ impl WindowState {
         config.fixes.full_colour = checked(controls.fix_colour);
         config.fixes.solid_blend = checked(controls.fix_solid_blend);
         config.fixes.solid_fog = checked(controls.fix_solid_fog);
+        config.fixes.seamless_music_loop = checked(controls.fix_music_loop);
+        config.fixes.smooth_map_colour = checked(controls.fix_map_colour);
+        config.fixes.window_keeps_monitor = checked(controls.fix_window_monitor);
         config.fixes.pad_removal_pause = checked(controls.pad_pause);
         config.fixes.pad_notice = checked(controls.pad_notice);
         config.fixes.pad_prompts = checked(controls.pad_prompts);

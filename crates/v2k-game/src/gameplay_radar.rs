@@ -272,6 +272,8 @@ pub struct GameplayRadar {
     fullscreen_raster: Option<FullscreenRasterImages>,
     map_icons: HashMap<u32, DecodedMapIcon>,
     lifecycle: MapLifecycle,
+    /// `PortFixes::smooth_map_colour`.
+    pub smooth_map_colour: bool,
 }
 
 impl GameplayRadar {
@@ -311,6 +313,7 @@ impl GameplayRadar {
             fullscreen_raster: None,
             map_icons,
             lifecycle: MapLifecycle::default(),
+            smooth_map_colour: true,
         })
     }
 
@@ -449,13 +452,13 @@ impl GameplayRadar {
                     terrain.indices,
                     &self.palette.terrain,
                     self.config.map_rect,
-                    false,
+                    None,
                 ),
                 bilinear: build_fullscreen_map(
                     terrain.indices,
                     &self.palette.terrain,
                     self.config.map_rect,
-                    true,
+                    Some(self.smooth_map_colour),
                 ),
             });
         }
@@ -999,29 +1002,32 @@ fn packed_mean_four(colors: [u16; 4]) -> u16 {
     pair_a.wrapping_add(pair_b) >> 1 & PACKED_HALF_MASK_RGB565
 }
 
+/// The full-screen map: pass three samples nearest (`FUN_0044C1F0`), later
+/// passes blend (`FUN_0044BCF0`). `fine` blends in 8 bits per channel
+/// (`PortFixes::smooth_map_colour`).
 fn build_fullscreen_map(
     terrain: &[u8],
     palette: &[u16; TERRAIN_PALETTE_LEN],
     rect: RadarRect,
-    bilinear: bool,
+    smooth: Option<bool>,
 ) -> RadarImage {
     let width = rect.width as usize;
     let height = rect.height as usize;
-    let x_step = 0x00fe_0000_i64 / (i64::from(rect.width) - 1);
-    let z_step = -0x00fe_0000_i64 / (i64::from(rect.height) - 1);
+    let x_step = 0x00fe_0000_u32 / (rect.width - 1);
+    let z_step = 0x00fe_0000_u32 / (rect.height - 1);
     let mut rgba = vec![0_u8; width * height * 4];
-    for y in 0..height {
-        let z_q16 = 0x00fe_8000_i64 + z_step * y as i64;
-        for x in 0..width {
-            let x_q16 = 0x0000_8000_i64 + x_step * x as i64;
-            let color = if bilinear {
-                bilinear_raster_color(terrain, palette, x_q16, z_q16)
-            } else {
-                let cell_x = ((x_q16 >> 16) as usize).min(WORLD_SIZE - 1);
-                let cell_z = ((z_q16 >> 16) as usize).min(WORLD_SIZE - 1);
-                rgb565_to_rgba(palette[usize::from(terrain[cell_z * WORLD_SIZE + cell_x])])
-            };
-            rgba[(y * width + x) * 4..(y * width + x) * 4 + 4].copy_from_slice(&color);
+    for (y, line) in rgba.chunks_exact_mut(width * 4).enumerate() {
+        let down = z_step * y as u32;
+        match smooth {
+            Some(fine) => smooth_map_row(terrain, palette, 0x00fe_0000 - down, x_step, fine, line),
+            None => {
+                let cell_z = ((0x00fe_8000 - down) >> 16) as usize;
+                for (x, pixel) in line.chunks_exact_mut(4).enumerate() {
+                    let cell_x = ((0x0000_8000 + x_step * x as u32) >> 16) as usize;
+                    let color = palette[usize::from(terrain[cell_z * WORLD_SIZE + cell_x])];
+                    pixel.copy_from_slice(&rgb565_to_rgba(color));
+                }
+            }
         }
     }
     RadarImage {
@@ -1032,24 +1038,66 @@ fn build_fullscreen_map(
     }
 }
 
-fn bilinear_raster_color(
+/// One row of `FUN_0044BCF0`'s walk. Each cell takes its left samples from the
+/// previous cell's right ones; the first ones are column 0 of rows `z & 1` and
+/// the next, and the last pixel repeats its column.
+fn smooth_map_row(
     terrain: &[u8],
     palette: &[u16; TERRAIN_PALETTE_LEN],
-    x_q16: i64,
-    z_q16: i64,
-) -> [u8; 4] {
-    let x0 = ((x_q16 >> 16) as usize).min(WORLD_SIZE - 1);
-    let z0 = ((z_q16 >> 16) as usize).min(WORLD_SIZE - 1);
-    let x1 = (x0 + 1).min(WORLD_SIZE - 1);
-    let z1 = (z0 + 1).min(WORLD_SIZE - 1);
-    let fx = (x_q16 & 0xffff) as u64;
-    let fz = (z_q16 & 0xffff) as u64;
-    let colors = [
-        rgb565_to_rgba(palette[usize::from(terrain[z0 * WORLD_SIZE + x0])]),
-        rgb565_to_rgba(palette[usize::from(terrain[z0 * WORLD_SIZE + x1])]),
-        rgb565_to_rgba(palette[usize::from(terrain[z1 * WORLD_SIZE + x0])]),
-        rgb565_to_rgba(palette[usize::from(terrain[z1 * WORLD_SIZE + x1])]),
-    ];
+    z_q16: u32,
+    x_step: u32,
+    fine: bool,
+    line: &mut [u8],
+) {
+    let row = (z_q16 >> 16) as usize;
+    let fz = z_q16 & 0xffff;
+    let pair = |row: usize, column: usize| {
+        [row, row + 1].map(|row| palette[usize::from(terrain[row * WORLD_SIZE + column])])
+    };
+    let width = line.len() / 4;
+    let (mut x, mut i) = (0_u32, 0);
+    let mut right = pair(row & 1, 0);
+    while i < width {
+        let left = right;
+        right = pair(row, (x >> 16) as usize + 1);
+        let mut fx = x & 0xffff;
+        loop {
+            let color = if fine {
+                blend_fine(left, right, fx, fz)
+            } else {
+                blend_retail(left, right, fx as i32, fz as i32)
+            };
+            line[i * 4..i * 4 + 4].copy_from_slice(&color);
+            fx += x_step;
+            i += 1;
+            if fx >= 0x1_0000 || i >= width - 1 {
+                break;
+            }
+        }
+        x = (x & !0xffff) + fx;
+    }
+}
+
+/// Retail's blend: 5-bit channels, down each column to a byte, then across.
+fn blend_retail(left: [u16; 2], right: [u16; 2], fx: i32, fz: i32) -> [u8; 4] {
+    // Green loses its low bit, as the `& 0xF8` masks do.
+    let bytes = |c: u16| {
+        let c = i32::from(c);
+        [(c >> 8) & 0xf8, (c >> 3) & 0xf8, (c << 3) & 0xf8]
+    };
+    let lerp = |a: i32, b: i32, f: i32| a + (((b - a) * f) >> 16);
+    let column = |pair: [u16; 2]| {
+        let (top, bottom) = (bytes(pair[0]), bytes(pair[1]));
+        [0, 1, 2].map(|c| lerp(top[c], bottom[c], fz))
+    };
+    let (left, right) = (column(left), column(right));
+    let [r, g, b] = [0, 1, 2].map(|c| (lerp(left[c], right[c], fx) & 0xf8) as u16);
+    rgb565_to_rgba((r << 8) | (g << 3) | (b >> 3))
+}
+
+fn blend_fine(left: [u16; 2], right: [u16; 2], fx: u32, fz: u32) -> [u8; 4] {
+    let colors = [left[0], right[0], left[1], right[1]].map(rgb565_to_rgba);
+    let (fx, fz) = (u64::from(fx), u64::from(fz));
     let mut out = [0_u8; 4];
     for channel in 0..3 {
         let top =
@@ -1714,6 +1762,31 @@ mod tests {
         assert_eq!(presenter.lifecycle.blink_phase, 0);
     }
 
+    #[test]
+    fn smooth_map_walks_as_retail_and_blends_in_either_depth() {
+        let mut terrain = vec![0_u8; WORLD_SIZE * WORLD_SIZE];
+        let mut palette = [0_u16; TERRAIN_PALETTE_LEN];
+        palette[1..4].copy_from_slice(&[0xf800, 0x001f, 0xffff]);
+        // Column 0 of raster row 0 seeds the first pixel; each later pixel
+        // starts from the previous cell's right sample.
+        terrain[0] = 1;
+        terrain[254 * WORLD_SIZE + 1] = 2;
+        terrain[254 * WORLD_SIZE + 128] = 3;
+        let rect = RadarRect {
+            x: 0,
+            y: 0,
+            width: 3,
+            height: 2,
+        };
+        for fine in [true, false] {
+            let image = build_fullscreen_map(&terrain, &palette, rect, Some(fine));
+            assert_eq!(&image.rgba[0..4], &rgb565_to_rgba(0xf800));
+            assert_eq!(&image.rgba[4..8], &rgb565_to_rgba(0x001f));
+            let white = if fine { 0xffff } else { 0xffdf };
+            assert_eq!(&image.rgba[8..12], &rgb565_to_rgba(white));
+        }
+    }
+
     #[v2k_test_support::retail_test]
     fn fullscreen_raster_retains_setup_sampling_and_cached_images_until_refresh() {
         let (session, mut presenter) = presentation_fixture();
@@ -1729,7 +1802,7 @@ mod tests {
             terrain.indices,
             &presenter.palette.terrain,
             presenter.config.map_rect,
-            false,
+            None,
         );
         assert_eq!(presenter.fullscreen_image(terrain), Some(&nearest));
         let cached_pointer = presenter.fullscreen_image(terrain).unwrap().rgba.as_ptr();
@@ -1742,7 +1815,7 @@ mod tests {
             terrain.indices,
             &presenter.palette.terrain,
             presenter.config.map_rect,
-            true,
+            Some(true),
         );
         assert_eq!(presenter.fullscreen_image(terrain), Some(&bilinear));
         assert_eq!(

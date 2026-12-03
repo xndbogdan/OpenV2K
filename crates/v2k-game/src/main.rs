@@ -2442,6 +2442,7 @@ fn run_game(
     }
     log!("Port fixes: {port_fixes:?}");
     v2k_render::edge_quads::set_drop_wrapped_ribbons(port_fixes.far_ribbons);
+    v2k_render::set_window_keeps_monitor(port_fixes.window_keeps_monitor);
     let beam_expiry = v2k_game::entity::BeamExpiry::from_port_fix(port_fixes.beam_commands);
 
     // Determine backend
@@ -2922,6 +2923,7 @@ fn run_game(
     if let Some(music_dir) = find_cd_audio_dir(data_dir).filter(|_| !probe.hidden) {
         match MusicPlayer::new(&game_window.sdl, &music_dir) {
             Ok(mp) => {
+                mp.set_seamless_loop(port_fixes.seamless_music_loop);
                 log!(
                     "Music: {} OGG tracks found in {}",
                     mp.track_count(),
@@ -5764,6 +5766,9 @@ fn run_game(
                 if lid != INTRO2_LEVEL_ID {
                     gameplay_radar = gameplay_hud_variant
                         .and_then(|variant| GameplayRadar::from_cache(&session.cache, variant));
+                    if let Some(radar) = gameplay_radar.as_mut() {
+                        radar.smooth_map_colour = port_fixes.smooth_map_colour;
+                    }
                     log!(
                         "Radar: {}",
                         if gameplay_radar.is_some() {

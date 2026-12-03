@@ -33,6 +33,8 @@ pub use inventory::{
 const OUTPUT_SAMPLE_RATE: u32 = 44_100;
 const OUTPUT_CHANNELS: u16 = 2;
 const STREAM_BUFFER_SECONDS: usize = 4;
+/// Retail's CD poll period, `0x16E360` microseconds, in output samples.
+const RETAIL_POLL_SAMPLES: usize = OUTPUT_SAMPLE_RATE as usize * OUTPUT_CHANNELS as usize * 3 / 2;
 const STREAM_BUFFER_SAMPLES: usize =
     OUTPUT_SAMPLE_RATE as usize * OUTPUT_CHANNELS as usize * STREAM_BUFFER_SECONDS;
 
@@ -52,6 +54,8 @@ struct MusicState {
     playing: bool,
     /// Requests clean worker shutdown from `MusicPlayer::drop`.
     shutdown: bool,
+    /// Restart a finished track only at the next retail poll.
+    retail_loop_gap: bool,
 }
 
 impl Default for MusicState {
@@ -63,6 +67,7 @@ impl Default for MusicState {
             failed_generation: None,
             playing: false,
             shutdown: false,
+            retail_loop_gap: false,
         }
     }
 }
@@ -278,6 +283,11 @@ impl MusicPlayer {
         self.current_cd_track
     }
 
+    /// `PortFixes::seamless_music_loop`.
+    pub fn set_seamless_loop(&self, seamless: bool) {
+        self.shared.lock().retail_loop_gap = !seamless;
+    }
+
     /// Resume the selected track from its preserved buffered position.
     pub fn resume(&self) {
         self.shared.lock().resume();
@@ -377,9 +387,12 @@ fn decoder_worker(shared: Arc<SharedMusic>) {
     let mut decoded_pcm_this_pass = false;
     let mut pending = Vec::<i16>::new();
     let mut pending_cursor = 0usize;
+    // Samples since the selection, silence included: where the poll falls.
+    let mut samples_since_select = 0usize;
 
     loop {
-        let (generation, path) = {
+        // The gap flag rides the same lock: the callback only try-locks.
+        let (generation, path, retail_loop_gap) = {
             let mut state = shared.lock();
             loop {
                 if state.shutdown {
@@ -392,6 +405,7 @@ fn decoder_worker(shared: Arc<SharedMusic>) {
                     decoded_pcm_this_pass = false;
                     pending.clear();
                     pending_cursor = 0;
+                    samples_since_select = 0;
                 }
 
                 let Some(path) = state.selected_path.clone() else {
@@ -421,7 +435,7 @@ fn decoder_worker(shared: Arc<SharedMusic>) {
                     continue;
                 }
 
-                break (active_generation, path);
+                break (active_generation, path, state.retail_loop_gap);
             }
         };
 
@@ -445,6 +459,7 @@ fn decoder_worker(shared: Arc<SharedMusic>) {
         match packet {
             Ok(Some(samples)) => {
                 decoded_pcm_this_pass |= !samples.is_empty();
+                samples_since_select += samples.len();
                 pending = samples;
                 pending_cursor = 0;
             }
@@ -459,6 +474,13 @@ fn decoder_worker(shared: Arc<SharedMusic>) {
                 }
                 // Loop by reopening from the beginning on the next iteration.
                 decoder = None;
+                if retail_loop_gap {
+                    let gap = (RETAIL_POLL_SAMPLES - samples_since_select % RETAIL_POLL_SAMPLES)
+                        % RETAIL_POLL_SAMPLES;
+                    pending = vec![0; gap];
+                    pending_cursor = 0;
+                    samples_since_select += gap;
+                }
             }
             Err(error) => {
                 fail_generation(
@@ -553,6 +575,26 @@ mod tests {
             [101, -202, 303, -404, 101, -202, 303, -404, 101, -202, 303, -404]
         );
         assert!(fixture.shared.lock().samples.len() <= STREAM_BUFFER_SAMPLES);
+    }
+
+    #[test]
+    fn retail_loop_waits_for_the_next_poll() {
+        let fixture = WavWorkerFixture::start(&[101, -202, 303, -404]);
+        {
+            let mut state = fixture.shared.lock();
+            state.retail_loop_gap = true;
+            // Reselect so the worker starts over with the gap in force.
+            let path = fixture.path.clone();
+            state.select(path);
+        }
+        fixture.shared.decoder_wake.notify_one();
+        fixture.wait_for_queue(RETAIL_POLL_SAMPLES + 4);
+        let state = fixture.shared.lock();
+        assert!(state
+            .samples
+            .range(4..RETAIL_POLL_SAMPLES)
+            .all(|&sample| sample == 0));
+        assert_eq!(state.samples[RETAIL_POLL_SAMPLES], 101);
     }
 
     #[test]

@@ -321,6 +321,18 @@ pub struct PortFixes {
     /// Name pad buttons in prompts after a pad press. The PC names keys.
     #[serde(default = "default_true")]
     pub pad_prompts: bool,
+    /// A CD track loops without a break. Retail polls every 1.5 s and only
+    /// then restarts a finished track, leaving up to that much silence.
+    #[serde(default = "default_true")]
+    pub seamless_music_loop: bool,
+    /// The full-screen map blends terrain colours in 8 bits per channel.
+    /// Retail (`FUN_0044BCF0`) blends in 5.
+    #[serde(default = "default_true")]
+    pub smooth_map_colour: bool,
+    /// A window stays on its own monitor. Retail (`FUN_004A8D90`) moves it
+    /// inside the primary monitor's work area.
+    #[serde(default = "default_true")]
+    pub window_keeps_monitor: bool,
 }
 
 impl Default for PortFixes {
@@ -335,6 +347,9 @@ impl Default for PortFixes {
             pad_removal_pause: true,
             pad_notice: true,
             pad_prompts: true,
+            seamless_music_loop: true,
+            smooth_map_colour: true,
+            window_keeps_monitor: true,
         }
     }
 }

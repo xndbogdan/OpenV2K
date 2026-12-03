@@ -14,7 +14,7 @@ use crate::config::DisplayModes;
 
 mod display;
 mod pad;
-pub use display::{apply_display, display_modes};
+pub use display::{apply_display, display_modes, set_window_keeps_monitor};
 use pad::{pad_button, Routing};
 pub use pad::{PadButton, PadFamily};
 

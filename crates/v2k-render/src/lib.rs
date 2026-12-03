@@ -49,8 +49,9 @@ pub use terrain_light::TerrainLightWindow;
 pub use terrain_tiles::TerrainFrames;
 pub use ui_mapping::{UiAnchor, UiMapping, UiMappingRequest, UiSubmissionPolicy};
 pub use window::{
-    apply_app_window_icon, declare_dpi_awareness, ControllerSample, GameEvent, GameWindow,
-    KeyEventTimes, PadButton, PadFamily, PadSnapshot, PointerMode, WindowPlacement,
+    apply_app_window_icon, declare_dpi_awareness, set_window_keeps_monitor, ControllerSample,
+    GameEvent, GameWindow, KeyEventTimes, PadButton, PadFamily, PadSnapshot, PointerMode,
+    WindowPlacement,
 };
 
 pub use gl_backend::{authored_face_plane_visible, GlRenderer};

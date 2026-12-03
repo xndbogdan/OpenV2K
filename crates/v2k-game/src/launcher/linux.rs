@@ -155,6 +155,9 @@ struct Pending {
     fix_colour: bool,
     fix_solid_blend: bool,
     fix_solid_fog: bool,
+    fix_music_loop: bool,
+    fix_map_colour: bool,
+    fix_window_monitor: bool,
     pad_pause: bool,
     pad_notice: bool,
     pad_prompts: bool,
@@ -521,6 +524,9 @@ impl Launcher {
             fix_colour: config.fixes.full_colour,
             fix_solid_blend: config.fixes.solid_blend,
             fix_solid_fog: config.fixes.solid_fog,
+            fix_music_loop: config.fixes.seamless_music_loop,
+            fix_map_colour: config.fixes.smooth_map_colour,
+            fix_window_monitor: config.fixes.window_keeps_monitor,
             pad_pause: config.fixes.pad_removal_pause,
             pad_notice: config.fixes.pad_notice,
             pad_prompts: config.fixes.pad_prompts,
@@ -571,6 +577,9 @@ impl Launcher {
         config.fixes.full_colour = pending.fix_colour;
         config.fixes.solid_blend = pending.fix_solid_blend;
         config.fixes.solid_fog = pending.fix_solid_fog;
+        config.fixes.seamless_music_loop = pending.fix_music_loop;
+        config.fixes.smooth_map_colour = pending.fix_map_colour;
+        config.fixes.window_keeps_monitor = pending.fix_window_monitor;
         config.fixes.pad_removal_pause = pending.pad_pause;
         config.fixes.pad_notice = pending.pad_notice;
         config.fixes.pad_prompts = pending.pad_prompts;
@@ -809,6 +818,15 @@ impl Launcher {
                 ui.checkbox(
                     &mut p.fix_solid_fog,
                     "OpenGL fogs distant plain faces once (retail: often twice)",
+                );
+                ui.checkbox(&mut p.fix_music_loop, "CD music loops without a break");
+                ui.checkbox(
+                    &mut p.fix_map_colour,
+                    "Full-screen map blends in full colour (retail: coarser)",
+                );
+                ui.checkbox(
+                    &mut p.fix_window_monitor,
+                    "A window stays on its own monitor (retail: the main one)",
                 );
             });
             group(ui, |ui| {
