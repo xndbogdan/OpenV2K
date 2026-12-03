@@ -14,7 +14,8 @@
 use std::collections::HashMap;
 
 use crate::menu_data::{
-    ItemDef, MenuTree, ScreenDef, SelectAction, SettingId, MAIN_RING, VIS_FRONTEND,
+    ItemDef, MenuTree, ScreenDef, SelectAction, SettingId, MAIN_RING, PAUSE_FULL, PAUSE_SIMPLE,
+    VIS_FRONTEND,
 };
 
 /// Maximum screen-stack depth (original BSS stack holds 10 slots).
@@ -302,7 +303,16 @@ impl MenuEngine {
             MenuInput::Down => self.move_cursor(1),
             MenuInput::Left => self.adjust_or_move(-1),
             MenuInput::Right => self.adjust_or_move(1),
-            MenuInput::Select => self.select(),
+            MenuInput::Select => {
+                // FUN_00456380: the pause tables play sound 3 on every
+                // Return and Space, before the row's own callback.
+                let paused = matches!(self.root_va(), Some(PAUSE_FULL | PAUSE_SIMPLE));
+                let mut cmds = self.select();
+                if paused {
+                    cmds.insert(0, MenuCommand::PlaySound(3));
+                }
+                cmds
+            }
             MenuInput::Back => self.pop_with_back_effects(),
         }
     }
@@ -326,20 +336,22 @@ impl MenuEngine {
     }
 
     /// Escape/back: sound 3, pop one screen, and issue Klaus Intro Sequence
-    /// command 1 when the resulting depth is shallower than 3
-    /// (`FUN_0042BAD0`).
+    /// command 1 when the depth before the pop is at most 2: `FUN_0043A9A0`
+    /// returns the depth while the screen is still flying out (`FUN_0042BAD0`).
     fn pop_with_back_effects(&mut self) -> Vec<MenuCommand> {
+        let depth = self.depth();
         if !self.pop() {
             return Vec::new();
         }
         let mut cmds = vec![MenuCommand::PlaySound(3), MenuCommand::ScreenPopped];
-        if self.depth() < 3 {
+        if depth <= 2 {
             cmds.push(MenuCommand::IntroSequenceCommand(1));
         }
         cmds
     }
 
-    /// Move the cursor to the next/previous selectable item (sound 0).
+    /// Move the cursor to the next/previous selectable item (sound 0). Only
+    /// screens with flag 4 (the main ring) wrap (`FUN_0043C1E0`/`0043C4A0`).
     fn move_cursor(&mut self, dir: i32) -> Vec<MenuCommand> {
         let mask = self.vis_mask;
         let Some(slot) = self.stack.last_mut() else {
@@ -352,9 +364,16 @@ impl MenuEngine {
         if n == 0 {
             return Vec::new();
         }
-        let mut idx = slot.sel;
+        let wraps = screen.wraps();
+        let mut at = slot.sel as i64;
         for _ in 0..n {
-            idx = (idx as i64 + dir as i64).rem_euclid(n as i64) as usize;
+            at += i64::from(dir);
+            if wraps {
+                at = at.rem_euclid(n as i64);
+            }
+            let Some(idx) = usize::try_from(at).ok().filter(|&idx| idx < n) else {
+                break;
+            };
             if item_is_enabled(&screen.items[idx], mask) {
                 if idx != slot.sel {
                     slot.sel = idx;
@@ -366,12 +385,17 @@ impl MenuEngine {
         Vec::new()
     }
 
-    /// Left/Right: adjust the selected spinner/toggle, else move the cursor
-    /// (the main ring navigates horizontally).
-    /// Left or right (`FUN_0043C6C0`, `FUN_0043C720`): a spinner steps,
-    /// otherwise the cursor moves.
+    /// Left or right (`FUN_0043C6C0`, `FUN_0043C720`): screens with flag 0x80
+    /// (the main ring) move the cursor; elsewhere the row's callback runs, so
+    /// a spinner steps and an ordinary row ignores it.
     fn adjust_or_move(&mut self, dir: i32) -> Vec<MenuCommand> {
         let action = self.selected_action();
+        if self
+            .current()
+            .is_some_and(|screen| screen.flags & 0x80 != 0)
+        {
+            return self.move_cursor(dir);
+        }
         match action {
             Some(SelectAction::Spinner { setting, max }) => self.spin(setting, max, dir),
             Some(SelectAction::Toggle { setting }) => self.spin(setting, 1, dir),
@@ -391,8 +415,7 @@ impl MenuEngine {
                 }
             }
             Some(SelectAction::CheatAnyKey(action)) => self.cheat_action(action),
-            Some(SelectAction::Cheat { .. } | SelectAction::CheatOnSelect(_)) => Vec::new(),
-            _ => self.move_cursor(dir),
+            _ => Vec::new(),
         }
     }
 
@@ -456,7 +479,14 @@ impl MenuEngine {
                 }
             }
 
-            SelectAction::Back => self.pop_with_back_effects(),
+            // The No and Back rows (`FUN_0043B850`/`0043B860`) pop silently.
+            SelectAction::Back => {
+                if self.pop() {
+                    vec![MenuCommand::ScreenPopped]
+                } else {
+                    Vec::new()
+                }
+            }
 
             SelectAction::StartGame => {
                 vec![MenuCommand::PlaySound(3), MenuCommand::StartGame]
@@ -467,11 +497,10 @@ impl MenuEngine {
             }
             SelectAction::QuitConfirmed => vec![MenuCommand::QuitToFrontend],
 
-            // Fire on a spinner behaves like Right (the row's arrows; screen
-            // flag 0x100 marks arrows-as-select rows).
+            // FUN_0043B7C0 steps only for Left and Right.
             SelectAction::Spinner { .. }
             | SelectAction::Toggle { .. }
-            | SelectAction::ResolutionSpinner => self.adjust_or_move(1),
+            | SelectAction::ResolutionSpinner => Vec::new(),
 
             // The session decides FUN_00455F50's sound and grant.
             SelectAction::Cheat { code } => {
@@ -796,8 +825,9 @@ mod tests {
             .iter()
             .position(|i| i.select == SelectAction::QuitConfirmed)
             .unwrap();
+        // Yes sits above the default No, and lists no longer wrap.
         while engine.selected() != yes {
-            engine.handle(MenuInput::Down);
+            engine.handle(MenuInput::Up);
         }
         let cmds = engine.handle(MenuInput::Select);
         assert!(cmds.contains(&MenuCommand::QuitToFrontend));
@@ -818,7 +848,11 @@ mod tests {
         }
         assert_eq!(
             engine.handle(MenuInput::Select),
-            [MenuCommand::PlaySound(3), MenuCommand::ReplayWorld]
+            [
+                MenuCommand::PlaySound(3),
+                MenuCommand::PlaySound(3),
+                MenuCommand::ReplayWorld
+            ]
         );
     }
 
@@ -840,6 +874,7 @@ mod tests {
             engine.handle(MenuInput::Select),
             [
                 MenuCommand::PlaySound(3),
+                MenuCommand::PlaySound(3),
                 MenuCommand::Cheat(CheatMenuAction::SkipToWorld(2)),
             ]
         );
@@ -853,7 +888,10 @@ mod tests {
         assert_eq!(engine.selected(), 0);
         assert_eq!(
             engine.handle(MenuInput::Select),
-            [MenuCommand::Cheat(CheatMenuAction::Grant(0x3E712))]
+            [
+                MenuCommand::PlaySound(3),
+                MenuCommand::Cheat(CheatMenuAction::Grant(0x3E712))
+            ]
         );
         engine.handle(MenuInput::Back);
 
@@ -886,6 +924,58 @@ mod tests {
         let single = VIS_INGAME | VIS_INGAME_SP;
         assert!(!engine.tree().screen(PAUSE_FULL).unwrap().items[5].visible(single));
         assert!(!engine.tree().screen(CHEATS).unwrap().items[0].visible(single));
+    }
+
+    #[test]
+    fn lists_stop_at_their_ends_and_ignore_left_right_and_enter_on_settings() {
+        let mut engine = MenuEngine::main_menu();
+        engine.push(SOUNDS);
+        let first = engine.selected();
+        assert!(engine.handle(MenuInput::Up).is_empty());
+        for _ in 0..10 {
+            engine.handle(MenuInput::Down);
+        }
+        let last = engine.selected();
+        assert_ne!(first, last);
+        assert!(engine.handle(MenuInput::Down).is_empty());
+        for _ in 0..10 {
+            engine.handle(MenuInput::Up);
+        }
+        engine.settings.set(SettingId::SoundVolume, 7);
+        assert!(engine.handle(MenuInput::Select).is_empty());
+        assert_eq!(engine.settings.get(SettingId::SoundVolume), 7);
+        // The ring alone wraps, and its Left/Right move.
+        engine.handle(MenuInput::Back);
+        for _ in 0..7 {
+            assert_eq!(engine.handle(MenuInput::Right), [MenuCommand::PlaySound(0)]);
+        }
+    }
+
+    #[test]
+    fn klaus_returns_from_depth_two_only_and_no_rows_pop_silently() {
+        let mut engine = MenuEngine::main_menu();
+        engine.push(DISPLAY);
+        engine.push(SOUNDS);
+        assert_eq!(
+            engine.handle(MenuInput::Back),
+            [MenuCommand::PlaySound(3), MenuCommand::ScreenPopped]
+        );
+        assert_eq!(
+            engine.handle(MenuInput::Back),
+            [
+                MenuCommand::PlaySound(3),
+                MenuCommand::ScreenPopped,
+                MenuCommand::IntroSequenceCommand(1)
+            ]
+        );
+        // The overwrite confirmation starts on its No row (FUN_0043B850).
+        engine.reset(MAIN_RING, VIS_FRONTEND);
+        assert!(engine.push(0x4C1598));
+        assert_eq!(engine.selected_action(), Some(SelectAction::Back), "No");
+        assert_eq!(
+            engine.handle(MenuInput::Select),
+            [MenuCommand::ScreenPopped]
+        );
     }
 
     #[test]

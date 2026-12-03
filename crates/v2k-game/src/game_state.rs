@@ -1811,12 +1811,17 @@ impl MenuShell {
 
                 let overlay = self.overlay.as_mut().expect("overlay was checked above");
                 match input {
-                    MenuInput::Up => {
-                        overlay.selected = (overlay.selected + NUM_SAVE_SLOTS - 1) % NUM_SAVE_SLOTS;
-                        vec![ShellEvent::Sound(0)]
-                    }
-                    MenuInput::Down => {
-                        overlay.selected = (overlay.selected + 1) % NUM_SAVE_SLOTS;
+                    // Lists stop at their ends (`FUN_0043C1E0`/`0043C4A0`).
+                    MenuInput::Up | MenuInput::Down => {
+                        let to = if input == MenuInput::Up {
+                            overlay.selected.saturating_sub(1)
+                        } else {
+                            (overlay.selected + 1).min(NUM_SAVE_SLOTS - 1)
+                        };
+                        if to == overlay.selected {
+                            return Vec::new();
+                        }
+                        overlay.selected = to;
                         vec![ShellEvent::Sound(0)]
                     }
                     MenuInput::Select => {
@@ -1869,7 +1874,8 @@ impl MenuShell {
             }
             SlotOverlayPage::OverwriteConfirm { yes_selected } => match input {
                 MenuInput::Back => self.dismiss_slot_overlay(),
-                MenuInput::Up | MenuInput::Down | MenuInput::Left | MenuInput::Right => {
+                // Yes sits over No, with no wrap and no Left/Right.
+                MenuInput::Up | MenuInput::Down if yes_selected == (input == MenuInput::Down) => {
                     self.overlay
                         .as_mut()
                         .expect("overlay was checked above")
@@ -1878,6 +1884,7 @@ impl MenuShell {
                     };
                     vec![ShellEvent::Sound(0)]
                 }
+                MenuInput::Up | MenuInput::Down | MenuInput::Left | MenuInput::Right => Vec::new(),
                 MenuInput::Select if yes_selected => {
                     let overlay = self.overlay.as_mut().expect("overlay was checked above");
                     overlay.page = SlotOverlayPage::Saving;
@@ -1982,7 +1989,11 @@ impl MenuShell {
             self.view.items.len(),
             self.view.list_window_rows,
         );
-        if new_top != self.list_top {
+        // Stepping down onto the last row, FUN_0043C1E0 moves the window with
+        // no slide and no timer reset.
+        if new_top > self.list_top && self.view.selected + 1 == self.view.items.len() {
+            self.list_top = new_top;
+        } else if new_top != self.list_top {
             self.list_scroll += (new_top as i32 - self.list_top as i32) * 200;
             self.list_top = new_top;
             self.ms_since_list_scroll = 0.0;
@@ -2292,13 +2303,18 @@ fn item_value(
             mode => ctx.string_or(6 + mode.index() as usize, mode.label()),
         },
         SettingId::Scaling => v2k_render::ScalingMode::from_index(v).label().to_string(),
-        SettingId::Bilinear | SettingId::Targetter | SettingId::AbsoluteMode => {
+        SettingId::Bilinear => {
             ctx.string_or(12 + v as usize, if v == 0 { "Disabled" } else { "Enabled" })
         }
         // Joystick has named Absolute/Relative values. Self Righting uses
         // this text only at zero ("Off"); positive values are replaced by
         // FUN_0043B740's segmented bar in `item_bar`.
-        SettingId::Joystick | SettingId::SelfRighting => {
+        // Absolute Mode (Half/Full) and Targetter take the same rule
+        // (`FUN_0043B650`).
+        SettingId::Joystick
+        | SettingId::SelfRighting
+        | SettingId::Targetter
+        | SettingId::AbsoluteMode => {
             ctx.string_or(label_id + 1 + v as usize, if v == 0 { "Off" } else { "On" })
         }
         // Volumes: Off at 0 (string right after the label), else numeric.
@@ -3208,20 +3224,22 @@ mod tests {
         assert!(!settings_row.selectable);
         assert!(settings_row.enabled);
 
-        // Navigation and the five-row viewport cover the full list, including
-        // both wrap directions, while skipping the informational final row.
+        // Navigation and the five-row viewport cover the full list, stopping
+        // at both ends, while skipping the informational final row.
         for _ in 1..NUM_SAVE_SLOTS {
             shell.input(MenuInput::Down, &ctx);
         }
         assert_eq!(shell.view().selected, NUM_SAVE_SLOTS - 1);
         update_shell_for(&mut shell, 1.0);
         assert_eq!(shell.list_top(), NUM_SLOTS - LIST_WINDOW_ROWS);
-        shell.input(MenuInput::Down, &ctx);
-        update_shell_for(&mut shell, 1.0);
-        assert_eq!(shell.view().selected, 0);
-        assert_eq!(shell.list_top(), 0);
-        shell.input(MenuInput::Up, &ctx);
+        assert!(shell.input(MenuInput::Down, &ctx).is_empty());
         assert_eq!(shell.view().selected, NUM_SAVE_SLOTS - 1);
+        for _ in 1..NUM_SAVE_SLOTS {
+            shell.input(MenuInput::Up, &ctx);
+        }
+        update_shell_for(&mut shell, 1.0);
+        assert_eq!((shell.view().selected, shell.list_top()), (0, 0));
+        assert!(shell.input(MenuInput::Up, &ctx).is_empty());
     }
 
     #[test]
