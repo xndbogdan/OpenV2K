@@ -14420,6 +14420,19 @@ fn draw_gameplay_world(
         retail_tick,
     );
 
+    draw_attached_particle_models(
+        renderer,
+        cache,
+        face_colors,
+        camera,
+        terrain_lights,
+        world_fx,
+        em,
+        retail_tick,
+        native_viewport,
+        root_lens,
+    );
+
     // Retail FUN_00448090 -> FUN_0044CFB0: run the Targetter program's draw method.
     draw_targetter_overlay(
         renderer,
@@ -15122,14 +15135,8 @@ fn prepare_particle_presentation(
     entities: &EntityManager,
     far_depth_raw: i32,
 ) -> ParticlePresentation {
-    static ATTACHED_MODEL_REPORTED: std::sync::atomic::AtomicBool =
-        std::sync::atomic::AtomicBool::new(false);
-    if world_fx
-        .mark_orphaned_attached_particles(|id| entities.iter_all().any(|entity| entity.id == id))
-        && !ATTACHED_MODEL_REPORTED.swap(true, std::sync::atomic::Ordering::Relaxed)
-    {
-        eprintln!("Particle draw0x00442CB0: the model an attached class 83/84/86 particle shows on a detailed owner is not presented yet; the particle keeps its retail life and damage.");
-    }
+    world_fx
+        .mark_orphaned_attached_particles(|id| entities.iter_all().any(|entity| entity.id == id));
     let (width, height) = renderer.viewport_size();
     let shown_viewport = [width, height];
     let authored = world_projection
@@ -15846,6 +15853,74 @@ fn draw_exploding_rings(
             8,
             None,
             &ring.anim_vars(),
+        );
+    }
+}
+
+/// `FUN_00442CB0`: the model a stuck class 83/84/86 particle shows on a
+/// detailed owner, at the particle in the owner's basis.
+#[allow(clippy::too_many_arguments)]
+fn draw_attached_particle_models(
+    renderer: &mut dyn v2k_render::Renderer,
+    cache: &v2k_game::resource_cache::ResourceCache,
+    colors: &v2k_game::model_color::ModelMaterialCache,
+    camera: &Camera,
+    terrain_lights: &v2k_render::TerrainLightWindow,
+    world_fx: &WorldFx,
+    entities: &EntityManager,
+    retail_tick: u32,
+    native_viewport: Option<v2k_game::native_model_frame::NativeWorldViewport>,
+    root_lens: Option<[i32; 6]>,
+) {
+    for attached in world_fx.attached_particle_models() {
+        let Some(owner) = entities.iter().find(|entity| {
+            entity.id == attached.owner_id
+                && entity
+                    .collision
+                    .state_flags_at_0x08
+                    .masked(v2k_game::entity_view_detail::BROADER_DETAIL_STATE_BIT)
+                    == RetailRuntimeValue::Known(
+                        v2k_game::entity_view_detail::BROADER_DETAIL_STATE_BIT,
+                    )
+        }) else {
+            continue;
+        };
+        let RetailRuntimeValue::Known(orientation) = entity_pair_to_world(owner) else {
+            continue;
+        };
+        if cache.global_model(attached.model_id).is_none() {
+            continue;
+        }
+        if let Some(viewport) = native_viewport {
+            let point =
+                viewport.actor_origin_view(v2k_game::entity::world_position_raw(attached.position));
+            if !world_model_root_in_view(cache, attached.model_id, point, root_lens) {
+                continue;
+            }
+        }
+        let mut vars = AnimVars::default();
+        vars.dynamic[1] = i32::from(attached.fade_raw);
+        ModelTreeRenderer::new_world(
+            renderer,
+            cache,
+            colors,
+            GAMEPLAY_MODEL_SCALE,
+            Some(MenuSceneLight::NEUTRAL),
+            retail_tick as i32,
+        )
+        .with_view(camera.into())
+        .with_shade_shift(world_model_shade_shift(
+            attached.position,
+            cache.terrain(),
+            Some(terrain_lights),
+        ))
+        .draw_linked(
+            attached.model_id,
+            orientation,
+            camera_relative(camera, attached.position),
+            8,
+            None,
+            &vars,
         );
     }
 }

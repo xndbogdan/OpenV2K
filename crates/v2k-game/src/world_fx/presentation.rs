@@ -7,8 +7,18 @@ const STREAK_DRAW_CALLBACK_VA: u32 = 0x0043_D300;
 const STREAK_SAMPLE_COUNT: usize = 10;
 const BACKWARD_STREAK_DRAW_CALLBACK_VA: u32 = 0x0044_2240;
 const BACKWARD_STREAK_SAMPLE_COUNT: usize = 7;
-/// Attached classes 83/84/86: never D410, only the owner's model.
+/// Attached classes 83/84/86: never D410, only a model on the owner.
 const ATTACHED_MODEL_DRAW_CALLBACK_VA: u32 = 0x0044_2CB0;
+
+/// One `FUN_00442CB0` model: drawn at the particle in its owner's basis, when
+/// the owner is in the detailed set, with dynamic value 1 fading by age.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AttachedParticleModel {
+    pub model_id: usize,
+    pub owner_id: u32,
+    pub position: [f32; 3],
+    pub fade_raw: u16,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DrawRecord {
@@ -18,25 +28,47 @@ enum DrawRecord {
 }
 
 impl WorldFx {
+    /// The records `FUN_00442CB0` shows a model for.
+    pub fn attached_particle_models(&self) -> impl Iterator<Item = AttachedParticleModel> + '_ {
+        self.particles
+            .slots
+            .iter()
+            .flatten()
+            .filter_map(|particle| {
+                let descriptor = particle_descriptor(particle.source_class)?;
+                if descriptor.raw_u32(0x30) != ATTACHED_MODEL_DRAW_CALLBACK_VA
+                    || particle.pending_destruction
+                {
+                    return None;
+                }
+                Some(AttachedParticleModel {
+                    // The draw record's model word: 3 for class 86's 004CC048.
+                    model_id: if descriptor.raw_u32(0x20) == 0x004C_C048 {
+                        3
+                    } else {
+                        6
+                    },
+                    owner_id: particle.attached_owner_handle?,
+                    position: particle.position,
+                    fade_raw: (0xffff - ((u32::from(particle.retail_age_byte()) * 0xffff) >> 8))
+                        as u16,
+                })
+            })
+    }
+
     /// `FUN_00442CB0`'s first branch, before the draw walk: an attached record
     /// whose owner no longer resolves sets `+0x1D` bit `0x80` for the next
-    /// traversal. Returns whether any record still has a live owner, whose
-    /// model a detailed owner shows (`FUN_00465840`); that model is not
-    /// presented yet.
-    pub fn mark_orphaned_attached_particles(&mut self, owner_live: impl Fn(u32) -> bool) -> bool {
-        let mut attached = false;
+    /// traversal.
+    pub fn mark_orphaned_attached_particles(&mut self, owner_live: impl Fn(u32) -> bool) {
         for particle in self.particles.slots.iter_mut().flatten() {
             if particle_descriptor(particle.source_class).is_some_and(|descriptor| {
                 descriptor.raw_u32(0x30) == ATTACHED_MODEL_DRAW_CALLBACK_VA
             }) {
-                if particle.attached_owner_handle.is_some_and(&owner_live) {
-                    attached = true;
-                } else {
+                if !particle.attached_owner_handle.is_some_and(&owner_live) {
                     particle.pending_destruction = true;
                 }
             }
         }
-        attached
     }
 
     /// Run the retail draw callbacks once and retain their ordered D410

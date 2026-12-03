@@ -19,6 +19,7 @@ mod combat_projectiles;
 pub use combat_projectiles::{CombatGroundProgramRequest, CombatProjectileBirth};
 mod intro2_meteors;
 mod presentation;
+pub use presentation::AttachedParticleModel;
 mod projectile_sweep;
 mod shell_surface;
 use projectile_sweep::{

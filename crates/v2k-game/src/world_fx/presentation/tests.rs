@@ -518,11 +518,19 @@ fn attached_records_survive_the_draw_walk_and_only_orphans_are_marked() {
         .expect("attached birth in an empty pool")
         .slot
     });
-    assert!(fx.mark_orphaned_attached_particles(|id| id == 7));
+    fx.mark_orphaned_attached_particles(|id| id == 7);
     let frame = fx.prepare_presentation(VIEWPORT, FAR, |_| center(0x100, 0));
     assert_eq!(frame.particles().len(), 0);
     let pending = slots.map(|slot| fx.particles.slots[slot].map(|p| p.pending_destruction));
     assert_eq!(pending, [Some(false), Some(false), Some(true)]);
-    assert!(!fx.mark_orphaned_attached_particles(|_| false));
+    // The two on a live owner show their draw record's model, unfaded at birth.
+    assert_eq!(
+        fx.attached_particle_models()
+            .map(|model| (model.owner_id, model.fade_raw))
+            .collect::<Vec<_>>(),
+        [(7, 0xffff); 2]
+    );
+    fx.mark_orphaned_attached_particles(|_| false);
+    assert_eq!(fx.attached_particle_models().count(), 0);
     fx.particles.assert_valid_topology();
 }
