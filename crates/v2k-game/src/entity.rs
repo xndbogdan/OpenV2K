@@ -8081,7 +8081,7 @@ impl EntityManager {
     /// not dying), so its walk hits nothing. Sub-J cargo, such as an
     /// arrival's Type68 ballast, is a separate list it never reads.
     pub(crate) fn player_pair_damage_modifier_context_empty(&self) -> RetailRuntimeValue<bool> {
-        if self.player().is_none() {
+        if self.player().is_none() && self.attract_craft_id().is_none() {
             return RetailRuntimeValue::Unresolved;
         }
         let mut empty = true;

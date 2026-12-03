@@ -486,6 +486,24 @@ mod tests {
         .unwrap();
         let craft = manager.iter_all().next().unwrap();
         assert_eq!(manager.attract_craft_id(), Some(craft.id));
+        // A blast's walk passes the craft: its 4484A0 holds no list here.
+        let blast = crate::radial_damage::RadialDamageTemplate {
+            inner_radius_raw: 0x100,
+            outer_radius_raw: 0x200,
+            impulse_raw: 0,
+            packet: crate::damage::DamagePacket {
+                channels: [2, 3],
+                amounts_raw: [3000, 3000],
+            },
+            trailing_raw: [0, 0],
+        };
+        let planned = manager.preflight_dynamic_radial_target(
+            &crate::player_hull::PlayerHull::default(),
+            craft.position_raw(),
+            blast,
+            craft.id,
+        );
+        assert!(planned.is_ok(), "{:?}", planned.err());
         assert_eq!(craft.entity_type, 46);
         assert_eq!(craft.position_raw(), [24320, 256, 19712]);
         assert_eq!(craft.velocity_raw(), [0; 3]);

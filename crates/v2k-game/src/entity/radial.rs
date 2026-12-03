@@ -222,6 +222,7 @@ impl EntityManager {
         let plan = match plan_dynamic_radial_damage(
             self.entities.iter().enumerate(),
             self.player_id,
+            self.attract_craft_id(),
             self.player_pair_damage_modifier_context_empty(),
             player_hull.as_deref().copied(),
             origin_raw,
@@ -257,6 +258,7 @@ impl EntityManager {
         plan_dynamic_radial_damage(
             self.entities.iter().enumerate(),
             self.player_id,
+            self.attract_craft_id(),
             self.player_pair_damage_modifier_context_empty(),
             Some(*player_hull),
             origin_raw,
@@ -281,6 +283,7 @@ impl EntityManager {
                 .enumerate()
                 .filter(|(_, entity)| entity.id == target_id),
             self.player_id,
+            self.attract_craft_id(),
             self.player_pair_damage_modifier_context_empty(),
             Some(*player_hull),
             origin_raw,
@@ -315,6 +318,7 @@ impl EntityManager {
         plan_dynamic_radial_damage(
             self.entities.iter().enumerate(),
             self.player_id,
+            self.attract_craft_id(),
             self.player_pair_damage_modifier_context_empty(),
             Some(*player_hull),
             origin_raw,
@@ -407,6 +411,8 @@ impl EntityManager {
 fn plan_dynamic_radial_damage<'a>(
     entities: impl Iterator<Item = (usize, &'a Entity)>,
     player_id: Option<u32>,
+    // Phase 4's craft, whose type46 body also carries 4484A0.
+    attract_craft: Option<u32>,
     player_modifier_context_empty: RetailRuntimeValue<bool>,
     player_hull: Option<PlayerHull>,
     origin_raw: [i16; 3],
@@ -548,7 +554,7 @@ fn plan_dynamic_radial_damage<'a>(
         admit_damage_modifier(
             target.id,
             collision_before,
-            player_id,
+            player_id.or(attract_craft),
             player_modifier_context_empty,
         )?;
         if player_id == Some(target.id) {
