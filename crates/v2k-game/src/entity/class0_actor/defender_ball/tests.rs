@@ -281,3 +281,50 @@ fn the_main_base_abort_kills_the_ball_and_a_pod_through_class2() {
             .all(|slot| entity.actor_task_state(slot).is_none()));
     }
 }
+
+/// A particle attached to the ball reaches the shared checked damage, which
+/// runs 410C10 like any other hit on it.
+#[v2k_test_support::retail_test]
+fn an_attached_particles_hit_kills_the_ball() {
+    use crate::entity::DynamicRadialLiveCallbacks;
+    struct Admit;
+    impl DynamicRadialLiveCallbacks for Admit {
+        fn before_native_actor_mutation(&mut self, _: &EntityManager, _: u32) -> bool {
+            true
+        }
+    }
+    let (session, mut manager, mut fx) =
+        crate::native_type122::construction_tests::native_fixture_with_player(13);
+    let mut tasks = super::super::queen_tests::adopt_world(&mut manager);
+    let ball = birth_ball(&session, &mut manager, &mut fx, &mut tasks);
+    crate::native_checked_damage::apply_native_actor_checked_damage(
+        &mut manager,
+        crate::live_actor_checked_damage::LiveActorDamageRequest {
+            entity_id: ball,
+            delivery: DamageDeliveryRecord {
+                packet: DamagePacket {
+                    channels: [1, 0],
+                    amounts_raw: [40_000, 0],
+                },
+                source_entity_type_raw: 29,
+                owner_handle: 0,
+            },
+            entry: crate::live_actor_checked_damage::LiveActorDamageEntry::Checked,
+            ratio_numerator: 0,
+            ratio_denominator: 0,
+            feedback: None,
+        },
+        crate::native_checked_damage::NativeCheckedDamageContext {
+            world_fx: &mut fx,
+            retail_tick: 800,
+            notifications: &mut crate::gameplay_notifications::GameplayNotifications::new(),
+            callbacks: &mut Admit,
+        },
+    )
+    .unwrap();
+    let body = manager.iter_all().find(|entity| entity.id == ball).unwrap();
+    assert_eq!(
+        body.collision.state_flags_at_0x08.masked(DYING_STATE_BIT),
+        RetailRuntimeValue::Known(DYING_STATE_BIT)
+    );
+}

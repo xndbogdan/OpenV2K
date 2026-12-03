@@ -160,6 +160,23 @@ fn dispatch_standard_death(
                 })
                 .map_err(DynamicRadialLiveBlockReason::MainBase)
         }
+        // The Defender Ball's alternate class2, for a particle attached to
+        // it; the radial and pair paths run the same death.
+        crate::main_base_type54_abort::TYPE63_ENTITY_TYPE
+            if manager.native_class0_allocation_authenticates(id) =>
+        {
+            manager
+                .apply_megablast_death(id, world_fx)
+                .map(|()| LiveActorDeathResult {
+                    returned_nonzero: true,
+                    publication: None,
+                })
+                .map_err(|error| {
+                    DynamicRadialLiveBlockReason::Class0(
+                        crate::class0_impact::Class0DeathBlock::Class0Alternate(error),
+                    )
+                })
+        }
         // The Autobot's class11 tumble: its class0 owner keeps the body.
         crate::entity::AUTOBOT_ENTITY_TYPE if manager.native_class0_allocation_authenticates(id) => {
             manager
