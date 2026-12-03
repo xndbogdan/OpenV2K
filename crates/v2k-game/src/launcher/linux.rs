@@ -153,6 +153,8 @@ struct Pending {
     fix_trophy: bool,
     fix_ribbons: bool,
     fix_colour: bool,
+    fix_solid_blend: bool,
+    fix_solid_fog: bool,
     pad_pause: bool,
     pad_notice: bool,
     pad_prompts: bool,
@@ -517,6 +519,8 @@ impl Launcher {
             fix_trophy: config.fixes.hidden_trophy_stops_clock,
             fix_ribbons: config.fixes.far_ribbons,
             fix_colour: config.fixes.full_colour,
+            fix_solid_blend: config.fixes.solid_blend,
+            fix_solid_fog: config.fixes.solid_fog,
             pad_pause: config.fixes.pad_removal_pause,
             pad_notice: config.fixes.pad_notice,
             pad_prompts: config.fixes.pad_prompts,
@@ -565,6 +569,8 @@ impl Launcher {
         config.fixes.hidden_trophy_stops_clock = pending.fix_trophy;
         config.fixes.far_ribbons = pending.fix_ribbons;
         config.fixes.full_colour = pending.fix_colour;
+        config.fixes.solid_blend = pending.fix_solid_blend;
+        config.fixes.solid_fog = pending.fix_solid_fog;
         config.fixes.pad_removal_pause = pending.pad_pause;
         config.fixes.pad_notice = pending.pad_notice;
         config.fixes.pad_prompts = pending.pad_prompts;
@@ -795,6 +801,14 @@ impl Launcher {
                 ui.checkbox(
                     &mut p.fix_colour,
                     "OpenGL draws in full colour (retail: banded 16-bit)",
+                );
+                ui.checkbox(
+                    &mut p.fix_solid_blend,
+                    "OpenGL plain faces never glow after a glow (retail: some do)",
+                );
+                ui.checkbox(
+                    &mut p.fix_solid_fog,
+                    "OpenGL fogs distant plain faces once (retail: often twice)",
                 );
             });
             group(ui, |ui| {

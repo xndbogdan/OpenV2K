@@ -1115,6 +1115,11 @@ pub trait Renderer {
     /// (`PortFixes::full_colour`).
     fn set_full_colour(&mut self, _on: bool) {}
 
+    /// OpenGL: untextured faces keep their own blend and are fogged once
+    /// (`PortFixes::solid_blend`, `solid_fog`). Off, they inherit both from
+    /// the last textured draw, as retail's Hardware renderer does.
+    fn set_solid_fixes(&mut self, _own_blend: bool, _fog_once: bool) {}
+
     /// Upload a shaded indexed model texture. Backends without an indexed
     /// model shader retain the brightest-row RGBA fallback.
     fn create_indexed_model_texture(

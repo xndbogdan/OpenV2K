@@ -3,8 +3,8 @@
 //! `0x00481570` clips. Light only brightens or darkens, textures are filtered
 //! and modulated by a vertex grey, and lines draw nothing.
 //!
-//! Untextured faces take their own blend and are fogged once. Retail inherits
-//! both from the previous textured draw (DIVERGENCES P102, P103).
+//! Untextured faces set neither blend nor fog in retail: the batch applies
+//! whatever the last textured draw left (DIVERGENCES P102, P103).
 
 use crate::hardware::{hardware_solid_color, hardware_textured_vertex};
 use crate::software::{material_flags, ClipRect, FillSlot, MaterialId, MaterialSource};
@@ -32,6 +32,9 @@ pub(super) struct HwDraw {
     pub additive: bool,
     /// Set where vertex fog is on.
     pub fog_colour: Option<[u8; 3]>,
+    /// A fogged slot's packet fog colour, which a textured draw leaves in
+    /// the device whether or not it fogs.
+    pub fog_word: Option<[u8; 3]>,
     /// False for a sprite copied without filtering (`BltFast`).
     pub filtered: bool,
 }
@@ -121,6 +124,7 @@ fn sprite(
         material: Some(id),
         additive: blended && material.flags & material_flags::ADDITIVE != 0,
         fog_colour: None,
+        fog_word: None,
         filtered: blended,
     })
 }
@@ -245,12 +249,12 @@ fn polygon(
         draw_polygon(&vertices, clip, out)
     };
     let additive = flags & u32::from(material_flags::ADDITIVE) != 0;
+    let fog_word = fog_at.map(|at| channels(word(packet, at)).map(|value| value | (value >> 5)));
     drawn.then_some(HwDraw {
         material: textured.then_some(first),
         additive,
-        fog_colour: fog_at
-            .filter(|_| textured && !additive)
-            .map(|at| channels(word(packet, at)).map(|value| value | (value >> 5))),
+        fog_colour: fog_word.filter(|_| textured && !additive),
+        fog_word,
         filtered: true,
     })
 }

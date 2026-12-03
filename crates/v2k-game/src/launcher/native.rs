@@ -96,6 +96,8 @@ const ID_PAD_PAUSE: usize = 217;
 const ID_PAD_NOTICE: usize = 218;
 const ID_PAD_PROMPTS: usize = 219;
 const ID_EXTRA_DEPTH: usize = 220;
+const ID_FIX_SOLID_BLEND: usize = 221;
+const ID_FIX_SOLID_FOG: usize = 222;
 const WORKER_TIMER: usize = 1;
 const HEADER_TIMER: usize = 2;
 
@@ -132,6 +134,8 @@ struct OptionControls {
     fix_trophy: Handle,
     fix_ribbons: Handle,
     fix_colour: Handle,
+    fix_solid_blend: Handle,
+    fix_solid_fog: Handle,
     pad_pause: Handle,
     pad_notice: Handle,
     pad_prompts: Handle,
@@ -1544,7 +1548,7 @@ impl WindowState {
             560,
             12,
             536,
-            126,
+            174,
         );
         let fix_beam = self.checkbox(
             window,
@@ -1582,12 +1586,30 @@ impl WindowState {
             512,
             config.fixes.full_colour,
         );
+        let fix_solid_blend = self.checkbox(
+            window,
+            "OpenGL plain faces never g&low after a glow (retail: some do)",
+            ID_FIX_SOLID_BLEND,
+            572,
+            132,
+            512,
+            config.fixes.solid_blend,
+        );
+        let fix_solid_fog = self.checkbox(
+            window,
+            "OpenGL fogs distant plain faces once (retail: often t&wice)",
+            ID_FIX_SOLID_FOG,
+            572,
+            156,
+            512,
+            config.fixes.solid_fog,
+        );
         // Beyond retail: off by default.
         self.group(
             window,
             " Cheats and extras (off is retail) ",
             560,
-            150,
+            198,
             536,
             54,
         );
@@ -1596,7 +1618,7 @@ impl WindowState {
             "Depth b&uffer (OpenGL)",
             ID_EXTRA_DEPTH,
             572,
-            174,
+            222,
             512,
             config.extras.depth_buffer,
         );
@@ -1669,6 +1691,8 @@ impl WindowState {
             fix_trophy,
             fix_ribbons,
             fix_colour,
+            fix_solid_blend,
+            fix_solid_fog,
             pad_pause,
             pad_notice,
             pad_prompts,
@@ -1765,6 +1789,8 @@ impl WindowState {
         config.fixes.hidden_trophy_stops_clock = checked(controls.fix_trophy);
         config.fixes.far_ribbons = checked(controls.fix_ribbons);
         config.fixes.full_colour = checked(controls.fix_colour);
+        config.fixes.solid_blend = checked(controls.fix_solid_blend);
+        config.fixes.solid_fog = checked(controls.fix_solid_fog);
         config.fixes.pad_removal_pause = checked(controls.pad_pause);
         config.fixes.pad_notice = checked(controls.pad_notice);
         config.fixes.pad_prompts = checked(controls.pad_prompts);

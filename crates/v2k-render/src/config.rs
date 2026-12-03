@@ -302,6 +302,15 @@ pub struct PortFixes {
     /// 16-bit buffer without dither, which bands gradients and fog.
     #[serde(default = "default_true")]
     pub full_colour: bool,
+    /// OpenGL: an untextured face keeps its own blend. Retail's Hardware
+    /// renderer leaves the last textured draw's, so a plain face drawn after
+    /// a glow glows too.
+    #[serde(default = "default_true")]
+    pub solid_blend: bool,
+    /// OpenGL: a distant untextured face is fogged once. Retail's Hardware
+    /// renderer fogs it again when the last textured draw was fogged.
+    #[serde(default = "default_true")]
+    pub solid_fog: bool,
     /// Pause when the controller in use is unplugged during play. The PC
     /// never does; the PlayStation suspends play when its pads go.
     #[serde(default = "default_true")]
@@ -321,6 +330,8 @@ impl Default for PortFixes {
             hidden_trophy_stops_clock: true,
             far_ribbons: true,
             full_colour: true,
+            solid_blend: true,
+            solid_fog: true,
             pad_removal_pause: true,
             pad_notice: true,
             pad_prompts: true,

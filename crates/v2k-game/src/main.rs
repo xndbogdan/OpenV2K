@@ -3327,6 +3327,7 @@ fn run_game(
     'main_loop: loop {
         renderer.set_bilinear_filtering(config.bilinear_filtering);
         renderer.set_full_colour(port_fixes.full_colour);
+        renderer.set_solid_fixes(port_fixes.solid_blend, port_fixes.solid_fog);
         renderer.set_depth_buffer(config.extras.depth_buffer);
         // The frame just completed: its event lines, its snapshots, the end.
         if frames_done > 0 {

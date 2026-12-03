@@ -51,6 +51,27 @@ struct Run {
     end: usize,
 }
 
+/// The device states retail's untextured slots inherit from the last
+/// textured draw, from `0x4AA390`'s initial values and across frames.
+#[derive(Debug)]
+struct DeviceState {
+    /// `ONE/ONE` blending.
+    additive: bool,
+    fog: bool,
+    /// Retail starts red; unset until a fogged textured draw.
+    fog_colour: Option<[u8; 3]>,
+}
+
+impl Default for DeviceState {
+    fn default() -> Self {
+        Self {
+            additive: false,
+            fog: true,
+            fog_colour: None,
+        }
+    }
+}
+
 /// The CPU half: the stream a drain builds.
 #[derive(Debug, Default)]
 struct Stream {
@@ -60,6 +81,11 @@ struct Stream {
     scratch: Vec<HwVertex>,
     /// The next packet's corner depths.
     corner_depth: Option<[i32; 4]>,
+    state: DeviceState,
+    /// Untextured draws take [`DeviceState`] as retail does, where the
+    /// port's `solid_blend` and `solid_fog` fixes are off.
+    inherit_blend: bool,
+    fog_twice: bool,
 }
 
 impl Stream {
@@ -73,7 +99,22 @@ impl Stream {
     ) -> Option<Upload> {
         self.scratch.clear();
         let noted = self.corner_depth.take();
-        let draw = hw_fill::fill_at_depth(slot, packet, noted, materials, clip, &mut self.scratch)?;
+        let mut draw =
+            hw_fill::fill_at_depth(slot, packet, noted, materials, clip, &mut self.scratch)?;
+        if draw.material.is_none() {
+            draw.additive |= self.inherit_blend && self.state.additive;
+            if self.fog_twice && self.state.fog {
+                // The CPU lerp is already in the colour. Before any textured
+                // fog retail would add red; the packet's own colour stands in.
+                draw.fog_colour = draw
+                    .fog_word
+                    .map(|own| self.state.fog_colour.unwrap_or(own));
+            }
+        } else if draw.filtered {
+            // An unfiltered sprite is a blit and sets nothing.
+            self.textured(draw.additive, draw.fog_colour.is_some());
+            self.state.fog_colour = draw.fog_word.or(self.state.fog_colour);
+        }
         let mut upload = None;
         let mut place = None;
         if let Some(id) = draw.material {
@@ -141,6 +182,11 @@ impl Stream {
             run.end = self.vertices.len();
         }
         upload
+    }
+
+    fn textured(&mut self, additive: bool, fog: bool) {
+        self.state.additive = additive;
+        self.state.fog = fog;
     }
 
     fn clear(&mut self) {
@@ -269,6 +315,18 @@ impl HwBatch {
         for &texture in &self.textures {
             super::filter_texture(texture, on);
         }
+    }
+
+    /// The `PortFixes` for untextured faces: off, they inherit as retail.
+    pub fn set_solid_fixes(&mut self, own_blend: bool, fog_once: bool) {
+        self.stream.inherit_blend = !own_blend;
+        self.stream.fog_twice = !fog_once;
+    }
+
+    /// A half-additive 2-D sprite drawn outside the batch, which retail
+    /// draws as an unfogged textured quad (`0x00480A90`).
+    pub fn blended_sprite(&mut self) {
+        self.stream.textured(false, false);
     }
 
     pub unsafe fn push(

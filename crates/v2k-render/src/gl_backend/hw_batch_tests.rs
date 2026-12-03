@@ -115,3 +115,71 @@ fn an_additive_texture_says_so() {
     stream.clear();
     assert!(stream.vertices.is_empty() && stream.runs.is_empty());
 }
+
+/// A fogged triangle: the colour word or material, then the fog colour and
+/// each corner's fade.
+fn fogged(word: u32, fog_word: u32, fade: u8) -> [u8; 0x60] {
+    let mut packet = triangle(word);
+    put(&mut packet, 20, fog_word);
+    packet[24..27].copy_from_slice(&[fade; 3]);
+    packet
+}
+
+#[test]
+fn untextured_faces_inherit_blend_and_fog_only_with_the_fixes_off() {
+    let mut store = MaterialStore::default();
+    let glow = store.insert(material(4, material_flags::ADDITIVE));
+    let plain = store.insert(material(4, 0));
+    let solid = triangle(0xF800_F800);
+    let last = |stream: &Stream| *stream.vertices.last().unwrap();
+
+    for off in [false, true] {
+        let mut stream = Stream {
+            inherit_blend: off,
+            fog_twice: off,
+            ..Stream::default()
+        };
+        // Before any textured fog the packet's own colour stands in.
+        stream.push(
+            FillSlot::FogTriangle,
+            &fogged(0xF800_F800, 0x07E0_07E0, 0x40),
+            &store,
+            CLIP,
+        );
+        let own_fog = last(&stream).fog;
+        assert_eq!(own_fog[3], if off { 0xBF } else { 0xFF });
+        stream.push(FillSlot::TexturedTriangle, &triangle(glow), &store, CLIP);
+        stream.push(FillSlot::FlatTriangle, &solid, &store, CLIP);
+        assert_eq!(last(&stream).mode[1], if off { 255 } else { 0 });
+        // The glow also cleared FOGENABLE.
+        stream.push(
+            FillSlot::FogTriangle,
+            &fogged(0xF800_F800, 0x07E0_07E0, 0x40),
+            &store,
+            CLIP,
+        );
+        assert_eq!(last(&stream).fog[3], 0xFF);
+        // A fogged texture leaves its colour and FOGENABLE behind.
+        stream.push(
+            FillSlot::TexturedFogTriangle,
+            &fogged(plain, 0x001F_001F, 0),
+            &store,
+            CLIP,
+        );
+        let blue = last(&stream).fog;
+        stream.clear();
+        stream.push(
+            FillSlot::FogTriangle,
+            &fogged(0xF800_F800, 0x07E0_07E0, 0x40),
+            &store,
+            CLIP,
+        );
+        assert_eq!(last(&stream).mode[1], 0);
+        let expected = if off {
+            [blue[0], blue[1], blue[2], 0xBF]
+        } else {
+            [0, 0, 0, 0xFF]
+        };
+        assert_eq!(last(&stream).fog, expected);
+    }
+}

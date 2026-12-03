@@ -1156,6 +1156,10 @@ impl Renderer for GlRenderer {
         self.hw.depth_test = on;
     }
 
+    fn set_solid_fixes(&mut self, own_blend: bool, fog_once: bool) {
+        self.hw.set_solid_fixes(own_blend, fog_once);
+    }
+
     fn set_full_colour(&mut self, on: bool) {
         if self.full_colour != on {
             self.flush();
@@ -1453,6 +1457,9 @@ impl Renderer for GlRenderer {
         blend: WorldSpriteBlend,
     ) {
         self.flush();
+        if blend == WorldSpriteBlend::HalfAdditive {
+            self.hw.blended_sprite();
+        }
         self.draw_overlay_sprite(rgba, width, height, x, y, OverlaySpriteBlend::Retail(blend));
     }
 
@@ -1465,6 +1472,9 @@ impl Renderer for GlRenderer {
         blend: WorldSpriteBlend,
     ) {
         self.flush();
+        if blend == WorldSpriteBlend::HalfAdditive {
+            self.hw.blended_sprite();
+        }
         self.draw_overlay_sprite_corners(
             rgba,
             width,

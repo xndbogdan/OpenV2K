@@ -100,6 +100,11 @@ original behavior:
   `port-config.json`. The software renderer draws it as the original does.
 - **OpenGL draws in full colour:** the original's Hardware renderer draws into a 16-bit buffer,
   which bands gradients and fog. Set `fixes.full_colour` to false in `port-config.json` for that.
+- **OpenGL plain faces never glow after a glow:** the original's Hardware renderer draws an
+  untextured face with the last textured draw's blend, so one drawn after a glow glows too. Set
+  `fixes.solid_blend` to false for that.
+- **OpenGL fogs distant plain faces once:** the original's Hardware renderer often fogs them a
+  second time, in the colour of the last fogged texture. Set `fixes.solid_fog` to false for that.
 
 **Controllers.** On by default, in the launcher's Controls options:
 
