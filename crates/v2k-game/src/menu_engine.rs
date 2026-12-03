@@ -236,6 +236,20 @@ impl MenuEngine {
         true
     }
 
+    /// Swap the current screen for `va` at the same depth (`FUN_0043A8A0`),
+    /// so one pop leaves both.
+    pub fn replace(&mut self, va: u32) -> bool {
+        let Some(screen) = self.tree.screen(va) else {
+            return false;
+        };
+        let sel = push_row(screen, self.vis_mask);
+        let Some(top) = self.stack.last_mut() else {
+            return false;
+        };
+        *top = StackSlot { screen: va, sel };
+        true
+    }
+
     /// Pop the current screen (keeps the root; `FUN_0043A9A0`).
     pub fn pop(&mut self) -> bool {
         if self.stack.len() > 1 {
@@ -684,6 +698,19 @@ mod tests {
             );
             assert_eq!(engine.settings.get(SettingId::Rendering), 1);
         }
+    }
+
+    #[test]
+    fn a_replaced_lobby_screen_pops_straight_to_the_ring() {
+        use crate::menu_data::{JOIN_WAIT, NETWORK, SESSIONS, START_WAIT};
+        let mut engine = MenuEngine::main_menu();
+        assert!(engine.push(NETWORK));
+        for screen in [SESSIONS, JOIN_WAIT, START_WAIT] {
+            assert!(engine.replace(screen));
+            assert_eq!((engine.current_va(), engine.depth()), (Some(screen), 2));
+        }
+        assert!(engine.pop());
+        assert_eq!(engine.current_va(), Some(MAIN_RING));
     }
 
     #[test]

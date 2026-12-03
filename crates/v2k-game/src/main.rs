@@ -3975,7 +3975,7 @@ fn run_game(
                                             Ok(search) => {
                                                 network_search = Some(search);
                                                 shell.engine.pop();
-                                                shell.open_screen(menu_data::SESSIONS, &ctx);
+                                                shell.replace_screen(menu_data::SESSIONS, &ctx);
                                             }
                                             Err(error) => {
                                                 eprintln!("Network: {error}");
@@ -4549,7 +4549,7 @@ fn run_game(
                                         saves: Some(&save_manager),
                                         display_modes: &display_modes,
                                     };
-                                    shell.open_screen(menu_data::JOIN_WAIT, &ctx);
+                                    shell.replace_screen(menu_data::JOIN_WAIT, &ctx);
                                 }
                                 Err(error) => {
                                     eprintln!("Network: joining failed: {error}");
@@ -4883,7 +4883,7 @@ fn run_game(
                                 net.frontend_frame((&name, &initials));
                                 let reveal = shell.list_row_typewriter_elapsed_ms(1) * 100.0;
                                 if reveal >= 32767.0 && net.local_slot() != 0 {
-                                    shell.open_screen(menu_data::START_WAIT, &ctx);
+                                    shell.replace_screen(menu_data::START_WAIT, &ctx);
                                 }
                                 false
                             }

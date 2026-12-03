@@ -1549,14 +1549,26 @@ impl MenuShell {
         }
     }
 
-    /// `FUN_0043A8A0` from a network callback: a deeper screen shows at once
-    /// (no fly at this depth) and starts its typewriter again.
+    /// A deeper screen from a network callback: it shows at once (no fly at
+    /// this depth) and starts its typewriter again.
     pub fn open_screen(&mut self, va: u32, ctx: &MenuCtx) {
         if self.engine.push(va) {
-            self.ms_open = 0.0;
-            self.list_top = 0;
-            self.refresh(ctx);
+            self.screen_opened(ctx);
         }
+    }
+
+    /// `FUN_0043A8A0`: as [`Self::open_screen`], in place of the current one,
+    /// as the lobby screens follow one another.
+    pub fn replace_screen(&mut self, va: u32, ctx: &MenuCtx) {
+        if self.engine.replace(va) {
+            self.screen_opened(ctx);
+        }
+    }
+
+    fn screen_opened(&mut self, ctx: &MenuCtx) {
+        self.ms_open = 0.0;
+        self.list_top = 0;
+        self.refresh(ctx);
     }
 
     /// Replace the network rows of `va` (see [`MenuEngine::set_rows`]).
