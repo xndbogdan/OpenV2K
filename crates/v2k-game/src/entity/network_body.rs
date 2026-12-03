@@ -10,11 +10,20 @@
 //! a hit on it runs the copy's own callbacks.
 
 use super::*;
+use crate::entity_behavior::BehaviorContextRuntime;
+use crate::impact_reaction::IMPACT_REACTION_SUPPRESSED_STATE_BIT;
 use crate::intro2_flyers_live::{
     authenticate_native_flyer_body, authenticate_native_flyer_metadata, publish_native_flyer,
     NativeFlyerConstructionRequest, TYPE51_ENTITY_TYPE,
 };
 use crate::network::protocol::BodySync;
+use crate::type60_exploding_ring::{
+    HostType60Allocator, Type60ConstructionOutcome, Type60ConstructionRequest,
+    TYPE60_RING_ENTITY_TYPE,
+};
+use class0_actor::{construct_class0_actor, Class0ActorConstruction, Class0SpawnInput};
+
+const GATE_HELPER_ENTITY_TYPE: u32 = 111;
 
 /// What a peer's birth reads of this machine's world: `FUN_00438080`'s
 /// constructor places the body on this terrain and draws the shared words.
@@ -183,7 +192,24 @@ impl EntityManager {
                     Err(reason) => reason.to_string(),
                 }
             }
-            (_, Some(position), Some(world)) if native_authored_publication_type(entity_type) => {
+            (TYPE60_RING_ENTITY_TYPE, Some(position), Some(world)) => {
+                match self.append_peer_exploding_ring(position, world) {
+                    Ok(id) => return Some(PeerBirth::Native(id)),
+                    Err(reason) => reason.to_string(),
+                }
+            }
+            (GATE_HELPER_ENTITY_TYPE, Some(position), Some(world)) => {
+                match self.append_peer_gate(position, world) {
+                    Ok(id) => return Some(PeerBirth::Native(id)),
+                    Err(reason) => format!("its constructor stopped: {reason}"),
+                }
+            }
+            // The Hive's authored records are built by the common constructor,
+            // not by a native publisher.
+            (_, Some(position), Some(world))
+                if entity_type == HIVE_ENTITY_TYPE
+                    || native_authored_publication_type(entity_type) =>
+            {
                 match self.append_native_peer_copy(entity_type, position, world) {
                     Ok(id) => return Some(PeerBirth::Native(id)),
                     Err(reason) => format!("its constructor stopped: {reason}"),
@@ -375,11 +401,16 @@ impl EntityManager {
             FreshNewGameEntityConstructionError::NativeActorConstruction { reason, .. } => reason,
             other => format!("{other:?}"),
         })?;
-        let entity = self
-            .entities
-            .iter_mut()
-            .find(|entity| entity.id == id)
-            .ok_or("no body published")?;
+        if entity_type == HIVE_ENTITY_TYPE {
+            self.finish_peer_hive(id, world.world_fx)?;
+        }
+        self.mark_peer_copy(id).ok_or("no body published")?;
+        Ok(id)
+    }
+
+    /// `FUN_004104B0` sets state bit 31 for a handle of another slot.
+    fn mark_peer_copy(&mut self, id: u32) -> Option<()> {
+        let entity = self.entities.iter_mut().find(|entity| entity.id == id)?;
         entity
             .collision
             .state_flags_at_0x08
@@ -389,6 +420,111 @@ impl EntityManager {
             position_raw: entity.position_raw(),
             ..NetworkBody::default()
         }));
+        Some(())
+    }
+
+    /// A zeroed record gives a Hive no animation data, so no emitter: what is
+    /// left of its class-46 birth is the selector word, the style and the
+    /// fixed body. Its slot 0 stays empty, as every copy's does here.
+    fn finish_peer_hive(&mut self, id: u32, world_fx: &mut WorldFx) -> Result<(), String> {
+        let entity = self
+            .entities
+            .iter_mut()
+            .find(|entity| entity.id == id)
+            .ok_or("no body published")?;
+        let RetailRuntimeValue::Known(Some(selection)) = entity.initial_behavior else {
+            return Err("the Hive's behavior".into());
+        };
+        let context = BehaviorContextRuntime::from_published_weighted_selection(selection)
+            .ok_or("the Hive's behavior")?;
+        world_fx.next_shared_retail_random_u16();
+        entity.current_behavior_context = RetailRuntimeValue::Known(Some(context));
+        entity.collision.state_flags_at_0x08.overwrite(
+            IMPACT_REACTION_SUPPRESSED_STATE_BIT,
+            IMPACT_REACTION_SUPPRESSED_STATE_BIT,
+        );
+        Ok(())
+    }
+
+    /// A Type60 from its type row. Its ring is the body's own model here, so
+    /// the owner's separate ring picture is taken back; no scheduler adopts
+    /// its task.
+    fn append_peer_exploding_ring(
+        &mut self,
+        position_raw: [i16; 3],
+        world: PeerBirthWorld<'_>,
+    ) -> Result<u32, &'static str> {
+        let Type60ConstructionOutcome::ActorLinked(receipt) = self
+            .construct_type60_exploding_ring_with_allocator(
+                Type60ConstructionRequest::class49_at(position_raw),
+                world.terrain,
+                world.world_fx,
+                &mut HostType60Allocator,
+            )
+        else {
+            return Err("its constructor stopped");
+        };
+        let id = receipt.actor().entity_id;
+        world.world_fx.remove_type60_exploding_ring(id);
+        self.mark_peer_copy(id).ok_or("no body published")?;
+        Ok(id)
+    }
+
+    /// A Type111 by its class-0 constructor, without `FUN_00416FF0`'s writes:
+    /// those belong to the helpers a world's terrain markers make.
+    fn append_peer_gate(
+        &mut self,
+        position_raw: [i16; 3],
+        world: PeerBirthWorld<'_>,
+    ) -> Result<u32, String> {
+        let metadata = self
+            .type_metadata
+            .get(GATE_HELPER_ENTITY_TYPE as usize)
+            .ok_or("no Type111 record")?
+            .clone();
+        let surface = crate::entity_initializer::constructor_surface_bits_at_tick(
+            position_raw,
+            world.terrain,
+            world.retail_tick,
+            self.common_environment_physics().waves_enabled,
+        )
+        .ok_or("the constructor's surface")?;
+        let id = self.next_entity_id;
+        let stamp = self.begin_common_body_attempt();
+        let mut entity = native_instance_body(
+            id,
+            stamp,
+            &metadata,
+            world.terrain,
+            NativeInstanceBodyRequest::zeroed(GATE_HELPER_ENTITY_TYPE),
+        );
+        entity.set_position_raw(position_raw);
+        let allocation = observe_main_base_abort_actor(&entity, self.allocation_generation).lease;
+        let runtime = construct_class0_actor(
+            &mut entity,
+            Class0ActorConstruction {
+                allocation,
+                metadata: &metadata,
+                spawn: Class0SpawnInput::AtPose {
+                    entity_type: GATE_HELPER_ENTITY_TYPE,
+                    position_raw,
+                    rotation_raw: [0; 3],
+                    velocity_raw: [0; 3],
+                },
+                resources: EntityConstructionResources {
+                    terrain: Some(world.terrain),
+                    terrain_objects: world.terrain_objects,
+                    model_extent_raw: world.model_extent_raw,
+                },
+                constructor_surface_bits: surface,
+            },
+            &mut || u32::from(world.world_fx.next_shared_retail_random_u16()),
+        )
+        .map_err(|error| format!("{error:?}"))?;
+        assert_eq!(self.allocate_live_entity_id(), id);
+        self.append_live_entity(entity);
+        self.native_class0_actors.insert(id, runtime);
+        self.mark_peer_copy(id).ok_or("no body published")?;
         Ok(id)
     }
 

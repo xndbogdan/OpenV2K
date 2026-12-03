@@ -480,6 +480,14 @@ carry the same zeroed Sub-M instead of unresolved words, so searches and
 remote damage skip them the way retail's null template does rather than
 stopping on unknown state.
 
+The Hive (type 67), the exploding ring (type 60) and the warp gate (type 111)
+are built the same way. A Hive copy has no animation data and so no emitter:
+it draws its selector word, takes class 46's style and is fixed. A ring copy
+takes the type row's model and is drawn as an ordinary body. A gate copy gets
+its class-0 constructor without `FUN_00416FF0`'s writes. The port sends a
+ring's control word to no one (only the player's Sub-K words travel), so a
+ring copy does not animate.
+
 A peer's craft is never scheduled either.
 A particle's hit on it runs the wrapper its class takes on the copy:
 `FUN_00410EB0` (stamping `+34`), the static route's `FUN_00411180` (`+80`
@@ -562,10 +570,10 @@ dereferences on its next visit, a crash; the port stops there.
 
 Held, each with a logged stop ("Network: ... is held"):
 
-- a peer's Hive copy (type 67) or exploding-ring copy (type 60) whose
-  constructor the port has not ported: hollow copies carry the zeroed
-  Sub-M, so searches and remote damage skip them instead of stopping on
-  unknown words ("a peer's TypeN copy (its constructor is not ported)");
+- a peer's copy of a type the port does not build, or whose record carries
+  no position: hollow copies carry the zeroed Sub-M, so searches and remote
+  damage skip them instead of stopping on unknown words ("a peer's TypeN
+  copy (its constructor is not ported)"); the six arenas send no such type;
 - the type's hit hook on a hit to a peer's copy other than a native
   flyer's ("a hit on a peer's TypeN copy's hit hook (a separate port per
   class)"); a native flyer's copy (types 14, 15, 39, 41, 87 and 108, whose

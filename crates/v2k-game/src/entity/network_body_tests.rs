@@ -645,15 +645,14 @@ fn peer_copy(
 
 /// `FUN_00417680`'s birth is `FUN_00438080` with a record that holds only
 /// the handle, the type and the position: the constructor `FUN_0042E440`
-/// runs for an authored record. Every arena-1 type the port builds by its
-/// constructor is built so (state bit 31 from `FUN_004104B0`, its own
-/// components and behavior); the Hive and the Main Base stay held.
+/// runs for an authored record. Every type a host sends is built so (state
+/// bit 31 from `FUN_004104B0`, its own components and behavior).
 #[v2k_test_support::retail_test]
 fn a_peers_copies_are_built_from_a_zeroed_record() {
     let mut fx = WorldFx::new();
     let (session, mut manager) = client_arena_one(&mut fx);
     for entity_type in [
-        8, 9, 15, 39, 61, 66, 68, 71, 79, 82, 90, 91, 102, 103, 116, 126, 128,
+        8, 9, 15, 39, 60, 61, 66, 67, 68, 71, 79, 82, 90, 91, 102, 103, 111, 116, 126, 128,
     ] {
         let mut before = fx.fork_for_main_base_abort_transaction();
         let birth = peer_copy(&session, &mut manager, &mut fx, entity_type);
@@ -667,7 +666,10 @@ fn a_peers_copies_are_built_from_a_zeroed_record() {
             copy.collision.state_flags_at_0x08.masked(REMOTE_STATE_BIT),
             RetailRuntimeValue::Known(REMOTE_STATE_BIT)
         );
-        assert!(copy.authored_spawn_index >= Some(PEER_COPY_RECORD_INDEX));
+        // A ring and a gate are never built from a record, so they carry none.
+        if !matches!(entity_type, 60 | 111) {
+            assert!(copy.authored_spawn_index >= Some(PEER_COPY_RECORD_INDEX));
+        }
         assert!(
             copy.current_behavior_context != RetailRuntimeValue::Unresolved,
             "Type{entity_type} behavior"
@@ -680,11 +682,15 @@ fn a_peers_copies_are_built_from_a_zeroed_record() {
             "Type{entity_type} draws"
         );
     }
-    let hive = peer_copy(&session, &mut manager, &mut fx, 67);
-    assert!(
-        matches!(&hive, PeerBirth::Hollow { reason, .. } if reason == "its constructor is not ported"),
-        "{hive:?}"
-    );
+    // No animation data: no emitter. The ring is the body's own model and no
+    // cleanup holds the gate.
+    let hive = manager
+        .iter_all()
+        .find(|entity| entity.entity_type == 67 && entity.is_network_remote())
+        .unwrap();
+    assert!(hive.authored_radial_emitter.is_none());
+    assert!(fx.exploding_rings().is_empty());
+    assert!(manager.pending_actor_deferred_destroy_ids().is_empty());
 }
 
 /// A hollow copy carries retail's zeroed null-template Sub-M instead of
@@ -695,9 +701,12 @@ fn a_peers_copies_are_built_from_a_zeroed_record() {
 fn a_hollow_copy_does_not_poison_a_worker_copy() {
     let mut fx = WorldFx::new();
     let (session, mut manager) = client_arena_one(&mut fx);
+    // A record without its position cannot be built and stays hollow.
     for entity_type in [60, 67] {
-        let PeerBirth::Hollow { id, .. } = peer_copy(&session, &mut manager, &mut fx, entity_type)
-        else {
+        let birth = manager
+            .append_network_body(entity_type, None, None)
+            .unwrap();
+        let PeerBirth::Hollow { id, .. } = birth else {
             panic!("Type{entity_type} stays hollow");
         };
         let copy = manager.network_entity(id).unwrap();
