@@ -2,15 +2,14 @@
 //!
 //! Retail `FUN_00411A80` visits the factory after the actor-task pass. The
 //! caller selects one actual type-66 allocation, then this adapter classifies
-//! workers whose Primary Go-To-Job still targets that factory.
+//! workers walking to a job or wandering. Retail's 425850 never reads the
+//! task or its target: any capability-0x400 body that touches is delivered.
 //! Contact uses the shared oriented Section-8 probe with the factory as the
 //! moving (query) model, as in retail. Arrival is never inferred
 //! from distance. Applying the delivery journal and the remaining `0xA300`
 //! pair visit stays with the scheduler owner.
 
 use crate::active_pair::{ActivePairContact, ActivePairUnresolved};
-use crate::actor_task_dispatcher::ActorTaskRuntime;
-use crate::actor_task_owner::ActorTaskSlot;
 use crate::entity::{Entity, EntityManager};
 use crate::entity_behavior::PairContactCallbackPolicy;
 use crate::entity_collision_state::{RetailRuntimeValue, DYING_STATE_BIT, REMOTE_OWNED_STATE_BIT};
@@ -110,7 +109,7 @@ pub fn resolve_factory_pair_arrivals<P: CollisionModelPool + ?Sized>(
             else {
                 continue;
             };
-            scientist_is_factory_arrival_candidate(entities, factory_id, candidate)
+            scientist_is_factory_arrival_candidate(entities, candidate)
         };
         if !eligible {
             continue;
@@ -148,9 +147,8 @@ pub fn resolve_factory_pair_arrivals<P: CollisionModelPool + ?Sized>(
     }))
 }
 
-fn scientist_is_factory_arrival_candidate(
+pub(crate) fn scientist_is_factory_arrival_candidate(
     entities: &EntityManager,
-    factory_id: u32,
     scientist: &Entity,
 ) -> bool {
     if entities
@@ -162,11 +160,9 @@ fn scientist_is_factory_arrival_candidate(
     if !scientist.active || scientist.capability_flags & SCIENTIST_FACTORY_CAPABILITY_BIT == 0 {
         return false;
     }
-    let Some(ActorTaskRuntime::GoToJob(state)) = scientist.actor_task_state(ActorTaskSlot::Primary)
-    else {
-        return false;
-    };
-    if state.target_id() != Some(factory_id) {
+    // shortcut: a Type7 fleeing or approaching the craft is still skipped;
+    // the component suffix only knows these two tasks' private state.
+    if crate::factory_pair_suffix::worker_private_state(scientist, scientist.id).is_err() {
         return false;
     }
     match scientist

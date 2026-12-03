@@ -26,7 +26,6 @@
 use crate::intro2_type8::NativeWorkerProfile;
 use v2k_formats::terrain::TerrainGrid;
 
-use crate::actor_task_dispatcher::ActorTaskRuntime;
 use crate::actor_task_owner::ActorTaskSlot;
 use crate::entity::{raw_position_world, BaseFactoryRuntimeState, Entity, EntityManager};
 use crate::entity_behavior::PairContactCallbackPolicy;
@@ -1356,20 +1355,6 @@ fn snapshot_arrived_scientist(
     {
         return Err(FactoryActivationLiveError::ScientistIdentityMismatch { scientist_id });
     }
-    let target_factory_id = match entity.actor_task_state(ActorTaskSlot::Primary) {
-        Some(ActorTaskRuntime::GoToJob(state)) => state.target_id(),
-        _ => None,
-    }
-    .ok_or(FactoryActivationLiveError::ScientistTaskMismatch {
-        scientist_id,
-        factory_id,
-    })?;
-    if target_factory_id != factory_id {
-        return Err(FactoryActivationLiveError::ScientistTaskMismatch {
-            scientist_id,
-            factory_id,
-        });
-    }
     let state = entity.collision.state_flags_at_0x08;
     let state_flags_raw = match state.masked(FACTORY_CALLBACK_STATE_MASK) {
         RetailRuntimeValue::Known(0) if state.known_value_bits() != 0 => state.known_value_bits(),
@@ -1393,7 +1378,7 @@ fn snapshot_arrived_scientist(
         position_raw,
         state_flags_raw,
         entity.capability_flags,
-        target_factory_id,
+        factory_id,
     );
     Ok(ScientistLease {
         entity_id: scientist_id,
@@ -1413,7 +1398,7 @@ fn snapshot_arrived_scientist(
         position_raw,
         state_flags_raw,
         capability_flags_raw: entity.capability_flags,
-        target_factory_id,
+        target_factory_id: factory_id,
     })
 }
 

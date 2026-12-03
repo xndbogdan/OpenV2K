@@ -208,7 +208,7 @@ pub fn plan_factory_pair_suffix(
     let pose = scientist_pose(scientist, scientist_id)?;
     let [heading_raw, _, roll_raw] = pose.rotation;
 
-    let private_state = go_to_job_private_state(scientist, scientist_id)?;
+    let private_state = worker_private_state(scientist, scientist_id)?;
     let sub_a = match scientist.sub_a_propulsion_runtime {
         RetailRuntimeValue::Known(Some(runtime)) => runtime,
         RetailRuntimeValue::Known(None) | RetailRuntimeValue::Unresolved => {
@@ -392,8 +392,7 @@ pub(crate) fn validate_factory_pair_suffix_plan(
         || FactoryScientistRuntime::from_entity(scientist) != Some(plan.expected_scientist_runtime)
         || scientist.actor_tasks.task_in_slot(ActorTaskSlot::Primary)
             != Some(plan.expected_scientist_primary)
-        || go_to_job_private_state(scientist, plan.scientist_id)
-            != Ok(plan.expected_scientist_private)
+        || worker_private_state(scientist, plan.scientist_id) != Ok(plan.expected_scientist_private)
         || scientist.current_behavior_context != plan.expected_scientist_behavior
         || scientist_pose(scientist, plan.scientist_id) != Ok(plan.expected_pose)
         || scientist.position_raw() != plan.expected_scientist_position_raw
@@ -513,12 +512,13 @@ fn validate_scientist_orientation(
     Ok((scientist.heading_raw(), pitch_raw, roll_raw))
 }
 
-fn go_to_job_private_state(
+pub(crate) fn worker_private_state(
     scientist: &Entity,
     scientist_id: u32,
 ) -> Result<WanderNearPrivateState, FactoryPairSuffixUnresolved> {
     match scientist.actor_task_state(ActorTaskSlot::Primary) {
         Some(ActorTaskRuntime::GoToJob(state)) => Ok(state.private_state()),
+        Some(ActorTaskRuntime::OrdinaryType9Wander(state)) => Ok(state.private_state()),
         _ => Err(FactoryPairSuffixUnresolved::PrimaryTaskUnavailable { scientist_id }),
     }
 }
