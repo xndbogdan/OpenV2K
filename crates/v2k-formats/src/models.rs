@@ -981,8 +981,8 @@ struct RawInstance {
 /// (`FUN_00466cd0`): with `e = normalize(b − a)`, `u = normalize((c − a) × e)`
 /// and `w = e × u`, the basis is stored row-major as `[u, w, e]` (the runtime
 /// writes them to `ctx+0xC4 / +0xD0 / +0xDC`, the slot code-6 instances read).
-/// Returns `None` for a degenerate triangle (matching a zero-length normalize).
-fn mount_basis(a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> Option<[[f64; 3]; 3]> {
+/// A degenerate triangle gives retail zero rows (`0x457960` never fails).
+fn mount_basis(a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> [[f64; 3]; 3] {
     fn sub(p: [f64; 3], q: [f64; 3]) -> [f64; 3] {
         [p[0] - q[0], p[1] - q[1], p[2] - q[2]]
     }
@@ -993,19 +993,17 @@ fn mount_basis(a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> Option<[[f64; 3]; 3]> {
             p[0] * q[1] - p[1] * q[0],
         ]
     }
-    fn norm(v: [f64; 3]) -> Option<[f64; 3]> {
+    fn norm(v: [f64; 3]) -> [f64; 3] {
         let m = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
         if m > 0.0 {
-            Some([v[0] / m, v[1] / m, v[2] / m])
+            v.map(|x| x / m)
         } else {
-            None
+            [0.0; 3]
         }
     }
-    let e = norm(sub(b, a))?;
-    let ca = sub(c, a);
-    let u = norm(cross(ca, e))?;
-    let w = cross(e, u);
-    Some([u, w, e])
+    let e = norm(sub(b, a));
+    let u = norm(cross(sub(c, a), e));
+    [u, cross(e, u), e]
 }
 
 /// Octahedral reorientation of a parent basis (`FUN_00467730`): axis
@@ -1511,10 +1509,7 @@ fn interpret(
                 let b = resolver.resolve(words[pc + 2], stats);
                 let c = resolver.resolve(words[pc + 3], stats);
                 if let (Some(a), Some(b), Some(c)) = (a, b, c) {
-                    if let Some(basis) = mount_basis(a.position_raw, b.position_raw, c.position_raw)
-                    {
-                        mount = Some(basis);
-                    }
+                    mount = Some(mount_basis(a.position_raw, b.position_raw, c.position_raw));
                 }
                 pc += 4;
             }
@@ -6063,13 +6058,15 @@ mod tests {
         // A=(0,0,0), B=(10,0,0), C=(0,10,0): e=+X, u=normalize((C-A)x e),
         // (0,10,0)x(1,0,0) = (0*0-0*0, 0*1-0*0, 0*0-10*1) = (0,0,-10) -> (0,0,-1);
         // w = e x u = (1,0,0)x(0,0,-1) = (0*-1-0*0, 0*0-1*-1, 1*0-0*0) = (0,1,0).
-        let basis = mount_basis([0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [0.0, 10.0, 0.0])
-            .expect("non-degenerate");
+        let basis = mount_basis([0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [0.0, 10.0, 0.0]);
         assert_eq!(basis[0], [0.0, 0.0, -1.0]); // u row
         assert_eq!(basis[1], [0.0, 1.0, 0.0]); // w row
         assert_eq!(basis[2], [1.0, 0.0, 0.0]); // e row (= normalized B-A)
-                                               // Degenerate (A==B) -> None.
-        assert!(mount_basis([0.0; 3], [0.0; 3], [0.0, 10.0, 0.0]).is_none());
+                                               // Degenerate (A==B) -> zero rows.
+        assert_eq!(
+            mount_basis([0.0; 3], [0.0; 3], [0.0, 10.0, 0.0]),
+            [[0.0; 3]; 3]
+        );
     }
     #[test]
     fn native_instance_frames_retain_mount_reset_rotation_and_register_snapshot() {
