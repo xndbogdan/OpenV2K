@@ -162,6 +162,7 @@ pub(super) struct HwBatch {
     page: i32,
     buffer: u32,
     textures: Vec<u32>,
+    bilinear: bool,
 }
 
 impl HwBatch {
@@ -205,6 +206,7 @@ impl HwBatch {
             page,
             buffer,
             textures: Vec::new(),
+            bilinear: true,
         })
     }
 
@@ -213,6 +215,13 @@ impl HwBatch {
         self.stream.atlas.begin_frame();
         if self.stream.atlas.pages() == 0 {
             self.delete_textures();
+        }
+    }
+
+    pub unsafe fn set_bilinear(&mut self, on: bool) {
+        self.bilinear = on;
+        for &texture in &self.textures {
+            super::filter_texture(texture, on);
         }
     }
 
@@ -234,9 +243,8 @@ impl HwBatch {
             let mut texture = 0;
             crate::gl::GenTextures(1, &mut texture);
             crate::gl::BindTexture(crate::gl::TEXTURE_2D, texture);
+            super::filter_texture(texture, self.bilinear);
             for (name, value) in [
-                (crate::gl::TEXTURE_MIN_FILTER, crate::gl::LINEAR),
-                (crate::gl::TEXTURE_MAG_FILTER, crate::gl::LINEAR),
                 (crate::gl::TEXTURE_WRAP_S, crate::gl::CLAMP_TO_EDGE),
                 (crate::gl::TEXTURE_WRAP_T, crate::gl::CLAMP_TO_EDGE),
             ] {

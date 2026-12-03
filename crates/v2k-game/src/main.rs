@@ -13774,6 +13774,7 @@ fn draw_gameplay_world(
             matches!(camera_mode, GameplayWorldCameraMode::RetailChase),
             renderer.viewport_size(),
             projection_effect,
+            renderer.fits_world_lens(),
         ),
     );
     let root_lens = WorldProjection::root_lens(
@@ -14407,8 +14408,41 @@ fn draw_gameplay_world(
                 .map(|component| (component * 256.0).round() as i32 as i16),
         );
     }
+    // F11's free camera has no retail view: the ground and sea borrow one from
+    // its pose, right only while it looks the usual way (+Z).
+    let borrowed_view = (matches!(camera_mode, GameplayWorldCameraMode::Free)
+        && renderer.fits_world_lens())
+    .then(|| {
+        let eye = camera
+            .position
+            .map(|component| (component * 256.0).round() as i32 as i16);
+        let forward = camera.forward();
+        let focus =
+            std::array::from_fn(|axis| eye[axis].wrapping_add((forward[axis] * 1024.0) as i16));
+        let view = v2k_game::chase_camera::native_viewport_from_spring_points(eye, focus);
+        let authority = v2k_game::world_projection::scene_projection_authority(
+            world_projection,
+            true,
+            true,
+            renderer.viewport_size(),
+            projection_effect,
+            true,
+        );
+        (
+            view.words(),
+            authority,
+            renderer.scene_projection_authority(),
+        )
+    });
+    let lend = |renderer: &mut dyn v2k_render::Renderer, lent: bool| {
+        if let Some((words, ground, free)) = borrowed_view {
+            renderer.set_native_world_viewport(lent.then_some(words));
+            renderer.set_scene_projection_authority(if lent { ground } else { free });
+        }
+    };
     if let Some(terrain) = cache.terrain() {
         let colors = cache.color_palettes().map(|c| c.as_slice()).unwrap_or(&[]);
+        lend(renderer, true);
         renderer.draw_terrain(
             terrain,
             colors,
@@ -14416,6 +14450,7 @@ fn draw_gameplay_world(
             Some(terrain_lights),
             elapsed_micros,
         );
+        lend(renderer, false);
     }
 
     draw_static_terrain_objects(
@@ -14486,6 +14521,7 @@ fn draw_gameplay_world(
     // Only the levels whose sea level clears the water gate draw it.
     if let Some(terrain) = cache.terrain() {
         if terrain.water_enabled() {
+            lend(renderer, true);
             renderer.draw_water(
                 terrain,
                 terrain.sea_level_world_y(),
@@ -14493,6 +14529,7 @@ fn draw_gameplay_world(
                 retail_tick as i32,
                 water_frames,
             );
+            lend(renderer, false);
         }
     }
 
@@ -14614,6 +14651,7 @@ fn render_opening_cinematic(
             true,
             renderer.viewport_size(),
             projection_effect,
+            renderer.fits_world_lens(),
         ),
     );
     let root_lens = WorldProjection::root_lens(

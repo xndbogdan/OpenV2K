@@ -144,6 +144,36 @@ impl NativeScreenProjection {
         Self { fit, ..self }
     }
 
+    /// The same view on a `screen` of other pixels: each axis scales by its
+    /// `(new, old)` pair, and columns the scaled view lacks or has over are
+    /// split evenly between the sides.
+    pub fn on_screen(self, screen: [i32; 2], scale: [(i32, i32); 2]) -> Self {
+        let times = |value: i32, (new, old): (i32, i32)| {
+            let (value, old) = (i64::from(value), i64::from(old.max(1)));
+            (value * i64::from(new) + (old / 2)).div_euclid(old) as i32
+        };
+        let [x, y] = scale;
+        let [width, _] = self.viewport_pixels;
+        let scaled_width = times(width, x).max(1);
+        Self {
+            focal_pixels: [
+                times(self.focal_pixels[0], x),
+                times(self.focal_pixels[1], y),
+            ],
+            centre_pixels: [
+                screen[0] / 2 + times(self.centre_pixels[0] - width / 2, x),
+                times(self.centre_pixels[1], y),
+            ],
+            viewport_pixels: screen,
+            fit: ScreenFit {
+                pixel_q16: times(self.fit.pixel_q16, y),
+                width_q16: times(self.fit.width_q16, (screen[0], scaled_width)),
+                ..self.fit
+            },
+            ..self
+        }
+    }
+
     pub fn fit(self) -> ScreenFit {
         self.fit
     }

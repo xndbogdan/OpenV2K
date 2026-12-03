@@ -1,13 +1,10 @@
-// The painter path drains into this; not wired yet (P100).
-#[allow(dead_code)]
-mod hw_fill;
-// Not wired yet, like `hw_fill`.
-#[allow(dead_code)]
+// Temporary: the old 3-D path is deleted next (P100 step 7).
+#![allow(dead_code)]
+
 mod hw_atlas;
-#[allow(dead_code)]
 mod hw_batch;
+mod hw_fill;
 mod sprite_quads;
-use sprite_quads::{camera_facing_corners, model_billboard_fog, SpriteQuad};
 
 use sdl2::video::{GLContext, Window};
 
@@ -22,15 +19,18 @@ use crate::camera::Camera;
 use crate::config::ScalingMode;
 use crate::hardware::{grey, hardware_solid_color, hardware_textured_vertex};
 use crate::model_fog::{model_fog_pass, PaletteFogPass};
-use crate::model_near::{face_admitted, vertex_admission, world_view_depth};
+use crate::model_near::{face_admitted, vertex_admission};
 use crate::projection::{retail_underwater_offset_table, ProjectionEffect};
+use crate::projection::{NativeViewportWords, SceneProjectionAuthority};
 use crate::renderer::{
     CapturedFrame, ExternalFrameMode, FaceMaterial, FrameCaptureSource, ModelBillboardDraw,
-    ModelDepthFade, ModelDepthPolicy, ModelDraw, ModelNearClip, ModelOverlayKind,
-    ModelSurfaceResolution, OverlayDepthPolicy, RenderScene, RenderViewport, Renderer, SpriteFog,
-    TextureId, ViewPinMode, WorldSprite, WorldSpriteBlend, WorldSurfaceProjection,
-    EXTERNAL_FRAME_SELECTORS, FRONTEND_MODEL_UNITS_PER_VIEW, HALF_ADDITIVE_ALPHA,
+    ModelDepthFade, ModelDepthPolicy, ModelDraw, ModelOverlayKind, ModelSurfaceResolution,
+    OverlayDepthPolicy, RenderScene, RenderViewport, Renderer, SpriteFog, TextureId, ViewPinMode,
+    WorldSprite, WorldSpriteBlend, WorldSurfaceProjection, EXTERNAL_FRAME_SELECTORS,
+    FRONTEND_MODEL_UNITS_PER_VIEW, HALF_ADDITIVE_ALPHA,
 };
+use crate::scene_queue::{quad_packet, SceneQueue};
+use crate::software::{ClipRect, FillSlot, MaterialId};
 use crate::terrain_footprint::{TerrainFootprint, TerrainScan};
 
 /// Shared GLSL 1.20 implementation of the post-perspective stage used by the
@@ -2146,7 +2146,14 @@ pub struct GlRenderer {
     terrain_program: Option<TerrainProgram>,
     water_program: Option<WaterProgram>,
     compatibility_program: Option<CompatibilityProgram>,
+    /// Retail's producers and queue, in physical viewport pixels.
+    scene: SceneQueue,
+    /// Its Hardware drain.
+    hw: hw_batch::HwBatch,
 }
+
+/// Retail's frame arena, in proportion to the larger screens.
+const ARENA_BYTES: usize = 4 * crate::software::WORLD_ARENA_BYTES;
 
 impl GlRenderer {
     /// Create an OpenGL renderer from an SDL2 window (takes ownership).
@@ -2227,7 +2234,10 @@ impl GlRenderer {
                 None
             }
         };
+        let hw = unsafe { hw_batch::HwBatch::new()? };
         Ok(Self {
+            scene: SceneQueue::new([width, height], ARENA_BYTES),
+            hw,
             window,
             _gl_context: gl_context,
             output_width: width,
@@ -2277,7 +2287,55 @@ impl GlRenderer {
         })
     }
 
+    /// Draw what is queued, at the software backend's flush points: before
+    /// any immediate draw, and where the frame ends or is read.
+    fn flush(&mut self) {
+        self.bind_render_target();
+        let clip = self.screen_clip();
+        let Self { scene, hw, .. } = self;
+        scene.drain(|slot, packet, materials| unsafe {
+            hw.push(slot, packet, materials, clip);
+        });
+        unsafe {
+            // Queued draws take the whole screen, whatever clips 2-D now.
+            let clipped = crate::gl::IsEnabled(crate::gl::SCISSOR_TEST) != 0;
+            crate::gl::Disable(crate::gl::SCISSOR_TEST);
+            self.draw_batch();
+            if clipped {
+                crate::gl::Enable(crate::gl::SCISSOR_TEST);
+            }
+        }
+    }
+
+    unsafe fn draw_batch(&mut self) {
+        let size = (self.viewport.physical_width, self.viewport.physical_height);
+        self.hw.draw(size);
+        crate::gl::Disable(crate::gl::BLEND);
+    }
+
+    fn screen_clip(&self) -> ClipRect {
+        ClipRect {
+            x0: 0,
+            y0: 0,
+            x1: self.viewport.physical_width as i16,
+            y1: self.viewport.physical_height as i16,
+        }
+    }
+
+    /// A 2-D position in the queue's physical pixels.
+    fn physical(&self, (x, y): (i32, i32)) -> (i32, i32) {
+        let viewport = self.viewport;
+        let scale = |value: i32, to: u32, from: u32| {
+            (i64::from(value) * i64::from(to) / i64::from(from.max(1))) as i32
+        };
+        (
+            scale(x, viewport.physical_width, viewport.logical_width),
+            scale(y, viewport.physical_height, viewport.logical_height),
+        )
+    }
+
     fn update_render_viewport(&mut self) {
+        self.flush();
         self.viewport = RenderViewport::for_output(
             self.output_width,
             self.output_height,
@@ -2287,6 +2345,7 @@ impl GlRenderer {
         );
         self.width = self.viewport.logical_width;
         self.height = self.viewport.logical_height;
+        self.scene.size = [self.viewport.physical_width, self.viewport.physical_height];
         self.sync_frame_target();
         self.bind_render_target();
     }
@@ -2873,6 +2932,7 @@ impl Drop for GlRenderer {
         // A live renderer switch creates the replacement first, which may
         // leave another context current. Delete into this one.
         let _ = self.window.gl_make_current(&self._gl_context);
+        unsafe { self.hw.delete() };
         if let Some(program) = self.model_program.take() {
             unsafe {
                 crate::gl::DeleteProgram(program.id);
@@ -3422,65 +3482,29 @@ impl Renderer for GlRenderer {
         "OpenGL 2.1"
     }
 
-    fn set_overlay_depth_policy(&mut self, policy: OverlayDepthPolicy) {
-        self.overlay_depth_policy = policy;
-    }
-
     fn begin_scene(&mut self, scene: RenderScene) {
-        self.active_scene = scene;
-        self.scene_projection_authority = crate::projection::SceneProjectionAuthority::default();
-        // Retail rebuilds the renderer context at each high-level scene
-        // boundary. Prevent an underwater world callback from leaking into a
-        // later menu or dry-world submission.
-        self.bind_render_target();
-        self.configure_projection_effect(ProjectionEffect::None);
+        self.flush();
+        self.scene.begin_scene(scene);
+        self.scene.drop_wrapped_ribbons = crate::edge_quads::drop_wrapped_ribbons();
+        self.scene_projection_authority = Default::default();
+        // The 2-D draws are fixed-function: no previous state survives.
         unsafe {
-            // Canonical fixed-function baseline. Individual draw calls may
-            // override these settings, but no previous frame/mode survives.
             crate::gl::UseProgram(0);
-            crate::gl::ActiveTexture(crate::gl::TEXTURE1);
+            crate::gl::ActiveTexture(crate::gl::TEXTURE0);
             crate::gl::BindTexture(crate::gl::TEXTURE_2D, 0);
             crate::gl::Disable(crate::gl::TEXTURE_2D);
-            crate::gl::ActiveTexture(crate::gl::TEXTURE0);
             crate::gl::Disable(crate::gl::BLEND);
-            crate::gl::Disable(crate::gl::TEXTURE_2D);
             crate::gl::Disable(crate::gl::ALPHA_TEST);
             crate::gl::Disable(crate::gl::SCISSOR_TEST);
-            crate::gl::Disable(crate::gl::LIGHTING);
-            crate::gl::DisableClientState(crate::gl::VERTEX_ARRAY);
-            crate::gl::DisableClientState(crate::gl::COLOR_ARRAY);
-            crate::gl::DisableClientState(crate::gl::NORMAL_ARRAY);
-            crate::gl::DisableClientState(crate::gl::TEXTURE_COORD_ARRAY);
-            crate::gl::BindTexture(crate::gl::TEXTURE_2D, 0);
+            crate::gl::Disable(crate::gl::DEPTH_TEST);
+            crate::gl::Disable(crate::gl::CULL_FACE);
             crate::gl::BlendFunc(crate::gl::SRC_ALPHA, crate::gl::ONE_MINUS_SRC_ALPHA);
-            crate::gl::Enable(crate::gl::DEPTH_TEST);
-            crate::gl::DepthMask(crate::gl::TRUE);
-            crate::gl::DepthFunc(crate::gl::LEQUAL);
-            crate::gl::Enable(crate::gl::CULL_FACE);
-            crate::gl::CullFace(crate::gl::BACK);
-            crate::gl::FrontFace(crate::gl::CCW);
             crate::gl::Color4f(1.0, 1.0, 1.0, 1.0);
-
-            if scene_uses_world_fog(scene, self.world_fog_enabled) {
-                crate::gl::Enable(crate::gl::FOG);
-                crate::gl::Fogi(crate::gl::FOG_MODE, crate::gl::LINEAR as i32);
-                crate::gl::Fogf(crate::gl::FOG_START, self.fog_near);
-                crate::gl::Fogf(crate::gl::FOG_END, self.view_distance);
-                let color = [
-                    self.world_fog_color[0],
-                    self.world_fog_color[1],
-                    self.world_fog_color[2],
-                    1.0,
-                ];
-                crate::gl::Fogfv(crate::gl::FOG_COLOR, color.as_ptr());
-            } else {
-                crate::gl::Disable(crate::gl::FOG);
-            }
         }
     }
 
     fn clear(&mut self, r: f32, g: f32, b: f32) {
-        self.bind_render_target();
+        self.flush();
         unsafe {
             crate::gl::Disable(crate::gl::SCISSOR_TEST);
             let inset = self.viewport.physical_width != self.output_width
@@ -3504,12 +3528,16 @@ impl Renderer for GlRenderer {
 
     fn set_full_colour(&mut self, on: bool) {
         if self.full_colour != on {
+            self.flush();
             self.full_colour = on;
             self.sync_frame_target();
         }
     }
 
     fn present(&mut self) {
+        self.flush();
+        // The atlas may start over between frames.
+        unsafe { self.hw.begin_frame() };
         if let Some(target) = &self.frame_target {
             let (width, height) = (target.size.0 as i32, target.size.1 as i32);
             unsafe {
@@ -3543,6 +3571,7 @@ impl Renderer for GlRenderer {
             .checked_mul(usize::try_from(height).ok()?)?
             .checked_mul(4)?;
         let mut rgba = vec![0; byte_len];
+        self.flush();
 
         unsafe {
             // Presented reads the completed swap; CurrentScene reads the
@@ -3590,11 +3619,8 @@ impl Renderer for GlRenderer {
     }
 
     fn clear_depth(&mut self) {
-        self.bind_render_target();
-        unsafe {
-            crate::gl::DepthMask(crate::gl::TRUE);
-            crate::gl::Clear(crate::gl::DEPTH_BUFFER_BIT);
-        }
+        // Retail has no depth buffer; what is queued stays under what follows.
+        self.flush();
     }
 
     fn resize(&mut self, width: u32, height: u32) {
@@ -3604,111 +3630,62 @@ impl Renderer for GlRenderer {
     }
 
     fn set_camera(&mut self, camera: &Camera) {
-        self.cam_horizontal_half_fov_tan = (camera.fov * 0.5).tan() * camera.aspect;
-        self.cam_pos = camera.position;
-        let forward = camera.forward();
-        let horizontal_len = (forward[0] * forward[0] + forward[2] * forward[2]).sqrt();
-        self.cam_forward = if horizontal_len > 1.0e-5 {
-            [forward[0] / horizontal_len, forward[2] / horizontal_len]
-        } else {
-            [0.0, -1.0]
-        };
-        self.terrain_row_lead_raw = v2k_core::render_scan::terrain_row_lead_raw(forward[1]);
-        let proj = camera.projection_matrix();
-        let view = camera.view_matrix();
-        self.cam_projection_terms = [
-            proj[0],
-            proj[5],
-            camera.projection_offset[0],
-            camera.projection_offset[1],
-        ];
-        self.cam_near = camera.near;
-        self.cam_far = camera.far;
-        self.cam_view_basis = [
-            [view[0], view[4], view[8]],
-            [view[1], view[5], view[9]],
-            [view[2], view[6], view[10]],
-        ];
-
-        unsafe {
-            // Reflecting view X reverses projected winding. Keep terrain and
-            // other culled world geometry front-facing under the retail
-            // left-handed live-world camera; ordinary menu cameras stay on
-            // the canonical OpenGL convention.
-            crate::gl::FrontFace(if camera.left_handed {
-                crate::gl::CW
-            } else {
-                crate::gl::CCW
-            });
-            crate::gl::MatrixMode(crate::gl::PROJECTION);
-            crate::gl::LoadMatrixf(proj.as_ptr());
-            crate::gl::MatrixMode(crate::gl::MODELVIEW);
-            crate::gl::LoadMatrixf(view.as_ptr());
-        }
+        self.scene.set_camera(camera);
     }
 
     fn set_projection_effect(&mut self, effect: ProjectionEffect) {
-        self.configure_projection_effect(effect);
+        self.scene.set_projection_effect(effect);
     }
 
-    fn set_scene_projection_authority(
-        &mut self,
-        authority: crate::projection::SceneProjectionAuthority,
-    ) {
+    fn set_scene_projection_authority(&mut self, authority: SceneProjectionAuthority) {
+        // The game keeps the logical lens; the queue draws physical pixels.
         self.scene_projection_authority = authority;
+        let viewport = self.viewport;
+        let scaled = match authority {
+            SceneProjectionAuthority::Native(lens) => {
+                let [width, height] =
+                    [viewport.physical_width, viewport.physical_height].map(|value| value as i32);
+                SceneProjectionAuthority::Native(lens.on_screen(
+                    [width, height],
+                    [
+                        (width, viewport.logical_width as i32),
+                        (height, viewport.logical_height as i32),
+                    ],
+                ))
+            }
+            other => other,
+        };
+        self.scene.set_scene_projection_authority(scaled);
     }
 
-    fn scene_projection_authority(&self) -> crate::projection::SceneProjectionAuthority {
+    fn scene_projection_authority(&self) -> SceneProjectionAuthority {
         self.scene_projection_authority
     }
 
-    fn set_fog(&mut self, enabled: bool, near: f32, far: f32, color: [f32; 3]) {
-        self.world_model_fog = None;
-        self.world_fog_enabled = enabled;
-        self.world_fog_color = color;
-        unsafe {
-            if enabled {
-                self.view_distance = far;
-                self.fog_near = near;
-                crate::gl::Enable(crate::gl::FOG);
-                crate::gl::Fogi(crate::gl::FOG_MODE, crate::gl::LINEAR as i32);
-                crate::gl::Fogf(crate::gl::FOG_START, near);
-                crate::gl::Fogf(crate::gl::FOG_END, far);
-                let fog_color = [color[0], color[1], color[2], 1.0];
-                crate::gl::Fogfv(crate::gl::FOG_COLOR, fog_color.as_ptr());
-            } else {
-                crate::gl::Disable(crate::gl::FOG);
-            }
-        }
+    fn fits_world_lens(&self) -> bool {
+        true
     }
 
+    fn set_native_world_viewport(&mut self, viewport: Option<NativeViewportWords>) {
+        self.scene.set_native_world_viewport(viewport);
+    }
+
+    fn set_fog(&mut self, _enabled: bool, _near: f32, _far: f32, _color: [f32; 3]) {}
+
     fn set_world_model_fog(&mut self, fog: Option<crate::renderer::WorldModelFog>) {
-        if let Some(fog) = fog {
-            self.set_fog(
-                true,
-                fog.planes.near_raw as f32 / 256.0,
-                fog.planes.far_raw as f32 / 256.0,
-                fog.color,
-            );
-        } else {
-            self.set_fog(false, 0.0, 0.0, [0.0; 3]);
-        }
-        self.world_model_fog = fog;
+        self.scene.set_world_model_fog(fog);
     }
 
     fn world_model_fog(&self) -> Option<crate::renderer::WorldModelFog> {
-        scene_uses_world_fog(self.active_scene, self.world_fog_enabled)
-            .then_some(self.world_model_fog)
-            .flatten()
+        self.scene.world_model_fog()
     }
 
     fn retained_world_model_fog(&self) -> Option<crate::renderer::WorldModelFog> {
-        self.world_model_fog
+        self.scene.retained_world_model_fog()
     }
 
     fn world_fog_planes(&self) -> Option<[f32; 2]> {
-        scene_uses_world_fog(self.active_scene, self.world_fog_enabled)
-            .then_some([self.fog_near, self.view_distance])
+        self.scene.world_fog_planes()
     }
 
     fn draw_terrain(
@@ -3719,212 +3696,8 @@ impl Renderer for GlRenderer {
         lights: Option<&crate::terrain_light::TerrainLightWindow>,
         elapsed_micros: u32,
     ) {
-        self.terrain_lights = lights.cloned();
-        self.terrain_infection_animation.advance(elapsed_micros);
-        let infection_motion = self.terrain_infection_animation.frame();
-        let dimensions = frames.map_or([52, 30], |frames| [frames.scan_columns, frames.scan_rows]);
-        let footprint = self.terrain_scan().footprint(dimensions);
-        let light_revision = lights.map(|lights| lights.revision()).unwrap_or(0);
-        let type_signature = terrain_type_signature(terrain);
-        if self.terrain_cache_footprint != Some(footprint)
-            || self.terrain_light_revision != light_revision
-            || self.terrain_type_signature != type_signature
-            || self.terrain_infection_vertex_count != 0
-        {
-            self.build_terrain_cache(
-                terrain,
-                colors,
-                frames,
-                lights,
-                &infection_motion,
-                footprint,
-            );
-        }
-
-        if self.terrain_vertex_count == 0 {
-            return;
-        }
-
-        let indexed_program_used = frames.is_some() && self.terrain_program.is_some();
-        let compatibility_program = (self.projection_effect != ProjectionEffect::None
-            && !indexed_program_used)
-            .then_some(self.compatibility_program.as_ref())
-            .flatten();
-        let infection_compatibility_program = (self.projection_effect != ProjectionEffect::None)
-            .then_some(self.compatibility_program.as_ref())
-            .flatten();
-
-        unsafe {
-            let fog_was_enabled = crate::gl::IsEnabled(crate::gl::FOG) != 0;
-            crate::gl::EnableClientState(crate::gl::VERTEX_ARRAY);
-            crate::gl::EnableClientState(crate::gl::COLOR_ARRAY);
-            if frames.is_none() {
-                if let Some(program) = compatibility_program {
-                    crate::gl::Disable(crate::gl::FOG);
-                    activate_compatibility_program(
-                        program,
-                        false,
-                        self.world_fog_enabled,
-                        self.fog_near,
-                        self.view_distance,
-                        self.world_fog_color,
-                    );
-                }
-            }
-            if let Some(frames) = frames {
-                crate::gl::Enable(crate::gl::TEXTURE_2D);
-                if let Some(program) = &self.terrain_program {
-                    crate::gl::UseProgram(program.id);
-                    crate::gl::Uniform1i(program.texture_sampler, 0);
-                    crate::gl::Uniform1f(
-                        program.fog_enabled,
-                        if self.world_fog_enabled { 1.0 } else { 0.0 },
-                    );
-                    crate::gl::Uniform1f(program.fog_near, self.fog_near);
-                    crate::gl::Uniform1f(program.fog_far, self.view_distance);
-                    crate::gl::Uniform3f(
-                        program.fog_color,
-                        self.world_fog_color[0],
-                        self.world_fog_color[1],
-                        self.world_fog_color[2],
-                    );
-                    crate::gl::ActiveTexture(crate::gl::TEXTURE0);
-                    crate::gl::BindTexture(crate::gl::TEXTURE_2D, frames.texture.0);
-                } else {
-                    if let Some(program) = compatibility_program {
-                        crate::gl::Disable(crate::gl::FOG);
-                        activate_compatibility_program(
-                            program,
-                            true,
-                            self.world_fog_enabled,
-                            self.fog_near,
-                            self.view_distance,
-                            self.world_fog_color,
-                        );
-                    }
-                    crate::gl::BindTexture(crate::gl::TEXTURE_2D, frames.texture.0);
-                }
-                crate::gl::EnableClientState(crate::gl::TEXTURE_COORD_ARRAY);
-            }
-
-            let stride = 8 * std::mem::size_of::<f32>() as i32;
-            let ptr = self.terrain_vertices.as_ptr();
-
-            crate::gl::VertexPointer(3, crate::gl::FLOAT, stride, ptr as *const _);
-            crate::gl::ColorPointer(3, crate::gl::FLOAT, stride, ptr.add(3) as *const _);
-            if frames.is_some() {
-                crate::gl::TexCoordPointer(2, crate::gl::FLOAT, stride, ptr.add(6) as *const _);
-            }
-
-            // Candidate fix for the surface-overlay depth gap: recede only the
-            // opaque terrain fill so later-submitted, terrain-conformant
-            // overlays win depth ties the way retail's stable painter orders
-            // them. Foreground geometry and water are unoffset.
-            if let Some((factor, units)) = self.overlay_depth_policy.terrain_fill_offset() {
-                crate::gl::Enable(crate::gl::POLYGON_OFFSET_FILL);
-                crate::gl::PolygonOffset(factor, units);
-            }
-            crate::gl::DrawArrays(crate::gl::TRIANGLES, 0, self.terrain_vertex_count as i32);
-            if self.overlay_depth_policy.terrain_fill_offset().is_some() {
-                crate::gl::PolygonOffset(0.0, 0.0);
-                crate::gl::Disable(crate::gl::POLYGON_OFFSET_FILL);
-            }
-
-            if indexed_program_used {
-                crate::gl::UseProgram(0);
-                crate::gl::ActiveTexture(crate::gl::TEXTURE1);
-                crate::gl::BindTexture(crate::gl::TEXTURE_2D, 0);
-                crate::gl::Disable(crate::gl::TEXTURE_2D);
-                crate::gl::ActiveTexture(crate::gl::TEXTURE0);
-            } else if compatibility_program.is_some() {
-                crate::gl::UseProgram(0);
-                if fog_was_enabled {
-                    crate::gl::Enable(crate::gl::FOG);
-                } else {
-                    crate::gl::Disable(crate::gl::FOG);
-                }
-            }
-
-            if self.terrain_infection_vertex_count != 0 {
-                if let Some(frames) = frames {
-                    // Retail emits this fixed-row-28 keyed pass immediately after
-                    // the ordinary terrain quad. LEQUAL is the depth-buffer
-                    // equivalent of that same-geometry software ordering.
-                    crate::gl::DisableClientState(crate::gl::COLOR_ARRAY);
-                    crate::gl::Enable(crate::gl::TEXTURE_2D);
-                    crate::gl::BindTexture(crate::gl::TEXTURE_2D, frames.infection_texture.0);
-                    crate::gl::Enable(crate::gl::ALPHA_TEST);
-                    crate::gl::AlphaFunc(crate::gl::GREATER, 0.0);
-                    crate::gl::Enable(crate::gl::BLEND);
-                    crate::gl::BlendFunc(crate::gl::SRC_ALPHA, crate::gl::ONE_MINUS_SRC_ALPHA);
-                    crate::gl::DepthFunc(crate::gl::LEQUAL);
-                    // The software renderer emits the infection shape directly
-                    // after its base quad. Separate GL programs are not
-                    // guaranteed depth-invariant for coplanar submissions, so
-                    // pull this decal infinitesimally toward the eye and leave
-                    // the terrain depth buffer authoritative for later models.
-                    crate::gl::Enable(crate::gl::POLYGON_OFFSET_FILL);
-                    crate::gl::PolygonOffset(-1.0, -1.0);
-                    crate::gl::DepthMask(crate::gl::FALSE);
-                    crate::gl::Color4f(1.0, 1.0, 1.0, 1.0);
-
-                    if let Some(program) = infection_compatibility_program {
-                        crate::gl::Disable(crate::gl::FOG);
-                        activate_compatibility_program(
-                            program,
-                            true,
-                            self.world_fog_enabled,
-                            self.fog_near,
-                            self.view_distance,
-                            self.world_fog_color,
-                        );
-                    }
-
-                    let infection_stride = 5 * std::mem::size_of::<f32>() as i32;
-                    let infection_ptr = self.terrain_infection_vertices.as_ptr();
-                    crate::gl::VertexPointer(
-                        3,
-                        crate::gl::FLOAT,
-                        infection_stride,
-                        infection_ptr as *const _,
-                    );
-                    crate::gl::TexCoordPointer(
-                        2,
-                        crate::gl::FLOAT,
-                        infection_stride,
-                        infection_ptr.add(3) as *const _,
-                    );
-                    crate::gl::DrawArrays(
-                        crate::gl::TRIANGLES,
-                        0,
-                        self.terrain_infection_vertex_count as i32,
-                    );
-                    crate::gl::DepthMask(crate::gl::TRUE);
-                    crate::gl::PolygonOffset(0.0, 0.0);
-                    crate::gl::Disable(crate::gl::POLYGON_OFFSET_FILL);
-
-                    if infection_compatibility_program.is_some() {
-                        crate::gl::UseProgram(0);
-                        if fog_was_enabled {
-                            crate::gl::Enable(crate::gl::FOG);
-                        } else {
-                            crate::gl::Disable(crate::gl::FOG);
-                        }
-                    }
-                    // `begin_scene` establishes LEQUAL for the world pass and
-                    // shoreline/water submission inherits it. Restore that
-                    // renderer baseline after the coplanar infection overlay.
-                    crate::gl::DepthFunc(crate::gl::LEQUAL);
-                    crate::gl::Disable(crate::gl::ALPHA_TEST);
-                    crate::gl::Disable(crate::gl::BLEND);
-                }
-            }
-
-            crate::gl::DisableClientState(crate::gl::TEXTURE_COORD_ARRAY);
-            crate::gl::Disable(crate::gl::TEXTURE_2D);
-            crate::gl::DisableClientState(crate::gl::COLOR_ARRAY);
-            crate::gl::DisableClientState(crate::gl::VERTEX_ARRAY);
-        }
+        self.scene
+            .draw_terrain(terrain, colors, frames, lights, elapsed_micros);
     }
 
     fn draw_water(
@@ -3935,445 +3708,64 @@ impl Renderer for GlRenderer {
         retail_tick: i32,
         frames: Option<&crate::water::WaterFrames>,
     ) {
-        // The engine's Zarch-heritage water pass (FUN_00431a40 chain): one quad
-        // per terrain cell. FUN_00445920 leaves dry corners on the static
-        // sea plane; only wet corners animate and clamp troughs to ground.
-        // This is separate from the physics ride surface. Every quad's 4-bit
-        // corner-submerged code selects a shoreline shape sprite + rotation
-        // from the 16-entry table at 0x4CACC8 (see `crate::water`); fully dry
-        // cells (code 0) are skipped.
-        //
-        // Blend is the engine's water span function `dst = texel + dst/2`,
-        // i.e. premultiplied `(ONE, ONE_MINUS_SRC_ALPHA)` with texel alpha
-        // 0.5 baked into the frame texture. Without a frame set we fall back
-        // to the flat translucent color.
-        //
-        // Water consumes the same per-corner depth fade as opaque terrain.
-        // The indexed path resolves the authored palette row first, then
-        // approaches half the fog colour so the retail `texel + dst/2`
-        // composite terminates at exactly the already-fogged background.
-        //
-        // `FUN_00431A60` walks the same `DAT_004CAB70/74` scan dimensions as
-        // opaque terrain. There is no separate coarse far ocean, enlarged
-        // radius, or wave-damping rim in the original.
-        let sea16 = terrain.header[0] >> 8; // sea level, engine 16-bit units
-        let cx = self.cam_pos[0];
-        let cz = self.cam_pos[2];
-        let fog_near = self.fog_near;
-        let fog_far = self.view_distance;
-        let terrain_lights = self.terrain_lights.clone();
-        let dimensions = frames.map_or([52, 30], |frames| [frames.scan_columns, frames.scan_rows]);
-        let footprint = self.terrain_scan().footprint(dimensions);
-        let forward = self.cam_forward;
-
-        // Per-lattice-point terrain byte (engine submerged test is on the raw
-        // byte: terrain*32 < sea), ground height, and wave surface.
-        let cell_h8 = |x: i32, z: i32| -> i8 {
-            let xi = (x.rem_euclid(GRID_SIZE as i32)) as usize;
-            let zi = (z.rem_euclid(GRID_SIZE as i32)) as usize;
-            terrain.cell(xi, zi).unwrap().height as i8
-        };
-        let surface_y = |x: i32, z: i32| -> f32 {
-            let terrain_y = cell_h8(x, z) as f32 * v2k_formats::terrain::HEIGHT_SCALE;
-            crate::water::surface_y_at_cell(x, z, retail_tick, sea_level_y, terrain_y)
-        };
-
-        // Emit triangles. Vertex format: x,y,z, r,g,b,a, u,v (9 floats).
-        // Textured vertex colour is Direct3D's grey for the shade row.
-        let textured = frames.is_some();
-        let fog_enabled = self.world_fog_enabled;
-        let fog_color = self.world_fog_color;
-        let verts = &mut self.water_vertices;
-        verts.clear();
-        let fade_at = |x: f32, z: f32| -> f32 {
-            if !fog_enabled {
-                return 0.0;
-            }
-            let dx = x - cx;
-            let dz = z - cz;
-            let depth = dx * forward[0] + dz * forward[1];
-            ((depth - fog_near) / (fog_far - fog_near).max(1.0)).clamp(0.0, 1.0)
-        };
-        let shade_at = |x: i32, z: i32| -> u8 {
-            let to_world_y =
-                |y: f32| (y * 256.0).round().clamp(i16::MIN as f32, i16::MAX as f32) as i16;
-            let wave_y = to_world_y(surface_y(x, z));
-            let previous_wave_y = to_world_y(surface_y(x, z - 1));
-            let light = terrain_lights
-                .as_ref()
-                .map(|lights| lights.sample(x, z))
-                .unwrap_or(0);
-            crate::water::vertex_shade(wave_y, previous_wave_y, light)
-        };
-        let push = |verts: &mut Vec<f32>, x: f32, y: f32, z: f32, u: f32, v: f32, shade: f32| {
-            if textured {
-                // Alpha 0.5 is retail's `src + dst/2` for the fallback; the
-                // water program sets its own.
-                verts.extend_from_slice(&[x, y, z, shade, shade, shade, 0.5, u, v]);
-            } else {
-                let b = shade;
-                let fade = fade_at(x, z);
-                let source = [
-                    color[0] * b * (1.0 - fade) + fog_color[0] * fade,
-                    color[1] * b * (1.0 - fade) + fog_color[1] * fade,
-                    color[2] * b * (1.0 - fade) + fog_color[2] * fade,
-                ];
-                verts.extend_from_slice(&[x, y, z, source[0], source[1], source[2], 0.55, u, v]);
-            }
-        };
-
-        for [world_x, world_z] in footprint.cells() {
-            // Corner order c0=(x,z) c1=(x,z+1) c2=(x+1,z+1) c3=(x+1,z);
-            // code bits per crate::water (bit i = corner c_i submerged).
-            let submerged = |x, z| (cell_h8(x, z) as i32) * 32 < sea16;
-            let code = submerged(world_x, world_z) as usize
-                | (submerged(world_x, world_z + 1) as usize) << 1
-                | (submerged(world_x + 1, world_z + 1) as usize) << 2
-                | (submerged(world_x + 1, world_z) as usize) << 3;
-            if code == 0 {
-                continue; // fully dry — engine skips these
-            }
-            let xa = world_x as f32;
-            let xb = xa + 1.0;
-            let za = world_z as f32;
-            let zb = za + 1.0;
-            let pos = [
-                [xa, surface_y(world_x, world_z), za],
-                [xa, surface_y(world_x, world_z + 1), zb],
-                [xb, surface_y(world_x + 1, world_z + 1), zb],
-                [xb, surface_y(world_x + 1, world_z), za],
-            ];
-            // FUN_004327C0 combines all four projected corner flags
-            // before either GL triangle exists. Include animated Y and
-            // camera pitch; the scan's horizontal window is not depth.
-            if pos.iter().any(|&point| {
-                !ModelNearClip::RetailWorld.accepts_view_depth(world_view_depth(
-                    point,
-                    self.cam_pos,
-                    self.cam_view_basis[2],
-                ))
-            }) {
-                continue;
-            }
-            let mut uv = [[0.0f32; 2]; 4];
-            if let Some(f) = frames {
-                let e = &crate::water::SHORE_TABLE[code];
-                let rect = &f.frame_uvs[e.frame as usize];
-                for (c, corner_uv) in uv.iter_mut().enumerate() {
-                    let (su, sv) = crate::water::SLOT_UV[e.slot[c] as usize];
-                    *corner_uv = [
-                        rect[0] + (rect[2] - rect[0]) * su,
-                        rect[1] + (rect[3] - rect[1]) * sv,
-                    ];
-                }
-            }
-            let shades = [
-                shade_at(world_x, world_z),
-                shade_at(world_x, world_z + 1),
-                shade_at(world_x + 1, world_z + 1),
-                shade_at(world_x + 1, world_z),
-            ];
-            let shade_values = shades.map(|shade| {
-                frames.map_or((shade as f32 + 1.0) / 8.0, |frames| {
-                    crate::hardware::grey(frames.palette_shade(shade))
-                })
-            });
-            // Two triangles split along the c0-c2 diagonal.
-            for &c in &[0usize, 1, 2, 0, 2, 3] {
-                push(
-                    verts,
-                    pos[c][0],
-                    pos[c][1],
-                    pos[c][2],
-                    uv[c][0],
-                    uv[c][1],
-                    shade_values[c],
-                );
-            }
-        }
-        self.submit_water_vertices(frames);
-    }
-
-    fn invalidate_terrain_cache(&mut self) {
-        self.terrain_cache_footprint = None;
-        self.terrain_light_revision = 0;
-        self.terrain_type_signature = 0;
-        self.terrain_vertices.clear();
-        self.terrain_vertex_count = 0;
-        self.terrain_infection_vertices.clear();
-        self.terrain_infection_vertex_count = 0;
+        self.scene
+            .draw_water(terrain, sea_level_y, color, retail_tick, frames);
     }
 
     fn draw_model_body(&mut self, draw: ModelDraw<'_>) {
-        let group_depth = match draw.depth_policy {
-            ModelDepthPolicy::PainterGroup { view_depth_raw } => {
-                let Some(depth) =
-                    painter_group_window_depth(view_depth_raw, self.cam_near, self.cam_far)
-                else {
-                    return;
-                };
-                Some(depth)
-            }
-            ModelDepthPolicy::Geometry | ModelDepthPolicy::Painter => None,
-        };
-        let needs_compatibility_program = self.projection_effect != ProjectionEffect::None
-            || (self.model_program.is_none()
-                && matches!(
-                    draw.depth_fade,
-                    ModelDepthFade::Linear { .. }
-                        | ModelDepthFade::FrontendFixedPointLinear { .. }
-                        | ModelDepthFade::WorldRaw { .. }
-                ));
-        let compatibility_program = needs_compatibility_program
-            .then_some(self.compatibility_program.as_ref())
-            .flatten();
-        // Screen-space intrinsics for recovered 0x02/0x22 fills. Keep the
-        // off-centre sign conversion in the projection authority shared by
-        // the headless selector tests and this live backend.
-        let mut edge_intrinsics = crate::edge_quads::ScreenIntrinsics::from_projection_terms(
-            [self.viewport.logical_width, self.viewport.logical_height],
-            self.cam_projection_terms,
-            [self.cam_near, self.cam_far],
-        );
-        if let Some(intr) = &mut edge_intrinsics {
-            intr.projection_effect = self.projection_effect;
-        }
-        unsafe {
-            // C6/46 groups are painter-list entries, not geometric Z offsets.
-            // Isolated painter draws omit depth entirely. An opaque enclosing
-            // group instead records its one key while LEQUAL lets later group
-            // members overwrite ties and retains nearer existing geometry.
-            // Preserve the complete depth state for either ordered policy.
-            let painter = draw.depth_policy != ModelDepthPolicy::Geometry;
-            let depth_state = painter.then(|| PainterDepthState::capture());
-            if painter {
-                if let Some(depth) = group_depth {
-                    crate::gl::Enable(crate::gl::DEPTH_TEST);
-                    crate::gl::DepthFunc(crate::gl::LEQUAL);
-                    crate::gl::DepthRange(depth, depth);
-                } else {
-                    crate::gl::Disable(crate::gl::DEPTH_TEST);
-                }
-            }
-            draw_tris_gl(
-                draw,
-                self.cam_pos,
-                self.cam_view_basis,
-                self.model_program.as_ref(),
-                compatibility_program,
-                self.fog_near,
-                self.view_distance,
-                self.world_fog_color,
-                self.overlay_depth_policy,
-                edge_intrinsics,
-            );
-            if let Some(state) = depth_state {
-                state.restore();
-            }
-        }
+        self.scene.draw_model_body(draw);
     }
 
     fn draw_model_billboards(&mut self, draw: ModelBillboardDraw<'_>) {
-        let ModelBillboardDraw {
-            vertices,
-            vertex_projection,
-            vertex_clip,
-            vertex_view_raw: _,
-            billboards,
-            materials,
-            transform,
-            radius_raw,
-            depth_fade,
-            near_clip,
-            depth_policy,
-        } = draw;
-        if vertices.is_empty() || billboards.is_empty() {
-            return;
-        }
-        let raw_scale = transform.scale / 100.0;
-        let world_vertices = vertices
-            .iter()
-            .enumerate()
-            .map(|(index, anchor)| {
-                if vertex_clip
-                    .get(index)
-                    .is_some_and(|clip| *clip != ModelSlotClip::Clear)
-                {
-                    return None;
-                }
-                let local = anchor.map(|value| value as f32 * raw_scale);
-                Some(std::array::from_fn(|i| {
-                    transform.position[i] + dot3(transform.orientation[i], local)
-                }))
-            })
-            .collect::<Vec<_>>();
-        let vertex_admitted = vertex_admission(
-            near_clip,
-            &world_vertices,
-            vertex_projection,
-            self.cam_pos,
-            self.cam_view_basis[2],
-        );
-        let fade = resolve_model_depth_fade(
-            depth_fade,
-            self.world_fog_enabled,
-            self.fog_near,
-            self.view_distance,
-            self.world_fog_color,
-        );
-        let relative = std::array::from_fn(|i| transform.position[i] - self.cam_pos[i]);
-        let pass = selected_model_fog_pass(depth_fade).unwrap_or_else(|| {
-            model_fog_pass(
-                -dot3(relative, self.cam_view_basis[2]),
-                f32::from(radius_raw) * raw_scale.abs(),
-                fade.enabled.then_some([fade.near, fade.far]),
-            )
-        });
-        // Keep the existing opaque-before-translucent attachment order. This
-        // adapter does not replace the hierarchy's separate painter policy.
-        let mut order: Vec<usize> = (0..billboards.len().min(materials.len())).collect();
-        if depth_policy == ModelDepthPolicy::Geometry {
-            order.sort_by_key(|&i| !billboard_writes_depth(materials[i].blend));
-        }
-        let mut quads = Vec::with_capacity(order.len());
-        for index in order {
-            let billboard = &billboards[index];
-            let material = &materials[index];
-            let Some(anchor) = vertices.get(billboard.vertex as usize) else {
-                continue;
-            };
-            if billboard.size == 0 {
-                continue;
-            }
-            let local = anchor.map(|value| value as f32 * raw_scale);
-            let center = std::array::from_fn(|i| {
-                transform.position[i] + dot3(transform.orientation[i], local)
-            });
-            if vertex_admitted.get(usize::from(billboard.vertex)) != Some(&true) {
-                continue;
-            }
-            let relative = std::array::from_fn(|i| center[i] - self.cam_pos[i]);
-            let fog = if billboard.textured {
-                let Some(fog) =
-                    model_billboard_fog(-dot3(relative, self.cam_view_basis[2]), pass, fade)
-                else {
-                    continue;
-                };
-                fog
-            } else {
-                // 68/E8 use separate A960/A980 solid fillers. Their current
-                // additive presentation is outside the indexed sprite repair.
-                SpriteFog::Near
-            };
-            let extent = billboard.size as f32 * 2.0 * raw_scale;
-            let half_extent = if billboard.textured {
-                let max_dim = material.width.max(material.height).max(1) as f32;
-                let extent = extent * std::f32::consts::FRAC_1_SQRT_2;
-                [
-                    extent * material.width.max(1) as f32 / max_dim,
-                    extent * material.height.max(1) as f32 / max_dim,
-                ]
-            } else {
-                [extent; 2]
-            };
-            let mut face = material.face;
-            face.blend = material.blend;
-            quads.push(SpriteQuad {
-                corners: camera_facing_corners(
-                    center,
-                    half_extent,
-                    billboard.angle as f32 / 65536.0 * std::f32::consts::TAU,
-                    self.cam_view_basis,
-                ),
-                material: face,
-                opacity: model_face_opacity(material.blend),
-                fog,
-                fog_color: fade.color,
-            });
-        }
-        self.submit_sprite_quads(&quads, depth_policy);
+        self.scene.draw_model_billboards(draw);
+    }
+
+    fn end_model_node(&mut self) {
+        self.scene.end_model_node();
     }
 
     fn draw_world_sprites(&mut self, sprites: &[WorldSprite]) {
-        let mut quads = Vec::with_capacity(sprites.len());
-        for index in world_sprite_draw_order(sprites) {
-            let sprite = &sprites[index];
-            if !sprite.position.iter().all(|v| v.is_finite())
-                || !sprite.size.iter().all(|v| v.is_finite())
-                || !sprite.color.iter().all(|v| v.is_finite())
-                || !sprite.rotation.is_finite()
-                || sprite.size[0] <= 0.0
-                || sprite.size[1] <= 0.0
-            {
-                continue;
-            }
-            quads.push(SpriteQuad {
-                corners: camera_facing_corners(
-                    sprite.position,
-                    sprite.size.map(|v| v * 0.5),
-                    sprite.rotation,
-                    self.cam_view_basis,
-                ),
-                material: FaceMaterial {
-                    color: [sprite.color[0], sprite.color[1], sprite.color[2]]
-                        .map(|v| v.clamp(0.0, 1.0)),
-                    palette_rgb555: None,
-                    emissive: [0.0; 3],
-                    texture: Some(sprite.texture),
-                    blend: sprite.blend,
-                    flat_shade_row: sprite.flat_shade_row,
-                },
-                opacity: sprite.color[3].clamp(0.0, 1.0),
-                fog: sprite.fog,
-                fog_color: self.world_fog_color,
-            });
+        self.scene.draw_world_sprites(sprites);
+    }
+
+    fn create_indexed_model_texture(
+        &mut self,
+        texture: crate::renderer::IndexedModelTexture<'_>,
+    ) -> Option<TextureId> {
+        self.scene.create_indexed_model_texture(texture)
+    }
+
+    fn create_native_sprite(&mut self, sprite: crate::renderer::NativeSprite<'_>) -> Option<u32> {
+        self.scene.create_native_sprite(sprite)
+    }
+
+    fn draw_native_sprite_quad(&mut self, id: u32, corners: [(i32, i32); 4]) {
+        self.flush();
+        let packet = quad_packet(corners.map(|corner| self.physical(corner)), id);
+        let clip = self.screen_clip();
+        // Immediate, so under the 2-D clip.
+        unsafe {
+            self.hw
+                .push(FillSlot::TexturedQuad, &packet, &self.scene.materials, clip);
+            self.draw_batch();
         }
-        self.submit_sprite_quads(&quads, ModelDepthPolicy::Geometry);
     }
+
     fn create_texture(&mut self, rgba: &[u8], width: u32, height: u32) -> Option<TextureId> {
-        self.upload_persistent_texture(rgba, width, height)
-    }
-
-    fn create_texture_nearest(
-        &mut self,
-        rgba: &[u8],
-        width: u32,
-        height: u32,
-    ) -> Option<TextureId> {
-        self.upload_persistent_texture(rgba, width, height)
-    }
-
-    fn hardware_textures(&self) -> bool {
-        true
-    }
-
-    fn create_hardware_texture(
-        &mut self,
-        rgba: &[u8],
-        width: u32,
-        height: u32,
-    ) -> Option<TextureId> {
-        let id = self.upload_persistent_texture(rgba, width, height)?;
-        self.hardware_texture_ids.insert(id.0);
-        unsafe { filter_texture(id.0, self.bilinear) };
-        Some(id)
+        self.scene.create_texture(rgba, width, height)
     }
 
     fn set_bilinear_filtering(&mut self, on: bool) {
-        if self.bilinear != on {
-            self.bilinear = on;
-            for &id in &self.hardware_texture_ids {
-                unsafe { filter_texture(id, on) };
-            }
-        }
+        unsafe { self.hw.set_bilinear(on) };
     }
 
     fn destroy_texture(&mut self, id: TextureId) {
-        self.hardware_texture_ids.remove(&id.0);
-        self.delete_persistent_texture(id);
+        self.flush();
+        self.scene.destroy_material(id.0 as MaterialId);
     }
 
     fn set_sprite_clip(&mut self, rect: Option<(i32, i32, u32, u32)>) {
+        self.flush();
         unsafe {
             if let Some((x, y, width, height)) = rect {
                 // Menu/layout coordinates start at the top-left; OpenGL's
@@ -4402,6 +3794,7 @@ impl Renderer for GlRenderer {
     }
 
     fn draw_sprite(&mut self, rgba: &[u8], width: u32, height: u32, x: i32, y: i32) {
+        self.flush();
         self.draw_overlay_sprite(
             rgba,
             width,
@@ -4421,6 +3814,7 @@ impl Renderer for GlRenderer {
         y: i32,
         blend: WorldSpriteBlend,
     ) {
+        self.flush();
         self.draw_overlay_sprite(rgba, width, height, x, y, OverlaySpriteBlend::Retail(blend));
     }
 
@@ -4432,6 +3826,7 @@ impl Renderer for GlRenderer {
         corners: [(i32, i32); 4],
         blend: WorldSpriteBlend,
     ) {
+        self.flush();
         self.draw_overlay_sprite_corners(
             rgba,
             width,
@@ -4449,96 +3844,21 @@ impl Renderer for GlRenderer {
         x: i32,
         y: i32,
         view_depth: f32,
-        near: f32,
-        far: f32,
+        _near: f32,
+        _far: f32,
     ) {
-        if rgba.is_empty()
-            || width == 0
-            || height == 0
-            || near <= 0.0
-            || far <= near
-            || view_depth <= 0.0
-        {
+        if rgba.len() < width as usize * height as usize * 4 {
             return;
         }
-
-        // Perspective depth for eye-space z=-view_depth. The temporary ortho
-        // matrix maps vertex z to -NDC z, so negate it when submitting the
-        // screen-space quad.
-        let depth = view_depth.clamp(near, far);
-        let ndc_z = perspective_ndc_depth(depth, near, far);
-        let ortho_z = -ndc_z;
-
-        let filter = self.transient_sprite_filter();
-        unsafe {
-            crate::gl::MatrixMode(crate::gl::PROJECTION);
-            crate::gl::PushMatrix();
-            crate::gl::LoadIdentity();
-            crate::gl::Ortho(0.0, self.width as f64, self.height as f64, 0.0, -1.0, 1.0);
-            crate::gl::MatrixMode(crate::gl::MODELVIEW);
-            crate::gl::PushMatrix();
-            crate::gl::LoadIdentity();
-
-            crate::gl::Enable(crate::gl::DEPTH_TEST);
-            crate::gl::DepthFunc(crate::gl::LESS);
-            crate::gl::DepthMask(crate::gl::FALSE);
-            crate::gl::Disable(crate::gl::CULL_FACE);
-            crate::gl::Enable(crate::gl::TEXTURE_2D);
-            crate::gl::Enable(crate::gl::ALPHA_TEST);
-            crate::gl::AlphaFunc(crate::gl::GREATER, 0.5);
-            crate::gl::Enable(crate::gl::BLEND);
-            // Retail's near additive sprite filler accumulates source and
-            // destination; GL ONE/ONE implements that software blend here.
-            crate::gl::BlendFunc(crate::gl::ONE, crate::gl::ONE);
-
-            let mut tex_id: u32 = 0;
-            crate::gl::GenTextures(1, &mut tex_id);
-            crate::gl::BindTexture(crate::gl::TEXTURE_2D, tex_id);
-            crate::gl::TexParameteri(crate::gl::TEXTURE_2D, crate::gl::TEXTURE_MIN_FILTER, filter);
-            crate::gl::TexParameteri(crate::gl::TEXTURE_2D, crate::gl::TEXTURE_MAG_FILTER, filter);
-            crate::gl::TexImage2D(
-                crate::gl::TEXTURE_2D,
-                0,
-                crate::gl::RGBA as i32,
-                width as i32,
-                height as i32,
-                0,
-                crate::gl::RGBA,
-                crate::gl::UNSIGNED_BYTE,
-                rgba.as_ptr() as *const _,
-            );
-
-            let x0 = x as f32;
-            let y0 = y as f32;
-            let x1 = x0 + width as f32;
-            let y1 = y0 + height as f32;
-            crate::gl::Color4f(1.0, 1.0, 1.0, 1.0);
-            crate::gl::Begin(crate::gl::QUADS);
-            crate::gl::TexCoord2f(0.0, 0.0);
-            crate::gl::Vertex3f(x0, y0, ortho_z);
-            crate::gl::TexCoord2f(1.0, 0.0);
-            crate::gl::Vertex3f(x1, y0, ortho_z);
-            crate::gl::TexCoord2f(1.0, 1.0);
-            crate::gl::Vertex3f(x1, y1, ortho_z);
-            crate::gl::TexCoord2f(0.0, 1.0);
-            crate::gl::Vertex3f(x0, y1, ortho_z);
-            crate::gl::End();
-
-            crate::gl::DeleteTextures(1, &tex_id);
-            crate::gl::Disable(crate::gl::BLEND);
-            crate::gl::Disable(crate::gl::ALPHA_TEST);
-            crate::gl::Disable(crate::gl::TEXTURE_2D);
-            crate::gl::DepthMask(crate::gl::TRUE);
-            crate::gl::Enable(crate::gl::CULL_FACE);
-
-            crate::gl::MatrixMode(crate::gl::PROJECTION);
-            crate::gl::PopMatrix();
-            crate::gl::MatrixMode(crate::gl::MODELVIEW);
-            crate::gl::PopMatrix();
-        }
+        let (x0, y0) = self.physical((x, y));
+        let (x1, y1) = self.physical((x + width as i32, y + height as i32));
+        let rect = (x0, y0, x1 - x0, y1 - y0);
+        self.scene
+            .draw_additive_sprite_at_depth(rgba, width, height, rect, view_depth);
     }
 
     fn draw_fullscreen(&mut self, rgba: &[u8], width: u32, height: u32) {
+        self.flush();
         if rgba.is_empty() || width == 0 || height == 0 {
             return;
         }
@@ -4606,6 +3926,7 @@ impl Renderer for GlRenderer {
     }
 
     fn draw_color_overlay(&mut self, r: f32, g: f32, b: f32, a: f32) {
+        self.flush();
         if a < 0.001 {
             return;
         }

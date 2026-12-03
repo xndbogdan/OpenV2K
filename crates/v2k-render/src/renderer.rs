@@ -1225,6 +1225,12 @@ pub trait Renderer {
     /// The Bilinear Filtering option.
     fn set_bilinear_filtering(&mut self, _on: bool) {}
 
+    /// Whether the world may take the authored lens fitted to a viewport
+    /// other than the authored one.
+    fn fits_world_lens(&self) -> bool {
+        false
+    }
+
     /// Off draws OpenGL into retail's 16-bit buffer
     /// (`PortFixes::full_colour`).
     fn set_full_colour(&mut self, _on: bool) {}

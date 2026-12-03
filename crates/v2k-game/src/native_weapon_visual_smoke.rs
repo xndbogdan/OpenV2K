@@ -735,6 +735,7 @@ fn begin_world(
     renderer.begin_scene(RenderScene::World);
     renderer.clear(0.0, 0.0, 0.0);
     renderer.set_camera(camera);
+    let fits = renderer.fits_world_lens();
     renderer.set_scene_projection_authority(
         v2k_game::world_projection::scene_projection_authority(
             WorldProjection::from_cache(cache),
@@ -742,6 +743,7 @@ fn begin_world(
             true,
             SIZE,
             v2k_render::ProjectionEffect::None,
+            fits,
         ),
     );
 }

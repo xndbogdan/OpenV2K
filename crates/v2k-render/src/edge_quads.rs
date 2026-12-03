@@ -263,6 +263,10 @@ pub fn set_drop_wrapped_ribbons(drop: bool) {
     DROP_WRAPPED_RIBBONS.store(drop, std::sync::atomic::Ordering::Relaxed);
 }
 
+pub(crate) fn drop_wrapped_ribbons() -> bool {
+    DROP_WRAPPED_RIBBONS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// The quad of `FUN_00459000` / `FUN_00459550`, shared by both renderers:
 /// corners at the first point, the second, the second and the first, the first
 /// two on the same side. All arithmetic is retail's: 16-bit deltas, a 16-bit

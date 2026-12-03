@@ -323,7 +323,7 @@ impl SceneQueue {
         self.queued = true;
     }
 
-    /// `FUN_00431A60`: queue the sea through the retail water pass with the
+    /// `FUN_00431A40 -> FUN_00431A60`: queue the sea through the water pass with the
     /// light, counts and shoreline sprites of this frame's ground scan.
     pub(crate) fn draw_water(
         &mut self,
@@ -535,11 +535,8 @@ impl SceneQueue {
         rgba: &[u8],
         width: u32,
         height: u32,
-        x: i32,
-        y: i32,
+        (x, y, drawn_width, drawn_height): (i32, i32, i32, i32),
         view_depth: f32,
-        _near: f32,
-        _far: f32,
     ) {
         if width == 0 || height == 0 {
             return;
@@ -553,7 +550,7 @@ impl SceneQueue {
         let material = overlay_material(rgba, width, height, material_flags::ADDITIVE);
         let id = self.materials.insert(material);
         self.transient.push(id);
-        let corners = rect_corners(x, y, width as i32, height as i32);
+        let corners = rect_corners(x, y, drawn_width, drawn_height);
         match self.queue.push(key, FillSlot::TexturedQuad, 0x18) {
             Ok(payload) => {
                 for (index, (x, y)) in corners.into_iter().enumerate() {
@@ -735,6 +732,17 @@ impl SceneQueue {
 pub(crate) fn overlay_material(rgba: &[u8], width: u32, height: u32, flags: u16) -> OwnedMaterial {
     OwnedMaterial::indexed_from_rgba(rgba, width, height, flags)
         .unwrap_or_else(|| OwnedMaterial::raw_from_rgba(rgba, width, height, flags))
+}
+
+/// A textured quad's record: four (x, y) words, then the material id.
+pub(crate) fn quad_packet(corners: [(i32, i32); 4], material: MaterialId) -> [u8; 0x14] {
+    let mut packet = [0u8; 0x14];
+    for (index, (x, y)) in corners.into_iter().enumerate() {
+        packet[4 * index..4 * index + 2].copy_from_slice(&(x as i16).to_le_bytes());
+        packet[4 * index + 2..4 * index + 4].copy_from_slice(&(y as i16).to_le_bytes());
+    }
+    packet[0x10..0x14].copy_from_slice(&material.to_le_bytes());
+    packet
 }
 
 pub(crate) fn rect_corners(x: i32, y: i32, width: i32, height: i32) -> [(i32, i32); 4] {

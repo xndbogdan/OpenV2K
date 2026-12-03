@@ -173,13 +173,16 @@ fn queue_shadow(
     dz: i16,
     fade: u8,
 ) -> Result<(), QueueError> {
-    let product = (scene.projection.focal[0] as u32)
+    // A width in view units, from the authored lens: the projection below
+    // scales it to the screen.
+    let focal = (i64::from(scene.projection.focal[0]) << 16)
+        / i64::from(scene.projection.screen.pixel_q16.max(1));
+    let product = (focal as u32)
         .wrapping_mul(u32::from(shadow.size))
         .wrapping_mul(i32::from(particle.frame_size as i16) as u32) as i32;
     let mut half = product.checked_div(depth).unwrap_or(0) >> 9;
-    let least = scene.projection.screen.pixels(1).max(1);
-    if (0..least).contains(&half) {
-        half = least;
+    if half == 0 {
+        half = 1;
     }
     let near = depth < scene.fog_near;
     let (slot, bytes) = if near {

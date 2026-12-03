@@ -34,7 +34,7 @@ use crate::renderer::{
     CapturedFrame, FrameCaptureSource, RenderScene, RenderViewport, Renderer, TextureId,
     WorldModelFog, WorldSpriteBlend,
 };
-use crate::scene_queue::{overlay_material, rect_corners, SceneQueue};
+use crate::scene_queue::{overlay_material, quad_packet, rect_corners, SceneQueue};
 use crate::software::store::{rgb565, rgba8, OwnedMaterial};
 use crate::software::{
     material_flags, ClipRect, FillSlot, MaterialId, NoWordImages, PixelFormat, SoftwareRaster,
@@ -340,17 +340,6 @@ fn full_clip(surface: &Surface565) -> ClipRect {
     }
 }
 
-/// A textured quad's record: four (x, y) words, then the material id.
-fn quad_packet(corners: [(i32, i32); 4], material: MaterialId) -> [u8; 0x14] {
-    let mut packet = [0u8; 0x14];
-    for (index, (x, y)) in corners.into_iter().enumerate() {
-        packet[4 * index..4 * index + 2].copy_from_slice(&(x as i16).to_le_bytes());
-        packet[4 * index + 2..4 * index + 4].copy_from_slice(&(y as i16).to_le_bytes());
-    }
-    packet[0x10..0x14].copy_from_slice(&material.to_le_bytes());
-    packet
-}
-
 /// Packet offset of the material dword the backend fills for `slot`.
 fn material_offset(slot: FillSlot) -> usize {
     match slot {
@@ -478,11 +467,12 @@ impl Renderer for SoftwareRenderer {
         x: i32,
         y: i32,
         view_depth: f32,
-        near: f32,
-        far: f32,
+        _near: f32,
+        _far: f32,
     ) {
+        let rect = (x, y, width as i32, height as i32);
         self.scene
-            .draw_additive_sprite_at_depth(rgba, width, height, x, y, view_depth, near, far);
+            .draw_additive_sprite_at_depth(rgba, width, height, rect, view_depth);
     }
 
     fn clear(&mut self, r: f32, g: f32, b: f32) {
