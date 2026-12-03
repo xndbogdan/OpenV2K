@@ -16,7 +16,9 @@ type-1 vertex projector are ported and byte-exact against retail on their
 receipts, and model painter programs run their queue groups as retail
 does. The software backend (`crates/v2k-render/src/sw_backend.rs`) draws
 videos, menus, the frontend models, 2-D overlays and whole gameplay and
-cinematic frames through them, particles included. It is selectable in the
+cinematic frames through them, particles included. The OpenGL backend queues
+the same primitives and drains them through the
+[Direct3D fill table](DIRECT3D_TABLE.md). The software one is selectable in the
 launcher, in the Display menu's Rendering row (Software/OpenGL) and with
 `--renderer software`; Automatic prefers OpenGL and falls back to Software
 when OpenGL cannot start. A Rendering change replaces the renderer at once,

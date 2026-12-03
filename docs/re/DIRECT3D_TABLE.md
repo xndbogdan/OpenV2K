@@ -12,8 +12,21 @@ records (320x240, 640x480, 800x600 and 1024x768, in `1X2XX.OVL`) all hold 16
 and 0 on disk, but the table byte is not final: with the Renderer option on
 Hardware (the default), `FUN_0042D2A0` copies the options into the record
 before the mode is set, so retail does install this table. The software
-raster is the fallback if that fails. The port's OpenGL backend follows its
-textures and vertex colours.
+raster is the fallback if that fails. The port's OpenGL backend draws
+through this table: the shared producers queue retail's primitives, and
+`gl_backend/hw_fill.rs` turns each packet into its vertices and states, with
+no depth test, in the queue's order.
+
+Where it differs from retail, on purpose:
+
+- It draws in full colour (`fixes.full_colour`; retail draws 16-bit).
+- Untextured faces keep their own blend and are fogged once
+  (`fixes.solid_blend`, `fixes.solid_fog`). With those off they inherit the
+  last textured draw's, as below, except that before any textured fog a
+  face's own fog colour stands in for the initial red.
+- Ribbons too long for 16-bit corners are dropped (`fixes.far_ribbons`).
+- The Depth buffer extra, off by default, adds a depth test retail lacks.
+- It fills screens larger than retail's modes.
 
 ## Device
 
