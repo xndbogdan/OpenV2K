@@ -255,6 +255,8 @@ pub struct GameplayNotifications {
     people_left: i32,
     /// Live spare lives (`controller+0x194`), formatter 9's `%d` at draw time.
     extra_lives: u8,
+    /// The player's Megablasts, formatter 7's `%d` at draw time.
+    megablasts: u8,
     /// `FUN_00456BD0`'s countdown (`+0x2C8` seconds, `+0x2CC` age in µs):
     /// the meltdown line, formatter 11's `%d`.
     meltdown_secs: i32,
@@ -684,6 +686,11 @@ impl GameplayNotifications {
         self.extra_lives = extra_lives;
     }
 
+    /// Refresh the draw-time Megablast count of `0xC9`.
+    pub fn set_megablasts(&mut self, megablasts: u8) {
+        self.megablasts = megablasts;
+    }
+
     /// Queue `FUN_00445310`'s replaceable low-fuel warning line.
     pub fn queue_fuel_low(&mut self, retail_tick: i32) {
         self.queue_direct(FUEL_LOW_TEXT_ID, 0, retail_tick);
@@ -828,6 +835,7 @@ impl GameplayNotifications {
                 None,
                 self.people_left,
                 self.extra_lives,
+                self.megablasts,
                 self.meltdown_secs,
                 world_ms,
                 retail_tick,
@@ -868,6 +876,7 @@ impl GameplayNotifications {
                 substitution,
                 self.people_left,
                 self.extra_lives,
+                self.megablasts,
                 self.meltdown_secs,
                 elapsed_ms,
                 retail_tick,
@@ -909,6 +918,7 @@ impl GameplayNotifications {
                     None,
                     self.people_left,
                     self.extra_lives,
+                    self.megablasts,
                     self.meltdown_secs,
                     world_ms,
                     retail_tick,
@@ -978,6 +988,7 @@ fn parse_authored_notification(
     substitution: Option<&str>,
     people_left: i32,
     extra_lives: u8,
+    megablasts: u8,
     meltdown_secs: i32,
     elapsed_ms: i32,
     retail_tick: i32,
@@ -1035,6 +1046,10 @@ fn parse_authored_notification(
         }
         2 => {
             formatted_body = body.replacen("%d", &people_left.to_string(), 1);
+            formatted_body.as_str()
+        }
+        7 => {
+            formatted_body = body.replacen("%d", &megablasts.to_string(), 1);
             formatted_body.as_str()
         }
         9 => {
@@ -1161,6 +1176,14 @@ fn parse_prefix_integer(field: &str) -> i32 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn formatter_seven_shows_the_megablast_count() {
+        let parsed =
+            super::parse_authored_notification("<0,0,1,0,7>%d held", None, 0, 0, 3, 0, 0, 0, false)
+                .unwrap();
+        assert_eq!(parsed.text, "3 held");
+    }
+
     use super::*;
 
     const FULL: &str = "\t\t<*,3000, 4,30, *>Your cargo bay is full";

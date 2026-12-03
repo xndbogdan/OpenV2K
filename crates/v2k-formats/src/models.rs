@@ -877,18 +877,24 @@ fn emit(
             &[a, b, c, d] => ModelFaceVertices::Quad([a, b, c, d]),
             _ => unreachable!("face handlers emit only triangles and quads"),
         };
+        let distinct = |a: usize, b: usize, c: usize| {
+            refs[a] != refs[b] && refs[b] != refs[c] && refs[a] != refs[c]
+        };
+        // Retail queues a whole quad even when it repeats a vertex; keep its
+        // collapsed half so each corner keeps its own shade.
+        if !distinct(0, 1, 2) && !(refs.len() == 4 && distinct(0, 2, 3)) {
+            return;
+        }
         let mut push = |a: usize, b: usize, c: usize| {
-            if refs[a] != refs[b] && refs[b] != refs[c] && refs[a] != refs[c] {
-                tris.push(RawFace {
-                    refs: [refs[a], refs[b], refs[c]],
-                    source_vertices,
-                    normal,
-                    material: mat,
-                    uvs: [uvs[a], uvs[b], uvs[c]],
-                    corner_normals: [shade_refs[a], shade_refs[b], shade_refs[c]],
-                    shading,
-                });
-            }
+            tris.push(RawFace {
+                refs: [refs[a], refs[b], refs[c]],
+                source_vertices,
+                normal,
+                material: mat,
+                uvs: [uvs[a], uvs[b], uvs[c]],
+                corner_normals: [shade_refs[a], shade_refs[b], shade_refs[c]],
+                shading,
+            });
         };
         push(0, 1, 2);
         if refs.len() == 4 {
@@ -3817,6 +3823,23 @@ impl ModelEntry {
 
 #[cfg(test)]
 mod tests {
+    /// Model 74's quad repeats a slot: both halves stay, one of them empty.
+    #[test]
+    fn a_quad_that_repeats_a_vertex_keeps_both_halves() {
+        let mut tris = Vec::new();
+        super::emit(
+            &mut tris,
+            &[6, 6, 21, 20],
+            0,
+            0,
+            false,
+            super::ModelFaceShading::Gouraud,
+            Some(&[1, 2, 3, 4]),
+        );
+        assert_eq!(tris.len(), 2);
+        assert_eq!(tris[1].corner_normals, [1, 3, 4]);
+    }
+
     use super::*;
     use crate::terrain::{TerrainCell, GRID_SIZE};
 

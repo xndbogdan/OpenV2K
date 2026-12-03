@@ -3603,17 +3603,15 @@ fn run_game(
         let menu_is_paused = matches!(&state, GameState::Paused { .. });
         match &mut state {
             GameState::Intro => {
-                // Any key/click skips the intro
+                // Retail's movie bindings (4C0878) are Escape, Enter and Space.
                 let mut skip = false;
                 for event in &events {
                     match event {
                         GameEvent::Quit => break 'main_loop,
                         GameEvent::Resize(w, h) => renderer.resize(*w, *h),
-                        // The Shift edge can arrive one frame before tilde.
-                        // Leave modifier-only input inert so opening the
-                        // diagnostic console cannot skip the video first.
-                        GameEvent::KeyDown(Keycode::LShift | Keycode::RShift) => {}
-                        GameEvent::KeyDown(_) | GameEvent::MouseButtonDown(_) => skip = true,
+                        GameEvent::KeyDown(Keycode::Escape | Keycode::Return | Keycode::Space) => {
+                            skip = true
+                        }
                         _ => {}
                     }
                 }
@@ -12921,6 +12919,7 @@ fn run_game(
                 // time, after class-14 has already set the dying bit.
                 let census = em.fun_0042e210_capability_census();
                 gameplay_notifications.set_extra_lives(player_campaign_progress.extra_lives());
+                gameplay_notifications.set_megablasts(player_capabilities.megablasts());
                 gameplay_notifications.set_attract(
                     closing_scene
                         .as_ref()
