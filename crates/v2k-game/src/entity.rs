@@ -2380,6 +2380,30 @@ impl Entity {
         true
     }
 
+    /// The loop flags `+0xB4` of a factory (`FUN_00418F30`).
+    pub(crate) fn factory_loop_flags(&self) -> Option<u32> {
+        match self.base_factory_runtime {
+            RetailRuntimeValue::Known(Some(state)) => {
+                state.live_owner.map(|owner| owner.animation_state_raw)
+            }
+            _ => None,
+        }
+    }
+
+    /// `FUN_00418F60` with a peer's word: retune the loops that differ.
+    pub(crate) fn set_factory_loop_flags(&mut self, flags: u32) {
+        let RetailRuntimeValue::Known(Some(state)) = &mut self.base_factory_runtime else {
+            return;
+        };
+        let Some(live_owner) = state.live_owner.as_mut() else {
+            return;
+        };
+        if let Some(production) = state.production.as_mut() {
+            production.retune_voices_from_animation_state(flags, live_owner.animation_state_raw);
+        }
+        live_owner.animation_state_raw = flags;
+    }
+
     /// Apply `FUN_00418F60`'s already-derived channel mutation to one exact
     /// live Working Factory owner.
     pub(crate) fn apply_factory_production_owner_animation(

@@ -120,8 +120,6 @@ pub struct NetworkBody {
     pub owner: u32,
     /// `+A8..+AE`.
     pub words: [u16; 4],
-    /// `FUN_00418F60`'s sequence word.
-    pub sequence: u16,
     /// `+9C..+A0` as signed velocity words, integrated by `FUN_00412DA0`.
     pub velocity_raw: [i16; 3],
     /// `+96..+9A`, the integrated position words.
@@ -685,6 +683,10 @@ impl EntityManager {
                 frames.set_enabled(false);
             }
         }
+        // FUN_00417680 retunes a factory's loops (FUN_00418F60).
+        if f & 2 != 0 && sync.extras & 4 != 0 {
+            entity.set_factory_loop_flags(u32::from(sync.sequence));
+        }
         let body = entity.network_body.as_deref_mut()?;
         // A stale or repeated record still writes its fields, but not these.
         if sync.resend > body.resend {
@@ -715,9 +717,6 @@ impl EntityManager {
                 entity.model_slots,
                 entity.collision.state_flags_at_0x08,
             );
-        }
-        if extras & 4 != 0 {
-            body.sequence = sync.sequence;
         }
         body.shield = if f & 0x200 != 0 { sync.shield } else { 0 };
         if f & 0x400 != 0 {

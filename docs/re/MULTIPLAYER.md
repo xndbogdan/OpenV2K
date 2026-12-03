@@ -316,8 +316,10 @@ initial behavior (`+48`, else the type's own at `+118`, through
 `FUN_0040AC60`). All three are null in a copy. `FUN_00418A90` without a
 template leaves the Sub-M `FUN_00418A60` zeroed but for `+50`, which becomes
 0x1F, so a peer's factory or Main Base copy has no scientists, output or
-timers and a primary `FUN_0044C830` voice 0x1F at gain 0, which only its
-own callbacks (`FUN_00418F60`) would retune. None of the state word's other
+timers and a primary `FUN_0044C830` voice 0x1F at gain 0. A working
+factory's update (`FUN_00419010`) sets bit 4 of the change word, the packer
+then sends its loop flags (`FUN_00418F30`), and applying the record retunes
+the copy's loops to them (`FUN_00418F60`). None of the state word's other
 readers (`FUN_0041BEB0`, the emitters `FUN_004013A0`, `FUN_00402850`,
 `FUN_004061A0`, `FUN_0040E370`, `FUN_004141D0`, `FUN_00414870`,
 `FUN_00422840`, `FUN_00445310`, `FUN_00446FC0`, `FUN_004475F0`, the
@@ -474,11 +476,10 @@ two processes on loopback in each of the six arenas, every type the host
 sent but those held below was built so: 6, 8, 9, 14, 15, 27, 35, 39, 55, 61,
 66, 68, 71, 79, 82, 86, 87, 90, 91, 94, 95, 102, 103, 116, 126, 127, 128
 and 129. A peer's Main Base (type 6) takes the null template like a factory copy: no
-scientists, output or timers, and the primary voice 0x1F at gain 0. The
-port mixes neither copy's voice (its factory keeps it, its Main Base does
-not): `FUN_0044C970` skips a loop at gain 0 (no buffer, no warble or alias
-words), and only the Sub-M's own callbacks (`FUN_00418F60`), which never run
-on a copy, would raise it. The port's Main Base publisher admits that
+scientists, output or timers, and the primary voice 0x1F at gain 0, which
+`FUN_0044C970` skips (no buffer, no warble or alias words). A factory copy's
+loop is mixed once its owner's loop flags raise it; the port keeps no voice
+for a Main Base copy, which no record retunes. The port's Main Base publisher admits that
 template (all zero but word 20) alongside the all-zero authored ones; the copy carries its Sub-M, takes
 its behavior at birth and draws shared words, like every other native
 copy. In particular a harmful-sea pass over it sends kind 9 to its owner

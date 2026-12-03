@@ -866,6 +866,30 @@ fn a_peers_factory_copy_takes_the_null_template() {
         Some((0x1F, 0))
     );
     assert_eq!(production.secondary_voice, None);
+
+    // The owner's loop flags raise the copy's silent loop, which then plays.
+    let sync = BodySync {
+        flags: 2,
+        extras: 4,
+        sequence: 1,
+        ..BodySync::default()
+    };
+    manager.apply_network_sync(id, &sync, &|_| None);
+    let copy = manager.network_entity(id).unwrap();
+    assert_eq!(copy.factory_loop_flags(), Some(1));
+    let RetailRuntimeValue::Known(Some(factory)) = copy.base_factory_runtime else {
+        panic!("Sub-M");
+    };
+    assert_eq!(
+        factory
+            .production
+            .unwrap()
+            .primary_voice
+            .unwrap()
+            .gain_raw_16_16,
+        0x1_0000
+    );
+    assert!(crate::intro2_type66::type66_manager_allocation_authenticates(&manager, id));
 }
 
 /// `FUN_00412DA0` runs none of a peer's body's callbacks: no task owner

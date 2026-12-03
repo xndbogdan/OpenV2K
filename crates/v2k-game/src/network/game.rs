@@ -697,6 +697,12 @@ impl NetworkGame {
             flags |= 0x1000;
             sync.parent = parent;
         }
+        // FUN_00419010 sets change bit 4 on each factory update, and
+        // FUN_00417240 sends the loop flags with it; unchanged flags are inert.
+        if let Some(word) = entity.factory_loop_flags() {
+            sync.extras |= 4;
+            sync.sequence = word as u16;
+        }
         // The weapon trails' change bits (`+84`).
         sync.extras |= entity.model_effect_bits() & (CHANGE_SMOKE_TRAIL | CHANGE_WAKE_TRAIL);
         if let Some(player) = player {
