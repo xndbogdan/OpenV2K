@@ -324,6 +324,12 @@ impl TargetterRuntime {
         self.ring_spin_raw = self.ring_spin_raw.wrapping_add(elapsed_micros >> 5);
     }
 
+    /// `FUN_0044DB10`'s ring turn on the target's basis: yaw by minus the low
+    /// word, roll by bits 1..16, so the roll carries across the word's wrap.
+    pub fn ring_turn(&self) -> [[f32; 3]; 3] {
+        ring_turn(self.ring_spin_raw)
+    }
+
     /// Build `FUN_0044DB10`'s draw requests. The word at `DAT_004D0148`
     /// guarding the entity ring is a constant 1 nothing writes; the Targetter
     /// setting (`+0x34`) instead gates the whole draw in `FUN_00453710`.
@@ -608,6 +614,11 @@ fn approximate_wrapping_distance_raw(first: [i16; 3], second: [i16; 3]) -> i32 {
         std::array::from_fn(|axis| i32::from(first[axis].wrapping_sub(second[axis])).abs());
     components.sort_unstable();
     components[2] + ((components[0] + components[1]) >> 1)
+}
+
+fn ring_turn(spin_raw: u32) -> [[f32; 3]; 3] {
+    let angle = |raw: u32| f32::from(raw as u16) * std::f32::consts::TAU / 65_536.0;
+    v2k_render::orientation_from_ypr(-angle(spin_raw), 0.0, angle(spin_raw >> 1))
 }
 
 #[cfg(test)]
@@ -1002,5 +1013,16 @@ mod tests {
         set_height(&mut terrain, 255, 0, -8);
         // x=0xffff interpolates 255/256 of the way from wrapped cell 255 to 0.
         assert_eq!(targetter_terrain_height_raw(&terrain, -1, 0), -1);
+    }
+
+    #[test]
+    fn ring_turns_against_the_clock_and_rolls_at_half_speed() {
+        use std::f32::consts::FRAC_PI_2;
+        let close = |a: [[f32; 3]; 3], b: [[f32; 3]; 3]| {
+            (0..9).all(|i| (a[i / 3][i % 3] - b[i / 3][i % 3]).abs() < 1e-3)
+        };
+        let quarter = v2k_render::orientation_from_ypr(-FRAC_PI_2, 0.0, FRAC_PI_2 / 2.0);
+        assert!(close(ring_turn(0x4000), quarter));
+        assert!(close(ring_turn(0xffff), ring_turn(0x1_0000)));
     }
 }

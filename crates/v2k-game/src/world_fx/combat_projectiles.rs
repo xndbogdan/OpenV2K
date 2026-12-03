@@ -408,6 +408,101 @@ impl WorldFx {
         }
     }
 
+    /// `FUN_0043F180` (classes 45/46): class 42's rise (`0043EFD0`, which
+    /// frees a record no longer fully submerged), then one class-43 bubble per
+    /// 4CB500>>4 of the pass across the record's radius. A freed record still
+    /// draws and emits. Returns whether the record lives on.
+    pub(super) fn update_underwater_embers(
+        &mut self,
+        particle: &mut WorldParticle,
+        elapsed_micros: u32,
+        birth: ParticleBirthContext<'_>,
+    ) -> bool {
+        let submerged = particle.water_state == 0;
+        let mut velocity = particle
+            .velocity
+            .map(|v| world_velocity_component_to_raw(v) as i16);
+        if submerged {
+            let dt = elapsed_micros as i32;
+            let drag = |v: i16| v.wrapping_sub(((i32::from(v) * (dt >> 2)) >> 15) as i16);
+            velocity = [
+                drag(velocity[0]),
+                velocity[1].wrapping_add((dt >> 10) as i16),
+                drag(velocity[2]),
+            ];
+            particle.velocity = raw_velocity_to_world(velocity.map(i32::from));
+        }
+        let radius = i32::from(
+            particle_descriptor(particle.source_class)
+                .map_or(0, |descriptor| descriptor.collision_radius_raw() as i16),
+        );
+        let budget = 5_000_000_i32 - 64 * self.frame_pacing.count_scale_q16 as i32;
+        let center = world_position_to_raw(particle.position);
+        let drift_x = (retail_random_u16(&mut self.rng_state) >> 7) as i16 - 0x100;
+        let sink = (retail_random_u16(&mut self.rng_state) >> 7) as i16;
+        let bubble_velocity = [drift_x, velocity[1].wrapping_sub(sink).wrapping_sub(500), 0];
+        let mut position = center;
+        let mut remaining = elapsed_micros as i32;
+        loop {
+            let across = (i32::from(retail_random_u16(&mut self.rng_state)) * radius) >> 15;
+            // shortcut: retail re-reads a freed, already reused record's X
+            // on a slow exit tick; the record's own X is used here.
+            position[0] = center[0].wrapping_add(across as i16);
+            self.emit_stream_child(43, position, bubble_velocity, particle, birth);
+            remaining -= budget >> 4;
+            if remaining <= 0 {
+                break;
+            }
+        }
+        submerged
+    }
+
+    /// `FUN_0043F2B0` (class 90): one class-40 smoke puff per 4CB500>>5 of
+    /// the pass, each with three velocity draws.
+    pub(super) fn update_smoke_stream(
+        &mut self,
+        particle: &WorldParticle,
+        elapsed_micros: u32,
+        birth: ParticleBirthContext<'_>,
+    ) {
+        let budget = 5_000_000_i32 - 64 * self.frame_pacing.count_scale_q16 as i32;
+        let position = world_position_to_raw(particle.position);
+        let mut remaining = elapsed_micros as i32;
+        loop {
+            remaining -= budget >> 5;
+            let [x, y, z] = [-0x80, 0x100, -0x80]
+                .map(|bias| (retail_random_u16(&mut self.rng_state) >> 8) as i16 + bias);
+            self.emit_stream_child(40, position, [x, y, z], particle, birth);
+            if remaining <= 0 {
+                break;
+            }
+        }
+    }
+
+    fn emit_stream_child(
+        &mut self,
+        source_class: u8,
+        position_raw: [i16; 3],
+        velocity_raw: [i16; 3],
+        parent: &WorldParticle,
+        birth: ParticleBirthContext<'_>,
+    ) {
+        self.materialize_descriptor_particle_request(
+            DescriptorParticleRequest {
+                source_class,
+                position_raw,
+                velocity_raw,
+                owner: Some(ParticleOwnerAtBirth {
+                    entity_id: 0,
+                    entity_type: 0,
+                }),
+                suppresses_impact_damage: parent.suppresses_impact_damage,
+            },
+            birth.environment,
+            birth.retail_tick,
+        );
+    }
+
     fn relink_combat_projectile(&mut self, slot: usize, particle: &mut WorldParticle, class: u8) {
         // F030/41C90 share 42420's list operation but retain all velocity
         // words. 42420 itself has a different, zero-velocity contract.

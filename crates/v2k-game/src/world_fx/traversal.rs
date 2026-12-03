@@ -741,6 +741,12 @@ impl WorldFx {
             // E4F0 surface tail, so it is not a combat program.
             self.particles.slots[slot] = Some(particle);
             self.update_fire_trail(slot, &mut particle, elapsed_micros, birth_context);
+        } else if uses_underwater_ember_update_callback(particle.source_class) {
+            self.particles.slots[slot] = Some(particle);
+            keep = self.update_underwater_embers(&mut particle, elapsed_micros, birth_context);
+        } else if uses_smoke_stream_update_callback(particle.source_class) {
+            self.particles.slots[slot] = Some(particle);
+            self.update_smoke_stream(&particle, elapsed_micros, birth_context);
         } else if uses_death_scatter_update_callback(particle.source_class) {
             self.particles.slots[slot] = Some(particle);
             self.update_death_scatter(slot, &mut particle, elapsed_micros, birth_context);

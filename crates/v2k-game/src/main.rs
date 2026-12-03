@@ -15265,12 +15265,7 @@ fn draw_targetter_overlay(
                     None => true,
                 };
                 if admitted {
-                    let spin = f32::from(targetter.ring_spin_raw() as u16) * std::f32::consts::TAU
-                        / 65_536.0;
-                    let orientation = mat3_mul(
-                        base_orientation,
-                        orientation_from_ypr(spin, 0.0, spin * 0.5),
-                    );
+                    let orientation = mat3_mul(base_orientation, targetter.ring_turn());
                     let mut vars = AnimVars::default();
                     vars.dynamic[0] = (retail_tick & 0xffff) as i32;
                     let scale_raw = targetter_model_scale_raw(active_model.collision_radius_raw);

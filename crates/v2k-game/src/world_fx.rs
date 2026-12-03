@@ -5956,6 +5956,16 @@ fn uses_wind_trail_update_callback(source_class: u8) -> bool {
         .is_some_and(|descriptor| descriptor.raw_u32(0x14) == WIND_TRAIL_UPDATE_CALLBACK_VA)
 }
 
+fn uses_underwater_ember_update_callback(source_class: u8) -> bool {
+    particle_descriptor(source_class)
+        .is_some_and(|descriptor| descriptor.raw_u32(0x14) == 0x0043_f180)
+}
+
+fn uses_smoke_stream_update_callback(source_class: u8) -> bool {
+    particle_descriptor(source_class)
+        .is_some_and(|descriptor| descriptor.raw_u32(0x14) == 0x0043_f2b0)
+}
+
 fn uses_random_drift_update_callback(source_class: u8) -> bool {
     particle_descriptor(source_class)
         .is_some_and(|descriptor| descriptor.raw_u32(0x14) == RANDOM_DRIFT_UPDATE_CALLBACK_VA)

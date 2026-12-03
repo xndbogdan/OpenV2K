@@ -812,3 +812,37 @@ fn ground_program_host_runs_between_physical_slots_without_replaying_submission(
         30
     );
 }
+
+#[test]
+fn smoke_stream_and_embers_draw_per_puff() {
+    let sea = ParticleEnvironment::FlatWater { sea_level: 0.0 };
+    // (class, elapsed, water state, children of class, draws, survives)
+    for (class, elapsed, water, child, children, draws, survives) in [
+        (90, 50_000, 2, 40, 2, 6, true),
+        (45, 40_000, 0, 43, 1, 3, true),
+        (46, 60_000, 2, 43, 2, 4, false),
+    ] {
+        let mut fx = WorldFx::new();
+        fx.frame_pacing.count_scale_q16 = PARTICLE_FULL_RATE_SCALE_Q16;
+        let slot = particle(&mut fx, class, [100, -500, 200], [0, 100, 0], sea);
+        let mut value = fx.particles.slots[slot].unwrap();
+        value.water_state = water;
+        let mut rng = fx.rng_state;
+        for _ in 0..draws {
+            retail_random_u16(&mut rng);
+        }
+        if class == 90 {
+            assert!(uses_smoke_stream_update_callback(class));
+            fx.update_smoke_stream(&value, elapsed, birth(sea));
+        } else {
+            assert!(uses_underwater_ember_update_callback(class));
+            assert_eq!(
+                fx.update_underwater_embers(&mut value, elapsed, birth(sea)),
+                survives
+            );
+        }
+        assert_eq!(fx.rng_state, rng, "class {class}");
+        let born = fx.particles.slots.iter().flatten();
+        assert_eq!(born.filter(|p| p.source_class == child).count(), children);
+    }
+}
