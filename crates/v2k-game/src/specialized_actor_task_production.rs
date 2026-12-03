@@ -1323,6 +1323,9 @@ pub struct SpecializedActorTaskScheduler {
     /// The possessed craft's pair hook returned `0x4C20C0` this tick, which
     /// ends `FUN_00411A80`'s whole pair pass.
     pub possession_pair_pass_ended: bool,
+    /// Bodies a peer's live list named this frame (`FUN_00417F60`), which
+    /// the next presentation puts in full detail.
+    pub requested_detail: Vec<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1562,6 +1565,7 @@ impl SpecializedActorTaskScheduler {
             possession: None,
             possession_released: None,
             possession_pair_pass_ended: false,
+            requested_detail: Vec::new(),
         }
     }
 
@@ -1585,6 +1589,7 @@ impl SpecializedActorTaskScheduler {
             possession: self.possession,
             possession_released: self.possession_released.clone(),
             possession_pair_pass_ended: self.possession_pair_pass_ended,
+            requested_detail: self.requested_detail.clone(),
         }
     }
 
@@ -4506,6 +4511,7 @@ impl SpecializedActorTaskScheduler {
         manager: &mut EntityManager,
         context: RetailViewDetailContext,
     ) {
+        let requested = std::mem::take(&mut self.requested_detail);
         for owner in &mut self.owners {
             if owner.is_native_contact_prefix() {
                 continue;
@@ -4521,7 +4527,7 @@ impl SpecializedActorTaskScheduler {
                 {
                     if let Some(entity) = manager.entity_mut(class0.entity_id()) {
                         if entity.active {
-                            context.publish(
+                            context.requesting(requested.contains(&entity.id)).publish(
                                 entity.position_raw(),
                                 &mut entity.collision.state_flags_at_0x08,
                             );
@@ -4532,7 +4538,7 @@ impl SpecializedActorTaskScheduler {
             if let SpecializedActorTaskOwner::Intro2Meteor(meteor) = owner {
                 if let Some(entity) = manager.entity_mut(meteor.entity_id()) {
                     if Intro2MeteorOwner::adopt_published(entity).as_ref() == Ok(meteor) {
-                        context.publish(
+                        context.requesting(requested.contains(&entity.id)).publish(
                             entity.position_raw(),
                             &mut entity.collision.state_flags_at_0x08,
                         );
@@ -4542,7 +4548,7 @@ impl SpecializedActorTaskScheduler {
             if let SpecializedActorTaskOwner::SharedFish(fish) = owner {
                 if fish.completed_mutation_boundary(manager) {
                     if let Some(entity) = manager.entity_mut(fish.entity_id()) {
-                        context.publish(
+                        context.requesting(requested.contains(&entity.id)).publish(
                             entity.position_raw(),
                             &mut entity.collision.state_flags_at_0x08,
                         );
@@ -4552,7 +4558,7 @@ impl SpecializedActorTaskScheduler {
             if let SpecializedActorTaskOwner::CleansingVehicle(vehicle) = owner {
                 if vehicle.completed_mutation_boundary(manager) {
                     if let Some(entity) = manager.entity_mut(vehicle.entity_id()) {
-                        context.publish(
+                        context.requesting(requested.contains(&entity.id)).publish(
                             entity.position_raw(),
                             &mut entity.collision.state_flags_at_0x08,
                         );
@@ -4591,7 +4597,7 @@ impl SpecializedActorTaskScheduler {
                             let position_raw = entity.position_raw();
                             let previous_state = entity.collision.state_flags_at_0x08;
                             if matches!(
-                                context.publish(
+                                context.requesting(requested.contains(&entity.id)).publish(
                                     position_raw,
                                     &mut entity.collision.state_flags_at_0x08
                                 ),
@@ -4615,6 +4621,7 @@ impl SpecializedActorTaskScheduler {
                 }
             }
             if let SpecializedActorTaskOwner::Type17CommonDying(owner) = owner {
+                let context = context.requesting(requested.contains(&owner.entity_id()));
                 publish_type17_common_dying_owner_presented_view_detail(manager, *owner, context);
             }
         }
@@ -4655,7 +4662,7 @@ impl SpecializedActorTaskScheduler {
                 continue;
             }
             if let Some(entity) = manager.entity_mut(id).filter(|entity| entity.active) {
-                context.publish(
+                context.requesting(requested.contains(&entity.id)).publish(
                     entity.position_raw(),
                     &mut entity.collision.state_flags_at_0x08,
                 );

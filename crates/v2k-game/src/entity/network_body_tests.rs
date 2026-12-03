@@ -45,7 +45,7 @@ fn a_sync_record_moves_the_body_and_its_velocity_carries_it_on() {
             model_variables: vec![1, 2, 3],
             ..BodySync::default()
         },
-        None,
+        &|_| None,
     );
     let body = em.network_entity(id).unwrap();
     assert_eq!(body.position_raw(), [256, 512, -256]);
@@ -132,7 +132,7 @@ fn a_peer_body_attached_to_a_player_that_does_not_carry_it_is_dropped_by_kind_15
     let (mut em, player, cargo) = cargo_manager();
     // No position of its own: it takes the player's, and the player's X and
     // Z go back to its owner.
-    let repair = em.apply_network_sync(cargo, &sync(0x1000 | 0x800), Some(player));
+    let repair = em.apply_network_sync(cargo, &sync(0x1000 | 0x800), &|_| Some(player));
     assert_eq!(
         repair,
         Some(NetworkRelationRepair::Dropped {
@@ -149,7 +149,7 @@ fn a_peer_body_attached_to_a_player_that_does_not_carry_it_is_dropped_by_kind_15
         .append(cargo)
         .unwrap();
     assert_eq!(
-        em.apply_network_sync(cargo, &sync(0x1000 | 0x820), Some(player)),
+        em.apply_network_sync(cargo, &sync(0x1000 | 0x820), &|_| Some(player)),
         None
     );
     assert_eq!(
@@ -166,7 +166,7 @@ fn a_carried_peer_body_its_owner_released_is_hidden_and_asked_for_again() {
         .append(cargo)
         .unwrap();
     em.entity_mut(cargo).unwrap().attached_to = Some(player);
-    assert_eq!(em.apply_network_sync(cargo, &sync(0x820), None), None);
+    assert_eq!(em.apply_network_sync(cargo, &sync(0x820), &|_| None), None);
     let body = em.network_entity(cargo).unwrap();
     assert_eq!(body.attached_to, None);
     assert_eq!(
@@ -829,7 +829,7 @@ fn a_hit_on_a_dying_peers_craft_takes_class_25() {
             model_variables: vec![1, 2, 3, 4, 5, 6, 7],
             ..BodySync::default()
         },
-        None,
+        &|_| None,
     );
     fx.set_network_sends(true);
     let expected = fx.fork_for_main_base_abort_transaction();
@@ -892,5 +892,68 @@ fn a_hit_on_a_dying_peers_craft_takes_class_25() {
             ]
         ),
         "{sends:?}"
+    );
+}
+
+#[test]
+fn only_a_newer_record_takes_the_send_count_and_change_word() {
+    let mut em = manager();
+    let id = em
+        .append_network_body(REMOTE_CRAFT_TYPE, None, None)
+        .unwrap()
+        .id();
+    let record = |resend, extras| BodySync {
+        resend,
+        flags: 0x2,
+        extras,
+        ..BodySync::default()
+    };
+    let stored = |em: &EntityManager| {
+        let body = em.network_entity(id).unwrap().network_body().unwrap();
+        (body.resend, body.change)
+    };
+    em.apply_network_sync(id, &record(5, 8), &|_| None);
+    assert_eq!(stored(&em), (5, 8));
+    em.apply_network_sync(id, &record(3, 0x10), &|_| None);
+    assert_eq!(stored(&em), (5, 8));
+    em.apply_network_sync(id, &record(6, 0), &|_| None);
+    assert_eq!(stored(&em), (6, 0));
+}
+
+#[test]
+fn a_record_names_the_models_the_relation_and_an_unknown_parent() {
+    let mut metadata = vec![EntityTypeRuntimeMetadata::default(); 60];
+    metadata[REMOTE_CRAFT_TYPE as usize].model_variable_count_raw = RetailRuntimeValue::Known(2);
+    let mut em =
+        EntityManager::from_entities_with_type_metadata_for_test(Vec::new(), metadata, false);
+    let id = em
+        .append_network_body(REMOTE_CRAFT_TYPE, None, None)
+        .unwrap()
+        .id();
+    let sync = BodySync {
+        flags: 0x1000 | 0x80 | 0x2,
+        extras: 0x3,
+        words: [965, 967, 965, 967],
+        owner: 77,
+        parent: 88,
+        model_variables: vec![1, 2, 3],
+        ..BodySync::default()
+    };
+    em.apply_network_sync(id, &sync, &|handle| (handle == 77).then_some(9));
+    let body = em.network_entity(id).unwrap();
+    assert_eq!(
+        body.model_slots,
+        [Some(965), Some(967), Some(965), Some(967)]
+    );
+    assert_eq!(body.model_index, Some(965));
+    assert_eq!(
+        body.collision.recent_relation_id_at_0x60,
+        RetailRuntimeValue::Known(Some(9))
+    );
+    let network = body.network_body().unwrap();
+    assert_eq!(network.model_variables, vec![1, 2]);
+    assert_eq!(
+        (body.attached_to, network.unresolved_parent),
+        (None, Some(88))
     );
 }

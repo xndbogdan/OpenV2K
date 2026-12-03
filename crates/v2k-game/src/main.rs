@@ -12819,6 +12819,7 @@ fn run_game(
                             removals: &mut network_removals,
                         },
                     );
+                    specialized_actor_tasks.requested_detail = net.requested_detail();
                     if outcome.player_died {
                         // FUN_00447280 in network play clears the active slot.
                         weapon_inventory.clear_network_selection();

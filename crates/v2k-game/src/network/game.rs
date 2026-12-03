@@ -125,6 +125,8 @@ struct LocalBody {
     full: bool,
     /// `+78`: a peer sees this body in detail (kind 12).
     detail_wait_us: u32,
+    /// `+64` as the last record carried it: a change sends it again.
+    capability: Option<u32>,
 }
 
 /// What a local body publishes in its sync record, gathered by the caller.
@@ -512,6 +514,16 @@ impl NetworkGame {
             .or_else(|| self.peers.get(&id).copied())
     }
 
+    /// This machine's bodies a peer sees in detail: `FUN_00413500` sets
+    /// their detail bits while `+78` runs.
+    pub fn requested_detail(&self) -> Vec<u32> {
+        self.local
+            .iter()
+            .filter(|(_, body)| body.detail_wait_us != 0)
+            .map(|(id, _)| *id)
+            .collect()
+    }
+
     /// A body's local id from its handle.
     pub fn body_of(&self, handle: u32) -> Option<u32> {
         self.handles.lookup(handle)
@@ -593,6 +605,9 @@ impl NetworkGame {
             if let Some(record) = record {
                 if let Some(body) = self.local.get_mut(&id) {
                     body.full = false;
+                    if record.flags & 0x100 != 0 {
+                        body.capability = Some(record.capability);
+                    }
                 }
                 self.send(GameRecord::Body(record));
             }
@@ -640,14 +655,29 @@ impl NetworkGame {
                 sync.euler = entity.rotation_heading_pitch_roll_raw();
             }
         }
+        // FUN_00417240 sends the capability word when it changed.
+        if body.full || body.capability != Some(entity.capability_flags) {
+            flags |= 0x100;
+            sync.capability = entity.capability_flags;
+        }
         if body.full {
-            flags |= 1 | 0x100;
+            flags |= 1;
             sync.entity_type = if entity.entity_type == PLAYER_CRAFT_TYPE {
                 REMOTE_CRAFT_TYPE
             } else {
                 entity.entity_type
             };
-            sync.capability = entity.capability_flags;
+            // A full record carries the recent-relation handle (`+60`) and
+            // the four models (`+A8`), which a copy's type row alone does
+            // not name: an arena's Hives override theirs.
+            if let RetailRuntimeValue::Known(owner) = entity.collision.recent_relation_id_at_0x60 {
+                sync.extras |= 2;
+                sync.owner = owner.and_then(|id| self.handle_of(id)).unwrap_or(0);
+            }
+            if entity.model_slots.iter().any(Option::is_some) {
+                sync.extras |= 1;
+                sync.words = entity.model_slots.map(|slot| slot.unwrap_or(0) as u16);
+            }
             if let Some(payload) = entity.power_up_payload_packed {
                 if payload != 0 {
                     flags |= 0x400;
@@ -668,6 +698,9 @@ impl NetworkGame {
                 flags |= 0x200;
                 sync.shield = player.shield;
             }
+        }
+        if sync.extras != 0 {
+            flags |= 2;
         }
         sync.flags = flags;
         Some(sync)
@@ -991,16 +1024,15 @@ impl NetworkGame {
                 id
             }
         };
-        let parent = (sync.flags & 0x1000 != 0)
-            .then(|| self.handles.lookup(sync.parent))
-            .flatten();
         // FUN_00412DA0 reads +84's bit 8 (plume) and 0x30 (FUN_004061A0).
         if sync.flags & 2 != 0 && sync.extras & 0x38 != 0 {
             self.events.push(NetworkEvent::HeldPeerBodyPass(
                 "a peer's change word (FUN_00412DA0's +84 bits 8, 0x10 and 0x20)",
             ));
         }
-        match frame.entities.apply_network_sync(id, &sync, parent) {
+        let handles = &self.handles;
+        let lookup = |handle| handles.lookup(handle);
+        match frame.entities.apply_network_sync(id, &sync, &lookup) {
             // The tail's kind 15: the parent, the body, the parent's X and Z.
             Some(NetworkRelationRepair::Dropped { x_raw, z_raw }) => {
                 self.send(GameRecord::Dropped([

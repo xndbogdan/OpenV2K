@@ -77,8 +77,12 @@ pub const REMOTE_CRAFT_TYPE: u32 = 51;
 pub struct NetworkBody {
     /// `+74`: time before the body lapses without a sync record.
     pub sync_timeout_us: u32,
-    /// `+7C`: the owner's send count of the last record applied.
+    /// `+7C`: the owner's send count of the newest record applied.
     pub resend: u32,
+    /// `+84`: that record's second word (zero without one).
+    pub change: u16,
+    /// `+80` while it names a body this machine does not know.
+    pub unresolved_parent: Option<u32>,
     /// The Sub-K model variables.
     pub model_variables: Vec<u16>,
     /// `+50`.
@@ -460,20 +464,33 @@ impl EntityManager {
     /// `FUN_00417680`'s writes to a peer's body from one sync record.
     /// A record newly setting dying bit `0x4000` runs `FUN_00417D30` to reset
     /// its Sub-H component.
-    /// `parent` is the parent's local id when the record names one. Returns
-    /// what its relation tail asks of the network layer.
+    /// `lookup` is `FUN_0043A580` for a record's handles. Returns what the
+    /// relation tail asks of the network layer.
     pub fn apply_network_sync(
         &mut self,
         id: u32,
         sync: &BodySync,
-        parent: Option<u32>,
+        lookup: &dyn Fn(u32) -> Option<u32>,
     ) -> Option<NetworkRelationRepair> {
         let attached = sync.flags & 0x1000 != 0;
-        let old_parent = self
-            .entities
-            .iter()
-            .find(|entity| entity.id == id)?
-            .attached_to;
+        let parent = attached.then(|| lookup(sync.parent)).flatten();
+        // The Sub-K words the copy has room for (`FUN_00409A80`'s Type+110).
+        let (old_parent, capacity) = {
+            let entity = self.entities.iter().find(|entity| entity.id == id)?;
+            let unresolved = || entity.network_body.as_ref()?.unresolved_parent;
+            let capacity = match self
+                .type_metadata
+                .get(entity.entity_type as usize)
+                .map(|metadata| metadata.model_variable_count_raw)
+            {
+                Some(RetailRuntimeValue::Known(words)) => words as usize,
+                _ => usize::MAX,
+            };
+            (
+                entity.attached_to.or_else(|| unresolved().and_then(lookup)),
+                capacity,
+            )
+        };
         // The tail reads the relation the body had before this record.
         let old_holds = (!attached)
             .then(|| old_parent.and_then(|old| self.local_sub_j_holds(old, id)))
@@ -487,32 +504,51 @@ impl EntityManager {
             ))
         });
         let entity = self.entities.iter_mut().find(|entity| entity.id == id)?;
-        let body = entity.network_body.as_deref_mut()?;
+        entity.network_body.as_ref()?;
         let f = sync.flags;
         let previous_state = entity.collision.state_flags_at_0x08.known_value_bits();
         let state = (previous_state & !SYNCED_STATE_BITS) | u32::from(f) | REMOTE_STATE_BIT;
         entity.collision.state_flags_at_0x08 = RetailStateWord::exact(state);
-        body.resend = sync.resend;
+        // The rows are written after the Euler words, so they win.
+        if f & 4 != 0 {
+            entity.set_rotation_heading_pitch_roll_raw(sync.euler);
+            entity.apply_d720_euler_body_basis();
+        }
+        if f & 8 != 0 {
+            entity.physical_body_basis_q31 = RetailRuntimeValue::Known(basis_from_rows(sync.basis));
+        }
+        let body = entity.network_body.as_deref_mut()?;
+        // A stale or repeated record still writes its fields, but not these.
+        if sync.resend > body.resend {
+            body.resend = sync.resend;
+            body.change = if f & 2 != 0 { sync.extras } else { 0 };
+        }
         if f & 0x20 != 0 {
             body.position_raw = sync.position;
             entity.position = raw_position_world(sync.position);
         }
         body.velocity_raw = if f & 0x10 != 0 { sync.velocity } else { [0; 3] };
         entity.velocity = raw_position_world(body.velocity_raw);
-        let euler = f & 4 != 0;
-        if f & 8 != 0 {
-            entity.physical_body_basis_q31 = RetailRuntimeValue::Known(basis_from_rows(sync.basis));
-        }
         if f & 0x100 != 0 {
             entity.capability_flags = sync.capability;
         }
-        if sync.extras & 2 != 0 {
-            body.owner = sync.owner;
+        let extras = if f & 2 != 0 { sync.extras } else { 0 };
+        if extras & 2 != 0 {
+            // `+60`, the recent-relation handle `FUN_00411A20` reads.
+            entity.collision.recent_relation_id_at_0x60 =
+                RetailRuntimeValue::Known(lookup(sync.owner));
         }
-        if sync.extras & 1 != 0 {
-            body.words = sync.words;
+        if extras & 1 != 0 {
+            // `+A8..+AE`: the body's four models.
+            entity.model_slots = sync
+                .words
+                .map(|word| (word != 0).then_some(usize::from(word)));
+            entity.model_index = model_for_constructor_state(
+                entity.model_slots,
+                entity.collision.state_flags_at_0x08,
+            );
         }
-        if sync.extras & 4 != 0 {
+        if extras & 4 != 0 {
             body.sequence = sync.sequence;
         }
         body.shield = if f & 0x200 != 0 { sync.shield } else { 0 };
@@ -524,8 +560,10 @@ impl EntityManager {
         }
         if f & 0x80 != 0 {
             body.model_variables = sync.model_variables.clone();
+            body.model_variables.truncate(capacity);
         }
         let mut repair = None;
+        body.unresolved_parent = (attached && parent.is_none()).then_some(sync.parent);
         if attached {
             entity.attached_to = parent;
             if let Some((position, velocity, holds)) = parent_state {
@@ -570,10 +608,6 @@ impl EntityManager {
         } else {
             REMOTE_TIMEOUT_AT_REST_US
         };
-        if euler {
-            entity.set_rotation_heading_pitch_roll_raw(sync.euler);
-            entity.apply_d720_euler_body_basis();
-        }
         repair
     }
 
@@ -659,6 +693,11 @@ impl EntityManager {
             } else {
                 body.sync_timeout_us = 0;
                 lapsed.push(entity.id);
+            }
+            if let RetailRuntimeValue::Known(age) =
+                &mut entity.collision.recent_relation_elapsed_us_at_0x68
+            {
+                *age = age.wrapping_add(elapsed_us);
             }
             if entity.attached_to.is_some() || body.velocity_raw == [0; 3] {
                 continue;

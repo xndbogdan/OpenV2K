@@ -164,6 +164,18 @@ fn two_machines_see_each_others_craft_and_names() {
     assert_eq!(pair.host.scoring.frag_limit, 50);
 }
 
+/// A copy takes its owner's four models, not its type row's: an arena's
+/// Hives are buildings of that world's style.
+#[test]
+fn a_peer_copy_takes_its_owners_models() {
+    let mut pair = Pair::new();
+    let models = [Some(965), Some(967), Some(965), Some(967)];
+    pair.host_world.entity_mut(1).unwrap().model_slots = models;
+    pair.run_until(|p| peer_crafts(&p.guest_world).len() == 1);
+    assert_eq!(peer_crafts(&pair.guest_world)[0].model_slots, models);
+    assert_eq!(peer_crafts(&pair.guest_world)[0].model_index, Some(965));
+}
+
 /// A peer craft's birth reports its held fan loops (`FUN_00412DA0`'s
 /// bit-31 branch runs `FUN_00420920` for it).
 #[test]

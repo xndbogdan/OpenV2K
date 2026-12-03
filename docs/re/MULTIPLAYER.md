@@ -404,6 +404,20 @@ connection row is the port's transport, and a port-owned prompt asks for the
 host's address in place of DirectPlay's dialog. The CD check before hosting
 is not run.
 
+A body's record (`FUN_00417240`) carries, when it is the whole record, the
+recent-relation handle `+60` and the four models `+A8..+AE` under the extras
+word, and the capability word whenever it changed. The models matter: a copy is
+built from its type row alone, and an arena's authored Hives override theirs
+(the row's 341 and 343 are loaded only with biome 6; retail's model table keeps
+a pointer into the freed pack elsewhere). Retail sends position, velocity and
+attitude only when state bits `0x20`, `0x04` or `0x08` ask, or the body is
+detailed (`0x04000000`); the port does not keep those bits for every body and
+sends all three in every record. Receiving, only a record with a newer send
+count stores that count and the extras word `+84`, the Sub-K words stop at the
+copy's capacity, and a parent handle unknown here is kept for the next record.
+A peer's live list (`FUN_00417F60`) holds the named bodies in full detail for
+750 ms.
+
 Terrain and cells follow [Terrain and cells](#terrain-and-cells). The level
 cache journals each notification its writers make while a network game runs,
 with the cell's bytes right after it, and the frame sends the journal as kinds
