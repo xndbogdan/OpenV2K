@@ -394,3 +394,44 @@ fn lethal_hits_on_guards_run_tumble_and_class63() {
         }
     }
 }
+
+/// The checked-damage owner a blast or a ram enters runs the same Tumble.
+#[v2k_test_support::retail_test]
+fn a_lethal_blast_on_a_guarding_type55_runs_its_tumble() {
+    let (mut session, mut manager, mut fx) =
+        crate::native_type122::construction_tests::native_fixture_with_player(19);
+    manager.cleanup_pending_actor_deferred_destroys();
+    let ids = ids(&manager, Type10Profile::Type55);
+    activate(&mut manager, &ids);
+    let mut tasks = SpecializedActorTaskScheduler::new();
+    assert_eq!(tasks.adopt_intro2_type10(&manager), ids.len());
+    let id = ids[0];
+    let origin_raw = entity(&manager, id).position_raw();
+    let result = tasks.apply_playing_radial_damage(
+        crate::specialized_actor_task_production::PlayingRadialFrame {
+            extra_lives: RetailRuntimeValue::Known(3),
+            entities: &mut manager,
+            player_hull: &mut PlayerHull::default(),
+            origin_raw,
+            template: crate::radial_damage::RadialDamageTemplate {
+                inner_radius_raw: 8,
+                outer_radius_raw: 16,
+                impulse_raw: 0,
+                packet: DamagePacket {
+                    channels: [2, 0],
+                    amounts_raw: [1_000_000, 0],
+                },
+                trailing_raw: [0, 0],
+            },
+            world_fx: &mut fx,
+            notifications: &mut GameplayNotifications::new(),
+            retail_tick: 600,
+            resources: &mut session.cache,
+            static_damage: &mut StaticDamageScheduler::new(),
+            active_terminal_calls: Vec::new(),
+        },
+    );
+    assert!(result.blocked.is_none(), "{:?}", result.blocked);
+    assert!(result.completed_target_ids.contains(&id));
+    assert_eq!(style(&manager, id), 0x004c_7f60);
+}
