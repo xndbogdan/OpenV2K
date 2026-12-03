@@ -634,6 +634,16 @@ pub struct ModelTreeStyle {
     pub shadows: bool,
 }
 
+/// The workbench previews' flat colours: solid fills read only the word.
+const UNTEXTURED_PREVIEW_RGB555: u16 = 20 << 10 | 21 << 5 | 22;
+const SHADOW_PREVIEW_RGB555: u16 = 4 << 10 | 4 << 5 | 5;
+
+fn flatten(material: &mut FaceMaterial, rgb555: u16) {
+    material.color = [1.0; 3];
+    material.palette_rgb555 = Some(rgb555);
+    material.emissive = [0.0; 3];
+}
+
 /// Borrowed geometry for one static or live-materialized hierarchy node.
 ///
 /// Traversal remains deliberately separate because static and linked children
@@ -1211,9 +1221,7 @@ impl<'a> ModelTreeRenderer<'a> {
         if !self.style.textures {
             for material in materials {
                 if material.texture.take().is_some() {
-                    material.color = [0.65, 0.68, 0.72];
-                    material.palette_rgb555 = None;
-                    material.emissive = [0.0; 3];
+                    flatten(material, UNTEXTURED_PREVIEW_RGB555);
                 }
             }
         }
@@ -1225,9 +1233,7 @@ impl<'a> ModelTreeRenderer<'a> {
         }
         for (billboard, material) in billboards.iter().zip(materials) {
             if billboard.textured && material.face.texture.take().is_some() {
-                material.face.color = [0.65, 0.68, 0.72];
-                material.face.palette_rgb555 = None;
-                material.face.emissive = [0.0; 3];
+                flatten(&mut material.face, UNTEXTURED_PREVIEW_RGB555);
             }
         }
     }
@@ -1264,8 +1270,8 @@ impl<'a> ModelTreeRenderer<'a> {
         }
         let materials = vec![
             FaceMaterial {
-                color: [0.12, 0.12, 0.15],
-                palette_rgb555: None,
+                color: [1.0; 3],
+                palette_rgb555: Some(SHADOW_PREVIEW_RGB555),
                 emissive: [0.0; 3],
                 texture: None,
                 blend: v2k_render::WorldSpriteBlend::Masked,
@@ -1309,7 +1315,10 @@ impl<'a> ModelTreeRenderer<'a> {
             },
             depth_fade: self.depth_fade,
             near_clip: self.near_clip,
-            depth_policy: ModelDepthPolicy::Geometry,
+            // The farthest key: under the whole model in the painter queue.
+            depth_policy: ModelDepthPolicy::PainterGroup {
+                view_depth_raw: i32::MAX,
+            },
             view_pin: ViewPinMode::Raw,
             surface_resolution: ModelSurfaceResolution::Intrinsic,
             world_surface: None,
@@ -4080,7 +4089,17 @@ mod tests {
         let shadow = &renderer.bodies[0];
         assert_eq!(shadow.triangles.len(), 1);
         assert_eq!(shadow.view_pin, ViewPinMode::Raw);
-        assert_eq!(shadow.materials[0].unlit_color(), [0.12, 0.12, 0.15]);
+        // A faint grey word under the whole model in the painter queue.
+        assert_eq!(
+            shadow.materials[0].unlit_color(),
+            [32.0 / 255.0, 32.0 / 255.0, 40.0 / 255.0]
+        );
+        assert_eq!(
+            shadow.depth_policy,
+            ModelDepthPolicy::PainterGroup {
+                view_depth_raw: i32::MAX
+            }
+        );
         assert_eq!(shadow.transform.position, root_position);
         assert_eq!(shadow.depth_fade, depth_fade);
 
