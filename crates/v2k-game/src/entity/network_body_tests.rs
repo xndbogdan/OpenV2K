@@ -143,6 +143,19 @@ fn the_basis_rows_survive_the_round_trip() {
     }
 }
 
+/// A full-scale word saturates before the row is normalized: `-0x1000`
+/// would otherwise widen to `i32::MIN`, which `FUN_00457960` cannot take.
+#[test]
+fn a_full_scale_row_word_saturates() {
+    let basis = basis_from_rows([-0x1000, 0, 0, 0, 0, 0x1000]);
+    assert_eq!(
+        basis.forward,
+        normalize_retail_vector_q31([-i32::MAX, 0, 0])
+    );
+    assert_eq!(basis.lateral, normalize_retail_vector_q31([0, 0, i32::MAX]));
+    assert!(basis.forward[0] < -0x7FF0_0000 && basis.up[1] > 0x7FF0_0000);
+}
+
 /// A player (type 46) with two cargo slots, the first drawn in place (its
 /// first byte nonzero), and a peer's Type68.
 fn cargo_manager() -> (EntityManager, u32, u32) {

@@ -12835,8 +12835,9 @@ fn run_game(
                             world_sound_listener(&camera),
                         );
                     }
-                    if outcome.player_died {
-                        // FUN_00447280 in network play clears the active slot.
+                    if em.take_network_death_selection_clear() {
+                        // FUN_00447280 in network play clears the active slot,
+                        // for every death.
                         weapon_inventory.clear_network_selection();
                     }
                     if outcome.winner_flash {

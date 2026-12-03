@@ -360,8 +360,11 @@ impl EntityManager {
         let id = entity.id;
         let position = entity.position_raw();
         // 447280 in network play first leaves the player's power-ups.
-        if let (Some(_), Some(terrain)) = (self.network_player_hits.as_ref(), terrain) {
-            self.leave_network_power_ups(position, terrain, fx, retail_tick);
+        if self.network_player_hits.is_some() {
+            self.network_death_selection_clear = true;
+            if let Some(terrain) = terrain {
+                self.leave_network_power_ups(position, terrain, fx, retail_tick);
+            }
         }
         // 447280: empty cargo release, synchronous 475F0, then controller208
         // seed. The seed consumes its RNG word even without a later contact.

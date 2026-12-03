@@ -11,6 +11,7 @@
 use super::*;
 use crate::entity_behavior::BehaviorContextRuntime;
 use crate::entity_scheduler::{CommonSchedulerPrefixFlow, CALLBACK_SCHEDULER_RANDOM_SPAN_US};
+use crate::hover::q31_mul;
 use crate::impact_reaction::IMPACT_REACTION_SUPPRESSED_STATE_BIT;
 use crate::intro2_flyers_live::{
     authenticate_native_flyer_body, authenticate_native_flyer_metadata, publish_native_flyer,
@@ -18,6 +19,7 @@ use crate::intro2_flyers_live::{
 };
 use crate::intro2_meteors::emit_4061a0_trail;
 use crate::network::protocol::BodySync;
+use crate::ordinary_type47_shot_math::normalize_retail_vector_q31;
 use crate::player::{fan_sound_frame, step_fan_drive, PlayerFanSoundFrame};
 use crate::sub_h_external_frame::completion_sound_pitch_16_16;
 use crate::type60_exploding_ring::{
@@ -1092,6 +1094,12 @@ impl EntityManager {
         std::mem::take(&mut self.network_death_drops.refused)
     }
 
+    /// Whether `FUN_00447280` ran in network play since the last call, and
+    /// so cleared the controller's selection (`+0x196`, `+0x5A8`).
+    pub fn take_network_death_selection_clear(&mut self) -> bool {
+        std::mem::take(&mut self.network_death_selection_clear)
+    }
+
     pub fn set_network_player_hits(&mut self, enabled: bool) {
         self.network_player_hits = enabled.then(Vec::new);
     }
@@ -1107,29 +1115,23 @@ impl EntityManager {
 /// The forward (`+24`) and lateral (`+0C`) rows each word back to Q31,
 /// normalized (`FUN_00457960`), with up as their cross product.
 fn basis_from_rows(rows: [i16; 6]) -> Type9BodyBasis {
-    let widen = |word: i16| -> f64 {
-        let value = (i32::from(word)) << 19;
-        f64::from(value)
+    // FUN_00417680 saturates each word before FUN_00457960 normalizes the row.
+    let widen = |word: i16| match word {
+        0x1000.. => i32::MAX,
+        ..=-0x1000 => -i32::MAX,
+        _ => i32::from(word) << 19,
     };
-    let normalize = |v: [f64; 3]| -> [f64; 3] {
-        let length = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
-        if length == 0.0 {
-            return v;
-        }
-        v.map(|c| c / length)
+    let row = |at: usize| {
+        normalize_retail_vector_q31([widen(rows[at]), widen(rows[at + 1]), widen(rows[at + 2])])
     };
-    let forward = normalize([widen(rows[0]), widen(rows[1]), widen(rows[2])]);
-    let lateral = normalize([widen(rows[3]), widen(rows[4]), widen(rows[5])]);
-    let up = [
-        forward[1] * lateral[2] - forward[2] * lateral[1],
-        forward[2] * lateral[0] - forward[0] * lateral[2],
-        forward[0] * lateral[1] - forward[1] * lateral[0],
-    ];
-    let q31 = |v: [f64; 3]| v.map(|c| (c * 2_147_483_647.0).round() as i32);
+    let (forward, lateral) = (row(0), row(3));
+    let cross = |a: usize, b: usize| {
+        q31_mul(forward[a], lateral[b]).wrapping_sub(q31_mul(forward[b], lateral[a]))
+    };
     Type9BodyBasis {
-        lateral: q31(lateral),
-        up: q31(up),
-        forward: q31(forward),
+        lateral,
+        up: [cross(1, 2), cross(2, 0), cross(0, 1)],
+        forward,
     }
 }
 

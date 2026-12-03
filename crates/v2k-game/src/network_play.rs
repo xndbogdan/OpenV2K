@@ -41,8 +41,6 @@ pub struct NetworkWorldFrame<'a> {
 #[derive(Debug, Default)]
 pub struct NetworkWorldOutcome {
     pub winner_flash: bool,
-    /// The local player died this frame (`FUN_00447280` ran).
-    pub player_died: bool,
     pub abort: bool,
 }
 
@@ -254,7 +252,6 @@ pub fn advance_network_world(
         verbose(format_args!("Network: the player took a hit {hit:?}"));
     }
     let mut outcome = NetworkWorldOutcome {
-        player_died: hits.iter().any(|hit| hit.lethal),
         ..NetworkWorldOutcome::default()
     };
     net.report_player_hits(hits, &mut || {

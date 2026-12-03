@@ -80,6 +80,12 @@ pub enum ScoringEffect {
     WinnerFlash,
 }
 
+thread_local! {
+    /// `004DC9A0`: the last 150-tick period announced. Retail never resets it,
+    /// so it carries over to the next session; one thread runs the game.
+    static ANNOUNCED_PERIOD: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
 /// The multiplayer state `FUN_00439290` resets.
 #[derive(Clone, Debug)]
 pub struct Scoring {
@@ -102,8 +108,6 @@ pub struct Scoring {
     pub killer_hold_us: u32,
     /// `004DC7C8`: each client's last score word, on the host.
     pub score_words: [u32; SLOTS],
-    /// `004DC9A0`: the last 150-second period announced.
-    pub announced_period: u32,
     /// `004DC7F0`: four message lines and their lifetimes.
     pub lines: [(u32, String); 4],
     /// `004DC9DC`: the oldest line.
@@ -125,7 +129,6 @@ impl Scoring {
             killer: 0,
             killer_hold_us: 0,
             score_words: [0; SLOTS],
-            announced_period: 0,
             lines: Default::default(),
             oldest_line: 0,
         }
@@ -328,10 +331,9 @@ impl Scoring {
             return None;
         }
         let period = ticks / ANNOUNCE_PERIOD_TICKS;
-        if self.announced_period == period {
+        if ANNOUNCED_PERIOD.replace(period) == period {
             return None;
         }
-        self.announced_period = period;
         let lines = &tables.host.0[1..];
         let template = &lines[(random & 0xFFFF) as usize % lines.len()];
         let line = self.format(template, self.winner, self.winner);

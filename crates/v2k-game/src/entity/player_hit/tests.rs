@@ -339,6 +339,7 @@ fn physical_begin_publishes_dying_state_and_its_death_cue_once() {
     let (mut manager, mut hull, mut fx, resources) =
         fixture(40_000, 200, ACTIVE_MODEL_SLOT_HIGH_STATE_BIT);
     manager.player_mut().unwrap().collision.death_sound_id = RetailRuntimeValue::Known(Some(101));
+    manager.set_network_player_hits(true);
     hull.health_raw = 0;
     hull.dying = true;
     let mut notifications = GameplayNotifications::new();
@@ -380,6 +381,9 @@ fn physical_begin_publishes_dying_state_and_its_death_cue_once() {
         })
         .unwrap());
     assert!(fx.take_positional_sounds().is_empty());
+    // A death with no peer hit still clears the weapon selection, once.
+    assert!(manager.take_network_death_selection_clear());
+    assert!(!manager.take_network_death_selection_clear());
     manager.remove_live_entity_ids(&[7]);
     assert_eq!(manager.player_dying_contact_runtime(), None);
 }

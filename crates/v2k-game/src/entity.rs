@@ -2833,6 +2833,8 @@ pub struct EntityManager {
     pub(crate) network_player_hits: Option<Vec<network_body::PlayerHitReport>>,
     /// `FUN_00447280`'s network inputs, refreshed by the host each frame.
     pub(crate) network_death_drops: network_body::NetworkDeathDrops,
+    /// A network death the host has not cleared its weapon selection for.
+    network_death_selection_clear: bool,
     /// Fresh 443 constructor initializes controller+6C to invalid; takeover
     /// 446D70 must own any future non-null replacement, independently of cargo.
     player_pending_replacement_handle: RetailRuntimeValue<Option<u32>>,
@@ -4151,6 +4153,7 @@ impl EntityManager {
             player_dying_contact_runtime: self.player_dying_contact_runtime,
             network_player_hits: self.network_player_hits.clone(),
             network_death_drops: self.network_death_drops.clone(),
+            network_death_selection_clear: self.network_death_selection_clear,
             player_pending_replacement_handle: self.player_pending_replacement_handle,
             next_entity_id: self.next_entity_id,
             type_primary_models: self.type_primary_models.clone(),
@@ -5214,6 +5217,7 @@ impl EntityManager {
             player_dying_contact_runtime: None,
             network_player_hits: None,
             network_death_drops: Default::default(),
+            network_death_selection_clear: false,
             player_pending_replacement_handle: RetailRuntimeValue::Known(None),
             next_entity_id: 1,
             type_primary_models: type_metadata
@@ -13354,6 +13358,7 @@ impl EntityManager {
             player_dying_contact_runtime: None,
             network_player_hits: None,
             network_death_drops: Default::default(),
+            network_death_selection_clear: false,
             player_pending_replacement_handle: RetailRuntimeValue::Known(None),
             next_entity_id,
             type_primary_models: Vec::new(),
