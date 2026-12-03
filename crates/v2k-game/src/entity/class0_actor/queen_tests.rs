@@ -501,3 +501,76 @@ fn the_weak_spot_opens_near_the_drawn_muzzle_and_passes_one_player_hit() {
     assert_eq!(crate::queen::weak_spot_gate(&mut sub_k, true, 77), 77);
     assert_eq!(crate::queen::weak_spot_gate(&mut sub_k, true, 77), 0);
 }
+
+#[v2k_test_support::retail_test]
+fn a_blast_passes_the_queen_and_a_lethal_players_hit_leaves_her_dying() {
+    let (mut session, mut manager, mut fx, id) = world47();
+    let mut tasks = adopt_world(&mut manager);
+    let mut hull = crate::player_hull::PlayerHull::default();
+    for retail_tick in 1..=2 {
+        tick_playing(
+            &mut tasks,
+            &mut session,
+            &mut manager,
+            &mut fx,
+            &mut hull,
+            retail_tick,
+        );
+    }
+    let player = manager.player().unwrap().id;
+    let origin_raw = manager
+        .iter_all()
+        .find(|e| e.id == id)
+        .unwrap()
+        .position_raw();
+    let mut blast = |manager: &mut EntityManager, tasks: &mut SpecializedActorTaskScheduler| {
+        let result = tasks.apply_playing_radial_damage(
+            crate::specialized_actor_task_production::PlayingRadialFrame {
+                extra_lives: RetailRuntimeValue::Known(3),
+                entities: manager,
+                player_hull: &mut hull,
+                origin_raw,
+                template: crate::radial_damage::RadialDamageTemplate {
+                    inner_radius_raw: 0x400,
+                    outer_radius_raw: 0x800,
+                    impulse_raw: 0,
+                    packet: crate::damage::DamagePacket {
+                        channels: [2, 3],
+                        amounts_raw: [30_000, 30_000],
+                    },
+                    trailing_raw: [0, player as i32],
+                },
+                world_fx: &mut fx,
+                notifications: &mut crate::gameplay_notifications::GameplayNotifications::new(),
+                retail_tick: 3,
+                resources: &mut session.cache,
+                static_damage: &mut crate::static_damage::StaticDamageScheduler::new(),
+                active_terminal_calls: Vec::new(),
+            },
+        );
+        assert!(result.blocked.is_none(), "{:?}", result.blocked);
+        assert!(result.completed_target_ids.contains(&id));
+    };
+    // Shut weak spot: 421910 passes nothing.
+    let health = |manager: &EntityManager| {
+        let queen = manager.iter_all().find(|e| e.id == id).unwrap();
+        queen.collision.health_raw
+    };
+    let before = health(&manager);
+    blast(&mut manager, &mut tasks);
+    assert_eq!(health(&manager), before);
+    manager
+        .entity_mut(id)
+        .unwrap()
+        .queen
+        .record
+        .as_deref_mut()
+        .unwrap()
+        .weak_spot = true;
+    blast(&mut manager, &mut tasks);
+    let queen = manager.iter_all().find(|e| e.id == id).unwrap();
+    assert_ne!(
+        queen.collision.state_flags_at_0x08.masked(DYING_STATE_BIT),
+        RetailRuntimeValue::Known(0)
+    );
+}

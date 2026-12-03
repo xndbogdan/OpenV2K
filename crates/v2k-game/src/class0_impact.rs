@@ -394,7 +394,7 @@ fn geyser_death(
 
 /// 10C10's alternate class16 or class67: the class0 owner readopts the dying
 /// body, which keeps generating flares or runs the dying Queen.
-fn flare_death(
+pub(crate) fn flare_death(
     manager: &mut EntityManager,
     scheduler: &mut SpecializedActorTaskScheduler,
     id: u32,

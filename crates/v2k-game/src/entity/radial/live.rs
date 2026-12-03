@@ -158,6 +158,7 @@ pub enum DynamicRadialLiveBlockReason {
     RollingBoulder(crate::rolling_boulder::death::RollingBoulderDeathBlock),
     NativeFlyer(crate::native_flying_surface_contact::NativeFlyingSurfaceDeathBlock),
     Autobot(crate::entity::Class0ActorError),
+    Class0(crate::class0_impact::Class0DeathBlock),
     /// The possessed body's death, which releases it.
     Possessed(crate::possession::live::PossessedContactBlock),
     UnsupportedDeath {

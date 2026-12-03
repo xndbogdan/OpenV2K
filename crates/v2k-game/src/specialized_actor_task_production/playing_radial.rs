@@ -190,6 +190,8 @@ impl SpecializedActorTaskScheduler {
                 31 | 105 | 73 | 109 => entity.native_type31_runtime.is_some(),
                 56 => entity.native_type56_runtime.is_some(),
                 66 | 82 | 125 => entity.intro2_type66_runtime.is_some(),
+                // 421910 filters the Queen's packet; the walk goes on.
+                110 => entities.native_class0_allocation_authenticates(id),
                 22 | 23 | 24 | 62 | 124 | 25 | 37 | 20 | 19 | 117 | 21 => {
                     entity.shared_fish_runtime.is_some()
                 }
@@ -459,6 +461,19 @@ impl DynamicRadialLiveCallbacks for PlayingNativeCallbacks<'_> {
             crate::entity::DynamicRadialLiveBlockReason,
         >,
     > {
+        // The Queen's alternate class67 reinstalls her, dying.
+        if kind == 110 && entities.native_class0_allocation_authenticates(id) {
+            return Some(
+                crate::class0_impact::flare_death(entities, self.scheduler, id)
+                    .map(
+                        |result| crate::live_actor_checked_damage::LiveActorDeathResult {
+                            returned_nonzero: result.returned_nonzero,
+                            publication: None,
+                        },
+                    )
+                    .map_err(crate::entity::DynamicRadialLiveBlockReason::Class0),
+            );
+        }
         if entities.iter_all().any(|entity| {
             entity.id == id
                 && entity.shared_fish_runtime.is_some()
