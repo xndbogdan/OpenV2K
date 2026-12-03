@@ -975,3 +975,41 @@ fn the_portable_radar_takes_its_pairs() {
         );
     }
 }
+
+/// A Type73 that died quietly keeps its place with no task until 14990.
+#[v2k_test_support::retail_test]
+fn a_quiet_corpse_takes_the_general_visit() {
+    let (mut session, mut entities, mut fx) =
+        crate::native_type122::construction_tests::native_fixture_with_player(18);
+    let mut tasks = SpecializedActorTaskScheduler::new();
+    tasks.adopt_type31_family(&entities);
+    let ids = entities
+        .iter_all()
+        .filter(|e| e.entity_type == 73)
+        .map(|e| e.id)
+        .collect::<Vec<_>>();
+    let pair = in_live_order(&entities, ids[0], ids[1]);
+    overlap(&mut entities, &session, pair);
+    crate::native_type31::death::begin_quiet_standard_death(
+        &mut entities,
+        pair[1],
+        crate::native_type31::Type31Row::from_entity_type(73).unwrap(),
+    )
+    .unwrap();
+    let outcome = walk(&mut session, &mut entities, &mut fx, &mut tasks, pair[0]);
+    let NativeCaptorPairOutcome::Resolved { visits } = &outcome else {
+        panic!("general visit resolves: {outcome:?}");
+    };
+    let visit = visits
+        .iter()
+        .find(|visit| visit.candidate_id == pair[1])
+        .expect("the touching corpse is visited");
+    assert!(
+        matches!(
+            visit.stages.last(),
+            Some(NativeCaptorPairStage::Physical { .. })
+        ),
+        "{visit:?}"
+    );
+    assert!(outcome.general_stop_lines().is_empty());
+}

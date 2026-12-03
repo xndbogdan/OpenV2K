@@ -973,6 +973,7 @@ fn resolve(
         for owner in [id, candidate_id] {
             let entity = actor(frame.entities, owner)?;
             if general_body_custody(entity)
+                && !is_cleared_corpse(entity)?
                 && !crate::native_actor_descriptor_contact::completed_contact_owner(
                     frame.entities,
                     frame.actor_tasks,
@@ -1255,11 +1256,12 @@ fn general_pair_hold(
         // An owned body lends its completed owner; any other body's tasks
         // must all keep a null contact hook, which A900 skips. The Main Base's
         // null-hook Primary still needs its completed owner, as in A900.
-        let owned = if general_body_custody(entity)
-            || crate::main_base_runtime::main_base_manager_allocation_authenticates(
-                frame.entities,
-                owner,
-            ) {
+        let owned = if !is_cleared_corpse(entity)?
+            && (general_body_custody(entity)
+                || crate::main_base_runtime::main_base_manager_allocation_authenticates(
+                    frame.entities,
+                    owner,
+                )) {
             crate::native_actor_descriptor_contact::completed_contact_owner(
                 frame.entities,
                 frame.actor_tasks,
@@ -2217,6 +2219,15 @@ fn is_native_queen(entity: &Entity) -> bool {
 /// class1 or class18 death. The Hive's impact only reads the opposite body
 /// (4259F0 -> 41CE10), so it asks this too; a ball's hit still asks
 /// [`requires_body_custody`].
+/// A quiet death's corpse has no task and no owner until 14990, and retail's
+/// walk still visits it.
+fn is_cleared_corpse(entity: &Entity) -> Result<bool, NativeCaptorPairBlock> {
+    Ok(bits(entity, DYING_STATE_BIT)? != 0
+        && ActorTaskSlot::IN_RETAIL_TICK_ORDER
+            .into_iter()
+            .all(|slot| entity.actor_tasks.task_in_slot(slot).is_none()))
+}
+
 fn general_body_custody(entity: &Entity) -> bool {
     requires_body_custody(entity)
         || crate::rolling_boulder::rolling_boulder_allocation_authenticates(entity)
