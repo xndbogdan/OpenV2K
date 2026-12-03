@@ -842,7 +842,10 @@ first 3,728 raw), and in world 39 a Type80 against a waiting Type115 once
 
 The Portable Radar's Primary (`405540`) writes only its `4055C0` destructor
 (`+0x14`) after `405FF0`, so its contact hook is null and Type83's pairs
-(Type116 and Type8 in worlds 39, 42 and 46) take the general visit.
+(Type116 and Type8 in worlds 39, 42 and 46) take the general visit, and so
+does the craft's (world 39, living or wrecked): the radar's owner takes the
+`12760` write (its body is collision-fixed, so only the other body is pushed)
+and the collision damage, whose death is its class49 terminal.
 
 ### Retail comparison
 

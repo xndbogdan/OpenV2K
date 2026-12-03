@@ -2259,6 +2259,7 @@ fn requires_body_custody(entity: &Entity) -> bool {
         || crate::native_type31::allocation_authenticates(entity)
         || crate::intro2_type94::intro2_type94_allocation_authenticates(entity)
         || crate::main_base_runtime::main_base_allocation_authenticates(entity)
+        || crate::portable_radar::allocation_authenticates(entity)
         || matches!(
             entity.actor_task_state(ActorTaskSlot::Primary),
             Some(ActorTaskRuntime::CommonDying(_))
@@ -2574,8 +2575,9 @@ fn apply_pair_checked_damage(
         }
         return Ok(());
     }
-    // Type128's alternate is class63 (BC90) and Type43's class1 (BAC0); both
-    // are shared BAF0 terminals with no living replacement owner.
+    // Type128's alternate is class63 (BC90), Type43's class1 (BAC0) and the
+    // Portable Radar's class49: shared BAF0 terminals with no living
+    // replacement owner.
     if frame.entities.iter_all().any(|entity| {
         entity.id == target
             && ((entity.entity_type == 128
@@ -2586,6 +2588,7 @@ fn apply_pair_checked_damage(
                     && crate::native_type43::allocation_authenticates(entity))
                 || crate::native_type38::type38_row(entity).is_some()
                 || crate::native_type12::type12_row(entity).is_some()
+                || crate::portable_radar::allocation_authenticates(entity)
                 // Type71's alternate is class63 too (BC90, then its Type61).
                 || crate::class49_death::source_profile(entity)
                     == Some(crate::class49_death::NativeExplosionSourceProfile::Type71Gunner))

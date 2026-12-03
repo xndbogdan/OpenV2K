@@ -897,3 +897,47 @@ fn the_crafts_wreck_pairs_with_a_type7() {
     );
     assert!(hull.dying);
 }
+
+/// The Portable Radar's owner takes its pairs: a person's (world 42) and
+/// the craft's (world 39).
+#[v2k_test_support::retail_test]
+fn the_portable_radar_takes_its_pairs() {
+    let (entities, [radar, _], _) = general_pair(42, [83, 116], 2000);
+    assert!(crate::portable_radar::allocation_authenticates(
+        actor(&entities, radar).unwrap()
+    ));
+
+    let (mut session, mut entities, mut fx) =
+        crate::native_type122::construction_tests::native_fixture_with_player(39);
+    let mut tasks = adopt_authored(&mut entities);
+    let player = entities.player().unwrap().id;
+    let radar = entities
+        .iter_all()
+        .find(|e| e.entity_type == 83)
+        .unwrap()
+        .id;
+    entities.entity_mut(player).unwrap().physical_body_basis_q31 = RetailRuntimeValue::Known(
+        crate::common_mover::type9_attitude::Type9BodyBasis::from_angle_words(0, 0, 0),
+    );
+    let mut hull = player_hull(&session, &entities);
+    entities.sync_player_hull_collision_state(&hull);
+    let pair = in_live_order(&entities, player, radar);
+    overlap(&mut entities, &session, pair);
+    let before = pair.map(|id| actor(&entities, id).unwrap().position_raw());
+    let outcome = walk_playing(
+        &mut session,
+        &mut entities,
+        &mut fx,
+        &mut tasks,
+        &mut hull,
+        pair[0],
+    );
+    visit_of(&outcome, pair);
+    // The radar is collision-fixed: 12760 pushes the craft alone.
+    for (id, from) in pair.into_iter().zip(before) {
+        assert_eq!(
+            actor(&entities, id).unwrap().position_raw() != from,
+            id == player
+        );
+    }
+}
