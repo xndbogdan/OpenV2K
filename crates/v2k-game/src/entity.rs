@@ -4333,6 +4333,7 @@ impl EntityManager {
             LevelEntityConstructionProvenance::Generic,
             None,
             None,
+            false,
         )
         .expect("generic level construction cannot enter fresh behavior production")
     }
@@ -5127,6 +5128,7 @@ impl EntityManager {
             LevelEntityConstructionProvenance::FreshNewGamePostIntro,
             Some((current_tick, world_fx)),
             None,
+            false,
         )
     }
 
@@ -5137,6 +5139,7 @@ impl EntityManager {
         construction_provenance: LevelEntityConstructionProvenance,
         mut fresh_initial_runtime: Option<(u32, &mut WorldFx)>,
         mut completed_world: Option<CompletedWorldState<'_>>,
+        network_client: bool,
     ) -> Result<Self, FreshNewGameEntityConstructionError> {
         let terrain = resources.terrain;
         let retail_first_world = is_retail_first_world(level_desc);
@@ -5355,7 +5358,7 @@ impl EntityManager {
             )?;
         }
 
-        if native_ordinary {
+        if native_ordinary && !network_client {
             manager.cleanup_authored_gate_helpers();
         }
         Ok(manager)

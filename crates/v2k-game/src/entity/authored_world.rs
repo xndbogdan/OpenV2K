@@ -34,6 +34,7 @@ pub enum AuthoredWorldLoadRequest<'a> {
         attract: Option<super::AttractWorld>,
         /// The terrain owner a finished world's Hive death edits.
         completed: Option<CompletedWorldState<'a>>,
+        network_client: bool,
     },
     NativeSave {
         world: AuthoredWorldConstruction<'a>,
@@ -64,6 +65,7 @@ impl<'a> From<AuthoredWorldConstruction<'a>> for AuthoredWorldLoadRequest<'a> {
             exit_marker_bits: 0,
             attract: None,
             completed: None,
+            network_client: false,
         }
     }
 }
@@ -76,6 +78,7 @@ impl<'a> AuthoredWorldConstruction<'a> {
             exit_marker_bits,
             attract: None,
             completed: None,
+            network_client: false,
         }
     }
 
@@ -91,6 +94,7 @@ impl<'a> AuthoredWorldConstruction<'a> {
             exit_marker_bits,
             attract: Some(attract),
             completed: None,
+            network_client: false,
         }
     }
 
@@ -108,6 +112,15 @@ impl<'a> AuthoredWorldLoadRequest<'a> {
         }
         self
     }
+
+    /// `FUN_0042E570` on a network client skips the authored loop (the caller
+    /// passes a level without records) and its `FUN_0042EFB0` cleanup.
+    pub fn for_network_client(mut self) -> Self {
+        if let Self::Ordinary { network_client, .. } = &mut self {
+            *network_client = true;
+        }
+        self
+    }
 }
 
 impl EntityManager {
@@ -115,6 +128,7 @@ impl EntityManager {
         request: impl Into<AuthoredWorldLoadRequest<'a>>,
         world_fx: &mut WorldFx,
     ) -> Result<Self, FreshNewGameEntityConstructionError> {
+        let mut client = false;
         let (mut request, restored_player, completed_world, exit_marker_bits, attract) =
             match request.into() {
                 AuthoredWorldLoadRequest::Ordinary {
@@ -122,7 +136,11 @@ impl EntityManager {
                     exit_marker_bits,
                     attract,
                     completed,
-                } => (world, None, completed, exit_marker_bits, attract),
+                    network_client,
+                } => {
+                    client = network_client;
+                    (world, None, completed, exit_marker_bits, attract)
+                }
                 AuthoredWorldLoadRequest::NativeSave { world, saved } => {
                     let exit_marker_bits = saved
                         .restore
@@ -167,6 +185,7 @@ impl EntityManager {
             },
             Some((request.retail_tick, world_fx)),
             completed_world,
+            client,
         )
     }
 

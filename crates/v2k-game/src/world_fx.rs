@@ -2579,6 +2579,17 @@ impl WorldFx {
         self.client_births = false;
     }
 
+    /// A static effect's network byte (`FUN_004281A0`, `FUN_0042F650`,
+    /// `FUN_00419D90`): on a network client its particles do no damage and no
+    /// class whose descriptor flags hold 2 is born.
+    fn static_births<T>(&mut self, births: impl FnOnce(&mut Self) -> T) -> T {
+        let outer = self.client_births;
+        self.client_births |= self.network_client;
+        let result = births(self);
+        self.client_births = outer;
+        result
+    }
+
     /// The sends since the last call, in call order.
     pub fn take_network_sends(&mut self) -> Vec<NetworkSend> {
         self.network_sends
@@ -3054,9 +3065,12 @@ impl WorldFx {
     /// The authored 20-byte payload at `0x004C9B58` requests two particles,
     /// stores zero extent (clamped by retail to 16), selects class 79 in both
     /// alternating class bytes, uses the known zero owner sentinel, and passes
-    /// velocity scale one to `FUN_004407D0`. The supported single-player path
-    /// leaves impact suppression clear.
+    /// velocity scale one to `FUN_004407D0`.
     pub fn emit_static_kind9_scatter_raw(&mut self, position_raw: [i16; 3]) {
+        self.static_births(|fx| fx.kind9_scatter(position_raw));
+    }
+
+    fn kind9_scatter(&mut self, position_raw: [i16; 3]) {
         self.emit_direction_table_scatter_raw(
             position_raw,
             DirectionTableScatterEmission {
@@ -3144,6 +3158,14 @@ impl WorldFx {
     /// retains that known zero and writes birth type zero after its failed
     /// entity lookup; neither word is missing provenance.
     pub fn emit_common_explosion_bundle_raw(
+        &mut self,
+        position_raw: [i16; 3],
+        source_extent_raw: u16,
+    ) -> TerrainExplosionLight {
+        self.static_births(|fx| fx.common_explosion_bundle(position_raw, source_extent_raw))
+    }
+
+    fn common_explosion_bundle(
         &mut self,
         position_raw: [i16; 3],
         source_extent_raw: u16,
@@ -3815,6 +3837,14 @@ impl WorldFx {
         objects: impl IntoIterator<Item = &'a StaticTerrainObjectInstance>,
         sea_level: Option<f32>,
     ) {
+        self.static_births(|fx| fx.terrain_object_particles(objects, sea_level));
+    }
+
+    fn terrain_object_particles<'a>(
+        &mut self,
+        objects: impl IntoIterator<Item = &'a StaticTerrainObjectInstance>,
+        sea_level: Option<f32>,
+    ) {
         for object in objects {
             if object.terrain_type & 8 == 0 || object.kind_index == 9 {
                 continue;
@@ -4011,6 +4041,7 @@ impl WorldFx {
             return None;
         }
         let mut particle = world_particle(origin, spawn);
+        particle.suppresses_impact_damage |= self.client_births;
         if let Some(context) = birth_context {
             initialize_particle_water_state(
                 &mut particle,
@@ -4131,9 +4162,10 @@ impl WorldFx {
                     // FUN_0043E060 consumes sound choice before playback rate,
                     // then attempts the response allocation immediately.
                     self.emit_special_surface_sound(sound_position);
-                    self.materialize_particle_burst_with_birth_context(
+                    self.materialize_impact_children(
                         special_surface_response_burst(effect_position, response_selector),
-                        Some(birth_context),
+                        suppresses_impact_damage,
+                        birth_context,
                     );
                 } else {
                     let attempt_count = self
@@ -4146,7 +4178,11 @@ impl WorldFx {
                         &mut self.direction_cursor,
                         attempt_count,
                     );
-                    self.materialize_particle_burst_with_birth_context(burst, Some(birth_context));
+                    self.materialize_impact_children(
+                        burst,
+                        suppresses_impact_damage,
+                        birth_context,
+                    );
                     let rate = PRIMARY_TERRAIN_IMPACT_RATE_MIN_16_16
                         + u32::from(retail_random_u16(&mut self.rng_state) >> 2);
                     self.push_ready_sound(PositionalSoundEvent {
@@ -4167,14 +4203,15 @@ impl WorldFx {
                         }
                     },
                 );
-                self.materialize_particle_burst_with_birth_context(
+                self.materialize_impact_children(
                     single_descriptor_particle_burst(
                         position,
                         source_class,
                         UPGRADED_PRIMARY_SURFACE_VELOCITY_RAW,
                         None,
                     ),
-                    Some(birth_context),
+                    suppresses_impact_damage,
+                    birth_context,
                 );
             }
         }
@@ -4193,7 +4230,18 @@ impl WorldFx {
             ParticleEnvironment::FlatWater { sea_level } => Some(sea_level),
             ParticleEnvironment::Terrain(context) => Some(context.terrain.sea_level_world_y()),
         };
-        let mut burst = primary_entity_impact_burst(position, flat_sea_level);
+        let burst = primary_entity_impact_burst(position, flat_sea_level);
+        self.materialize_impact_children(burst, suppresses_impact_damage, birth_context);
+    }
+
+    /// An impact's children copy their parent's `+1D` bit 0, so a peer's
+    /// shot stays harmless on this machine.
+    fn materialize_impact_children(
+        &mut self,
+        mut burst: ParticleBurst,
+        suppresses_impact_damage: bool,
+        birth_context: ParticleBirthContext<'_>,
+    ) {
         for child in &mut burst.particles {
             child.suppresses_impact_damage = suppresses_impact_damage;
         }
@@ -4944,6 +4992,10 @@ impl WorldFx {
     /// input velocity; `single_descriptor_particle_burst` then applies each
     /// descriptor's authored Y-velocity bias exactly once.
     pub fn emit_static_effect18_raw(&mut self, position_raw: [i16; 3], sea_level_raw: Option<i16>) {
+        self.static_births(|fx| fx.static_effect18(position_raw, sea_level_raw));
+    }
+
+    fn static_effect18(&mut self, position_raw: [i16; 3], sea_level_raw: Option<i16>) {
         if sea_level_raw.is_none_or(|sea_level| sea_level < position_raw[1]) {
             self.materialize_owned_descriptor_particle_raw(
                 position_raw,
@@ -4989,7 +5041,7 @@ impl WorldFx {
             Some(0),
         );
         burst.particles[0].source_entity_type_at_birth = Some(0);
-        self.materialize_particle_burst(burst);
+        self.static_births(|fx| fx.materialize_particle_burst(burst));
     }
 
     /// Enqueue opcode 4's class-18 effect through `FUN_004410B0`.
@@ -15473,6 +15525,36 @@ mod tests {
         );
         assert_eq!(saturated.particle_count(), MAX_WORLD_PARTICLES);
         assert_eq!(saturated.rng_state, rng_before);
+    }
+
+    #[test]
+    fn a_clients_static_blast_and_a_peers_impact_do_no_damage() {
+        let mut fx = full_rate_world_fx();
+        fx.set_network_client(true);
+        fx.emit_common_explosion_bundle_raw([0; 3], 0x100);
+        fx.emit_static_effect18_raw([0; 3], None);
+        let particles = fx.test_particles_in_virgin_birth_order();
+        assert!(!particles.is_empty());
+        assert!(particles.iter().all(|p| p.suppresses_impact_damage));
+
+        for effect in [
+            PrimaryImpactEffect::Surface {
+                sound_position: [0.0; 3],
+                effect_position: [0.0; 3],
+                response_selector: 0,
+            },
+            PrimaryImpactEffect::UpgradedSurfaceBurst([0.0; 3]),
+        ] {
+            let mut fx = full_rate_world_fx();
+            let birth = ParticleBirthContext {
+                environment: ParticleEnvironment::Dry,
+                retail_tick: 0,
+            };
+            fx.materialize_primary_impact_effect(effect, true, birth);
+            let particles = fx.test_particles_in_virgin_birth_order();
+            assert!(!particles.is_empty());
+            assert!(particles.iter().all(|p| p.suppresses_impact_damage));
+        }
     }
 
     #[test]

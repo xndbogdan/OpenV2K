@@ -1,4 +1,5 @@
 use super::*;
+use crate::entity::authored_world::AuthoredWorldLoadRequest;
 use crate::session::GameSession;
 
 fn fixture(level_id: u32) -> (GameSession, Vec<EntityTypeRuntimeMetadata>) {
@@ -121,6 +122,28 @@ fn moved_marker_chain_consumes_every_birth_and_retains_last_helper() {
         manager.next_common_body_ordinal(),
         RetailRuntimeValue::Known(4)
     );
+
+    // A network client keeps every helper: its load skips FUN_0042EFB0.
+    let client = EntityManager::from_authored_world(
+        AuthoredWorldLoadRequest::from(AuthoredWorldConstruction {
+            level: &level,
+            logical_world_index: 18,
+            type_metadata: &metadata,
+            resources: EntityConstructionResources {
+                terrain: Some(&terrain),
+                terrain_objects: session.cache.terrain_objects(),
+                model_extent_raw: Some(&|id| {
+                    session.cache.global_model(id).map(|model| model.radius)
+                }),
+            },
+            player_arrival: None,
+            retail_tick: 0,
+        })
+        .for_network_client(),
+        &mut WorldFx::new(),
+    )
+    .unwrap();
+    assert!(client.pending_actor_deferred_destroy_ids().is_empty());
 }
 
 #[v2k_test_support::retail_test]

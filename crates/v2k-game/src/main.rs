@@ -5641,6 +5641,12 @@ fn run_game(
                             }
                         };
 
+                        let construction = if client_level.is_some() {
+                            construction.for_network_client()
+                        } else {
+                            construction
+                        };
+
                         v2k_game::entity::EntityManager::from_authored_world(
                             construction,
                             &mut world_fx,
@@ -18153,6 +18159,10 @@ fn apply_static_damage_actions(
                 origin_raw,
                 template,
             } => {
+                // FUN_004281A0 opcode 12: a network client runs no blast.
+                if world_fx.is_network_client() {
+                    continue;
+                }
                 let frame = match &mut world {
                     StaticDamageWorldContext::Intro2 {
                         actor_tasks,
