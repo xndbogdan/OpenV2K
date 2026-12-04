@@ -664,3 +664,77 @@ fn a_mobile_turret_is_carried_in_searchs_carrying_style_and_reselects_on_release
     );
     assert!(crate::native_type38::Type38FamilyOwner::adopt(&manager, id).is_ok());
 }
+
+/// A gun turret's class29 style has a null `+08`, so the pickup runs no hook,
+/// and `FUN_0040D1C0` at `+0C`: the drop aligns it to the terrain (16AC0),
+/// sets 0x28 and reselects it through AC60.
+#[v2k_test_support::retail_test]
+fn a_dropped_gun_turret_is_aligned_to_the_terrain_and_reselected() {
+    let (session, mut manager, mut fx) = native_fixture_with_player(26);
+    let id = manager
+        .iter_all()
+        .find(|entity| {
+            entity.entity_type == 92 && crate::intro2_gun_turret::cargo::release_hook(entity)
+        })
+        .unwrap()
+        .id;
+    let player = manager.player_id.unwrap();
+    let mut tasks = SpecializedActorTaskScheduler::new();
+    tasks.adopt_intro2_gun_turret(&manager);
+    let mut notifications = GameplayNotifications::new();
+    {
+        let mut callbacks = LiveCargoCallbacks {
+            scheduler: &mut tasks,
+            world_fx: &mut fx,
+            notifications: &mut notifications,
+            retail_tick: 5000,
+            terrain: session.cache.terrain(),
+            radar: None,
+            blocked: Vec::new(),
+        };
+        callbacks.attach_to_player(&mut manager, id).unwrap();
+        assert!(callbacks.blocked.is_empty(), "{:?}", callbacks.blocked);
+    }
+    assert_eq!(actor(&manager, id).attached_to, Some(player));
+    let [x, y, z] = actor(&manager, id).position_raw();
+    let raw = [x.wrapping_add(700), y, z.wrapping_add(300)];
+    {
+        let mut callbacks = LiveCargoCallbacks {
+            scheduler: &mut tasks,
+            world_fx: &mut fx,
+            notifications: &mut notifications,
+            retail_tick: 5010,
+            terrain: session.cache.terrain(),
+            radar: None,
+            blocked: Vec::new(),
+        };
+        let plan = callbacks
+            .prepare_release(
+                &manager,
+                id,
+                player,
+                Type9CargoReleasePosition::Materialiser(raw),
+            )
+            .unwrap_or_else(|| panic!("{:?}", callbacks.blocked));
+        assert!(matches!(plan, CargoReleasePlan::GunTurret(_)));
+        manager.player_sub_j_runtime_mut().unwrap().pop_last();
+        callbacks.commit_release(&mut manager, plan);
+    }
+    let body = actor(&manager, id);
+    assert_eq!(body.attached_to, None);
+    assert_eq!(body.position_raw(), raw);
+    // 409030's 0x40000 is the type policy's to keep or clear (16750).
+    assert_eq!(
+        body.collision.state_flags_at_0x08.masked(0x1028),
+        RetailRuntimeValue::Known(0x28)
+    );
+    assert_eq!(
+        body.physical_body_basis_q31,
+        RetailRuntimeValue::Known(crate::terrain_crater::terrain_aligned_actor_basis(
+            session.cache.terrain().unwrap(),
+            raw
+        ))
+    );
+    assert!(crate::intro2_gun_turret::cargo::release_hook(body));
+    assert!(tasks.intro2_gun_turret_completed_owner(&manager, id));
+}

@@ -872,6 +872,7 @@ enum CargoReleasePlan {
         plan: crate::native_type86::cargo::Type86ReleasePlan,
     },
     Type38(crate::native_type38::cargo::Type38ReleasePlan),
+    GunTurret(crate::intro2_gun_turret::cargo::GunTurretReleasePlan),
     Other(u32, Type9CargoReleasePosition),
 }
 
@@ -1337,12 +1338,14 @@ impl CargoRelationCallbacks for LiveCargoCallbacks<'_> {
         let native_class0 = manager.native_class0_construction_present(cargo);
         let radar = crate::portable_radar::allocation_authenticates(entity);
         let turret = crate::native_type38::cargo::release_hook(entity);
+        let gun_turret = crate::intro2_gun_turret::cargo::release_hook(entity);
         if (matches!(entity.entity_type, 9 | 49 | 123)
             || NativeWorkerProfile::from_entity_type(entity.entity_type).is_some()
             || NativeFourChoiceProfile::from_entity_type(entity.entity_type).is_some()
             || native_class0
             || radar
-            || turret)
+            || turret
+            || gun_turret)
             && entity
                 .collision
                 .state_flags_at_0x08
@@ -1426,6 +1429,27 @@ impl CargoRelationCallbacks for LiveCargoCallbacks<'_> {
             };
             // Close the release's AC60 reads before the proxy's selector word.
             if let Err(reason) = crate::native_type38::cargo::prepare_release(
+                manager,
+                cargo,
+                parent,
+                Type9CargoReleasePosition::Retained,
+                Some(terrain),
+            ) {
+                return self.blocked(cargo, reason);
+            }
+        }
+        if gun_turret {
+            if !self
+                .scheduler
+                .intro2_gun_turret_completed_owner(manager, cargo)
+            {
+                return self.blocked(cargo, "turret task callback is not at a completed boundary");
+            }
+            let Some(parent) = entity.attached_to else {
+                return self.blocked(cargo, "turret drop relation unavailable");
+            };
+            // Close the drop's AC60 reads before the proxy's selector word.
+            if let Err(reason) = crate::intro2_gun_turret::cargo::prepare_release(
                 manager,
                 cargo,
                 parent,
@@ -1885,6 +1909,24 @@ impl CargoRelationCallbacks for LiveCargoCallbacks<'_> {
                 Err(reason) => self.blocked(cargo, reason),
             };
         }
+        if crate::intro2_gun_turret::cargo::release_hook(entity) {
+            if !self
+                .scheduler
+                .intro2_gun_turret_completed_owner(manager, cargo)
+            {
+                return self.blocked(cargo, "turret task callback is not at a completed boundary");
+            }
+            return match crate::intro2_gun_turret::cargo::prepare_release(
+                manager,
+                cargo,
+                parent,
+                position,
+                self.terrain,
+            ) {
+                Ok(plan) => Some(CargoReleasePlan::GunTurret(plan)),
+                Err(reason) => self.blocked(cargo, reason),
+            };
+        }
         if entity.entity_type != 9 {
             return Some(CargoReleasePlan::Other(cargo, position));
         }
@@ -1999,6 +2041,14 @@ impl CargoRelationCallbacks for LiveCargoCallbacks<'_> {
                     self.retail_tick,
                 );
                 self.scheduler.register_type38_family(owner);
+            }
+            CargoReleasePlan::GunTurret(plan) => {
+                let world_fx = &mut *self.world_fx;
+                let owner =
+                    crate::intro2_gun_turret::cargo::commit_release(manager, plan, &mut || {
+                        u32::from(world_fx.next_shared_retail_random_u16())
+                    });
+                self.scheduler.register_intro2_gun_turret(owner);
             }
             CargoReleasePlan::Other(cargo, position) => {
                 AttachmentProjectionCallbacks.commit_release(manager, (cargo, position))
