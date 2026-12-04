@@ -236,8 +236,10 @@ fn run_frame(
             | COMMON_SCHEDULER_CALLBACK_ENABLED_STATE_BIT
             | SCHEDULER_RANDOM_WAIT_DISABLED_STATE_BIT,
     )?;
-    if state & (REMOTE_OWNED_STATE_BIT | 0x1000 | 0x4000) != 0 || entity.attached_to.is_some() {
-        return Err(Block::Runtime("local living unattached owner"));
+    if state & (REMOTE_OWNED_STATE_BIT | 0x4000) != 0
+        || (state & 0x1000 != 0) != entity.attached_to.is_some()
+    {
+        return Err(Block::Runtime("local living owner"));
     }
     let metadata = manager
         .type_runtime_metadata(entity.entity_type)
@@ -272,6 +274,17 @@ fn run_frame(
     else {
         return Ok(Intro2GunTurretOutcome::Waiting { entity_id: id });
     };
+    // A carried turret (cargo beam) still runs its callback; its task idles.
+    if state & 0x1000 != 0
+        && !manager
+            .resolve_carried_relation(id)
+            .map_err(Block::Runtime)?
+    {
+        return Err(Block::Runtime(
+            "FUN_004180F0 for a turret whose carrier is gone",
+        ));
+    }
+    let entity = manager.entity_mut(id).ok_or(Block::Allocation)?;
     if enabled {
         let RetailRuntimeValue::Known(mass) = common_scheduler_callback_mass(
             metadata.mass_raw,

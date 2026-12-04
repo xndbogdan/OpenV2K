@@ -924,6 +924,45 @@ impl CargoRelationCallbacks for Class0VisitCallbacks {
 }
 
 impl EntityManager {
+    /// 12DA0's prelude for a carried body (state `0x1000`): on a peer's
+    /// parent it takes the parent's position; on a local one it must still be
+    /// in the parent's Sub-J. `Ok(false)` when the parent is gone, which
+    /// retail answers with `FUN_004180F0`.
+    pub(crate) fn resolve_carried_relation(&mut self, id: u32) -> Result<bool, &'static str> {
+        let entity = self
+            .entities
+            .iter()
+            .find(|entity| entity.id == id)
+            .ok_or("the carried body")?;
+        let parent_id = entity.attached_to.ok_or("missing relation handle")?;
+        let Some(parent) = self.entities.iter().find(|entity| entity.id == parent_id) else {
+            return Ok(false);
+        };
+        match parent
+            .collision
+            .state_flags_at_0x08
+            .masked(REMOTE_OWNED_STATE_BIT)
+        {
+            RetailRuntimeValue::Known(0) => {}
+            RetailRuntimeValue::Known(_) => {
+                let position = parent.position_raw();
+                let entity = self.entity_mut(id).ok_or("the carried body")?;
+                entity.set_position_raw(position);
+                entity.collision.state_flags_at_0x08.overwrite(0x20, 0x20);
+                return Ok(true);
+            }
+            RetailRuntimeValue::Unresolved => return Err("parent state bits"),
+        }
+        if !matches!(&parent.sub_j_attachment_runtime, RetailRuntimeValue::Known(Some(sub_j))
+            if sub_j.ordered_entity_ids().contains(&id))
+        {
+            return Err("missing-member relation release");
+        }
+        Ok(true)
+    }
+}
+
+impl EntityManager {
     /// `FUN_00412DA0`'s relation prelude for a Type68 or Type74 this machine
     /// owns whose parent is gone (a peer's craft that carried it lapsed or
     /// left): `FUN_004180F0` at its own X and Z. A Type93 on the terrain
