@@ -58,6 +58,55 @@ pub struct LateTailMaterialiserFrame<'a> {
 }
 
 impl EntityManager {
+    /// `FUN_00447590` in the craft's dying initializer: `FUN_00418500` pops
+    /// every row of its hold, last first, each through `FUN_00443D30`'s drop.
+    pub(super) fn drop_player_hold_at_death(
+        &mut self,
+        scheduler: &mut SpecializedActorTaskScheduler,
+        world_fx: &mut WorldFx,
+        notifications: &mut GameplayNotifications,
+        retail_tick: u32,
+        terrain: Option<&TerrainGrid>,
+    ) {
+        let drop_context = self.player().zip(terrain).map(|(player, terrain)| {
+            // A craft not yet integrated has only its angle words.
+            let basis = match player.physical_body_basis_q31() {
+                RetailRuntimeValue::Known(basis) => basis,
+                RetailRuntimeValue::Unresolved => {
+                    let [heading, pitch, roll] = player.rotation_heading_pitch_roll_raw();
+                    Type9BodyBasis::from_angle_words(heading, pitch, roll)
+                }
+            };
+            CargoDropContext {
+                carrier_orientation: basis.orientation_world_from_model(),
+                terrain,
+            }
+        });
+        let mut callbacks = LiveCargoCallbacks {
+            scheduler,
+            world_fx,
+            notifications,
+            retail_tick,
+            terrain: drop_context.map(|context| context.terrain),
+            // Only a pickup needs it: a carried radar is never deployed.
+            radar: None,
+            blocked: Vec::new(),
+        };
+        loop {
+            match self.start_drop_proxy(drop_context, &mut callbacks) {
+                BeamOutcome::DropStarted { .. } | BeamOutcome::Dropped { .. } => {}
+                BeamOutcome::EmptyCargo => break,
+                outcome => {
+                    eprintln!(
+                        "Player death: the hold's drop stopped, the rest stays aboard: {outcome:?} {:?}",
+                        callbacks.blocked
+                    );
+                    break;
+                }
+            }
+        }
+    }
+
     pub fn update_player_cargo(&mut self, frame: PlayerCargoFrame<'_>) -> PlayerCargoFrameOutcome {
         let mut callbacks = LiveCargoCallbacks {
             scheduler: frame.scheduler,

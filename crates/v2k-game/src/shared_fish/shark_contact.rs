@@ -129,6 +129,7 @@ pub(crate) fn resolve_shark_pair_hook(
             ratio_denominator: BITE_RATIO_DENOMINATOR,
         },
         crate::entity::PlayerCheckedDamageFrame {
+            tasks: frame.actor_tasks,
             hull: player.hull,
             resources: frame.resources,
             world_fx: frame.world_fx,

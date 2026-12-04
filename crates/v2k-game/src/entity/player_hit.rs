@@ -33,6 +33,8 @@ pub struct PlayerCheckedDamageRequest {
 
 /// Actual local hull and synchronous native death/effect custody.
 pub struct PlayerCheckedDamageFrame<'a> {
+    /// The cargo custody the death's drop of the hold runs through.
+    pub tasks: &'a mut crate::specialized_actor_task_production::SpecializedActorTaskScheduler,
     pub hull: &'a mut PlayerHull,
     pub resources: &'a crate::resource_cache::ResourceCache,
     pub world_fx: &'a mut WorldFx,
@@ -339,6 +341,7 @@ impl EntityManager {
     fn commit_player_dying(
         &mut self,
         plan: PlayerDyingPlan,
+        tasks: &mut crate::specialized_actor_task_production::SpecializedActorTaskScheduler,
         fx: &mut WorldFx,
         retail_tick: u32,
         notifications: &mut crate::gameplay_notifications::GameplayNotifications,
@@ -366,8 +369,13 @@ impl EntityManager {
                 self.leave_network_power_ups(position, terrain, fx, retail_tick);
             }
         }
-        // 447280: empty cargo release, synchronous 475F0, then controller208
-        // seed. The seed consumes its RNG word even without a later contact.
+        // 447280: 447590 drops the hold, then the synchronous 475F0, then the
+        // controller208 seed, whose RNG word is drawn even without a later
+        // contact. A craft whose controller drives a possessed body fails
+        // 443AF0 first and drops nothing.
+        if tasks.possession.is_none() {
+            self.drop_player_hold_at_death(tasks, fx, notifications, retail_tick, terrain);
+        }
         let (extent, sea) = (plan.source_extent_raw, plan.sea_level_raw);
         fx.emit_player_wreck_burst_raw(position, extent, sea, id, 46);
         // 447468..447484: after the burst and the authenticated null +6C,
@@ -448,6 +456,7 @@ impl EntityManager {
         }
         self.commit_player_dying(
             plan,
+            frame.tasks,
             frame.world_fx,
             frame.retail_tick,
             frame.notifications,
@@ -630,6 +639,7 @@ impl EntityManager {
     pub(super) fn commit_player_checked_damage(
         &mut self,
         plan: PlayerDamagePlan,
+        tasks: &mut crate::specialized_actor_task_production::SpecializedActorTaskScheduler,
         hull: &mut PlayerHull,
         fx: &mut WorldFx,
         retail_tick: u32,
@@ -709,6 +719,7 @@ impl EntityManager {
                 if let Some(plan) = death {
                     self.commit_player_dying(
                         plan,
+                        tasks,
                         fx,
                         retail_tick,
                         notifications,
@@ -855,6 +866,7 @@ impl EntityManager {
         match self.prepare_player_checked_damage(request, frame.hull, None, frame.resources) {
             Ok(plan) => self.commit_player_checked_damage(
                 plan,
+                frame.tasks,
                 frame.hull,
                 frame.world_fx,
                 frame.retail_tick,
@@ -874,6 +886,7 @@ impl EntityManager {
         frame: PlayerCheckedDamageFrame<'_>,
     ) -> PlayerModelSwitchHitOutcome {
         let PlayerCheckedDamageFrame {
+            tasks,
             hull,
             resources,
             world_fx: fx,
@@ -1009,6 +1022,7 @@ impl EntityManager {
         }
         let checked = self.commit_player_checked_damage(
             plan,
+            tasks,
             hull,
             fx,
             retail_tick,
@@ -1036,6 +1050,7 @@ impl EntityManager {
         frame: PlayerCheckedDamageFrame<'_>,
     ) -> PlayerStaticRouteHitOutcome {
         let PlayerCheckedDamageFrame {
+            tasks,
             hull,
             resources,
             world_fx: fx,
@@ -1142,6 +1157,7 @@ impl EntityManager {
         PlayerStaticRouteHitOutcome::Applied {
             checked: self.commit_player_checked_damage(
                 plan,
+                tasks,
                 hull,
                 fx,
                 retail_tick,

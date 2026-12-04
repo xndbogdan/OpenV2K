@@ -259,6 +259,7 @@ fn player_or_actor(
     let player = frame.entities.apply_player_model_switch_particle_hit(
         impact,
         crate::entity::PlayerCheckedDamageFrame {
+            tasks: &mut *frame.scheduler,
             hull: &mut *frame.player_hull,
             resources: &*frame.resources,
             world_fx: &mut *frame.world_fx,

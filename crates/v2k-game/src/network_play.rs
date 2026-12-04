@@ -389,6 +389,7 @@ pub fn advance_network_world(
                         ratio_denominator: 0,
                     },
                     PlayerCheckedDamageFrame {
+                        tasks: &mut *scheduler,
                         hull: &mut *hull,
                         resources: cache,
                         world_fx: &mut *world_fx,

@@ -9289,6 +9289,7 @@ impl EntityManager {
                     .set_motion_raw(resolved_subject.position_raw, resolved_subject.velocity_raw);
                 match self.commit_player_checked_damage(
                     plan,
+                    scheduler,
                     player_hull,
                     world_fx,
                     retail_tick,
@@ -26774,6 +26775,7 @@ mod tests {
                 ratio_denominator: 0,
             },
             PlayerCheckedDamageFrame {
+                tasks: &mut Default::default(),
                 hull: &mut hull,
                 resources: &crate::resource_cache::ResourceCache::new(Vec::new()),
                 world_fx: &mut WorldFx::new(),
@@ -27015,6 +27017,7 @@ mod tests {
                 ratio_denominator: 0,
             },
             PlayerCheckedDamageFrame {
+                tasks: &mut Default::default(),
                 hull: &mut player_hull,
                 resources: &crate::resource_cache::ResourceCache::new(Vec::new()),
                 world_fx: &mut WorldFx::new(),

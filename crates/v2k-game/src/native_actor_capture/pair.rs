@@ -2148,6 +2148,7 @@ fn apply_native_pair_checked_damage(
                 ratio_denominator: 0,
             },
             crate::entity::PlayerCheckedDamageFrame {
+                tasks: frame.actor_tasks,
                 hull: player.hull,
                 resources: frame.resources,
                 world_fx: frame.world_fx,

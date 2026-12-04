@@ -92,6 +92,7 @@ impl SpecializedActorTaskScheduler {
                     entities,
                     id,
                     player::PlayerRadialContext {
+                        tasks: self,
                         player_hull,
                         extra_lives,
                         origin_raw,

@@ -341,3 +341,66 @@ fn a_peer_body_is_carried_when_its_callback_is_null_or_it_is_a_person() {
     ));
     assert!(callbacks.blocked.is_empty());
 }
+
+/// `FUN_00447280` -> `FUN_00447590`: the dying craft's hold drops row by row,
+/// each into its own Type93, before the wreck.
+#[v2k_test_support::retail_test]
+fn a_dying_craft_drops_everyone_aboard() {
+    let (session, mut manager, mut fx) = native_fixture_with_player(19);
+    manager.cleanup_pending_actor_deferred_destroys();
+    let mut tasks = SpecializedActorTaskScheduler::new();
+    tasks.adopt_intro2_type8(&mut manager);
+    let mut notifications = GameplayNotifications::new();
+    let aboard: Vec<u32> = manager
+        .iter_all()
+        .filter(|entity| entity.entity_type == 79)
+        .map(|entity| entity.id)
+        .take(2)
+        .collect();
+    assert!(!aboard.is_empty());
+    manager
+        .player_sub_j_runtime_mut()
+        .unwrap()
+        .set_capacity_clamped(5);
+    let mut callbacks = LiveCargoCallbacks {
+        scheduler: &mut tasks,
+        world_fx: &mut fx,
+        notifications: &mut notifications,
+        retail_tick: 5000,
+        terrain: session.cache.terrain(),
+        radar: None,
+        blocked: Vec::new(),
+    };
+    for &id in &aboard {
+        callbacks.attach_to_player(&mut manager, id).unwrap();
+    }
+    let mut hull = crate::player_hull::PlayerHull::default();
+    hull.health_raw = 0;
+    hull.dying = true;
+    manager.sync_player_hull_collision_state(&hull);
+    assert!(manager
+        .begin_player_dying(PlayerCheckedDamageFrame {
+            tasks: &mut tasks,
+            hull: &mut hull,
+            resources: &session.cache,
+            world_fx: &mut fx,
+            retail_tick: 5001,
+            notifications: &mut notifications,
+            extra_lives: 1,
+        })
+        .unwrap());
+    assert!(manager.player_sub_j_runtime().unwrap().is_empty());
+    for &id in &aboard {
+        let proxy = actor(&manager, id).attached_to.expect("in a Type93");
+        assert_eq!(
+            actor(&manager, proxy).entity_type,
+            CARGO_DROP_PROXY_ENTITY_TYPE
+        );
+    }
+    let spawned = manager
+        .take_cargo_proxy_events()
+        .into_iter()
+        .filter(|event| matches!(event, CargoProxyEvent::Spawned { .. }))
+        .count();
+    assert_eq!(spawned, aboard.len());
+}

@@ -896,6 +896,7 @@ fn the_crafts_wreck_pairs_with_a_type7() {
     entities.sync_player_hull_collision_state(&hull);
     entities
         .begin_player_dying(crate::entity::PlayerCheckedDamageFrame {
+            tasks: &mut Default::default(),
             hull: &mut hull,
             resources: &session.cache,
             world_fx: &mut fx,

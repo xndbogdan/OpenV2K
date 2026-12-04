@@ -41,6 +41,7 @@ pub struct PlayerSurfaceContactRequest<'a> {
 
 pub struct PlayerSurfaceContactFrame<'a> {
     pub request: PlayerSurfaceContactRequest<'a>,
+    pub tasks: &'a mut crate::specialized_actor_task_production::SpecializedActorTaskScheduler,
     pub hull: &'a mut PlayerHull,
     pub world_fx: &'a mut WorldFx,
     pub notifications: &'a mut GameplayNotifications,
@@ -90,6 +91,7 @@ impl PlayerSurfaceContactFrame<'_> {
         manager.sync_player_hull_collision_state(self.hull);
         manager
             .begin_player_dying(PlayerCheckedDamageFrame {
+                tasks: self.tasks,
                 hull: self.hull,
                 resources: self.request.resources,
                 world_fx: self.world_fx,

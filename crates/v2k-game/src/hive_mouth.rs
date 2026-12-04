@@ -136,6 +136,7 @@ pub fn apply_live_hive_mouths(frame: LiveHiveMouthFrame<'_>) -> LiveHiveMouthPas
                                 kill_craft(
                                     entities,
                                     PlayerCheckedDamageFrame {
+                                        tasks: &mut *scheduler,
                                         hull: &mut *player_hull,
                                         resources: &*resources,
                                         world_fx: &mut *world_fx,

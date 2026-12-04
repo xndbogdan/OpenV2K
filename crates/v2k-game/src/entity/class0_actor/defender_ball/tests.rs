@@ -70,6 +70,7 @@ fn hit_player(
             ratio_denominator: 0,
         },
         PlayerCheckedDamageFrame {
+            tasks: &mut Default::default(),
             hull,
             resources: &session.cache,
             world_fx: fx,

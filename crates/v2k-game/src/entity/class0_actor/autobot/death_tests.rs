@@ -492,6 +492,7 @@ fn the_craft_takes_its_own_hit_after_the_autobot_dies() {
             ratio_denominator: 0,
         },
         PlayerCheckedDamageFrame {
+            tasks: &mut Default::default(),
             hull: &mut hull,
             resources: &f.session.cache,
             world_fx: &mut f.fx,

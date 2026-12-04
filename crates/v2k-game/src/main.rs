@@ -9479,6 +9479,7 @@ fn run_game(
                         let active_anim_vars = player_contact_anim_vars.clone();
                         let (update, terrain_contact_result) = {
                             let mut contacts = PlayerSurfaceContactFrame {
+                                tasks: &mut specialized_actor_tasks,
                                 request: PlayerSurfaceContactRequest {
                                     resources: &session.cache,
                                     terrain,
@@ -9833,6 +9834,7 @@ fn run_game(
                     if player_hull.dying {
                         em.sync_player_hull_collision_state(&player_hull);
                         if let Err(block) = em.begin_player_dying(PlayerCheckedDamageFrame {
+                            tasks: &mut specialized_actor_tasks,
                             hull: &mut player_hull,
                             resources: &session.cache,
                             world_fx: &mut world_fx,
@@ -10926,7 +10928,7 @@ fn run_game(
                             ));
                         }
                         let player_switch = em.apply_player_model_switch_particle_hit(
-                            entity_impact, PlayerCheckedDamageFrame { hull: &mut player_hull, resources: cache, world_fx, retail_tick, notifications: &mut gameplay_notifications, extra_lives: player_campaign_progress.extra_lives() },
+                            entity_impact, PlayerCheckedDamageFrame { tasks: &mut specialized_actor_tasks, hull: &mut player_hull, resources: cache, world_fx, retail_tick, notifications: &mut gameplay_notifications, extra_lives: player_campaign_progress.extra_lives() },
                         );
                         if !matches!(player_switch, v2k_game::entity::PlayerModelSwitchHitOutcome::NotApplicable) {
                             log!("Player {} model-switch hit: {player_switch:?}", entity_impact.target_entity_id);
@@ -10939,7 +10941,7 @@ fn run_game(
                             ));
                         }
                         let player_static_route = em.apply_player_static_route_particle_hit(
-                            entity_impact, PlayerCheckedDamageFrame { hull: &mut player_hull, resources: cache, world_fx, retail_tick, notifications: &mut gameplay_notifications, extra_lives: player_campaign_progress.extra_lives() },
+                            entity_impact, PlayerCheckedDamageFrame { tasks: &mut specialized_actor_tasks, hull: &mut player_hull, resources: cache, world_fx, retail_tick, notifications: &mut gameplay_notifications, extra_lives: player_campaign_progress.extra_lives() },
                         );
                         if !matches!(player_static_route, v2k_game::entity::PlayerStaticRouteHitOutcome::NotApplicable) {
                             if matches!(player_static_route, v2k_game::entity::PlayerStaticRouteHitOutcome::Blocked(_)) {
@@ -11258,7 +11260,7 @@ fn run_game(
                                         ratio_numerator: 0,
                                         ratio_denominator: 0,
                                     },
-                                    PlayerCheckedDamageFrame { hull: &mut player_hull, resources: cache, world_fx, retail_tick, notifications: &mut gameplay_notifications, extra_lives: player_campaign_progress.extra_lives() },
+                                    PlayerCheckedDamageFrame { tasks: &mut specialized_actor_tasks, hull: &mut player_hull, resources: cache, world_fx, retail_tick, notifications: &mut gameplay_notifications, extra_lives: player_campaign_progress.extra_lives() },
                                 ) {
                                     PlayerCheckedDamageOutcome::NotPlayer => {}
                                     PlayerCheckedDamageOutcome::Applied { .. } => {
@@ -12297,6 +12299,7 @@ fn run_game(
                 // current frame's already-completed controlled visit.
                 if player_hull.dying {
                     match em.begin_player_dying(PlayerCheckedDamageFrame {
+                        tasks: &mut specialized_actor_tasks,
                         hull: &mut player_hull,
                         resources: &session.cache,
                         world_fx: &mut world_fx,

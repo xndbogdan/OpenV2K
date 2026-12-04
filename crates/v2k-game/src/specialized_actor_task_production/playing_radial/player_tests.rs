@@ -92,6 +92,7 @@ impl Fixture {
             &mut self.entities,
             id,
             player::PlayerRadialContext {
+                tasks: &mut Default::default(),
                 player_hull: &mut self.hull,
                 extra_lives: lives,
                 origin_raw,

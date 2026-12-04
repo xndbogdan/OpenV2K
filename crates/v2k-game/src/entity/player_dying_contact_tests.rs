@@ -39,6 +39,7 @@ fn die(
     manager.sync_player_hull_collision_state(hull);
     manager
         .begin_player_dying(PlayerCheckedDamageFrame {
+            tasks: &mut Default::default(),
             hull,
             resources: cache,
             world_fx: fx,
@@ -254,6 +255,7 @@ fn lethal_material_constructor_is_visible_before_retained_terrain_tail_and_water
     let expected_latch =
         4793 + i32::from(expected_constructor.next_shared_retail_random_u16() >> 13);
     let mut contacts = PlayerSurfaceContactFrame {
+        tasks: &mut Default::default(),
         request: PlayerSurfaceContactRequest {
             resources: &session.cache,
             terrain: &ground,
@@ -427,6 +429,7 @@ fn native_dying_water_hook_precedes_selector7_suppression_and_common_surface_bur
         let mut notifications = GameplayNotifications::new();
         let before = rng(&mut fx);
         let mut contacts = PlayerSurfaceContactFrame {
+            tasks: &mut Default::default(),
             request: PlayerSurfaceContactRequest {
                 resources: &session.cache,
                 terrain: &ground,

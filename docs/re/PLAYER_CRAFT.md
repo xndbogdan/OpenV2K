@@ -1580,6 +1580,11 @@ The controller is the player's `0x5AC`-byte record (`+68` its body, `+74` the
 | `FUN_00447750` | places one of a dying network player's Type61 power-ups (operation and amount in `+20`) at a random point around the body (x and z within 0x200, y up to 0x1FF above), kept between 0x80 above the ground and 0x800 above the higher of ground and sea, and creates it through the network birth (`FUN_00438080`) |
 | `FUN_00450980` | the player's death, from the gameplay frame (`FUN_0044FFA0`) once the body is gone: clears the message queue (`FUN_00437F30`), takes the dying controller's snapshot (`FUN_00443260`), restores the checkpoint state into the session (`FUN_00448E50`, in an error scope) and the world's control words (`FUN_0042ECC0`, then bit 4 with `FUN_0042EEE0`), keeps and re-applies the cheats (`+1C4`, `FUN_0044F830`), sets health 40000 (`+50`), carries one life fewer (`+158`, not below zero) and the snapshot's other fields over (all 64 dwords at `+54` in single play, two in network play), and refills the cargo list `+160` from the snapshot without types 7-9, 78, 79, 86, 90, 91, 95 and 116, zeroing every second slot after them up to the capacity `+15D` |
 
+The port runs `FUN_00447590` for the craft's hold inside the death, before the
+burst: each row takes the drop key's `FUN_00443D30` path (a Type93, the
+release, the link, sound 8) from the craft's matrix. A craft whose controller
+drives a possessed body drops nothing (`FUN_00443AF0` fails first).
+
 ### Mind control
 
 | Routine | Does |
