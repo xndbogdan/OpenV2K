@@ -1241,15 +1241,8 @@ fn native_weapon_owns_pair_lane(manager: &EntityManager, entity: &Entity) -> boo
         && crate::class49_death::allocation_authenticates(manager, entity.id)
 }
 
-/// Resolve the live entity basis shared by authored pair and projectile/model
-/// probes. Missing pitch/roll policy is not equivalent to a yaw-only basis.
-/// Pair-probe to-world matrix.
-///
-/// Authored pair census owners use [`candidate_pair_orientation`]. Dynamically
-/// spawned type-8 scientists do not have that census policy; they already own
-/// the D720/13F70 Q31 basis, which is the same retail entity matrix the pair
-/// probe reads. Type-17/47 Targetter lock and the selected-entity ring use
-/// this same matrix. Unresolved both ways stays fail-closed.
+/// Pair-probe to-world matrix, shared with the projectile and model probes:
+/// Type-17/47 Targetter lock and the selected-entity ring use it too.
 pub fn entity_pair_to_world(entity: &Entity) -> RetailRuntimeValue<[[f32; 3]; 3]> {
     match entity_pair_basis(entity) {
         RetailRuntimeValue::Known(basis) => {
@@ -1259,11 +1252,14 @@ pub fn entity_pair_to_world(entity: &Entity) -> RetailRuntimeValue<[[f32; 3]; 3]
     }
 }
 
-/// The matrix words the pair walk rotates this body's model by.
+/// The matrix words the pair walk rotates this body's model by:
+/// `FUN_00412530` reads the stored matrix, with any ground tilt and any lag
+/// behind the angle words. The census policy's rebuilt matrix stands in only
+/// where no writer has run; unresolved both ways stays fail-closed.
 pub fn entity_pair_basis(entity: &Entity) -> RetailRuntimeValue<Type9BodyBasis> {
-    match candidate_pair_orientation(entity) {
+    match entity.physical_body_basis_q31() {
         RetailRuntimeValue::Known(basis) => RetailRuntimeValue::Known(basis),
-        RetailRuntimeValue::Unresolved => entity.physical_body_basis_q31(),
+        RetailRuntimeValue::Unresolved => candidate_pair_orientation(entity),
     }
 }
 
@@ -2270,5 +2266,86 @@ mod tests {
         assert_eq!(source.sub_a_propulsion_runtime, sub_a_before);
         assert_eq!(hull, hull_before);
         assert_wander_production_custody_intact(&manager, fixture);
+    }
+}
+
+#[cfg(test)]
+mod stored_matrix_tests {
+    use super::*;
+    use crate::native_model_frame::NativeModelFrame;
+
+    fn basis(m: [i32; 9]) -> Type9BodyBasis {
+        Type9BodyBasis {
+            lateral: [m[0], m[1], m[2]],
+            up: [m[3], m[4], m[5]],
+            forward: [m[6], m[7], m[8]],
+        }
+    }
+
+    /// Retail lab: two Type9 walkers 60 units apart, the first pitched by 0x2000
+    /// before its matrix was rebuilt. `FUN_00412530` returned this normal and
+    /// depth; with the same walker upright it returned (-4096, 0, 0) and 104.
+    #[v2k_test_support::retail_test]
+    fn a_tilted_walker_collides_by_its_stored_matrix() {
+        let mut session =
+            crate::session::GameSession::init(&v2k_test_support::retail_dir()).unwrap();
+        session.load_auxiliary_ovl(3, 1).unwrap();
+        session.load_level_by_id(50, 1).unwrap();
+        let slot = crate::entity_collision_state::active_model_slot_from_state_flags(0x01c6_8825);
+        let model_id = session.cache.global_entity_model_table()[9][usize::from(slot)] as usize;
+        let mut manager = EntityManager::from_level(
+            session.cache.level_desc().unwrap(),
+            &session.cache.global_entity_model_table(),
+            session.cache.terrain(),
+        );
+        let id = manager.iter_all().find(|e| e.entity_type == 9).unwrap().id;
+        let tilted = [
+            -1204682752,
+            0,
+            -1777205248,
+            1256587264,
+            1517813760,
+            -851836928,
+            1256194048,
+            -1518469120,
+            -851509248,
+        ];
+        let other = [
+            2006122496, 0, 765132800, 0, 2147352576, 0, -765132800, 0, 2006122496,
+        ];
+        let mut body = |stored| {
+            let entity = manager.entity_mut(id).unwrap();
+            // The census policy a placed walker carries: no authored tilt.
+            entity.collision.pair_callbacks.orientation_policy = RetailRuntimeValue::Known(
+                PairOrientationPolicy::LiveHeadingWithAuthoredPitchRoll {
+                    pitch_raw: 0,
+                    roll_raw: 0,
+                },
+            );
+            entity.physical_body_basis_q31 = RetailRuntimeValue::Known(basis(stored));
+            let RetailRuntimeValue::Known(pair) = entity_pair_basis(entity) else {
+                panic!("pair matrix");
+            };
+            NativeModelFrame::contact(pair)
+        };
+        let model = session.cache.collision_model(model_id).unwrap();
+        let vars = v2k_formats::models::AnimVars::default();
+        let hit = model
+            .collide_model_raw_world(
+                model,
+                [-60.0, 0.0, 0.0],
+                &body(tilted),
+                &body(other),
+                &vars,
+                &vars,
+                &session.cache,
+            )
+            .unwrap()
+            .expect("the walkers touch");
+        assert_eq!(
+            hit.normal.map(|n| (n * 4096.0).round() as i16),
+            [-1267, -2340, -3218]
+        );
+        assert_eq!(hit.penetration_raw as i32, 122);
     }
 }
