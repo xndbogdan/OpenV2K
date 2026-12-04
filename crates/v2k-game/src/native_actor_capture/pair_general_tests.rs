@@ -933,6 +933,163 @@ fn the_crafts_wreck_pairs_with_a_type7() {
     assert!(hull.dying);
 }
 
+/// The host's own meteor against the guest's craft: the copy's collision damage
+/// goes to its owner, so a guest takes meteor damage.
+#[v2k_test_support::retail_test]
+fn a_local_meteor_hurts_a_peers_craft_through_its_owner() {
+    use crate::native_entity_weapons::{EntityWeaponConstructionRequest, EntityWeaponKind};
+    let mut fx = WorldFx::new();
+    let (mut session, mut entities) = crate::entity::network_body::tests::client_arena(29, &mut fx);
+    let mut tasks = SpecializedActorTaskScheduler::default();
+    let owner = entities
+        .construct_entity_weapon(
+            EntityWeaponConstructionRequest {
+                kind: EntityWeaponKind::Meteor,
+                source_actor_id: 0,
+                position_raw: [0x5000, 0x600, 0x5000],
+                velocity_raw: [0; 3],
+                rotation_raw: [0; 3],
+            },
+            &session.cache,
+            &mut fx,
+            4794,
+        )
+        .unwrap();
+    let meteor = owner.actor.entity_id;
+    tasks.register_native_weapon(&entities, owner).unwrap();
+    let copy = peer_body(&session, &mut entities, &mut fx, 51);
+    let pair = in_live_order(&entities, meteor, copy);
+    overlap(&mut entities, &session, pair);
+    // A falling meteor: 14D30's damage comes from the closing speed alone.
+    let at = actor(&entities, meteor).unwrap().position_raw();
+    entities
+        .entity_mut(meteor)
+        .unwrap()
+        .set_motion_raw(at, [3000, -3000, 3000]);
+    let mut hull = player_hull(&session, &entities);
+    fx.set_network_sends(true);
+    let outcome = walk_playing(
+        &mut session,
+        &mut entities,
+        &mut fx,
+        &mut tasks,
+        &mut hull,
+        pair[0],
+    );
+    visit_of(&outcome, pair);
+    let sends = fx.take_network_sends();
+    assert!(
+        sends.iter().any(|send| matches!(
+            send,
+            crate::world_fx::NetworkSend::Damage { entity_id, attacker_type: 34, .. }
+                if *entity_id == copy
+        )),
+        "{outcome:?} {sends:?}"
+    );
+}
+
+/// A peer's body of `kind`, built as a client builds it.
+fn peer_body(
+    session: &crate::session::GameSession,
+    entities: &mut EntityManager,
+    fx: &mut WorldFx,
+    kind: u32,
+) -> u32 {
+    use crate::entity::network_body::{PeerBirth, PeerBirthWorld};
+    let birth = entities
+        .append_network_body(
+            kind,
+            Some([0x5000, 0x600, 0x5000]),
+            Some(PeerBirthWorld {
+                terrain: session.cache.terrain().unwrap(),
+                terrain_objects: session.cache.terrain_objects(),
+                model_extent_raw: Some(&|id| session.cache.global_model(id).map(|m| m.radius)),
+                resources: &session.cache,
+                world_fx: fx,
+                retail_tick: 4794,
+            }),
+        )
+        .unwrap();
+    let PeerBirth::Native(id) = birth else {
+        panic!("{birth:?}");
+    };
+    // A live record names the owner's models, not the copy's type's.
+    let body = entities.entity_mut(id).unwrap();
+    if kind == 51 {
+        body.model_slots = [body.model_slots[0], None, None, None];
+    }
+    id
+}
+
+/// Network play: 11AD0 visits this machine's craft against a peer's body
+/// (a peer's craft, type 51, and a copied meteor, type 34): both move, the
+/// craft takes no damage here and the copy's goes to its owner (kind 9).
+#[v2k_test_support::retail_test]
+fn the_craft_pairs_with_a_peers_body() {
+    for kind in [51, 34] {
+        // Arena 5 loads both types, as a client builds it.
+        let mut fx = WorldFx::new();
+        let (mut session, mut entities) =
+            crate::entity::network_body::tests::client_arena(29, &mut fx);
+        let mut tasks = SpecializedActorTaskScheduler::default();
+        let player = entities.player().unwrap().id;
+        let copy = peer_body(&session, &mut entities, &mut fx, kind);
+        entities.entity_mut(player).unwrap().physical_body_basis_q31 = RetailRuntimeValue::Known(
+            crate::common_mover::type9_attitude::Type9BodyBasis::from_angle_words(0, 0, 0),
+        );
+        let mut hull = player_hull(&session, &entities);
+        entities.sync_player_hull_collision_state(&hull);
+        let health = hull.health_raw;
+        let pair = in_live_order(&entities, player, copy);
+        overlap(&mut entities, &session, pair);
+        // A closing speed, so 14D30 has collision damage to hand out.
+        let at = actor(&entities, player).unwrap().position_raw();
+        entities
+            .entity_mut(player)
+            .unwrap()
+            .set_motion_raw(at, [3000, 0, 3000]);
+        let before = pair.map(|id| actor(&entities, id).unwrap().position_raw());
+        fx.set_network_sends(true);
+        let outcome = walk_playing(
+            &mut session,
+            &mut entities,
+            &mut fx,
+            &mut tasks,
+            &mut hull,
+            pair[0],
+        );
+        let visit = visit_of(&outcome, pair);
+        assert!(
+            visit
+                .stages
+                .iter()
+                .any(|stage| matches!(stage, NativeCaptorPairStage::Physical { .. })),
+            "{kind}: {visit:?}"
+        );
+        assert_ne!(
+            pair.map(|id| actor(&entities, id).unwrap().position_raw()),
+            before,
+            "{kind}"
+        );
+        let body = actor(&entities, copy).unwrap();
+        assert_eq!(
+            body.network_body().unwrap().position_raw,
+            body.position_raw(),
+            "{kind}: the push reaches the integrated words"
+        );
+        assert_eq!(hull.health_raw, health, "{kind}");
+        let sends = fx.take_network_sends();
+        assert!(
+            sends.iter().any(|send| matches!(
+                send,
+                crate::world_fx::NetworkSend::Damage { entity_id, attacker_type: 46, .. }
+                    if *entity_id == copy
+            )),
+            "{kind}: {sends:?}"
+        );
+    }
+}
+
 /// The Portable Radar's owner takes its pairs: a person's (world 42) and
 /// the craft's (world 39).
 #[v2k_test_support::retail_test]

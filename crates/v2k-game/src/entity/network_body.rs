@@ -153,6 +153,16 @@ pub struct PlayerHitReport {
 }
 
 impl Entity {
+    /// 11AD0's response and 12760 write `+96` and `+9C`; on a peer's copy
+    /// those are the words `FUN_00412DA0` integrates.
+    pub(crate) fn set_pair_motion_raw(&mut self, position_raw: [i16; 3], velocity_raw: [i16; 3]) {
+        self.set_motion_raw(position_raw, velocity_raw);
+        if let Some(body) = self.network_body.as_deref_mut() {
+            body.position_raw = position_raw;
+            body.velocity_raw = velocity_raw;
+        }
+    }
+
     /// A jolt's velocity on a peer's copy: the words `FUN_00412DA0`
     /// integrates are the body's own.
     pub(crate) fn set_peer_velocity_raw(&mut self, velocity_raw: [i16; 3]) {
@@ -1192,4 +1202,4 @@ pub fn basis_rows(basis: &Type9BodyBasis) -> [i16; 6] {
 
 #[cfg(test)]
 #[path = "network_body_tests.rs"]
-mod tests;
+pub(crate) mod tests;

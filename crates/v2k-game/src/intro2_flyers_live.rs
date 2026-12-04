@@ -1263,8 +1263,10 @@ pub(crate) fn flyer_identity_authenticates(entity: &Entity) -> bool {
     };
     entity.active
         && entity.entity_type == expected.0
-        && entity.model_slots == expected.1.map(|model| Some(usize::from(model)))
-        && entity.model_index == Some(usize::from(expected.1[0]))
+        // A peer's copy shows the models its owner's records name.
+        && (entity.is_network_remote()
+            || entity.model_slots == expected.1.map(|model| Some(usize::from(model)))
+                && entity.model_index == Some(usize::from(expected.1[0])))
         && owner.entity_type == entity.entity_type
         && matches!(
             entity.sub_g_06070_runtime,

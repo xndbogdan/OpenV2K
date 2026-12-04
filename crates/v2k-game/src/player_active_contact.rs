@@ -1227,7 +1227,7 @@ fn player_adapter_admits(entity: &Entity) -> bool {
         || rolling_boulder_player_pair_admitted(entity)
 }
 
-fn uses_dedicated_power_up_transaction(entity: &Entity) -> bool {
+pub(crate) fn uses_dedicated_power_up_transaction(entity: &Entity) -> bool {
     matches!(
         entity.current_behavior_context,
         RetailRuntimeValue::Known(Some(context))

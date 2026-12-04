@@ -128,6 +128,22 @@ fn admit_slot(
         .actor_tasks
         .task_state(task_id)
         .ok_or(Error::Runtime("component task"))?;
+    // A peer's copy is never scheduled, so no owner stands for it: its
+    // constructor's graph is the authority ([`peer_slot_contact_ported`]).
+    if entity.is_network_remote() {
+        if task_keeps_null_contact(task) {
+            return Ok(SlotAdmission::Null);
+        }
+        if !peer_slot_contact_ported(entities, id, slot) {
+            return Err(Error::UnsupportedTask {
+                entity_id: id,
+                slot,
+                family: task.family(),
+            });
+        }
+        let private = private_state(task).expect("known descriptor task");
+        return Ok(SlotAdmission::Descriptor { task_id, private });
+    }
     if entity.native_entity_weapon_runtime.is_some() {
         // 404580, 403840, 4069E0 and 401F80 all retain 05FF0's null+18;
         //the mine's 406B00/406E90 templates write it null too.
@@ -141,6 +157,7 @@ fn admit_slot(
                     | ActorTaskRuntime::RocketTrail
                     | ActorTaskRuntime::ProximityMine(_)
                     | ActorTaskRuntime::GuidedMissile(_)
+                    | ActorTaskRuntime::TrailingFire(_)
                     | ActorTaskRuntime::GuardLocationAcquisition(_)
             )
         {
@@ -329,7 +346,7 @@ fn commit_plan(
                     .unwrap()
                     .sub_d_runtime
             }
-            14 | 15 | 39 | 41 | 87 | 108 => {
+            14 | 15 | 39 | 41 | 51 | 87 | 108 => {
                 &mut entity
                     .intro2_flyer_frame_owner
                     .as_mut()
@@ -563,7 +580,7 @@ fn contact_topology(
     let fish = crate::shared_fish::is_shared_fish_type(entity.entity_type);
     let flying = matches!(
         entity.entity_type,
-        13 | 14 | 15 | 39 | 41 | 87 | 108 | 10 | 5 | 80 | 126 | 55 | 81 | 29 | 57
+        13 | 14 | 15 | 39 | 41 | 51 | 87 | 108 | 10 | 5 | 80 | 126 | 55 | 81 | 29 | 57
     );
     let person = matches!(entity.entity_type, 9 | 123)
         || NativeWorkerProfile::from_entity_type(entity.entity_type).is_some()
@@ -625,7 +642,7 @@ fn contact_topology(
             12 | 127 => entity.native_type12_runtime.is_none(),
             31 | 105 | 73 | 109 => entity.native_type31_runtime.is_none(),
             13 => entity.intro2_type13_common_mover_runtime.is_none(),
-            14 | 15 | 39 | 41 | 87 | 108 => entity.intro2_flyer_frame_owner.is_none(),
+            14 | 15 | 39 | 41 | 51 | 87 | 108 => entity.intro2_flyer_frame_owner.is_none(),
             10 | 5 | 80 | 126 | 55 | 81 | 29 => entity.intro2_type10_runtime.is_none(),
             57 => entity.intro2_type57_runtime.is_none(),
             17 => entity.type17_sub_d_runtime.is_none(),
@@ -790,6 +807,11 @@ fn allocation_authenticates(manager: &EntityManager, id: u32, kind: u32) -> bool
         26 | 30 | 33 | 38 | 129 | 119 | 32 | 2 | 107 | 121 | 12 | 127 | 31 | 105 | 73 | 109
         | 40 | 56 | 43 | 13 | 14 | 15 | 39 | 41 | 87 | 108 | 10 | 5 | 80 | 126 | 55 | 81 | 29
         | 57 => native_insect_allocation_authenticates(manager, id),
+        // A peer's craft: type 46's flight table on the flyer constructor.
+        51 => manager
+            .iter_all()
+            .find(|entity| entity.id == id)
+            .is_some_and(crate::intro2_flyers_live::flyer_identity_authenticates),
         kind if NativeWorkerProfile::from_entity_type(kind).is_some() => {
             crate::intro2_type8::intro2_type8_manager_allocation_authenticates(manager, id)
         }
@@ -834,6 +856,47 @@ fn allocation_authenticates(manager: &EntityManager, id: u32, kind: u32) -> bool
             .is_some_and(crate::intro2_type94::intro2_type94_allocation_authenticates),
         _ => false,
     }
+}
+
+/// Every task kind whose constructor keeps the null contact hook, the ones
+/// [`admit_slot`] admits only under an owner included.
+fn task_keeps_null_contact(task: &ActorTaskRuntime) -> bool {
+    task_has_null_contact(task)
+        || matches!(
+            task,
+            ActorTaskRuntime::BoulderRolling(_)
+                | ActorTaskRuntime::BoulderResting(_)
+                | ActorTaskRuntime::RocketFlight(_)
+                | ActorTaskRuntime::RocketTrail
+                | ActorTaskRuntime::ProximityMine(_)
+                | ActorTaskRuntime::GuidedMissile(_)
+                // 4069E0, the meteor's fire.
+                | ActorTaskRuntime::TrailingFire(_)
+                | ActorTaskRuntime::Intro2GunTurret(_)
+                | ActorTaskRuntime::TumbleOutOfSky(_)
+                | ActorTaskRuntime::Queen
+                | ActorTaskRuntime::WorkingFactory(_)
+                | ActorTaskRuntime::MainBase(_)
+        )
+}
+
+/// Whether A900 can run one slot of a peer's copy.
+pub(crate) fn peer_slot_contact_ported(
+    manager: &EntityManager,
+    id: u32,
+    slot: ActorTaskSlot,
+) -> bool {
+    let Some(entity) = manager.iter_all().find(|entity| entity.id == id) else {
+        return false;
+    };
+    let Some(task_id) = entity.actor_tasks.task_in_slot(slot) else {
+        return true;
+    };
+    entity.actor_tasks.task_state(task_id).is_some_and(|task| {
+        task_keeps_null_contact(task)
+            || (task_has_descriptor_contact(task)
+                && allocation_authenticates(manager, id, entity.entity_type))
+    })
 }
 
 /// An A900 slot [`admit_slot`] skips without consulting any owner: empty, or

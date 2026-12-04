@@ -686,7 +686,10 @@ fn client_arena_one(fx: &mut WorldFx) -> (crate::session::GameSession, EntityMan
     client_arena(13, fx)
 }
 
-fn client_arena(world: u16, fx: &mut WorldFx) -> (crate::session::GameSession, EntityManager) {
+pub(crate) fn client_arena(
+    world: u16,
+    fx: &mut WorldFx,
+) -> (crate::session::GameSession, EntityManager) {
     let mut session = crate::session::GameSession::init(&v2k_test_support::retail_dir()).unwrap();
     session.load_auxiliary_ovl(3, 1).unwrap();
     let overlay = world + crate::network::arena::OVERLAY_OFFSET;
@@ -1137,7 +1140,7 @@ fn a_peers_meteor_is_built_by_the_meteor_constructor() {
             &mut |_: &EntityManager, _: u32| false,
         )
     );
-    // No weapon lane claims it, so the craft touching it is a logged stop.
+    // No weapon lane claims it: the late walk takes the craft's pair with it.
     let copy = manager.network_entity(id).unwrap();
     assert!(crate::player_active_contact::player_pair_unvisited(
         &manager, copy

@@ -2,6 +2,10 @@
 //! captor 17/122, independent 58 and bounded insect/Type66 lanes, and the
 //! general visit for every other pair.
 //!
+//! In network play 11AD0 skips a pair of two peers' bodies and visits one with
+//! a single peer's body as any other: both bodies move here, and only the
+//! peer's copy takes collision damage (kind 9, to its owner).
+//!
 //! The intrusive next chain and actual oriented Section-8 query select contacts.
 //! C910's A300 return suppresses only response/damage: the opposite behavior
 //! and both freshly read A900 task chains still execute. This lane owns the
@@ -448,8 +452,8 @@ fn owns_independent_type58_contact(manager: &EntityManager, entity: &Entity) -> 
         && crate::intro2_type58::type58_manager_allocation_authenticates(manager, entity.id)
 }
 
-/// A peer's weapon copy has no local weapon owner: its pairs are held as any
-/// other copy's, not claimed by the weapon lane.
+/// A peer's weapon copy has no local weapon owner: its pairs are a peer
+/// body's, not the weapon lane's.
 fn owns_native_weapon_contact(entity: &Entity) -> bool {
     entity.native_entity_weapon_runtime.is_some() && !entity.is_network_remote()
 }
@@ -736,6 +740,29 @@ fn resolve(
             .map_err(|_| NativeCaptorPairBlock::Runtime("candidate intrusive cursor"))?;
         let subject = actor(frame.entities, id)?;
         let candidate = actor(frame.entities, candidate_id)?;
+        let (subject_peer, candidate_peer) =
+            (subject.is_network_remote(), candidate.is_network_remote());
+        if subject_peer && candidate_peer {
+            continue;
+        }
+        // A pair with one peer's body takes the general visit, whatever lanes
+        // its types have.
+        let peer = subject_peer || candidate_peer;
+        let player_pair = player.is_some_and(|player| player == id || player == candidate_id);
+        if peer && player_pair {
+            // A Type61's pickup is the Power-Up lane's, whoever owns the
+            // Type61; a walk lent no player leaves the craft's pairs out.
+            let other = if player == Some(id) {
+                candidate
+            } else {
+                subject
+            };
+            if playing_player.is_none()
+                || crate::player_active_contact::uses_dedicated_power_up_transaction(other)
+            {
+                continue;
+            }
+        }
         let pair_weapon = [subject, candidate]
             .into_iter()
             .any(owns_native_weapon_contact);
@@ -778,7 +805,7 @@ fn resolve(
         // Passive Player's `447D70`, not the player adapter (which assumes
         // the craft's own controller) nor the ownerless stop.
         // The wreck's pairs with native-owned bodies take this walk below.
-        if !craft_pair {
+        if !craft_pair && !peer {
             if let Some(other) = player_adapter_pair(frame.entities, subject, candidate, player)
                 .filter(|_| !is_native_player_walk_pair(frame.entities, subject, candidate))
             {
@@ -824,7 +851,7 @@ fn resolve(
                 continue;
             }
         }
-        if !craft_pair {
+        if !craft_pair && !peer {
             if let Some(other) = ownerless_player_pair(frame.entities, subject, candidate, player) {
                 // Retail visits it too; the port has no owner for the body's
                 // callbacks, so a touching pair is a stop.
@@ -856,13 +883,13 @@ fn resolve(
         let pair_shark = is_native_shark_player_pair(frame.entities, subject, candidate)
             || is_native_type29_player_pair(frame.entities, subject, candidate)
             || player_walk;
-        if player == Some(id) && !pair_weapon && !pair_shark && !craft_pair {
+        if player == Some(id) && !pair_weapon && !pair_shark && !craft_pair && !peer {
             continue;
         }
         // A possessed captor runs Player Control: its pairs take 447D70.
         let pair_captors = [subject, candidate]
             .into_iter()
-            .filter(|entity| owns_captor_contact(entity) && Some(entity.id) != possessed)
+            .filter(|entity| !peer && owns_captor_contact(entity) && Some(entity.id) != possessed)
             .map(|entity| entity.id)
             .collect::<Vec<_>>();
         let pair_type58 = [subject, candidate]
@@ -870,7 +897,7 @@ fn resolve(
             .any(|entity| owns_independent_type58_contact(frame.entities, entity));
         // The family lanes own callbacks that commit, and fail closed. Every
         // other pair takes the general visit when its preflight proves it.
-        let listed = !pair_captors.is_empty()
+        let family = !pair_captors.is_empty()
             || is_native_gunner_hive_pair(frame.entities, subject, candidate)
             || pair_type58
             || pair_weapon
@@ -880,12 +907,14 @@ fn resolve(
             || is_native_type40_person_pair(subject, candidate)
             || hive_impact_counterpart(subject, candidate).is_some()
             || native_remote_beam_pair(frame.entities, subject, candidate).is_some();
+        let listed = family && !peer;
         // The player adapter owns the player's other pairs, and the Main Base
         // conversion and factory intake passes their deliveries. A possessed
         // craft's pairs belong to the general visit below instead.
         if !listed
             && !craft_pair
-            && (player == Some(candidate_id) || delivery_pair_owned_elsewhere(subject, candidate))
+            && ((!peer && player == Some(candidate_id))
+                || delivery_pair_owned_elsewhere(subject, candidate))
         {
             continue;
         }
@@ -930,11 +959,14 @@ fn resolve(
         }
         let subject = actor(frame.entities, id)?;
         let candidate = actor(frame.entities, candidate_id)?;
-        if bits(subject, REMOTE_OWNED_STATE_BIT)? != 0
-            || bits(candidate, REMOTE_OWNED_STATE_BIT)? != 0
-        {
-            return Err(NativeCaptorPairBlock::Runtime("local pair callbacks"));
-        }
+        // The body whose 447D70 returns `0x4C20C0`, which skips the other
+        // hook when it is the subject and ends 11AD0 after the response: the
+        // possessing craft, or a peer's wreck (a copy's 443AF0 fails).
+        let ending_hook = if craft_pair {
+            possession.map(|state| state.craft)
+        } else {
+            peer.then(|| peer_ending_hook(subject, candidate)).flatten()
+        };
         if let Some(counterpart) = hive_impact_counterpart(subject, candidate) {
             let opposite = actor(frame.entities, counterpart)?;
             if !general_body_custody(opposite) {
@@ -970,6 +1002,7 @@ fn resolve(
         for owner in [id, candidate_id] {
             let entity = actor(frame.entities, owner)?;
             if general_body_custody(entity)
+                && !entity.is_network_remote()
                 && !is_cleared_corpse(entity)?
                 && !crate::native_actor_descriptor_contact::completed_contact_owner(
                     frame.entities,
@@ -979,7 +1012,10 @@ fn resolve(
             {
                 return Err(NativeCaptorPairBlock::BodyCustody { entity_id: owner });
             }
-            if general_body_custody(entity) && !participants.contains(&owner) {
+            if general_body_custody(entity)
+                && !entity.is_network_remote()
+                && !participants.contains(&owner)
+            {
                 participants.push(owner);
             }
         }
@@ -995,11 +1031,8 @@ fn resolve(
         // D780 resolves the current behavior context for each directional call.
         for (owner, opposite) in [(id, candidate_id), (candidate_id, id)] {
             let style = style_address(actor(frame.entities, owner)?)?;
-            // The craft's 0x4C20C0 as subject skips the candidate's hook.
-            let result = if craft_pair
-                && possession.is_some_and(|state| state.craft == id)
-                && owner == candidate_id
-            {
+            // A subject's 0x4C20C0 skips the candidate's hook.
+            let result = if ending_hook == Some(id) && owner == candidate_id {
                 NativeCaptorPairBehaviorResult::Null
             } else {
                 behavior(
@@ -1094,9 +1127,9 @@ fn resolve(
                 adopt_captor(frame, captor)?;
             }
         }
-        // Passive Player's `0x4C20C0` ends 11AD0 after the response, and
-        // 11A80's whole pass with it (the lab's pass ran 3 walks, not ~40).
-        if craft_pair {
+        // `0x4C20C0` ends 11AD0 after the response, and 11A80's whole pass
+        // with it (the lab's pass ran 3 walks, not ~40).
+        if ending_hook.is_some() {
             if physical_suppressed {
                 // 11AD0 keeps the 0x4C20C0 and walks on; not ported.
                 return Err(NativeCaptorPairBlock::Runtime(
@@ -1108,6 +1141,66 @@ fn resolve(
         }
     }
     Ok(true)
+}
+
+/// A peer's dying craft (class 25) keeps `447D70`, which fails `443AF0` for
+/// a copy and returns `0x4C20C0` against a body without `0xC00`.
+fn peer_ending_hook(first: &Entity, second: &Entity) -> Option<u32> {
+    [(first, second), (second, first)]
+        .into_iter()
+        .find(|(owner, opposite)| {
+            owner.is_network_remote()
+                && owner.capability_flags & 1 != 0
+                && opposite.capability_flags & 0xc00 == 0
+                && matches!(owner.current_behavior_context, RetailRuntimeValue::Known(Some(context))
+                    if context.active_style().pair_contact_callback_policy()
+                        == PairContactCallbackPolicy::PlayerContact)
+        })
+        .map(|(owner, _)| owner.id)
+}
+
+/// The D780 branches a pair with a peer's body runs. Retail calls both hooks
+/// on this machine, the copy's included; those with a write the port has not
+/// ported for a copy are held.
+fn peer_behavior_hold(
+    entity: &Entity,
+    opposite: &Entity,
+    local_player: bool,
+) -> Result<Option<ActivePairHoldReason>, NativeCaptorPairBlock> {
+    use crate::hive_impact::{hive_pair_callback_branch, HivePairCallbackBranch};
+    let context = match entity.current_behavior_context {
+        RetailRuntimeValue::Known(Some(context)) => context,
+        RetailRuntimeValue::Known(None) => return Ok(None),
+        RetailRuntimeValue::Unresolved => {
+            return Ok(Some(ActivePairHoldReason::UnresolvedBehavior {
+                entity_type: entity.entity_type,
+            }))
+        }
+    };
+    let ported = match context.active_style().pair_contact_callback_policy() {
+        PairContactCallbackPolicy::None => true,
+        // A copy's fails 443AF0; this machine's craft's is its feedback.
+        PairContactCallbackPolicy::PlayerContact => entity.is_network_remote() || local_player,
+        // CEF0's 10C10 returns at once on a copy; this machine's weapon runs
+        // its terminal.
+        PairContactCallbackPolicy::UnknownAddress(0x0040_cef0) => {
+            entity.is_network_remote() || owns_native_weapon_contact(entity)
+        }
+        PairContactCallbackPolicy::CapturePeople => {
+            opposite.capability_flags & 0xc00 == 0 || bits(opposite, DYING_STATE_BIT)? != 0
+        }
+        PairContactCallbackPolicy::LifterDelivery => opposite.capability_flags & 0x400 == 0,
+        PairContactCallbackPolicy::MainBaseConversion => opposite.capability_flags & 0x800 == 0,
+        PairContactCallbackPolicy::Hive => matches!(
+            hive_pair_callback_branch(opposite.capability_flags),
+            HivePairCallbackBranch::NoEffect
+        ),
+        _ => false,
+    };
+    Ok((!ported).then_some(ActivePairHoldReason::UnportedBehavior {
+        entity_type: entity.entity_type,
+        style: context.active_style().style_address(),
+    }))
 }
 
 /// `447D70` on the possessed body (a body without capability bit 0): it
@@ -1147,14 +1240,28 @@ fn general_pair_hold(
     candidate_id: u32,
     contact: ActivePairContact,
 ) -> Result<Option<ActivePairHoldReason>, NativeCaptorPairBlock> {
+    let player = frame.entities.player().map(|player| player.id);
+    let peer = bits(actor(frame.entities, id)?, REMOTE_OWNED_STATE_BIT)? != 0
+        || bits(actor(frame.entities, candidate_id)?, REMOTE_OWNED_STATE_BIT)? != 0;
     for (owner, opposite) in [(id, candidate_id), (candidate_id, id)] {
         let entity = actor(frame.entities, owner)?;
-        if bits(entity, REMOTE_OWNED_STATE_BIT)? != 0 {
-            return Ok(Some(ActivePairHoldReason::RemoteBody {
-                entity_type: entity.entity_type,
-            }));
-        }
         let opposite = actor(frame.entities, opposite)?;
+        if peer {
+            // Possession against a peer's body is not ported.
+            if frame
+                .actor_tasks
+                .possession
+                .is_some_and(|custody| [custody.state.craft, custody.state.body].contains(&owner))
+            {
+                return Ok(Some(ActivePairHoldReason::RemoteBody {
+                    entity_type: opposite.entity_type,
+                }));
+            }
+            if let Some(reason) = peer_behavior_hold(entity, opposite, player == Some(owner))? {
+                return Ok(Some(reason));
+            }
+            continue;
+        }
         // The possessed body's FUN_00447D70 is owned whole.
         if frame
             .actor_tasks
@@ -1217,7 +1324,19 @@ fn general_pair_hold(
     if !suppressed && plan.capped_pair_damage_raw != 0 {
         for target in [id, candidate_id] {
             let entity = actor(frame.entities, target)?;
-            if crate::intro2_gun_turret::is_native_ordinary_gun_turret(entity)
+            if peer {
+                // Only the copy takes damage; 15040's modifier on a copy
+                // (types 73, 109 and 110) is not ported.
+                if entity.is_network_remote()
+                    && entity.collision.pair_callbacks.damage_modifier_address
+                        != RetailRuntimeValue::Known(None)
+                {
+                    return Ok(Some(ActivePairHoldReason::UnportedDamage {
+                        entity_type: entity.entity_type,
+                        style: style_address(entity)?,
+                    }));
+                }
+            } else if crate::intro2_gun_turret::is_native_ordinary_gun_turret(entity)
                 && turret_pair_damage_block(frame.entities, target)?.is_some()
             {
                 return Ok(Some(ActivePairHoldReason::UnportedDamage {
@@ -1243,6 +1362,9 @@ fn general_pair_hold(
             && !general_body_custody(current)
             && Some(current.id) != possessed
             && Some(current.id) != craft
+            // A copy needs no owner, and a peer pair lends the craft.
+            && !current.is_network_remote()
+            && !(peer && Some(current.id) == player)
         {
             return Ok(Some(ActivePairHoldReason::NoBodyOwner {
                 entity_type: current.entity_type,
@@ -1255,12 +1377,27 @@ fn general_pair_hold(
         // An owned body lends its completed owner; any other body's tasks
         // must all keep a null contact hook, which A900 skips. The Main Base's
         // null-hook Primary still needs its completed owner, as in A900.
-        let owned = if !is_cleared_corpse(entity)?
+        if ActorTaskSlot::IN_RETAIL_TICK_ORDER.into_iter().any(|slot| {
+            peer && crate::shared_fish::shark_contact::owns_shark_hook(frame, owner, slot)
+        }) {
+            return Ok(Some(ActivePairHoldReason::NoTaskOwner { entity_type }));
+        }
+        let entity = actor(frame.entities, owner)?;
+        let owned = if entity.is_network_remote() {
+            ActorTaskSlot::IN_RETAIL_TICK_ORDER.into_iter().all(|slot| {
+                crate::native_actor_descriptor_contact::peer_slot_contact_ported(
+                    frame.entities,
+                    owner,
+                    slot,
+                )
+            })
+        } else if !is_cleared_corpse(entity)?
             && (general_body_custody(entity)
                 || crate::main_base_runtime::main_base_manager_allocation_authenticates(
                     frame.entities,
                     owner,
-                )) {
+                ))
+        {
             crate::native_actor_descriptor_contact::completed_contact_owner(
                 frame.entities,
                 frame.actor_tasks,
@@ -1418,6 +1555,10 @@ fn behavior(
     committed: &mut bool,
 ) -> Result<NativeCaptorPairBehaviorResult, NativeCaptorPairBlock> {
     let entity = actor(frame.entities, owner)?;
+    // A copy's admitted hooks ([`peer_behavior_hold`]) write nothing here.
+    if entity.is_network_remote() {
+        return Ok(NativeCaptorPairBehaviorResult::Null);
+    }
     // Passive Player's `447D70` while a body is possessed: `443AF0` fails
     // (the controller's `+68` is the body), so it returns `0x4C20C0`
     // without feedback against a body without `0xC00`. The general
@@ -1434,7 +1575,8 @@ fn behavior(
         .entities
         .player()
         .is_some_and(|player| player.id == owner)
-        && (owns_native_weapon_contact(actor(frame.entities, opposite)?)
+        && (actor(frame.entities, opposite)?.is_network_remote()
+            || owns_native_weapon_contact(actor(frame.entities, opposite)?)
             || is_native_shark_player_pair(
                 frame.entities,
                 entity,
@@ -1986,6 +2128,9 @@ fn physical(
     let weapon_pair = [id, candidate]
         .into_iter()
         .any(|id| actor(frame.entities, id).is_ok_and(owns_native_weapon_contact));
+    let peer = [id, candidate]
+        .into_iter()
+        .any(|id| actor(frame.entities, id).is_ok_and(Entity::is_network_remote));
     // The shark lane's player is lent with the Playing world like a weapon's.
     let shark_pair = is_native_shark_player_pair(
         frame.entities,
@@ -2021,7 +2166,8 @@ fn physical(
             && !general_body_custody(current)
             && Some(current.id) != possessed
             && Some(current.id) != craft
-            && !((weapon_pair || shark_pair)
+            && !current.is_network_remote()
+            && !((weapon_pair || shark_pair || peer)
                 && frame
                     .entities
                     .player()
@@ -2036,7 +2182,7 @@ fn physical(
             .entities
             .entity_mut(body.id)
             .unwrap()
-            .set_motion_raw(body.position_raw, body.velocity_raw);
+            .set_pair_motion_raw(body.position_raw, body.velocity_raw);
     }
     *committed = true;
     stages.push(NativeCaptorPairStage::Physical {
@@ -2055,7 +2201,9 @@ fn physical(
                 source_entity_type_raw: source_type,
                 owner_handle: source,
             };
-            if Some(target) == possessed {
+            if bits(actor(frame.entities, target)?, REMOTE_OWNED_STATE_BIT)? != 0 {
+                forward_pair_damage(frame, target, delivery)?;
+            } else if Some(target) == possessed {
                 let player = playing_player
                     .as_mut()
                     .map(|player| (&mut *player.hull, player.extra_lives));
@@ -2203,6 +2351,34 @@ fn apply_native_pair_checked_damage(
         *committed |= error.committed_prefix;
         NativeCaptorPairBlock::NativeWeaponPairDamage(error)
     })
+}
+
+/// 15040 on a peer's copy: 14E90's first branch sends the filtered damage to
+/// the owner (kind 9) before any health or death.
+fn forward_pair_damage(
+    frame: &mut Intro2ContactFrame<'_>,
+    target: u32,
+    delivery: crate::damage::DamageDeliveryRecord,
+) -> Result<(), NativeCaptorPairBlock> {
+    use crate::live_actor_checked_damage as checked;
+    checked::apply_live_actor_checked_damage(
+        frame.entities,
+        frame.world_fx,
+        checked::LiveActorDamageRequest {
+            ratio_numerator: 0,
+            ratio_denominator: 0,
+            entity_id: target,
+            delivery,
+            entry: checked::LiveActorDamageEntry::Checked,
+            feedback: Some(checked::LiveActorDamageFeedback {
+                notifications: &mut *frame.notifications,
+                retail_tick: frame.retail_tick,
+            }),
+        },
+        |_, _, _| -> Result<checked::LiveActorDeathResult<()>, ()> { Err(()) },
+    )
+    .map(|_| ())
+    .map_err(|_| NativeCaptorPairBlock::Runtime("peer pair damage"))
 }
 
 const DEFENDER_BALL: u32 = crate::main_base_type54_abort::TYPE63_ENTITY_TYPE;

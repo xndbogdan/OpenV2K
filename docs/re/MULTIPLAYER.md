@@ -328,7 +328,18 @@ inside a constructor.
 
 `FUN_00411AD0` runs a body's surface and static phases only without state
 `0x88000000`: a peer's body has neither, and goes straight to its pairs,
-where a pair of two peers' bodies is skipped. `FUN_00417130`'s harmful sea
+where a pair of two peers' bodies is skipped. A pair with one peer's body is
+visited as any other: both style `+0x18` hooks and both `FUN_0040A900` chains
+run here, the copy's included, then the velocity response and `FUN_00412760`
+move both bodies (a copy's own `+96` and `+9C`, until its owner's next
+record). `FUN_00414D30`'s damage is applied to a side only when the other side
+is this machine's, so this machine's body takes none from the pair and the
+copy's goes to its owner as kind 9. Each machine therefore damages the other's
+body from its own view of the contact: a guest takes a host's meteor damage
+because the host sends it. `FUN_00410C10` returns at once on a copy, so a
+copy's `FUN_0040CEF0` does nothing; a dying peer craft (class 25) keeps
+`FUN_00447D70`, whose `FUN_00443AF0` fails for a copy, so its `0x4C20C0` ends
+the walk after the response. `FUN_00417130`'s harmful sea
 burns a peer's body like any other, so its owner hears of it as kind 9.
 
 | Routine | Does |
@@ -497,9 +508,7 @@ A meteor (type 34), which a Type35 launcher's method-11 shot births (arena 5
 has three), is built by the meteor's own constructor
 ([INTRO2_METEORS.md](INTRO2_METEORS.md), "Dynamic meteors") from the empty
 record: class19's tasks and one selector word, and no owner. It is drawn with
-its fire, and a harmful-sea pass over it sends kind 9 to its owner. The local
-craft's pair with it is held ("Active pair Type46 x Type34 ... NoBodyOwner"):
-no weapon lane claims a copy.
+its fire, and a harmful-sea pass over it sends kind 9 to its owner.
 
 The Hive (type 67), the exploding ring (type 60) and the warp gate (type 111)
 are built the same way. A Hive copy has no animation data and so no emitter:
@@ -590,6 +599,12 @@ receiver's cell holds such a kind (the two terrains disagree), retail's
 dereferences on its next visit, a crash; the port stops there.
 
 Held, each with a logged stop ("Network: ... is held"):
+
+- a pair with a peer's body whose hook, contact task or damage modifier the
+  port has not ported for a copy ("Active pair ... stopped before its visit"):
+  every hook but a null branch, `FUN_00447D70` and `FUN_0040CEF0`, a shark's
+  bite hook, types 73, 109 and 110's modifier, and any pair of a possessed
+  body or its craft with a peer's body;
 
 - a peer's copy of a type the port does not build, or whose record carries
   no position: hollow copies carry the zeroed Sub-M, so searches and remote
