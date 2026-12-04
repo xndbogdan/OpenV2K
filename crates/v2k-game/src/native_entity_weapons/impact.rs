@@ -1,5 +1,6 @@
 //! Native Type42/59/34 particle hits, retaining their synchronous class1/49
-//! death.
+//! death, and the Type61 Power Up's: its class23 style `4C96C0` has null
+//! hit hooks and no task, and its death is the same class49.
 //!
 //! 10EB0 and 411180 share the type-vtable+14 trampoline 40DAC0, but 11180
 //! queues the living +80 cue before the hook and multiplies the 11030 impulse
@@ -86,25 +87,41 @@ fn run(
         .iter_all()
         .find(|entity| entity.id == id)
         .ok_or(Block::Runtime("allocation"))?;
-    if !super::entity_authenticates(entity)
-        || !crate::class49_death::allocation_authenticates(frame.entities, id)
-    {
+    if !crate::class49_death::allocation_authenticates(frame.entities, id) {
         return Err(Block::Runtime("native weapon allocation"));
     }
-    let kind = entity.native_entity_weapon_runtime.unwrap().kind;
+    let power_up = crate::native_type61::entity_authenticates(entity);
+    let (entity_type, living_style) = if power_up {
+        (61, None)
+    } else if super::entity_authenticates(entity) {
+        let kind = entity.native_entity_weapon_runtime.unwrap().kind;
+        (kind.entity_type() as u32, Some(kind))
+    } else {
+        return Err(Block::Runtime("native weapon allocation"));
+    };
     let metadata = frame
         .entities
-        .type_runtime_metadata(kind.entity_type() as u32)
+        .type_runtime_metadata(entity_type)
         .cloned()
         .ok_or(Block::Runtime("metadata"))?;
-    super::authenticate_weapon_metadata(kind, &metadata).map_err(|_| Block::Runtime("metadata"))?;
+    match living_style {
+        Some(kind) => super::authenticate_weapon_metadata(kind, &metadata)
+            .map_err(|_| Block::Runtime("metadata"))?,
+        None => {
+            if !crate::main_base_type61_abort::exact_level_one_type61_metadata(&metadata) {
+                return Err(Block::Runtime("metadata"));
+            }
+        }
+    }
     let finished = crate::class49_death::finished_terminal_hit_authenticates(frame.entities, id);
+    // A weapon's live task owner, or a Power Up, which has no task.
+    let living_owner = power_up
+        || frame
+            .scheduler
+            .native_weapon_owner(frame.entities, id)
+            .is_some();
     if (crate::class49_death::terminal_is_pending(entity) && !finished)
-        || (!finished
-            && frame
-                .scheduler
-                .native_weapon_owner(frame.entities, id)
-                .is_none())
+        || (!finished && !living_owner)
         || frame.scheduler.native_weapon_has_pending_prefix(id)
     {
         return Err(Block::Runtime("unfinished actor custody"));
@@ -120,7 +137,7 @@ fn run(
                 .policy()
                 .style_address()
     } else {
-        kind.is_living_style(style)
+        living_style.map_or(style == 0x004c_96c0, |kind| kind.is_living_style(style))
     };
     if !expected_style {
         return Err(Block::Runtime("unaudited style hit hook"));

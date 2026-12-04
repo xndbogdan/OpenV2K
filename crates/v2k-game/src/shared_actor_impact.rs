@@ -175,7 +175,9 @@ pub fn apply_playing_actor_particle_hit(
         .entities
         .iter_all()
         .find(|entity| entity.id == impact.target_entity_id)?;
-    if entity.native_entity_weapon_runtime.is_some() {
+    if entity.native_entity_weapon_runtime.is_some()
+        || crate::native_type61::entity_authenticates(entity)
+    {
         return Some(SharedActorImpactOutcome::NativeWeapon(
             crate::native_entity_weapons::impact::apply_native_weapon_particle_hit(frame, impact),
         ));

@@ -106,6 +106,58 @@ impl World {
             id,
         }
     }
+    /// The first authored Power Up of overlay 18, as the world built it.
+    fn power_up() -> Self {
+        let data = v2k_test_support::retail_dir();
+        let mut session = GameSession::init(&data).unwrap();
+        session.load_auxiliary_ovl(3, 1).unwrap();
+        session.load_level_by_id(18, 1).unwrap();
+        let metadata: Vec<_> = (0..session.cache.global_entity_model_table().len())
+            .map(|id| {
+                EntityTypeRuntimeMetadata::from_section12(
+                    session.cache.global_entity_type(id).unwrap(),
+                )
+            })
+            .collect();
+        let mut fx = WorldFx::new();
+        let mut manager = EntityManager::from_authored_world(
+            AuthoredWorldConstruction {
+                level: session.cache.level_desc().unwrap(),
+                logical_world_index: 6,
+                type_metadata: &metadata,
+                resources: EntityConstructionResources {
+                    terrain: session.cache.level_terrain(),
+                    terrain_objects: session.cache.terrain_objects(),
+                    model_extent_raw: Some(&|id| {
+                        session.cache.global_model(id).map(|model| model.radius)
+                    }),
+                },
+                player_arrival: Some(AuthoredPlayerArrival {
+                    position_raw: [1000, 1024, 2000],
+                    heading_raw: 0,
+                }),
+                retail_tick: 0,
+            },
+            &mut fx,
+        )
+        .unwrap();
+        manager.cleanup_pending_actor_deferred_destroys();
+        let id = manager
+            .iter_all()
+            .find(|entity| crate::native_type61::entity_authenticates(entity))
+            .expect("an authored Power Up")
+            .id;
+        Self {
+            session,
+            manager,
+            fx,
+            tasks: SpecializedActorTaskScheduler::default(),
+            statics: StaticDamageScheduler::new(),
+            hull: PlayerHull::default(),
+            notifications: GameplayNotifications::new(),
+            id,
+        }
+    }
     fn hit(&mut self, class: u8, channel: u8, amount: i32) -> NativeWeaponImpactOutcome {
         let source_owner_id = self.manager.player().map(|entity| entity.id);
         let outcome = apply_playing_actor_particle_hit(
@@ -249,4 +301,32 @@ fn infection_keeps_null_style_hooks_and_live_task_custody() {
             .masked(0x2000),
         RetailRuntimeValue::Known(0x2000)
     );
+}
+
+/// G46: a shot at a Power Up takes 10EB0 (or 11180) like any class49 body:
+/// the null class23 hooks, the jolt, the checked damage and, when lethal,
+/// 410C10's class49 death.
+#[v2k_test_support::retail_test]
+fn a_shot_power_up_takes_the_hit_and_its_class49_death() {
+    for class in [16, 52] {
+        let mut world = World::power_up();
+        let light = world.hit(class, 2, 1);
+        assert!(
+            matches!(light, NativeWeaponImpactOutcome::Applied(_)),
+            "class{class}: {light:?}"
+        );
+        let mut killed = false;
+        for _ in 0..50 {
+            let outcome = world.hit(class, 2, 30_000);
+            assert!(
+                matches!(outcome, NativeWeaponImpactOutcome::Applied(_)),
+                "class{class}: {outcome:?}"
+            );
+            if crate::class49_death::finished_terminal_hit_authenticates(&world.manager, world.id) {
+                killed = true;
+                break;
+            }
+        }
+        assert!(killed, "class{class}: the Power Up dies");
+    }
 }
