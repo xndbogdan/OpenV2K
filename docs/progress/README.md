@@ -11,7 +11,7 @@ and RE notes cite by address (for example `FUN_0042D030`).
 |---|---:|---:|
 | Game functions in retail `V2000.EXE` | 2,403 | |
 | Marked not needed (excluded below) | 645 | |
-| Validated against retail (not skipped) | 1,669 | |
+| Validated against retail (not skipped) | 1,690 | |
 | **Referenced by port code** | **1,757** | **99.9%** |
 | Referenced by code or RE notes | 1,758 | 100.0% |
 | Library functions (CRT, DirectX stubs; not counted) | 408 | |

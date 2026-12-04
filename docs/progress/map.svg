@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="596" viewBox="0 0 1200 596" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="12">
 <rect width="1200" height="596" fill="#0d1117"/>
 <text x="8" y="18" fill="#e6edf3" font-size="13">V2000: 2,403 retail functions, one square each, grouped by owning RE note</text>
-<text x="8" y="36" fill="#8b949e">1,669 validated, 89 ported, 645 skipped</text>
+<text x="8" y="36" fill="#8b949e">1,690 validated, 68 ported, 645 skipped</text>
 <rect x="8" y="44" width="8" height="8" fill="#388bfd"/><text x="22" y="52" fill="#8b949e" font-size="11">validated against retail</text>
 <rect x="192" y="44" width="8" height="8" fill="#2ea043"/><text x="206" y="52" fill="#8b949e" font-size="11">ported (referenced by port code)</text>
 <rect x="424" y="44" width="8" height="8" fill="#8e3b46"/><text x="438" y="52" fill="#8b949e" font-size="11">skipped (status.csv not-needed)</text>
@@ -852,9 +852,9 @@
 <rect x="616" y="174" width="8" height="8" fill="#8e3b46"/>
 <rect x="626" y="174" width="8" height="8" fill="#388bfd"/>
 </g>
-<g><title>Multiplayer: 135/143 validated</title>
+<g><title>Multiplayer: 140/143 validated</title>
 <text x="670" y="71" fill="#8b949e" font-size="9">Multiplayer</text>
-<rect x="670" y="74" width="8" height="8" fill="#2ea043"/>
+<rect x="670" y="74" width="8" height="8" fill="#388bfd"/>
 <rect x="680" y="74" width="8" height="8" fill="#388bfd"/>
 <rect x="690" y="74" width="8" height="8" fill="#388bfd"/>
 <rect x="700" y="74" width="8" height="8" fill="#388bfd"/>
@@ -885,7 +885,7 @@
 <rect x="790" y="84" width="8" height="8" fill="#388bfd"/>
 <rect x="800" y="84" width="8" height="8" fill="#388bfd"/>
 <rect x="810" y="84" width="8" height="8" fill="#388bfd"/>
-<rect x="820" y="84" width="8" height="8" fill="#2ea043"/>
+<rect x="820" y="84" width="8" height="8" fill="#388bfd"/>
 <rect x="670" y="94" width="8" height="8" fill="#388bfd"/>
 <rect x="680" y="94" width="8" height="8" fill="#388bfd"/>
 <rect x="690" y="94" width="8" height="8" fill="#388bfd"/>
@@ -905,7 +905,7 @@
 <rect x="670" y="104" width="8" height="8" fill="#388bfd"/>
 <rect x="680" y="104" width="8" height="8" fill="#388bfd"/>
 <rect x="690" y="104" width="8" height="8" fill="#388bfd"/>
-<rect x="700" y="104" width="8" height="8" fill="#2ea043"/>
+<rect x="700" y="104" width="8" height="8" fill="#388bfd"/>
 <rect x="710" y="104" width="8" height="8" fill="#388bfd"/>
 <rect x="720" y="104" width="8" height="8" fill="#388bfd"/>
 <rect x="730" y="104" width="8" height="8" fill="#388bfd"/>
@@ -962,8 +962,8 @@
 <rect x="760" y="134" width="8" height="8" fill="#388bfd"/>
 <rect x="770" y="134" width="8" height="8" fill="#388bfd"/>
 <rect x="780" y="134" width="8" height="8" fill="#2ea043"/>
-<rect x="790" y="134" width="8" height="8" fill="#2ea043"/>
-<rect x="800" y="134" width="8" height="8" fill="#2ea043"/>
+<rect x="790" y="134" width="8" height="8" fill="#388bfd"/>
+<rect x="800" y="134" width="8" height="8" fill="#388bfd"/>
 <rect x="810" y="134" width="8" height="8" fill="#388bfd"/>
 <rect x="820" y="134" width="8" height="8" fill="#2ea043"/>
 <rect x="670" y="144" width="8" height="8" fill="#388bfd"/>
@@ -1022,7 +1022,7 @@
 <rect x="720" y="174" width="8" height="8" fill="#388bfd"/>
 <rect x="730" y="174" width="8" height="8" fill="#388bfd"/>
 </g>
-<g><title>Player craft: 108/138 validated</title>
+<g><title>Player craft: 111/138 validated</title>
 <text x="844" y="71" fill="#8b949e" font-size="9">Player craft</text>
 <rect x="844" y="74" width="8" height="8" fill="#388bfd"/>
 <rect x="854" y="74" width="8" height="8" fill="#388bfd"/>
@@ -1082,7 +1082,7 @@
 <rect x="944" y="104" width="8" height="8" fill="#388bfd"/>
 <rect x="954" y="104" width="8" height="8" fill="#388bfd"/>
 <rect x="964" y="104" width="8" height="8" fill="#388bfd"/>
-<rect x="974" y="104" width="8" height="8" fill="#2ea043"/>
+<rect x="974" y="104" width="8" height="8" fill="#388bfd"/>
 <rect x="984" y="104" width="8" height="8" fill="#2ea043"/>
 <rect x="844" y="114" width="8" height="8" fill="#388bfd"/>
 <rect x="854" y="114" width="8" height="8" fill="#2ea043"/>
@@ -1105,7 +1105,7 @@
 <rect x="874" y="124" width="8" height="8" fill="#388bfd"/>
 <rect x="884" y="124" width="8" height="8" fill="#388bfd"/>
 <rect x="894" y="124" width="8" height="8" fill="#388bfd"/>
-<rect x="904" y="124" width="8" height="8" fill="#2ea043"/>
+<rect x="904" y="124" width="8" height="8" fill="#388bfd"/>
 <rect x="914" y="124" width="8" height="8" fill="#388bfd"/>
 <rect x="924" y="124" width="8" height="8" fill="#388bfd"/>
 <rect x="934" y="124" width="8" height="8" fill="#388bfd"/>
@@ -1133,7 +1133,7 @@
 <rect x="854" y="144" width="8" height="8" fill="#2ea043"/>
 <rect x="864" y="144" width="8" height="8" fill="#388bfd"/>
 <rect x="874" y="144" width="8" height="8" fill="#388bfd"/>
-<rect x="884" y="144" width="8" height="8" fill="#2ea043"/>
+<rect x="884" y="144" width="8" height="8" fill="#388bfd"/>
 <rect x="894" y="144" width="8" height="8" fill="#2ea043"/>
 <rect x="904" y="144" width="8" height="8" fill="#388bfd"/>
 <rect x="914" y="144" width="8" height="8" fill="#388bfd"/>
@@ -1312,7 +1312,7 @@
 <rect x="1038" y="164" width="8" height="8" fill="#388bfd"/>
 <rect x="1048" y="164" width="8" height="8" fill="#388bfd"/>
 </g>
-<g><title>Render pipeline: 131/132 validated</title>
+<g><title>Render pipeline: 132/132 validated</title>
 <text x="8" y="267" fill="#8b949e" font-size="9">Render pipeli…</text>
 <rect x="8" y="270" width="8" height="8" fill="#388bfd"/>
 <rect x="18" y="270" width="8" height="8" fill="#388bfd"/>
@@ -1349,7 +1349,7 @@
 <rect x="28" y="290" width="8" height="8" fill="#388bfd"/>
 <rect x="38" y="290" width="8" height="8" fill="#388bfd"/>
 <rect x="48" y="290" width="8" height="8" fill="#388bfd"/>
-<rect x="58" y="290" width="8" height="8" fill="#2ea043"/>
+<rect x="58" y="290" width="8" height="8" fill="#388bfd"/>
 <rect x="68" y="290" width="8" height="8" fill="#388bfd"/>
 <rect x="78" y="290" width="8" height="8" fill="#388bfd"/>
 <rect x="88" y="290" width="8" height="8" fill="#8e3b46"/>
@@ -1451,7 +1451,7 @@
 <rect x="148" y="350" width="8" height="8" fill="#388bfd"/>
 <rect x="8" y="360" width="8" height="8" fill="#8e3b46"/>
 </g>
-<g><title>Actor task programs: 107/114 validated</title>
+<g><title>Actor task programs: 110/114 validated</title>
 <text x="172" y="267" fill="#8b949e" font-size="9">Actor task pr…</text>
 <rect x="172" y="270" width="8" height="8" fill="#388bfd"/>
 <rect x="182" y="270" width="8" height="8" fill="#388bfd"/>
@@ -1488,7 +1488,7 @@
 <rect x="212" y="290" width="8" height="8" fill="#388bfd"/>
 <rect x="222" y="290" width="8" height="8" fill="#388bfd"/>
 <rect x="232" y="290" width="8" height="8" fill="#388bfd"/>
-<rect x="242" y="290" width="8" height="8" fill="#2ea043"/>
+<rect x="242" y="290" width="8" height="8" fill="#388bfd"/>
 <rect x="252" y="290" width="8" height="8" fill="#8e3b46"/>
 <rect x="262" y="290" width="8" height="8" fill="#8e3b46"/>
 <rect x="272" y="290" width="8" height="8" fill="#388bfd"/>
@@ -1519,7 +1519,7 @@
 <rect x="242" y="310" width="8" height="8" fill="#388bfd"/>
 <rect x="252" y="310" width="8" height="8" fill="#388bfd"/>
 <rect x="262" y="310" width="8" height="8" fill="#388bfd"/>
-<rect x="272" y="310" width="8" height="8" fill="#2ea043"/>
+<rect x="272" y="310" width="8" height="8" fill="#388bfd"/>
 <rect x="282" y="310" width="8" height="8" fill="#388bfd"/>
 <rect x="292" y="310" width="8" height="8" fill="#388bfd"/>
 <rect x="302" y="310" width="8" height="8" fill="#388bfd"/>
@@ -1557,7 +1557,7 @@
 <rect x="202" y="340" width="8" height="8" fill="#388bfd"/>
 <rect x="212" y="340" width="8" height="8" fill="#388bfd"/>
 <rect x="222" y="340" width="8" height="8" fill="#388bfd"/>
-<rect x="232" y="340" width="8" height="8" fill="#2ea043"/>
+<rect x="232" y="340" width="8" height="8" fill="#388bfd"/>
 <rect x="242" y="340" width="8" height="8" fill="#388bfd"/>
 <rect x="252" y="340" width="8" height="8" fill="#388bfd"/>
 <rect x="262" y="340" width="8" height="8" fill="#388bfd"/>
@@ -1953,7 +1953,7 @@
 <rect x="872" y="320" width="8" height="8" fill="#388bfd"/>
 <rect x="882" y="320" width="8" height="8" fill="#388bfd"/>
 </g>
-<g><title>Game mechanics: 45/51 validated</title>
+<g><title>Game mechanics: 46/51 validated</title>
 <text x="936" y="267" fill="#8b949e" font-size="9">Game mechanics</text>
 <rect x="936" y="270" width="8" height="8" fill="#388bfd"/>
 <rect x="946" y="270" width="8" height="8" fill="#388bfd"/>
@@ -1986,7 +1986,7 @@
 <rect x="946" y="300" width="8" height="8" fill="#388bfd"/>
 <rect x="956" y="300" width="8" height="8" fill="#388bfd"/>
 <rect x="966" y="300" width="8" height="8" fill="#388bfd"/>
-<rect x="976" y="300" width="8" height="8" fill="#2ea043"/>
+<rect x="976" y="300" width="8" height="8" fill="#388bfd"/>
 <rect x="986" y="300" width="8" height="8" fill="#2ea043"/>
 <rect x="996" y="300" width="8" height="8" fill="#388bfd"/>
 <rect x="1006" y="300" width="8" height="8" fill="#388bfd"/>
@@ -2057,7 +2057,7 @@
 <rect x="1040" y="320" width="8" height="8" fill="#388bfd"/>
 <rect x="1050" y="320" width="8" height="8" fill="#388bfd"/>
 </g>
-<g><title>Entity static damage programs: 28/32 validated</title>
+<g><title>Entity static damage programs: 29/32 validated</title>
 <text x="8" y="393" fill="#8b949e" font-size="9">Entity static…</text>
 <rect x="8" y="396" width="8" height="8" fill="#388bfd"/>
 <rect x="18" y="396" width="8" height="8" fill="#388bfd"/>
@@ -2088,7 +2088,7 @@
 <rect x="28" y="426" width="8" height="8" fill="#388bfd"/>
 <rect x="38" y="426" width="8" height="8" fill="#388bfd"/>
 <rect x="48" y="426" width="8" height="8" fill="#2ea043"/>
-<rect x="58" y="426" width="8" height="8" fill="#2ea043"/>
+<rect x="58" y="426" width="8" height="8" fill="#388bfd"/>
 <rect x="68" y="426" width="8" height="8" fill="#2ea043"/>
 <rect x="78" y="426" width="8" height="8" fill="#388bfd"/>
 <rect x="8" y="436" width="8" height="8" fill="#388bfd"/>
@@ -2229,7 +2229,7 @@
 <rect x="485" y="416" width="8" height="8" fill="#388bfd"/>
 <rect x="435" y="426" width="8" height="8" fill="#388bfd"/>
 </g>
-<g><title>Virus spread: 16/18 validated</title>
+<g><title>Virus spread: 17/18 validated</title>
 <text x="526" y="393" fill="#8b949e" font-size="9">Virus spread</text>
 <rect x="526" y="396" width="8" height="8" fill="#388bfd"/>
 <rect x="536" y="396" width="8" height="8" fill="#388bfd"/>
@@ -2247,14 +2247,14 @@
 <rect x="536" y="416" width="8" height="8" fill="#388bfd"/>
 <rect x="546" y="416" width="8" height="8" fill="#388bfd"/>
 <rect x="556" y="416" width="8" height="8" fill="#388bfd"/>
-<rect x="566" y="416" width="8" height="8" fill="#2ea043"/>
+<rect x="566" y="416" width="8" height="8" fill="#388bfd"/>
 <rect x="576" y="416" width="8" height="8" fill="#388bfd"/>
 </g>
-<g><title>Type110 queen: 13/15 validated</title>
+<g><title>Type110 queen: 14/15 validated</title>
 <text x="606" y="393" fill="#8b949e" font-size="9">Type110 queen</text>
 <rect x="606" y="396" width="8" height="8" fill="#388bfd"/>
 <rect x="616" y="396" width="8" height="8" fill="#388bfd"/>
-<rect x="626" y="396" width="8" height="8" fill="#2ea043"/>
+<rect x="626" y="396" width="8" height="8" fill="#388bfd"/>
 <rect x="636" y="396" width="8" height="8" fill="#388bfd"/>
 <rect x="646" y="396" width="8" height="8" fill="#8e3b46"/>
 <rect x="656" y="396" width="8" height="8" fill="#388bfd"/>
@@ -2303,14 +2303,14 @@
 <rect x="793" y="416" width="8" height="8" fill="#388bfd"/>
 <rect x="803" y="416" width="8" height="8" fill="#388bfd"/>
 </g>
-<g><title>Hive wreck: 8/12 validated</title>
+<g><title>Hive wreck: 9/12 validated</title>
 <text x="874" y="393" fill="#8b949e" font-size="9">Hive wreck</text>
 <rect x="874" y="396" width="8" height="8" fill="#388bfd"/>
 <rect x="884" y="396" width="8" height="8" fill="#388bfd"/>
 <rect x="894" y="396" width="8" height="8" fill="#2ea043"/>
 <rect x="904" y="396" width="8" height="8" fill="#2ea043"/>
 <rect x="914" y="396" width="8" height="8" fill="#388bfd"/>
-<rect x="874" y="406" width="8" height="8" fill="#2ea043"/>
+<rect x="874" y="406" width="8" height="8" fill="#388bfd"/>
 <rect x="884" y="406" width="8" height="8" fill="#388bfd"/>
 <rect x="894" y="406" width="8" height="8" fill="#388bfd"/>
 <rect x="904" y="406" width="8" height="8" fill="#388bfd"/>
@@ -2468,24 +2468,24 @@
 <rect x="976" y="472" width="8" height="8" fill="#388bfd"/>
 <rect x="956" y="482" width="8" height="8" fill="#388bfd"/>
 </g>
-<g><title>Fish: 3/4 validated</title>
+<g><title>Fish: 4/4 validated</title>
 <text x="1047" y="469" fill="#8b949e" font-size="9">Fish</text>
 <rect x="1047" y="472" width="8" height="8" fill="#388bfd"/>
 <rect x="1057" y="472" width="8" height="8" fill="#388bfd"/>
 <rect x="1067" y="472" width="8" height="8" fill="#388bfd"/>
-<rect x="1047" y="482" width="8" height="8" fill="#2ea043"/>
+<rect x="1047" y="482" width="8" height="8" fill="#388bfd"/>
 </g>
-<g><title>Intro2 combat projectiles: 3/4 validated</title>
+<g><title>Intro2 combat projectiles: 4/4 validated</title>
 <text x="1091" y="469" fill="#8b949e" font-size="9">Intro2 combat…</text>
 <rect x="1091" y="472" width="8" height="8" fill="#388bfd"/>
 <rect x="1101" y="472" width="8" height="8" fill="#388bfd"/>
 <rect x="1111" y="472" width="8" height="8" fill="#388bfd"/>
-<rect x="1091" y="482" width="8" height="8" fill="#2ea043"/>
+<rect x="1091" y="482" width="8" height="8" fill="#388bfd"/>
 </g>
-<g><title>Intro2 meteors: 3/4 validated</title>
+<g><title>Intro2 meteors: 4/4 validated</title>
 <text x="8" y="525" fill="#8b949e" font-size="9">Intro2 meteors</text>
 <rect x="8" y="528" width="8" height="8" fill="#388bfd"/>
-<rect x="18" y="528" width="8" height="8" fill="#2ea043"/>
+<rect x="18" y="528" width="8" height="8" fill="#388bfd"/>
 <rect x="28" y="528" width="8" height="8" fill="#388bfd"/>
 <rect x="8" y="538" width="8" height="8" fill="#388bfd"/>
 </g>
@@ -2496,11 +2496,11 @@
 <rect x="119" y="528" width="8" height="8" fill="#388bfd"/>
 <rect x="99" y="538" width="8" height="8" fill="#388bfd"/>
 </g>
-<g><title>Intro2 type57: 3/4 validated</title>
+<g><title>Intro2 type57: 4/4 validated</title>
 <text x="190" y="525" fill="#8b949e" font-size="9">Intro2 type57</text>
 <rect x="190" y="528" width="8" height="8" fill="#388bfd"/>
 <rect x="200" y="528" width="8" height="8" fill="#388bfd"/>
-<rect x="210" y="528" width="8" height="8" fill="#2ea043"/>
+<rect x="210" y="528" width="8" height="8" fill="#388bfd"/>
 <rect x="190" y="538" width="8" height="8" fill="#388bfd"/>
 </g>
 <g><title>Intro2 type9: 4/4 validated</title>
