@@ -51,8 +51,8 @@ fn player4_materializes_retail_hover_and_vtol_mode_joint_endpoints() {
     assert_eq!(hover.vertices.len(), 80, "Hover deploys PLAYER4 panels");
     assert_eq!(hover.triangles.len(), 128);
 
-    // player4 directly instances the engine surround (the spinning fan shroud),
-    // so the fan-spin target set (`PlayerCraft::fan_spin_names`) matches real data.
+    // player4 directly instances the engine surround, whose child blades turn by
+    // model variable 8.
     assert!(
         hover.instances.iter().any(|inst| {
             session
@@ -63,6 +63,32 @@ fn player4_materializes_retail_hover_and_vtol_mode_joint_endpoints() {
         }),
         "player4 instances pl4enginesurround"
     );
+    // PLAYER4 copies variable 8 into register 1, which turns the blades about
+    // the surround's local Y.
+    let blade_turn = |fan_var: i32| {
+        let mut vars = craft.anim_vars();
+        vars.dynamic[8] = fan_var;
+        let named = |instances: &[v2k_formats::models::ModelInstance], name: &str| {
+            instances
+                .iter()
+                .find(|inst| {
+                    let model = session.cache.global_model(inst.model_id as usize);
+                    model.and_then(|e| e.name.as_deref()) == Some(name)
+                })
+                .cloned()
+                .unwrap()
+        };
+        let surround = named(&model.materialize(&vars).instances, "pl4enginesurround");
+        vars.registers = surround.registers;
+        let ring = session
+            .cache
+            .global_model(surround.model_id as usize)
+            .unwrap();
+        named(&ring.materialize(&vars).instances, "pl4engine").orientation
+    };
+    let (still, quarter) = (blade_turn(0), blade_turn(0x4000));
+    assert!((still[0][0] - 1.0).abs() < 1.0e-6);
+    assert!(quarter[0][0].abs() < 1.0e-6 && (quarter[0][2].abs() - 1.0).abs() < 1.0e-6);
     let hover_sidepods = hover
         .instances
         .iter()

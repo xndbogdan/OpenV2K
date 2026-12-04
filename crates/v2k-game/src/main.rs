@@ -124,8 +124,8 @@ use v2k_game::menu_billboard::{MenuBillboardLayout, MenuBillboardPose, MenuBillb
 use v2k_game::menu_data::{self, SettingId};
 use v2k_game::menu_engine::MenuInput;
 use v2k_game::model_tree::{
-    ModelSceneLight as MenuSceneLight, ModelTreeChildTransform, ModelTreePainterComposition,
-    ModelTreeRenderer, ModelTreeRootLinkPolicy, ModelTreeView,
+    ModelSceneLight as MenuSceneLight, ModelTreePainterComposition, ModelTreeRenderer,
+    ModelTreeRootLinkPolicy, ModelTreeView,
 };
 use v2k_game::native_entity_weapons::{
     launch::{
@@ -13518,9 +13518,9 @@ fn build_debug_panel_lines(
                 craft.body_pitch, craft.body_roll
             ),
             format!(
-                "GUN: {:+7.3} RAD  FAN: {:7.3}",
+                "GUN: {:+7.3} RAD  FAN: {:5}",
                 craft.gun_barrel_rad(),
-                craft.spin_angle
+                craft.anim_vars().dynamic[8]
             ),
             format!("FUEL: {:9} / 200000", craft.fuel_raw),
             format!(
@@ -13978,7 +13978,10 @@ fn draw_gameplay_world(
                                 retail_tick,
                                 native_viewport,
                                 actor_origin_raw: player.position_raw(),
-                                body_basis: player.physical_body_basis_q31(),
+                                body_basis: RetailRuntimeValue::Known(player_body_basis(
+                                    player_craft,
+                                    player,
+                                )),
                                 submissions: &mut model_submissions,
                             },
                         );
@@ -19172,69 +19175,6 @@ fn mat3_apply(m: [[f32; 3]; 3], v: [f32; 3]) -> [f32; 3] {
     ]
 }
 
-/// Rotation matrix (row-major) about a unit-ish axis by `angle` (Rodrigues).
-fn rotation_about_axis(axis: [f32; 3], angle: f32) -> [[f32; 3]; 3] {
-    let len = (axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]).sqrt();
-    if len < 1e-6 {
-        return orientation_from_ypr(0.0, 0.0, 0.0);
-    }
-    let (x, y, z) = (axis[0] / len, axis[1] / len, axis[2] / len);
-    let (s, c) = angle.sin_cos();
-    let t = 1.0 - c;
-    [
-        [t * x * x + c, t * x * y - s * z, t * x * z + s * y],
-        [t * x * y + s * z, t * y * y + c, t * y * z - s * x],
-        [t * x * z - s * y, t * y * z + s * x, t * z * z + c],
-    ]
-}
-
-/// Player-only child transform propagated through the shared linked hierarchy.
-/// It elevates both side guns and spins matching blades. PLAYER4 callback word
-/// 6 already rotates the complete fan assembly during a mode change.
-struct PlayerCraftChildTransform<'a> {
-    craft: &'a PlayerCraft,
-}
-
-/// Fan-blade spin axis in the blade's own local model space. `pl4engine`'s
-/// materialized bbox is perfectly flat in Y (extent X≈112, Y=0, Z≈109 — the
-/// disc lies in the local XZ plane), so its normal — the spin axis — is
-/// model-local +Y. Verified via `cargo run -p v2k-formats --example fan_bbox`.
-const FAN_SPIN_AXIS: [f32; 3] = [0.0, 1.0, 0.0];
-
-impl ModelTreeChildTransform for PlayerCraftChildTransform<'_> {
-    fn transform(
-        &self,
-        _child_id: usize,
-        child_name: Option<&str>,
-        authored_local: [[f32; 3]; 3],
-    ) -> [[f32; 3]; 3] {
-        let mut transformed = authored_local;
-
-        // Blade spin is composed in the blade's own local frame so nested
-        // `pl4engine` children rotate without a second surround spin.
-        if PlayerCraft::spins_fan(child_name) {
-            transformed = mat3_mul(
-                transformed,
-                rotation_about_axis(FAN_SPIN_AXIS, self.craft.spin_angle),
-            );
-        }
-
-        transformed
-    }
-
-    fn native_frame_policy(
-        &self,
-        _child_id: usize,
-        child_name: Option<&str>,
-    ) -> v2k_game::model_tree::ModelTreeNativeChildPolicy {
-        if PlayerCraft::spins_fan(child_name) {
-            v2k_game::model_tree::ModelTreeNativeChildPolicy::Unowned
-        } else {
-            v2k_game::model_tree::ModelTreeNativeChildPolicy::Authored
-        }
-    }
-}
-
 /// Section 13 +0x56 supplies an optional global model after the background
 /// colour. `FUN_0042F270` renders it twice with an identity basis: X tracks
 /// half the camera X (distant parallax), Z tracks the camera exactly, and the
@@ -19403,16 +19343,14 @@ fn draw_player_craft(
         body_basis,
         submissions,
     } = draw;
-    let (mut vars, child_transform) = match animation {
-        PlayerCraftDrawAnimation::Live(craft) => {
-            (craft.anim_vars(), Some(PlayerCraftChildTransform { craft }))
-        }
+    let mut vars = match animation {
+        PlayerCraftDrawAnimation::Live(craft) => craft.anim_vars(),
         PlayerCraftDrawAnimation::Dying {
             control_output_7_raw,
         } => {
             let mut vars = AnimVars::default();
             vars.dynamic[7] = control_output_7_raw;
-            (vars, None)
+            vars
         }
     };
     // 40D320 selector zero returns the global 50-Hz word, independently of
@@ -19483,17 +19421,7 @@ fn draw_player_craft(
             },
         );
     }
-    tree.draw_linked_with_transform(
-        model_id,
-        body,
-        position,
-        PLAYER_DRAW_DEPTH,
-        None,
-        &vars,
-        child_transform
-            .as_ref()
-            .map(|hook| hook as &dyn ModelTreeChildTransform),
-    );
+    tree.draw_linked(model_id, body, position, PLAYER_DRAW_DEPTH, None, &vars);
     drop(tree);
     drop(stamp);
     if let Some(boundary) = boundary {
@@ -22806,27 +22734,6 @@ mod menu_visual_tests {
         assert_eq!(gameplay_fog_planes(29, 5), (24.0, 29.0)); // world31
         assert_eq!(gameplay_fog_planes(30, 29), (1.0, 30.0)); // Arena4
         assert_eq!(gameplay_fog_planes(40, 12), (28.0, 40.0)); // controlled uncapped input
-    }
-
-    #[test]
-    fn player_child_policy_preserves_authored_mode_mount_and_spins_blade_locally() {
-        let identity = orientation_from_ypr(0.0, 0.0, 0.0);
-        let mut craft = PlayerCraft::new();
-        craft.spin_angle = std::f32::consts::FRAC_PI_2;
-        let policy = PlayerCraftChildTransform { craft: &craft };
-
-        // Callback word 6 has already produced this mount orientation during
-        // materialization; the player-only policy must not rotate it again.
-        let authored_mode_mount =
-            rotation_about_axis([1.0, 0.0, 0.0], -std::f32::consts::FRAC_PI_2);
-        let assembly = policy.transform(1, Some("pl4enginesurround"), authored_mode_mount);
-        assert_eq!(assembly, authored_mode_mount);
-
-        let blade = policy.transform(2, Some("pl4engine"), identity);
-        let blade_forward = mat3_apply(blade, [0.0, 0.0, 1.0]);
-        assert!((blade_forward[0] - 1.0).abs() < 1.0e-6);
-        assert!(blade_forward[1].abs() < 1.0e-6);
-        assert!(blade_forward[2].abs() < 1.0e-6);
     }
 
     #[test]

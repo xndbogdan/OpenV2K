@@ -260,8 +260,8 @@ pub fn advance_network_world(
     let (name, initials) = v2k_game::network::arena::profile_names(net.local_slot());
     let vars = craft.anim_vars();
     let player = LocalBodyState {
-        // The craft's model selectors 1..=7 travel in order.
-        model_variables: (1..8)
+        // The type's eight model variables travel in order.
+        model_variables: (1..=8)
             .map(|selector| vars.dynamic[selector] as u16)
             .collect(),
         shield: hull.pre_health_damage_buffer_raw.max(0) as u32,

@@ -1021,6 +1021,21 @@ impl<'a> ModelTreeRenderer<'a> {
             mode: external_frame,
             native_context: root,
         };
+        let fixed = self.external_frame.native_fixed_world_point_raw();
+        if let (
+            Some(point),
+            ModelTreeExternalFrame::NativeFixed {
+                native_context: Some((frame, viewport)),
+                ..
+            },
+        ) = (fixed, &mut self.external_frame)
+        {
+            // FUN_0046ECF0 turns the callback's point into VIEW.
+            frame.external_view_raw =
+                Some(viewport.world_vector_to_view(std::array::from_fn(|axis| {
+                    point[axis].wrapping_sub(viewport.origin_raw[axis])
+                })));
+        }
         self
     }
 
@@ -4836,6 +4851,54 @@ mod tests {
         expected.sort();
         assert_eq!(rope_ends, expected);
         assert!(body.vertex_view_raw.iter().all(Option::is_some));
+    }
+
+    /// Overlay 49's rope walks hang a child from a tf7 slot over the object's
+    /// tf14 point: the child frame keeps that point, so it stays integer.
+    #[v2k_test_support::retail_test]
+    fn static_object_children_keep_its_callback_point_in_view() {
+        use crate::native_model_frame::{NativeModelFrame, NativeWorldViewport};
+        let data = v2k_test_support::retail_dir();
+        let mut session = crate::session::GameSession::init(&data).unwrap();
+        session.load_auxiliary_ovl(3, 1).unwrap();
+        session.load_level_by_id(49, 1).unwrap();
+        let (cache, vars) = (&session.cache, AnimVars::default());
+        let model = (0..2048)
+            .filter_map(|id| cache.global_model(id))
+            .find(|model| model.name.as_deref() == Some("ropewlk1end2"))
+            .unwrap();
+        assert_eq!(model.records[0], [14, 0, 0, 0]);
+        assert_eq!(model.records[2], [7, 1, 0, 2]);
+        let instances = model.materialize(&vars).instances;
+        let hung = instances
+            .iter()
+            .find(|instance| instance.attach_slot == 4)
+            .unwrap();
+        let viewport = NativeWorldViewport {
+            origin_raw: [100, 1024, 1536],
+            axes_q31: [[i32::MAX, 0, 0], [0, i32::MAX, 0], [0, 0, i32::MAX]],
+            identity: false,
+        };
+        let point = ExternalFrameMode::WorldPoint([0.0; 3]);
+        let mut renderer = RecordingRenderer::default();
+        let colors = ModelMaterialCache::new();
+        let tree = ModelTreeRenderer::new_world(&mut renderer, cache, &colors, 1.0, None, 0)
+            .with_native_external_frame(
+                point,
+                Some((
+                    NativeModelFrame::from_static_object(viewport, [0; 3]),
+                    viewport,
+                )),
+            );
+        let (root, _) = tree.external_frame.native_context().unwrap();
+        let child = root.child_with_surface(
+            model,
+            hung,
+            &vars,
+            crate::native_model_frame::NativeSlotSurface::Intrinsic,
+        );
+        assert!(child.is_some());
+        assert_eq!(child.unwrap().external_view_raw, root.external_view_raw);
     }
 
     #[v2k_test_support::retail_test]

@@ -528,8 +528,9 @@ pub struct PlayerCraft {
     pub body_pitch: f32,
     /// Body roll (radians) — bank-to-turn lean in fly.
     pub body_roll: f32,
-    /// Fan spin accumulator (radians, wrapped).
-    pub spin_angle: f32,
+    /// The fan's model variable 8 (Sub-O `+0x0C`), which PLAYER4 turns the
+    /// blades by.
+    fan_var: u16,
     /// Sub-O +0x20: shared visual/global-47 RPM state.
     fan_rpm_state_q16: i32,
     /// Sub-O +0x24: shared gain envelope for globals 47 and 31.
@@ -582,7 +583,7 @@ impl PlayerCraft {
             gun_barrel: 0.0,
             body_pitch: 0.0,
             body_roll: 0.0,
-            spin_angle: 0.0,
+            fan_var: 0,
             fan_rpm_state_q16: 0,
             fan_gain_envelope_q16: 0,
             fan_powered: false,
@@ -624,22 +625,6 @@ impl PlayerCraft {
 
     pub fn hover_target_speed_raw(&self) -> i32 {
         self.hover_target_speed_raw
-    }
-
-    /// Child model names that carry the spinning fan.
-    ///
-    /// **Blades only** (`pl4engine`). User ground truth (2026-07-03): only the
-    /// fan BLADES rotate, not the ring/shroud (`pl4enginesurround`). The blades
-    /// are nested *inside* the surround's own instance list, so the renderer
-    /// propagates this spin down the sub-model recursion (see
-    /// `draw_model_tree`'s spin descriptor in `main.rs`).
-    pub fn fan_spin_names() -> &'static [&'static str] {
-        &["pl4engine"]
-    }
-
-    /// Whether this child is an authored fan blade (`pl4engine`).
-    pub fn spins_fan(child_name: Option<&str>) -> bool {
-        child_name.is_some_and(|name| Self::fan_spin_names().contains(&name))
     }
 
     /// Request a mode toggle (TAB).
@@ -745,8 +730,7 @@ impl PlayerCraft {
         let prior_rpm_excess = (self.fan_rpm_state_q16 - FAN_RPM_IDLE_Q16).max(0);
         self.advance_fan_drive(elapsed_micros, ch.throttle_q16 != 0);
         let spin_step = fan_visual_step_raw(prior_rpm_excess, elapsed_micros);
-        let spin_raw = radians_to_angle_word(self.spin_angle).wrapping_add(spin_step);
-        self.spin_angle = angle_word_to_rad(spin_raw);
+        self.fan_var = self.fan_var.wrapping_add(spin_step as u16);
 
         // FUN_00444CF0 writes targets {1,1} in Hover; FUN_00445310 writes
         // {0,0} in VTOL. FUN_00444F60 then calls FUN_00420A50, whose signed
@@ -1176,6 +1160,7 @@ impl PlayerCraft {
         v.dynamic[5] = i32::from(self.mode_joint_5);
         v.dynamic[6] = i32::from(self.mode_joint_6);
         v.dynamic[7] = i32::from(self.turbo);
+        v.dynamic[8] = i32::from(self.fan_var);
         v
     }
 
@@ -1485,7 +1470,7 @@ mod tests {
             for _ in 0..2 {
                 craft.integrate_configured_micros(20_000, &channels, &mut player, 1);
             }
-            craft.spin_angle
+            craft.anim_vars().dynamic[8]
         };
 
         for mode in [VehicleMode::Hover, VehicleMode::Vtol] {
@@ -2552,7 +2537,7 @@ mod tests {
         craft.gun_barrel = 0.5;
         craft.body_pitch = -0.4;
         craft.body_roll = 0.25;
-        craft.spin_angle = 1.5;
+        craft.fan_var = 1_500;
         craft.fan_rpm_state_q16 = 12_345;
         craft.fan_gain_envelope_q16 = 23_456;
         craft.mode_joint_5 = 30_000;
@@ -2568,7 +2553,7 @@ mod tests {
         assert_eq!(replacement.gun_barrel, 0.0);
         assert_eq!(replacement.body_pitch, 0.0);
         assert_eq!(replacement.body_roll, 0.0);
-        assert_eq!(replacement.spin_angle, 0.0);
+        assert_eq!(replacement.anim_vars().dynamic[8], 0);
         assert_eq!(replacement.fan_rpm_state_q16, 0);
         assert_eq!(replacement.fan_gain_envelope_q16, 0);
         assert_eq!(replacement.mode_joint_words(), [0, 0]);

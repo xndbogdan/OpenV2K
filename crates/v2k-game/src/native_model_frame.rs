@@ -91,6 +91,9 @@ pub struct NativeModelFrame {
     pub axes_view_q31: [[i32; 3]; 3],
     pub identity: bool,
     linked_view_slots: Vec<[Option<[i32; 3]>; 2]>,
+    /// The draw context's fixed tf14 point in VIEW, which every reached child
+    /// keeps; only static objects have one (`FUN_00427050`).
+    pub(crate) external_view_raw: Option<[i32; 3]>,
 }
 
 impl NativeModelFrame {
@@ -106,6 +109,7 @@ impl NativeModelFrame {
             // its retained body basis happens to resemble identity.
             identity: false,
             linked_view_slots: Vec::new(),
+            external_view_raw: None,
         }
     }
 
@@ -117,6 +121,7 @@ impl NativeModelFrame {
             axes_view_q31: [basis.lateral, basis.up, basis.forward],
             identity: false,
             linked_view_slots: Vec::new(),
+            external_view_raw: None,
         }
     }
 
@@ -333,6 +338,7 @@ impl NativeModelFrame {
             axes_view_q31,
             identity: false,
             linked_view_slots,
+            external_view_raw: self.external_view_raw,
         })
     }
 }
@@ -417,6 +423,8 @@ impl<'a> NativeSlots<'a> {
         let odd = slot & 1;
         match kind {
             0 | 4 => Some(self.frame.plain_slot_view_raw(slot, kind, [a, b, c])),
+            // FUN_0046ECF0/0046EE70/0046F010: both slots share the point.
+            14 => self.frame.external_view_raw,
             // 46EB60, the intrinsic table's tf13: Y pinned to -0x7FFF. The
             // world table's 4349C0 is a different handler.
             13 if matches!(self.surface, NativeSlotSurface::Intrinsic) => {
@@ -1062,6 +1070,7 @@ mod tests {
             axes_view_q31: [[0x40000000, 0, 0], [0, i32::MAX, 0], [0, 0, i32::MAX]],
             identity: false,
             linked_view_slots: Vec::new(),
+            external_view_raw: None,
         };
         let model = ModelEntry {
             records: vec![
@@ -1103,6 +1112,7 @@ mod tests {
             axes_view_q31: [[0x40000000, 0, 0], [0, i32::MAX, 0], [0, 0, i32::MAX]],
             identity: false,
             linked_view_slots: Vec::new(),
+            external_view_raw: None,
         };
         let model = ModelEntry {
             records: vec![[0, 1, -3, 7], [0, 3, 0, -2], [5, 1, 0, 2]],
@@ -1131,6 +1141,7 @@ mod tests {
                 [Some([i32::MAX, -3, i32::MIN]), Some([-1, 3, i32::MAX])],
                 [Some([i32::MAX, 0, i32::MIN]), Some([0, 0, 2])],
             ],
+            external_view_raw: None,
         };
         let model = ModelEntry {
             records: vec![[11, 0, 0, 0], [11, 1, 0, 0], [5, 1, 0, 2]],
@@ -1154,6 +1165,7 @@ mod tests {
             axes_view_q31: [[0x40000000, 0, 0], [0, i32::MAX, 0], [0, 0, i32::MAX]],
             identity: false,
             linked_view_slots: Vec::new(),
+            external_view_raw: None,
         };
         let model = ModelEntry {
             records: vec![
@@ -1191,6 +1203,7 @@ mod tests {
             axes_view_q31: [[i32::MAX, 0, 0], [0, i32::MAX, 0], [0, 0, i32::MAX]],
             identity: true,
             linked_view_slots: Vec::new(),
+            external_view_raw: None,
         };
         let mut model = ModelEntry {
             records: vec![
@@ -1246,6 +1259,7 @@ mod tests {
             axes_view_q31: viewport.axes_q31,
             identity: true,
             linked_view_slots: Vec::new(),
+            external_view_raw: None,
         };
         let terrain = TerrainGrid {
             header: [0; 5],
@@ -1303,6 +1317,7 @@ mod tests {
             axes_view_q31: [[i32::MAX, 0, 0], [0, i32::MAX, 0], [0, 0, i32::MAX]],
             identity: true,
             linked_view_slots: Vec::new(),
+            external_view_raw: None,
         };
         // Controlled identity VIEW pose over the actual variant-1 records,
         // including center 118 -> mirrored midpoint sources 76/77.
@@ -1546,6 +1561,7 @@ mod tests {
                 axes_view_q31,
                 identity: false,
                 linked_view_slots: Vec::new(),
+                external_view_raw: None,
             };
             assert_eq!(
                 frame.resolve_model_slot_with_surface(
