@@ -18,6 +18,9 @@ use crate::intro2_flyers_live::{
     NativeFlyerConstructionRequest, TYPE51_ENTITY_TYPE,
 };
 use crate::intro2_meteors::emit_4061a0_trail;
+use crate::native_entity_weapons::{
+    meteor::METEOR_ENTITY_TYPE, EntityWeaponConstructionRequest, EntityWeaponKind,
+};
 use crate::network::protocol::BodySync;
 use crate::ordinary_type47_shot_math::normalize_retail_vector_q31;
 use crate::player::{fan_sound_frame, step_fan_drive, PlayerFanSoundFrame};
@@ -50,6 +53,8 @@ pub struct PeerBirthWorld<'a> {
     pub terrain_objects: Option<&'a TerrainObjectTable>,
     /// The models' Section-8 extents, for `FUN_0040D4A0`'s placement.
     pub model_extent_raw: Option<&'a dyn Fn(usize) -> Option<u16>>,
+    /// The loaded type records and models, for a meteor's constructor.
+    pub resources: &'a crate::resource_cache::ResourceCache,
     pub world_fx: &'a mut WorldFx,
     pub retail_tick: u32,
 }
@@ -224,6 +229,12 @@ impl EntityManager {
             }
             (GATE_HELPER_ENTITY_TYPE, Some(position), Some(world)) => {
                 match self.append_peer_gate(position, world) {
+                    Ok(id) => return Some(PeerBirth::Native(id)),
+                    Err(reason) => format!("its constructor stopped: {reason}"),
+                }
+            }
+            (METEOR_ENTITY_TYPE, Some(position), Some(world)) => {
+                match self.append_peer_meteor(position, world) {
                     Ok(id) => return Some(PeerBirth::Native(id)),
                     Err(reason) => format!("its constructor stopped: {reason}"),
                 }
@@ -428,6 +439,32 @@ impl EntityManager {
         if entity_type == HIVE_ENTITY_TYPE {
             self.finish_peer_hive(id, world.world_fx)?;
         }
+        self.mark_peer_copy(id).ok_or("no body published")?;
+        Ok(id)
+    }
+
+    /// A Type35 launcher's meteor: D720's class19 constructor, as a local
+    /// birth runs it. No owner is queued: no copy runs a task.
+    fn append_peer_meteor(
+        &mut self,
+        position_raw: [i16; 3],
+        world: PeerBirthWorld<'_>,
+    ) -> Result<u32, String> {
+        let owner = self
+            .construct_entity_weapon(
+                EntityWeaponConstructionRequest {
+                    kind: EntityWeaponKind::Meteor,
+                    source_actor_id: 0,
+                    position_raw,
+                    velocity_raw: [0; 3],
+                    rotation_raw: [0; 3],
+                },
+                world.resources,
+                world.world_fx,
+                world.retail_tick,
+            )
+            .map_err(|reason| format!("{reason:?}"))?;
+        let id = owner.actor.entity_id;
         self.mark_peer_copy(id).ok_or("no body published")?;
         Ok(id)
     }

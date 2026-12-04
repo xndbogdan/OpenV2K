@@ -1237,7 +1237,8 @@ fn uses_dedicated_power_up_transaction(entity: &Entity) -> bool {
 }
 
 fn native_weapon_owns_pair_lane(manager: &EntityManager, entity: &Entity) -> bool {
-    crate::native_entity_weapons::entity_authenticates(entity)
+    !entity.is_network_remote()
+        && crate::native_entity_weapons::entity_authenticates(entity)
         && crate::class49_death::allocation_authenticates(manager, entity.id)
 }
 

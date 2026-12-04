@@ -94,6 +94,7 @@ impl Pair {
             game.poll(Instant::now());
             game.advance_timer(20_000);
             let mut fx = crate::world_fx::WorldFx::new();
+            let resources = crate::resource_cache::ResourceCache::new(Vec::new());
             let mut frame = WorldFrame {
                 entities,
                 world: 13,
@@ -111,6 +112,7 @@ impl Pair {
                 },
                 terrain: None,
                 terrain_objects: None,
+                resources: &resources,
             };
             game.world_frame(&mut frame);
             out.push(std::mem::take(&mut game.events));

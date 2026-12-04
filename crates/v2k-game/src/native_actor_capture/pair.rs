@@ -448,8 +448,10 @@ fn owns_independent_type58_contact(manager: &EntityManager, entity: &Entity) -> 
         && crate::intro2_type58::type58_manager_allocation_authenticates(manager, entity.id)
 }
 
+/// A peer's weapon copy has no local weapon owner: its pairs are held as any
+/// other copy's, not claimed by the weapon lane.
 fn owns_native_weapon_contact(entity: &Entity) -> bool {
-    entity.native_entity_weapon_runtime.is_some()
+    entity.native_entity_weapon_runtime.is_some() && !entity.is_network_remote()
 }
 
 /// The player and a native shark or Type21: class69's 5E10 hook bites
@@ -2255,7 +2257,7 @@ fn requires_body_custody(entity: &Entity) -> bool {
     is_native_defender_ball(entity)
         || is_native_autobot(entity)
         || is_native_queen(entity)
-        || entity.native_entity_weapon_runtime.is_some()
+        || owns_native_weapon_contact(entity)
         || entity.intro2_type66_runtime.is_some()
         || entity.intro2_type26_sub_d_runtime.is_some()
         || entity.intro2_type13_common_mover_runtime.is_some()

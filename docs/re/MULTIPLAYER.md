@@ -477,7 +477,7 @@ low, and any body sends its weapon's trail bits `0x10` and `0x20`, which the
 send then clears. The effects a copy's change word births are harmless and not
 sent on. Its contacts skip the surface and static phases. With
 two processes on loopback in each of the six arenas, every type the host
-sent but those held below was built so: 6, 8, 9, 14, 15, 27, 35, 39, 55, 61,
+sent but those held below was built so: 6, 8, 9, 14, 15, 27, 34, 35, 39, 55, 61,
 66, 68, 71, 79, 82, 86, 87, 90, 91, 94, 95, 102, 103, 116, 126, 127, 128
 and 129. A peer's Main Base (type 6) takes the null template like a factory copy: no
 scientists, output or timers, and the primary voice 0x1F at gain 0, which
@@ -492,6 +492,14 @@ is built the same way, idle when no job is nearby. Hollow copies (below)
 carry the same zeroed Sub-M instead of unresolved words, so searches and
 remote damage skip them the way retail's null template does rather than
 stopping on unknown state.
+
+A meteor (type 34), which a Type35 launcher's method-11 shot births (arena 5
+has three), is built by the meteor's own constructor
+([INTRO2_METEORS.md](INTRO2_METEORS.md), "Dynamic meteors") from the empty
+record: class19's tasks and one selector word, and no owner. It is drawn with
+its fire, and a harmful-sea pass over it sends kind 9 to its owner. The local
+craft's pair with it is held ("Active pair Type46 x Type34 ... NoBodyOwner"):
+no weapon lane claims a copy.
 
 The Hive (type 67), the exploding ring (type 60) and the warp gate (type 111)
 are built the same way. A Hive copy has no animation data and so no emitter:
@@ -586,7 +594,9 @@ Held, each with a logged stop ("Network: ... is held"):
 - a peer's copy of a type the port does not build, or whose record carries
   no position: hollow copies carry the zeroed Sub-M, so searches and remote
   damage skip them instead of stopping on unknown words ("a peer's TypeN
-  copy (its constructor is not ported)"); the six arenas send no such type;
+  copy (its constructor is not ported)"); idle runs of the six arenas send no
+  such type, but the weapon bodies a player fires (types 42, 45, 48 and 59)
+  have no copy constructor;
 - the type's hit hook on a hit to a peer's copy other than a native
   flyer's ("a hit on a peer's TypeN copy's hit hook (a separate port per
   class)"); a native flyer's copy (types 14, 15, 39, 41, 87 and 108, whose

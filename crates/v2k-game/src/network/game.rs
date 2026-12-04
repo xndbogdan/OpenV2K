@@ -159,6 +159,7 @@ pub struct WorldFrame<'a> {
     /// The level's terrain, which the host's kind 3 describes.
     pub terrain: Option<&'a v2k_formats::terrain::TerrainGrid>,
     pub terrain_objects: Option<&'a v2k_formats::anim_frames::TerrainObjectTable>,
+    pub resources: &'a crate::resource_cache::ResourceCache,
 }
 
 /// `004DC9E0`: where the host's next kind 3 starts. Retail never resets it,
@@ -1005,6 +1006,7 @@ impl NetworkGame {
                     terrain,
                     terrain_objects: frame.terrain_objects,
                     model_extent_raw: frame.model_extent_raw,
+                    resources: frame.resources,
                     world_fx: &mut *frame.fx,
                     retail_tick: frame.ticks,
                 });

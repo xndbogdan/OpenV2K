@@ -508,6 +508,14 @@ pub(crate) fn prepare_native_actor_damage_mutation(
     caller: NativeMutationCaller,
     callbacks: &mut dyn DynamicRadialLiveCallbacks,
 ) -> bool {
+    // A peer's copy runs no task, so there is none to hold: 14E90's first
+    // branch sends its damage to the owner.
+    if manager
+        .iter_all()
+        .any(|entity| entity.id == id && entity.is_network_remote())
+    {
+        return true;
+    }
     if crate::native_type40::death::finished_terminal_authenticates(manager, id)
         || crate::native_type56::death::finished_terminal_authenticates(manager, id)
         // 4566E0 has no dying test: a finished BAC0/BD20/BC90 corpse stays a

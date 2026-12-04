@@ -439,6 +439,7 @@ fn peer_craft(
                 terrain: session.cache.terrain().unwrap(),
                 terrain_objects: session.cache.terrain_objects(),
                 model_extent_raw: Some(&|id| session.cache.global_model(id).map(|m| m.radius)),
+                resources: &session.cache,
                 world_fx: fx,
                 retail_tick: 0,
             }),
@@ -682,9 +683,14 @@ fn a_hit_on_a_peers_non_flyer_copy_jolts_and_sends_kind_10_then_kind_9() {
 
 /// Arena 1 (world 13) as a client builds it: no authored bodies.
 fn client_arena_one(fx: &mut WorldFx) -> (crate::session::GameSession, EntityManager) {
+    client_arena(13, fx)
+}
+
+fn client_arena(world: u16, fx: &mut WorldFx) -> (crate::session::GameSession, EntityManager) {
     let mut session = crate::session::GameSession::init(&v2k_test_support::retail_dir()).unwrap();
     session.load_auxiliary_ovl(3, 1).unwrap();
-    session.load_level_by_id(25, 1).unwrap();
+    let overlay = world + crate::network::arena::OVERLAY_OFFSET;
+    session.load_level_by_id(overlay.into(), 1).unwrap();
     let metadata: Vec<_> = (0..session.cache.global_entity_model_table().len())
         .map(|id| {
             EntityTypeRuntimeMetadata::from_section12(session.cache.global_entity_type(id).unwrap())
@@ -695,7 +701,7 @@ fn client_arena_one(fx: &mut WorldFx) -> (crate::session::GameSession, EntityMan
     let manager = EntityManager::from_authored_world(
         AuthoredWorldConstruction {
             level: &level,
-            logical_world_index: 13,
+            logical_world_index: world.into(),
             type_metadata: &metadata,
             resources: EntityConstructionResources {
                 terrain: session.cache.terrain(),
@@ -738,6 +744,7 @@ fn peer_copy(
                 terrain: session.cache.terrain().unwrap(),
                 terrain_objects: session.cache.terrain_objects(),
                 model_extent_raw: Some(&|id| session.cache.global_model(id).map(|m| m.radius)),
+                resources: &session.cache,
                 world_fx: fx,
                 retail_tick: 0,
             }),
@@ -1091,4 +1098,48 @@ fn a_record_names_the_models_the_relation_and_an_unknown_parent() {
         (body.attached_to, network.unresolved_parent),
         (None, Some(88))
     );
+}
+
+/// Arena 5 (world 29) has the Type35 launchers whose meteors a host sends.
+/// The copy is the meteor's own birth: class19, one selector word, no owner.
+#[v2k_test_support::retail_test]
+fn a_peers_meteor_is_built_by_the_meteor_constructor() {
+    let mut fx = WorldFx::new();
+    let (session, mut manager) = client_arena(29, &mut fx);
+    let mut expected = fx.fork_for_main_base_abort_transaction();
+    expected.next_shared_retail_random_u16();
+    let birth = peer_copy(&session, &mut manager, &mut fx, 34);
+    let PeerBirth::Native(id) = birth else {
+        panic!("{birth:?}");
+    };
+    assert_eq!(
+        fx.next_shared_retail_random_u16(),
+        expected.next_shared_retail_random_u16()
+    );
+    let copy = manager.network_entity(id).unwrap();
+    assert_eq!(copy.entity_type, 34);
+    assert_eq!(copy.position_raw(), [0x5000, 0x600, 0x5000]);
+    assert_eq!(
+        copy.collision.state_flags_at_0x08.masked(REMOTE_STATE_BIT),
+        RetailRuntimeValue::Known(REMOTE_STATE_BIT)
+    );
+    assert!(crate::native_entity_weapons::entity_authenticates(copy));
+    assert!(copy
+        .actor_tasks
+        .task_in_slot(crate::actor_task_owner::ActorTaskSlot::Primary)
+        .is_some());
+    // The harmful sea's radial does not stop on it for want of a task owner.
+    assert!(
+        crate::native_checked_damage::prepare_native_actor_damage_mutation(
+            &manager,
+            id,
+            crate::native_checked_damage::NativeMutationCaller::Radial,
+            &mut |_: &EntityManager, _: u32| false,
+        )
+    );
+    // No weapon lane claims it, so the craft touching it is a logged stop.
+    let copy = manager.network_entity(id).unwrap();
+    assert!(crate::player_active_contact::player_pair_unvisited(
+        &manager, copy
+    ));
 }

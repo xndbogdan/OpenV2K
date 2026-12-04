@@ -285,6 +285,7 @@ pub fn advance_network_world(
             player,
             terrain: cache.level_terrain(),
             terrain_objects: cache.terrain_objects(),
+            resources: cache,
         };
         net.world_frame(&mut world_frame);
     }
