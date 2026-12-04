@@ -10,9 +10,9 @@
 //! ground (`FUN_0041F1C0`), Sub-B removes sideways speed (`FUN_0041EB50`) and
 //! Sub-A drives it while the throttle is held (`FUN_0041E9E0`, direction from
 //! the throttle's sign). A body with Sub-E (16, 18, 58, ...) then fires the
-//! controller's slot 0 (`FUN_00444FA0`). It has no Sub-O, Sub-F, Sub-K or
-//! Sub-L, so the mode controller and the later dampers do nothing, and any
-//! Sub-H steps (`FUN_0041D0A0`). The style's environment mask `0x10010` joins the
+//! controller's slot 0 (`FUN_00444FA0`). It has no Sub-O or Sub-F, so the
+//! mode controller does nothing. Any Sub-H steps (`FUN_0041D0A0`), then any
+//! Sub-L (`FUN_0041BA00`) and Sub-K (`FUN_004243B0`) pose the model. The style's environment mask `0x10010` joins the
 //! type's `+C0` flags for the common tail; its `+20` hook is null and its
 //! `+1C` hook is `FUN_00447C90`. A type whose flags hold `0x400` (26, 28)
 //! still crushes what it touches (`FUN_0040D920` -> `FUN_0040D9B0`).
@@ -29,6 +29,7 @@ use crate::common_mover::type9_attitude::{
 use crate::common_mover::SubAPropulsionRuntime;
 use crate::damage::velocity_delta_impact_raw;
 use crate::hover::{apply_horizontal_velocity_raw, q31_mul, steering_step_raw, HoverPhysicsConfig};
+use crate::intro2_common_mover::Intro2KlComponents;
 use crate::intro2_native_ballistic_aim::PossessedFire;
 use crate::native_entity_weapons::launch::emitter_basis_q31;
 use crate::resource_cache::ResourceCache;
@@ -36,6 +37,7 @@ use crate::static_contact::{
     apply_contact_response_raw, scan_deepest_static_contact, static_contact_subject_eligible,
     StaticContactQuery,
 };
+use crate::sub_h_external_frame::completion_sound_pitch_16_16;
 use crate::weapon_inventory::{Ammunition, WeaponInventory};
 
 /// `FUN_00444CF0`'s Sub-D rate numerator.
@@ -77,8 +79,6 @@ pub enum PossessedBodyBlock {
     /// carried pose (`FUN_00418640`) stopped.
     Cargo,
     SubH,
-    /// `FUN_0041D0A0` finished a stride, whose cue is not ported here.
-    SubHCue,
     ActiveModel,
     StaticScan,
 }
@@ -319,6 +319,11 @@ impl EntityManager {
                     76 | 77 => crate::native_type76::aim::fire_possessed_type76_family,
                     94 => crate::intro2_type94::aim::fire_possessed_type94,
                     122 => crate::native_type122::aim::fire_possessed_type122,
+                    2 | 32 | 38 | 119 | 129 => {
+                        crate::native_type38::aim::fire_possessed_type38_family
+                    }
+                    12 | 127 => crate::native_type12::aim::fire_possessed_type12_family,
+                    30 | 33 => crate::native_type30::aim::fire_possessed_type30_family,
                     _ => return Err(PossessedBodyBlock::Weapon),
                 };
                 let (shots, sound) = emitter(entity, Some(&metadata), fire)
@@ -342,9 +347,20 @@ impl EntityManager {
             let cues = runtime
                 .update(sub_h, elapsed as i32)
                 .map_err(|_| PossessedBodyBlock::SubH)?;
-            if !cues.is_empty() {
-                return Err(PossessedBodyBlock::SubHCue);
+            // 41D120: one word per completed step with a sound.
+            for cue in cues {
+                let rate = completion_sound_pitch_16_16(u32::from(
+                    frame.world_fx.next_shared_retail_random_u16(),
+                ));
+                frame.world_fx.queue_fixed_positional_sound_raw_at_rate(
+                    cue.sound_id,
+                    position_raw,
+                    rate,
+                );
             }
+        }
+        if let Some(kl) = kl_components(entity) {
+            kl.possessed_visit(i32::from(step), position_raw, velocity_raw[1], previous);
         }
 
         // The common tail: FUN_00413F70, FUN_0040E100's gravity and drag
@@ -433,6 +449,18 @@ fn sub_d_runtime(entity: &mut Entity) -> Option<&mut Type9SubDRuntime> {
             .native_type76_runtime
             .as_mut()
             .map(|runtime| &mut runtime.sub_d_runtime),
+        12 | 127 => entity
+            .native_type12_runtime
+            .as_mut()
+            .map(|runtime| &mut runtime.sub_d_runtime),
+        30 | 33 => entity
+            .native_type30_runtime
+            .as_mut()
+            .map(|runtime| &mut runtime.sub_d_runtime),
+        2 | 32 | 38 | 119 | 129 => entity
+            .native_type38_runtime
+            .as_mut()
+            .map(|runtime| &mut runtime.sub_d_runtime),
         94 => entity
             .intro2_type94_runtime
             .as_mut()
@@ -449,6 +477,25 @@ fn sub_d_runtime(entity: &mut Entity) -> Option<&mut Type9SubDRuntime> {
             .native_type31_runtime
             .as_mut()
             .map(|runtime| &mut runtime.sub_d_runtime),
+        _ => None,
+    }
+}
+
+/// The body's Sub-K/Sub-L, for the types that own them.
+pub(crate) fn kl_components(entity: &mut Entity) -> Option<&mut Intro2KlComponents> {
+    match entity.entity_type {
+        12 | 127 => entity
+            .native_type12_runtime
+            .as_mut()
+            .map(|runtime| &mut runtime.kl_components),
+        30 | 33 => entity
+            .native_type30_runtime
+            .as_mut()
+            .map(|runtime| &mut runtime.kl_components),
+        2 | 32 | 38 | 119 | 129 => entity
+            .native_type38_runtime
+            .as_mut()
+            .map(|runtime| &mut runtime.kl_components),
         _ => None,
     }
 }

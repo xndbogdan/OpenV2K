@@ -125,6 +125,10 @@ impl SpecializedActorTaskScheduler {
                 let mut callbacks = crate::possession::live::PossessedRadialCallbacks {
                     scheduler: self,
                     resources,
+                    static_damage,
+                    player_hull,
+                    extra_lives,
+                    active_terminal_calls: &active_terminal_calls,
                     custody,
                     released: None,
                 };

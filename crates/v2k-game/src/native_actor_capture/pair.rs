@@ -2054,7 +2054,10 @@ fn physical(
                 owner_handle: source,
             };
             if Some(target) == possessed {
-                crate::possession::live::possessed_pair_damage(frame, delivery).map_err(
+                let player = playing_player
+                    .as_mut()
+                    .map(|player| (&mut *player.hull, player.extra_lives));
+                crate::possession::live::possessed_pair_damage(frame, delivery, player).map_err(
                     |block| {
                         *committed = true;
                         NativeCaptorPairBlock::PossessedDamage(format!("{block:?}"))

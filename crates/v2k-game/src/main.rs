@@ -1251,6 +1251,9 @@ struct PossessionFrame<'a> {
     weapons: &'a mut WeaponInventory,
     elapsed_micros: u32,
     retail_tick: u32,
+    /// The player a possessed death's explosion reaches.
+    player_hull: &'a mut PlayerHull,
+    extra_lives: u8,
 }
 
 /// Why the takeover of a lock's target is held.
@@ -1333,6 +1336,8 @@ fn advance_possession(frame: PossessionFrame<'_>) {
         weapons,
         elapsed_micros,
         retail_tick,
+        player_hull,
+        extra_lives,
     } = frame;
     // A death inside a damage call since the last visit released the body.
     let mut released = tasks.possession_released.take();
@@ -1430,7 +1435,14 @@ fn advance_possession(frame: PossessionFrame<'_>) {
                             retail_tick,
                         },
                         cache,
-                        static_damage,
+                        v2k_game::possession::live::PossessionBlast {
+                            static_damage: &mut *static_damage,
+                            player: Some((
+                                &mut *player_hull,
+                                RetailRuntimeValue::Known(extra_lives),
+                            )),
+                            active_terminal_calls: Vec::new(),
+                        },
                         notifications,
                         contact,
                         v2k_game::possession::PossessionCustody { state, ..custody },
@@ -9720,6 +9732,8 @@ fn run_game(
                             weapons: &mut weapon_inventory,
                             elapsed_micros,
                             retail_tick,
+                            player_hull: &mut player_hull,
+                            extra_lives: player_campaign_progress.extra_lives(),
                         });
                     }
                     if controlled_player_callback_active

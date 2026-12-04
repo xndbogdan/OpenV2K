@@ -1,5 +1,8 @@
 use super::*;
 
+use crate::player_hull::PlayerHull;
+use crate::static_damage::StaticDamageScheduler;
+
 fn words(text: &str) -> Vec<i32> {
     text.split(',').map(|word| word.parse().unwrap()).collect()
 }
@@ -126,7 +129,7 @@ fn triple(text: &str) -> [i16; 3] {
 /// which depends on Sub-H frames the capture does not carry).
 fn replay_lab(
     manager: &mut crate::entity::EntityManager,
-    cache: &crate::resource_cache::ResourceCache,
+    cache: &mut crate::resource_cache::ResourceCache,
     id: u32,
     capture: &str,
     start_tick: u32,
@@ -140,18 +143,51 @@ fn replay_lab(
     let mut rows: Vec<Vec<&str>> = Vec::new();
     // Each visit's `S` lines.
     let mut shots: Vec<Vec<[[i16; 3]; 2]>> = Vec::new();
+    // Each visit's `K` and `L` lines, as retail enters those callbacks.
+    let mut posed: Vec<[Option<Vec<i32>>; 2]> = Vec::new();
+    // `T x,z,type`: retail's body has changed that cell by this visit (a
+    // crushed building), which the replay's world does not do itself.
+    let mut crushed = Vec::new();
+    // A windy world's `M` (body matrix at entry) and `W` (wind) lines.
+    let mut windy: Vec<(Option<Type9BodyBasis>, Option<[i16; 3]>)> = Vec::new();
     // Visits whose successor retail's later damage moved (`H` lines).
     let mut hit = std::collections::HashSet::new();
+    let mut late = std::collections::HashSet::new();
+    // `N units`: how far a capture's shot origins may sit from retail's.
+    let mut near = 8;
     for line in capture.lines().filter(|line| !line.starts_with('#')) {
         let words: Vec<&str> = line.split(' ').collect();
-        if words[0] == "H" {
+        if words[0] == "N" {
+            near = words[1].parse().unwrap();
+        } else if words[..] == ["H", "shot"] {
+            // Retail's damage moved the body before the shot was born.
+            late.insert(shots.len() - 1);
+        } else if words[0] == "H" {
             hit.insert(shots.len() - 1);
+        } else if words[0] == "K" || words[0] == "L" {
+            let row = posed.last_mut().expect("a visit before its words");
+            row[usize::from(words[0] == "L")] = Some(self::words(words[1]));
         } else if words[0] == "S" {
             let visit = shots.last_mut().expect("a visit before its shot");
             visit.push([triple(words[1]), triple(words[2])]);
+        } else if words[0] == "T" {
+            let t = self::words(words[1]);
+            crushed.push((rows.len(), (t[0] * 256 + t[1]) as usize, t[2] as u8));
+        } else if words[0] == "M" {
+            let m = self::words(words[1]);
+            let axis = |at: usize| [m[at], m[at + 1], m[at + 2]];
+            windy.last_mut().expect("a visit before its matrix").0 = Some(Type9BodyBasis {
+                lateral: axis(0),
+                up: axis(3),
+                forward: axis(6),
+            });
+        } else if words[0] == "W" {
+            windy.last_mut().expect("a visit before its wind").1 = Some(triple(words[1]));
         } else {
+            windy.push((None, None));
             rows.push(words);
             shots.push(Vec::new());
+            posed.push([None, None]);
         }
     }
     let mut weapons = crate::weapon_inventory::WeaponInventory::new();
@@ -162,12 +198,17 @@ fn replay_lab(
         let angles = triple(row[2]);
         let [target, direction] = [words(row[4])[0], words(row[4])[1]];
         let channels = words(row[3]);
+        for &(_, cell, terrain_type) in crushed.iter().filter(|(at, ..)| *at == pass) {
+            cache.level_terrain_mut().unwrap().cells[cell].terrain_type = terrain_type;
+        }
         let entity = manager.entity_mut(id).unwrap();
         entity.set_motion_raw(triple(row[0]), triple(row[1]));
         entity.set_rotation_heading_pitch_roll_raw(angles);
-        entity.physical_body_basis_q31 = RetailRuntimeValue::Known(
-            Type9BodyBasis::from_angle_words(angles[0], angles[1], angles[2]),
-        );
+        let (matrix, wind) = windy[pass];
+        entity.physical_body_basis_q31 =
+            RetailRuntimeValue::Known(matrix.unwrap_or_else(|| {
+                Type9BodyBasis::from_angle_words(angles[0], angles[1], angles[2])
+            }));
         entity.sub_a_propulsion_runtime =
             RetailRuntimeValue::Known(Some(SubAPropulsionRuntime::from_retail_words(
                 RetailRuntimeValue::Known(target),
@@ -187,11 +228,16 @@ fn replay_lab(
             weapons: &mut weapons,
             world_fx: &mut fx,
         };
+        if let Some(wind) = wind {
+            manager.set_current_wind_raw_for_test(wind);
+        }
         // The draw restamps the muzzles every frame.
         manager.entity_mut(id).unwrap().emitter_muzzles = [None; 2];
         let outcome = manager.possessed_body_player_control(id, frame);
         assert!(outcome.is_ok(), "pass {pass}: {outcome:?}");
         let before = fx.particle_count();
+        let beams_before: std::collections::HashSet<u32> =
+            manager.iter_all().map(|entity| entity.id).collect();
         let drained = crate::intro2_projectiles::drain_intro2_projectile_source(
             manager,
             &mut fx,
@@ -220,15 +266,54 @@ fn replay_lab(
                 ]
             })
             .collect();
+        // A method-25 shot is a Type69 body rather than a particle.
+        let born: Vec<[[i16; 3]; 2]> = born
+            .into_iter()
+            .chain(
+                manager
+                    .iter_all()
+                    .filter(|entity| entity.entity_type == 69 && !beams_before.contains(&entity.id))
+                    .map(|entity| [entity.position_raw(), entity.velocity_raw()]),
+            )
+            .collect();
         // Velocities are retail's words. A drawn actor's muzzle is retail's
         // camera-view stamp, which the transform pass used here lands within
         // a few units of (docs/re/GAME_MECHANICS.md, shot origins).
         let matches_retail = |(born, want): (&[[i16; 3]; 2], &[[i16; 3]; 2])| {
             born[1] == want[1]
-                && (0..3).all(|axis| born[0][axis].wrapping_sub(want[0][axis]).unsigned_abs() <= 8)
+                && (0..3)
+                    .all(|axis| born[0][axis].wrapping_sub(want[0][axis]).unsigned_abs() <= near)
         };
-        if born.len() != shots[pass].len() || !born.iter().zip(&shots[pass]).all(matches_retail) {
+        if born.len() != shots[pass].len()
+            || !late.contains(&pass) && !born.iter().zip(&shots[pass]).all(matches_retail)
+        {
             mismatches.push(format!("pass {pass}: born {born:?} want {:?}", shots[pass]));
+        }
+        // K and L: the bank words as the next visit enters them, the rest as
+        // this one did. The first visit only takes retail's words.
+        let bank = |row: &[Option<Vec<i32>>; 2], next: &[Option<Vec<i32>>; 2]| {
+            let k = row[0].as_ref().map(|k| {
+                let n = next[0].as_ref().unwrap();
+                [n[0], n[1], k[2]]
+            });
+            let l = row[1].as_ref().map(|l| {
+                let n = next[1].as_ref().unwrap();
+                [n[0], n[1], l[2], l[3], l[4], l[5]]
+            });
+            (k, l)
+        };
+        if posed[pass].iter().any(Option::is_some) {
+            let want = bank(&posed[pass], &posed[pass + 1]);
+            let kl = crate::entity::kl_components(manager.entity_mut(id).unwrap())
+                .expect("the capture's K or L");
+            if pass == 0 {
+                kl.set_retail_words(want.0, want.1);
+            } else if kl.retail_words() != want {
+                mismatches.push(format!(
+                    "pass {pass}: K/L {:?} want {want:?}",
+                    kl.retail_words()
+                ));
+            }
         }
         let entity = manager.iter_all().find(|entity| entity.id == id).unwrap();
         let got = [
@@ -237,6 +322,16 @@ fn replay_lab(
             entity.rotation_heading_pitch_roll_raw(),
         ];
         let want = [triple(next[0]), triple(next[1]), triple(next[2])];
+        if let Some(want) = windy[pass + 1].0 {
+            if entity.physical_body_basis_q31 != RetailRuntimeValue::Known(want)
+                && !hit.contains(&pass)
+            {
+                mismatches.push(format!(
+                    "pass {pass}: matrix {:?} want {want:?}",
+                    entity.physical_body_basis_q31
+                ));
+            }
+        }
         if got != want && matches!(outcome, Ok(None)) && !hit.contains(&pass) {
             mismatches.push(format!(
                 "pass {pass}: {outcome:?} got {got:?} want {want:?}"
@@ -298,7 +393,7 @@ fn level1_possessed_type17_matches_the_retail_lab_pass_for_pass() {
         != 0;
     let mismatches = replay_lab(
         &mut manager,
-        &session.cache,
+        &mut session.cache,
         id,
         include_str!("level1_possessed.txt"),
         1453,
@@ -335,7 +430,7 @@ fn level_water(session: &crate::session::GameSession) -> bool {
 /// The first retail-built body of `entity_type` in world `level`, flown as
 /// the lab flew it: the visits that part from retail's.
 fn flown_world(level: u32, entity_type: u32, capture: &str, start_tick: u32) -> Vec<String> {
-    let (session, mut manager, _) = crate::native_type28::tests::fixture(level);
+    let (mut session, mut manager, _) = crate::native_type28::tests::fixture(level);
     let id = manager
         .iter_all()
         .find(|entity| entity.entity_type == entity_type)
@@ -344,7 +439,7 @@ fn flown_world(level: u32, entity_type: u32, capture: &str, start_tick: u32) -> 
     let water_enabled = level_water(&session);
     replay_lab(
         &mut manager,
-        &session.cache,
+        &mut session.cache,
         id,
         capture,
         start_tick,
@@ -380,6 +475,47 @@ fn possessed_armed_bodies_fly_and_fire_like_the_retail_lab() {
     run!(26, 77, 906);
     run!(24, 94, 917);
     run!(24, 122, 917);
+}
+
+/// The bodies with Sub-K or Sub-L: motion, every shot and the model words the
+/// two callbacks write.
+#[v2k_test_support::retail_test]
+fn possessed_sub_k_and_sub_l_bodies_fly_like_the_retail_lab() {
+    macro_rules! flight {
+        ($level:literal, $entity_type:literal, $start_tick:literal) => {
+            (
+                $level,
+                $entity_type,
+                include_str!(concat!(
+                    "world",
+                    $level,
+                    "_possessed_type",
+                    $entity_type,
+                    ".txt"
+                )),
+                $start_tick,
+            )
+        };
+    }
+    let mut failed = Vec::new();
+    for (level, entity_type, capture, start_tick) in [
+        flight!(17, 30, 984),
+        flight!(27, 127, 1022),
+        flight!(31, 12, 884),
+        flight!(32, 32, 878),
+        flight!(41, 129, 1023),
+        flight!(42, 33, 795),
+        flight!(42, 38, 793),
+        flight!(46, 119, 856),
+        flight!(47, 2, 844),
+    ] {
+        let mismatches = flown_world(level, entity_type, capture, start_tick);
+        if !mismatches.is_empty() {
+            let first = mismatches[..mismatches.len().min(5)].to_vec();
+            failed.push((entity_type, mismatches.len(), first));
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
 }
 
 /// World 21's Type28 under Player Control: coasting, the throttle, both
@@ -422,7 +558,7 @@ fn a_possessed_type26_and_type73_match_the_retail_lab_pass_for_pass() {
         "
 ",
     );
-    let mismatches = replay_lab(&mut manager, &session.cache, id, &touched, 200, water);
+    let mismatches = replay_lab(&mut manager, &mut session.cache, id, &touched, 200, water);
     assert_eq!(mismatches, Vec::<String>::new(), "Type26 up to the crush");
     let terrain = session.cache.level_terrain_mut().expect("world 18 terrain");
     terrain.cells[111 * v2k_formats::terrain::GRID_SIZE + 92].attribute = 0;
@@ -431,7 +567,7 @@ fn a_possessed_type26_and_type73_match_the_retail_lab_pass_for_pass() {
 ",
     );
     let start = 200 + GONE as u32;
-    let mismatches = replay_lab(&mut manager, &session.cache, id, &clear, start, water);
+    let mismatches = replay_lab(&mut manager, &mut session.cache, id, &clear, start, water);
     assert_eq!(mismatches, Vec::<String>::new(), "Type26 after the crush");
 }
 
@@ -485,6 +621,15 @@ fn possessed_bodies_fly_release_and_die_under_their_own_owners() {
         (14, 53, Family::Intro2Type53),
         (18, 26, Family::Intro2Type26),
         (18, 73, Family::NativeType31Family),
+        (17, 30, Family::NativeType30),
+        (42, 33, Family::NativeType30),
+        (31, 12, Family::NativeType12Family),
+        (27, 127, Family::NativeType12Family),
+        (32, 32, Family::NativeType38Family),
+        (42, 38, Family::NativeType38Family),
+        (46, 119, Family::NativeType38Family),
+        (41, 129, Family::NativeType38Family),
+        (47, 2, Family::NativeType38Family),
     ] {
         let (mut session, mut manager, mut fx) = fixture(level);
         let mut tasks = adopt_world(&mut manager);
@@ -529,8 +674,11 @@ fn possessed_bodies_fly_release_and_die_under_their_own_owners() {
                 )
                 .unwrap_or_else(|block| panic!("world{level} {t}: {block:?}"));
             if let Some(contact) = contact {
-                // Types 26 and 28 hold 0x400 in +C0.
-                assert_eq!(contact.crush, matches!(entity_type, 26 | 28));
+                // Types 26, 28, 30, 32 and 119 hold 0x400 in +C0.
+                assert_eq!(
+                    contact.crush,
+                    matches!(entity_type, 26 | 28 | 30 | 32 | 119)
+                );
             }
             let pairs = crate::native_actor_capture::pair::resolve_native_captor_active_contacts(
                 &mut crate::intro2_contacts::Intro2ContactFrame {
@@ -560,7 +708,7 @@ fn possessed_bodies_fly_release_and_die_under_their_own_owners() {
                 world_fx: &mut fx,
                 retail_tick: 5200,
             },
-            &session.cache,
+            &mut session.cache,
             custody,
         );
         tasks.possession = None;
@@ -588,22 +736,54 @@ fn possessed_bodies_fly_release_and_die_under_their_own_owners() {
                 .count()
         };
         let before = split_bodies(&manager);
-        let released = live::hit_by_particle(
-            &mut live::PossessionWorld {
-                entities: &mut manager,
-                tasks: &mut tasks,
-                world_fx: &mut fx,
-                retail_tick: 5300,
-            },
-            &session.cache,
+        // Hit on a channel the type takes damage from; a type whose damage
+        // multipliers are all zero takes none, so its death is run directly.
+        let channel = manager
+            .type_runtime_metadata(entity_type)
+            .and_then(|metadata| metadata.damage_profile)
+            .and_then(|profile| profile.multipliers_q8.iter().position(|&q8| q8 != 0));
+        let mut impact = lethal_hit(body);
+        impact.damage.as_mut().unwrap().packet.channels = [channel.unwrap_or(1) as i32, 0];
+        let mut world = live::PossessionWorld {
+            entities: &mut manager,
+            tasks: &mut tasks,
+            world_fx: &mut fx,
+            retail_tick: 5300,
+        };
+        let mut hull = PlayerHull::default();
+        let hit = live::hit_by_particle(
+            &mut world,
+            &mut session.cache,
             &mut notifications,
-            lethal_hit(body),
+            impact,
             custody,
+            blast(&mut static_damage, &mut hull),
         )
-        .expect("the hit")
-        .expect("a lethal hit releases");
+        .expect("the hit");
+        assert_eq!(
+            hit.is_none(),
+            channel.is_none(),
+            "world{level} Type{entity_type}"
+        );
+        let released = hit.unwrap_or_else(|| {
+            live::die(
+                &mut world,
+                &mut session.cache,
+                &mut notifications,
+                custody,
+                blast(&mut static_damage, &mut hull),
+            )
+            .expect("the death runs")
+        });
         assert_eq!(released.behavior_stop, None, "world{level}");
-        if entity_type == 73 {
+        if matches!(entity_type, 2 | 12 | 32 | 38 | 119 | 127 | 129) {
+            // The class1/class63 alternate has run its explosion.
+            assert_eq!(tasks.family_for(body), None);
+            assert!(
+                crate::class49_death::finished_terminal_hit_authenticates(&manager, body),
+                "world{level} Type{entity_type}"
+            );
+        } else if entity_type == 73 {
             // 416820's two births, then FUN_0040C470.
             assert_eq!(split_bodies(&manager), before + 2);
             assert_eq!(tasks.family_for(body), None);
@@ -672,7 +852,7 @@ fn a_possessed_crushing_body_damages_what_it_touches() {
                 retail_tick: 5000,
             },
             &mut session.cache,
-            &mut static_damage,
+            blast(&mut static_damage, &mut PlayerHull::default()),
             &mut GameplayNotifications::new(),
             contact,
             custody,
@@ -770,13 +950,17 @@ fn a_possessed_type17_that_dies_is_released_into_its_own_death() {
             world_fx: &mut world_fx,
             retail_tick: 1597,
         },
-        &session.cache,
+        &mut session.cache,
         &mut crate::gameplay_notifications::GameplayNotifications::new(),
         PossessionCustody {
             state: Possession::take_over(craft, body),
             native_owner: false,
             previous_context,
         },
+        blast(
+            &mut StaticDamageScheduler::new(),
+            &mut PlayerHull::default(),
+        ),
     )
     .expect("the death runs");
     assert_eq!((released.body, released.craft), (body, craft));
@@ -1048,10 +1232,19 @@ fn a_possessed_captor_drops_its_captive_when_it_dies_and_keeps_it_when_released(
             retail_tick: 301,
         };
         let released = if dies {
-            live::die(&mut world, &f.session.cache, &mut f.notifications, custody)
-                .expect("the death runs")
+            live::die(
+                &mut world,
+                &mut f.session.cache,
+                &mut f.notifications,
+                custody,
+                blast(
+                    &mut StaticDamageScheduler::new(),
+                    &mut PlayerHull::default(),
+                ),
+            )
+            .expect("the death runs")
         } else {
-            live::release(&mut world, &f.session.cache, custody)
+            live::release(&mut world, &mut f.session.cache, custody)
         };
         assert!(released.mind_ball.is_ok());
         assert_eq!(released.behavior_stop, None);
@@ -1569,4 +1762,19 @@ fn a_possessed_crafts_pairs_take_passive_players_pair_hook() {
     // 11A80 stops at the first non-null 11AD0: the lab's pass ran 3 walks
     // on those ticks, not ~40.
     assert!(scheduler.possession_pair_pass_ended, "the whole pass ends");
+}
+
+/// A death's explosion context.
+fn blast<'a>(
+    static_damage: &'a mut crate::static_damage::StaticDamageScheduler,
+    player_hull: &'a mut PlayerHull,
+) -> live::PossessionBlast<'a> {
+    live::PossessionBlast {
+        static_damage,
+        player: Some((
+            player_hull,
+            crate::entity_collision_state::RetailRuntimeValue::Known(0),
+        )),
+        active_terminal_calls: Vec::new(),
+    }
 }

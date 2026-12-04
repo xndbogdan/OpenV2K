@@ -102,6 +102,23 @@ row_aim_profile!(
     super::profile::Type121Profile
 );
 
+/// [`shared::fire_possessed`] through the body's own row.
+pub(crate) fn fire_possessed_type38_family(
+    entity: &mut Entity,
+    metadata: Option<&EntityTypeRuntimeMetadata>,
+    fire: shared::PossessedFire,
+) -> Result<(usize, Option<u16>), Type38AimError> {
+    let profile = match type38_row(entity) {
+        Some(Type38Row::Type38) => shared::fire_possessed::<Type38AimProfile>,
+        Some(Type38Row::Type129) => shared::fire_possessed::<Type129AimProfile>,
+        Some(Type38Row::Type119) => shared::fire_possessed::<Type119AimProfile>,
+        Some(Type38Row::Type32) => shared::fire_possessed::<Type32AimProfile>,
+        Some(Type38Row::Type2) => shared::fire_possessed::<Type2AimProfile>,
+        _ => return Err(Type38AimError::GraphMismatch),
+    };
+    profile(entity, metadata, fire)
+}
+
 fn manager_row(manager: &EntityManager, entity_id: u32) -> Option<Type38Row> {
     manager
         .iter_all()

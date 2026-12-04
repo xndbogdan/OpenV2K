@@ -217,6 +217,56 @@ impl Intro2KlComponents {
         }
     }
 
+    /// Player Control's K and L steps on a possessed body (`FUN_00446640`):
+    /// Sub-D's yaw step eases K's turn word and is L's exact drive, L keeps
+    /// its last target but takes the body's own height, then L and K run.
+    pub(crate) fn possessed_visit(
+        &mut self,
+        step_raw: i32,
+        position_raw: [i16; 3],
+        velocity_y_raw: i16,
+        basis: Type9BodyBasis,
+    ) {
+        if self.sub_k_selectors.is_some() {
+            let eased = step_raw.wrapping_sub(self.sub_k_smoothed_raw) >> 2;
+            self.sub_k_smoothed_raw = self.sub_k_smoothed_raw.wrapping_add(eased);
+        }
+        if self.sub_l_descriptor.is_some() {
+            self.sub_l_exact_raw = step_raw;
+            self.sub_l_target_raw[1] = position_raw[1];
+            self.advance_sub_l(position_raw, basis);
+        }
+        self.advance_sub_k(velocity_y_raw);
+    }
+
+    /// Retail's K/L words as a lab capture logs them.
+    #[cfg(test)]
+    pub(crate) fn set_retail_words(&mut self, k: Option<[i32; 3]>, l: Option<[i32; 6]>) {
+        if let (Some(selectors), Some([a, b, smoothed])) = (self.sub_k_selectors, k) {
+            self.store_outputs(selectors, [a as i16, b as i16]);
+            self.sub_k_smoothed_raw = smoothed;
+        }
+        if let (Some(d), Some([a, b, x, y, z, exact])) = (self.sub_l_descriptor, l) {
+            self.store_outputs([d[0], d[1]], [a as i16, b as i16]);
+            self.sub_l_target_raw = [x as i16, y as i16, z as i16];
+            self.sub_l_exact_raw = exact;
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn retail_words(&self) -> (Option<[i32; 3]>, Option<[i32; 6]>) {
+        let k = self.sub_k_selectors.map(|selectors| {
+            let [a, b] = self.load_outputs(selectors);
+            [i32::from(a), i32::from(b), self.sub_k_smoothed_raw]
+        });
+        let l = self.sub_l_descriptor.map(|d| {
+            let [a, b] = self.load_outputs([d[0], d[1]]);
+            let [x, y, z] = self.sub_l_target_raw.map(i32::from);
+            [i32::from(a), i32::from(b), x, y, z, self.sub_l_exact_raw]
+        });
+        (k, l)
+    }
+
     fn load_outputs(&self, selectors: [u8; 2]) -> [i16; 2] {
         selectors.map(|selector| self.model_variables_raw[usize::from(selector) - 1])
     }

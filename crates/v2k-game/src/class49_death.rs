@@ -590,6 +590,10 @@ enum Entry {
     /// AC60's dying 25660 -> C6B0 after that prefix: D040's C690, then
     /// DB80's reread +BC. The second follows the first's finished 10B70.
     Reinstall,
+    /// A possessed body's death: its 10C10 already wrote, and the craft's
+    /// release installs the alternate under no style cleanup (the Player
+    /// Control style's +2C is null).
+    Possessed,
 }
 
 /// Everything the commits need, closed before the first write.
@@ -694,11 +698,16 @@ fn prepare(
             }
             Some(_) => return Err(Block::TerminalReceipt),
         }
+    } else if entry == Entry::Possessed {
+        if state != DYING_STATE_BIT || terminal_is_pending(entity) {
+            return Err(Block::Runtime("possessed death outside 10C10"));
+        }
     } else if terminal_is_pending(entity) || state != 0 {
         return Ok(None);
     }
     let profile = source_profile(entity).ok_or(Block::Metadata)?;
-    if entry != Entry::Direct && !matches!(profile, NativeExplosionSourceProfile::Type16Carrier(_))
+    if matches!(entry, Entry::CarryingPrefix | Entry::Reinstall)
+        && !matches!(profile, NativeExplosionSourceProfile::Type16Carrier(_))
     {
         return Err(Block::Runtime("carrying class63 profile"));
     }
@@ -732,8 +741,8 @@ fn prepare(
             .ok_or(Block::Metadata)?,
         metadata.capability_flags,
     );
-    // 10C10 stopped +8C before a reinstall.
-    let sound_attachment = if entry == Entry::Reinstall {
+    // 10C10 stopped +8C before a reinstall or a possessed body's release.
+    let sound_attachment = if matches!(entry, Entry::Reinstall | Entry::Possessed) {
         RetailRuntimeValue::Known(None)
     } else {
         metadata.constructor_sound_attachment_id
@@ -949,6 +958,26 @@ pub fn begin_class49_standard_death(
     };
     commit_prefix(manager, id, &prepared, fx);
     let receipt = install(manager, id, prepared, resources, fx, retail_tick);
+    campaign_loss_epilogue(manager, id);
+    Ok(Some(receipt))
+}
+
+/// A possessed body's alternate install, after its own 10C10 writes.
+pub(crate) fn begin_possessed_class49_death(
+    manager: &mut EntityManager,
+    id: u32,
+    resources: &ResourceCache,
+    fx: &mut WorldFx,
+    retail_tick: u32,
+) -> Result<Class49TerminalReceipt, Class49DeathBlock> {
+    let prepared = prepare(manager, id, resources, Entry::Possessed)?
+        .ok_or(Class49DeathBlock::Runtime("possessed death"))?;
+    let receipt = install(manager, id, prepared, resources, fx, retail_tick);
+    campaign_loss_epilogue(manager, id);
+    Ok(receipt)
+}
+
+fn campaign_loss_epilogue(manager: &mut EntityManager, id: u32) {
     // 10C10's epilogue (0x410CDE): a dying body with capability bit 0x20
     // reaches FUN_00456DB0, which only raises the campaign loss flag.
     if manager
@@ -958,7 +987,6 @@ pub fn begin_class49_standard_death(
     {
         manager.request_campaign_loss();
     }
-    Ok(Some(receipt))
 }
 
 /// 10C10's prefix for a class63 carrier holding a carrying style. Every

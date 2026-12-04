@@ -1749,6 +1749,9 @@ impl SpecializedActorTaskScheduler {
             SpecializedActorTaskOwner::NativeType76Family(owner) => owner.entity_id() == entity_id,
             SpecializedActorTaskOwner::Intro2Type94(owner) => owner.entity_id() == entity_id,
             SpecializedActorTaskOwner::NativeType122(owner) => owner.entity_id() == entity_id,
+            SpecializedActorTaskOwner::NativeType12Family(owner) => owner.entity_id() == entity_id,
+            SpecializedActorTaskOwner::NativeType30(owner) => owner.entity_id() == entity_id,
+            SpecializedActorTaskOwner::NativeType38Family(owner) => owner.entity_id() == entity_id,
             _ => false,
         }) else {
             return false;
@@ -1933,6 +1936,123 @@ impl SpecializedActorTaskScheduler {
                 .map_err(|block| format!("{block:?}"))?;
                 crate::intro2_type53::Intro2Type53Owner::adopt(manager, entity_id)
                     .map(SpecializedActorTaskOwner::Intro2Type53)
+            }
+            12 => {
+                reselect::<crate::native_type12::profile::Type12Profile>(
+                    manager,
+                    entity_id,
+                    retail_tick,
+                    world_fx,
+                    Some(resources),
+                    ReselectionEntry::Impact,
+                )
+                .map_err(|block| format!("{block:?}"))?;
+                crate::native_type12::Type12FamilyOwner::adopt(manager, entity_id)
+                    .map(SpecializedActorTaskOwner::NativeType12Family)
+            }
+            127 => {
+                reselect::<crate::native_type12::profile::Type127Profile>(
+                    manager,
+                    entity_id,
+                    retail_tick,
+                    world_fx,
+                    Some(resources),
+                    ReselectionEntry::Impact,
+                )
+                .map_err(|block| format!("{block:?}"))?;
+                crate::native_type12::Type12FamilyOwner::adopt(manager, entity_id)
+                    .map(SpecializedActorTaskOwner::NativeType12Family)
+            }
+            30 => {
+                reselect::<crate::native_type30::profile::Type30Profile>(
+                    manager,
+                    entity_id,
+                    retail_tick,
+                    world_fx,
+                    Some(resources),
+                    ReselectionEntry::Impact,
+                )
+                .map_err(|block| format!("{block:?}"))?;
+                crate::native_type30::Type30FamilyOwner::adopt(manager, entity_id)
+                    .map(SpecializedActorTaskOwner::NativeType30)
+            }
+            33 => {
+                reselect::<crate::native_type30::profile::Type33Profile>(
+                    manager,
+                    entity_id,
+                    retail_tick,
+                    world_fx,
+                    Some(resources),
+                    ReselectionEntry::Impact,
+                )
+                .map_err(|block| format!("{block:?}"))?;
+                crate::native_type30::Type30FamilyOwner::adopt(manager, entity_id)
+                    .map(SpecializedActorTaskOwner::NativeType30)
+            }
+            2 => {
+                reselect::<crate::native_type38::profile::Type2Profile>(
+                    manager,
+                    entity_id,
+                    retail_tick,
+                    world_fx,
+                    Some(resources),
+                    ReselectionEntry::Impact,
+                )
+                .map_err(|block| format!("{block:?}"))?;
+                crate::native_type38::Type38FamilyOwner::adopt(manager, entity_id)
+                    .map(SpecializedActorTaskOwner::NativeType38Family)
+            }
+            32 => {
+                reselect::<crate::native_type38::profile::Type32Profile>(
+                    manager,
+                    entity_id,
+                    retail_tick,
+                    world_fx,
+                    Some(resources),
+                    ReselectionEntry::Impact,
+                )
+                .map_err(|block| format!("{block:?}"))?;
+                crate::native_type38::Type38FamilyOwner::adopt(manager, entity_id)
+                    .map(SpecializedActorTaskOwner::NativeType38Family)
+            }
+            38 => {
+                reselect::<crate::native_type38::profile::Type38Profile>(
+                    manager,
+                    entity_id,
+                    retail_tick,
+                    world_fx,
+                    Some(resources),
+                    ReselectionEntry::Impact,
+                )
+                .map_err(|block| format!("{block:?}"))?;
+                crate::native_type38::Type38FamilyOwner::adopt(manager, entity_id)
+                    .map(SpecializedActorTaskOwner::NativeType38Family)
+            }
+            119 => {
+                reselect::<crate::native_type38::profile::Type119Profile>(
+                    manager,
+                    entity_id,
+                    retail_tick,
+                    world_fx,
+                    Some(resources),
+                    ReselectionEntry::Impact,
+                )
+                .map_err(|block| format!("{block:?}"))?;
+                crate::native_type38::Type38FamilyOwner::adopt(manager, entity_id)
+                    .map(SpecializedActorTaskOwner::NativeType38Family)
+            }
+            129 => {
+                reselect::<crate::native_type38::profile::Type129Profile>(
+                    manager,
+                    entity_id,
+                    retail_tick,
+                    world_fx,
+                    Some(resources),
+                    ReselectionEntry::Impact,
+                )
+                .map_err(|block| format!("{block:?}"))?;
+                crate::native_type38::Type38FamilyOwner::adopt(manager, entity_id)
+                    .map(SpecializedActorTaskOwner::NativeType38Family)
             }
             other => return Err(format!("Type{other} has no release")),
         }

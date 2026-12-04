@@ -217,6 +217,33 @@ fn run(
     })
 }
 
+/// The class1/class63 alternate a possessed body's release installs.
+pub(crate) fn run_possessed_class49_death(
+    mut frame: Class49TerminalFrame<'_>,
+    id: u32,
+) -> Result<(), Class49TerminalBlock> {
+    let receipt = begin_possessed_class49_death(
+        frame.entities,
+        id,
+        frame.resources,
+        frame.world_fx,
+        frame.retail_tick,
+    )
+    .map_err(Class49TerminalBlock::Death)?;
+    let result = terminal(&mut frame, receipt);
+    if result.is_err() {
+        match &mut frame.world {
+            Class49WorldContext::Cinematic { actor_tasks, .. } => {
+                actor_tasks.park_class49_terminal(frame.entities, id)
+            }
+            Class49WorldContext::Playing { scheduler, .. } => {
+                scheduler.park_class49_terminal(frame.entities, id)
+            }
+        }
+    }
+    result
+}
+
 /// 10C10 -> DB80 on a class63 carrier holding a carrying style. Style+2C is
 /// D040: it pops the child (16750 releases it with the carrier already
 /// dying) and, on the child's zero return, C690 -> AC60 -> 25660 installs

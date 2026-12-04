@@ -44,6 +44,8 @@ mod native_type105_construction;
 mod native_type69_construction;
 mod possessed_body;
 pub use native_type69_construction::Type69BirthRequest;
+#[cfg(test)]
+pub(crate) use possessed_body::kl_components;
 pub use possessed_body::{
     MindBallBlock, PossessedBodyBlock, PossessedBodyFrame, PossessedStaticContact,
     PossessionReleaseBlock,
@@ -2168,6 +2170,12 @@ impl Entity {
             }
         }
         if let Some(runtime) = &self.native_type30_runtime {
+            runtime.publish_model_variables(&mut vars);
+        }
+        if let Some(runtime) = &self.native_type12_runtime {
+            runtime.publish_model_variables(&mut vars);
+        }
+        if let Some(runtime) = &self.native_type38_runtime {
             runtime.publish_model_variables(&mut vars);
         }
         if let Some(runtime) = self.portable_radar_runtime {
@@ -6865,6 +6873,11 @@ impl EntityManager {
     #[cfg(test)]
     pub(crate) fn set_runtime_wind_mode_for_test(&mut self, mode: u32) {
         self.environment_physics.runtime_wind_mode = mode;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_current_wind_raw_for_test(&mut self, vector_raw: [i16; 3]) {
+        self.environment_physics.current_wind_raw = vector_raw;
     }
 
     pub(crate) fn common_environment_physics(&self) -> CommonEnvironmentPhysics {

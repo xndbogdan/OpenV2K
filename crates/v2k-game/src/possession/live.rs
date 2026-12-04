@@ -3,14 +3,20 @@
 //! its death, whose `FUN_00447280` initializer releases it.
 
 use super::{Possession, PossessionCustody};
+use crate::class49_death::NativeExplosionSourceProfile;
+use crate::class49_terminal::{
+    run_possessed_class49_death, Class49TerminalFrame, Class49WorldContext,
+};
 use crate::damage::{DamageDeliveryRecord, DamagePacket};
 use crate::entity::{EntityManager, PossessedStaticContact};
 use crate::entity_collision_state::{RetailRuntimeValue, DYING_STATE_BIT};
 use crate::gameplay_notifications::GameplayNotifications;
+use crate::intro2_radial::Intro2RadialTerminalCall;
 use crate::live_actor_checked_damage::{
     apply_live_actor_checked_damage_with_split, LethalSplitRequest, LiveActorDamageEntry,
     LiveActorDamageFeedback, LiveActorDamageRequest, LiveActorDeathEntry, LiveActorDeathResult,
 };
+use crate::player_hull::PlayerHull;
 use crate::resource_cache::ResourceCache;
 use crate::specialized_actor_task_production::SpecializedActorTaskScheduler;
 use crate::static_damage::{StaticCraterOutcome, StaticDamageOutcome, StaticDamageScheduler};
@@ -28,6 +34,16 @@ pub struct PossessionWorld<'a> {
     pub tasks: &'a mut SpecializedActorTaskScheduler,
     pub world_fx: &'a mut WorldFx,
     pub retail_tick: u32,
+}
+
+/// What a possessed death's exploding alternate (class1 or class63) writes
+/// besides the body: its radial reaches the static world and the player.
+pub struct PossessionBlast<'a> {
+    pub static_damage: &'a mut StaticDamageScheduler,
+    /// The player's hull and extra lives; `None` in a cinematic walk.
+    pub player: Option<(&'a mut PlayerHull, RetailRuntimeValue<u8>)>,
+    /// The explosions this death is nested in.
+    pub active_terminal_calls: Vec<Intro2RadialTerminalCall>,
 }
 
 fn hold_empty(entities: &EntityManager, body: u32) -> bool {
@@ -68,8 +84,18 @@ pub struct Released {
 /// the hold: a body that still carries keeps its row.
 pub fn release(
     world: &mut PossessionWorld<'_>,
-    resources: &ResourceCache,
+    resources: &mut ResourceCache,
     custody: PossessionCustody,
+) -> Released {
+    release_with(world, resources, custody, None)
+}
+
+/// [`release`] from a death, whose dying alternate may explode.
+fn release_with(
+    world: &mut PossessionWorld<'_>,
+    resources: &mut ResourceCache,
+    custody: PossessionCustody,
+    blast: Option<(&mut GameplayNotifications, PossessionBlast<'_>)>,
 ) -> Released {
     let PossessionCustody {
         state: Possession { body, craft, .. },
@@ -95,7 +121,50 @@ pub fn release(
         .iter_all()
         .find(|entity| entity.id == body)
         .is_some_and(|entity| crate::native_type31::type31_row(entity).is_some());
-    let behavior_stop = if dying && quiet {
+    let explodes = world
+        .entities
+        .iter_all()
+        .find(|entity| entity.id == body)
+        .and_then(crate::class49_death::source_profile)
+        .is_some_and(|profile| {
+            matches!(
+                profile,
+                NativeExplosionSourceProfile::Type38Family(_)
+                    | NativeExplosionSourceProfile::Type12Family(_)
+            )
+        });
+    let behavior_stop = if dying && explodes {
+        match blast {
+            Some((notifications, blast)) => {
+                // The body is no longer the controller's when its radial runs.
+                world.tasks.possession = None;
+                let frame = Class49TerminalFrame {
+                    entities: &mut *world.entities,
+                    resources: &mut *resources,
+                    world_fx: &mut *world.world_fx,
+                    static_damage: blast.static_damage,
+                    notifications,
+                    retail_tick: world.retail_tick,
+                    world: match blast.player {
+                        Some((player_hull, extra_lives)) => Class49WorldContext::Playing {
+                            scheduler: &mut *world.tasks,
+                            player_hull,
+                            extra_lives,
+                            active_terminal_calls: blast.active_terminal_calls,
+                        },
+                        None => Class49WorldContext::Cinematic {
+                            actor_tasks: &mut *world.tasks,
+                            active_terminal_calls: blast.active_terminal_calls,
+                        },
+                    },
+                };
+                run_possessed_class49_death(frame, body)
+                    .err()
+                    .map(|block| format!("dying alternate: {block:?}"))
+            }
+            None => Some("dying alternate: an explosion outside a death".to_owned()),
+        }
+    } else if dying && quiet {
         crate::native_type31::death::publish_quiet_dying_alternate(world.entities, body)
             .err()
             .map(|block| format!("dying alternate: {block:?}"))
@@ -202,11 +271,12 @@ pub enum PossessedContactBlock {
 pub fn deliver_static_contact(
     world: &mut PossessionWorld<'_>,
     resources: &mut ResourceCache,
-    static_damage: &mut StaticDamageScheduler,
+    blast: PossessionBlast<'_>,
     notifications: &mut GameplayNotifications,
     contact: PossessedStaticContact,
     custody: PossessionCustody,
 ) -> Result<Option<Released>, PossessedContactBlock> {
+    let static_damage = &mut *blast.static_damage;
     if let Some((sound, position)) = contact.contact_sound {
         world
             .world_fx
@@ -263,7 +333,8 @@ pub fn deliver_static_contact(
         contact.contact.cell,
         delivery.packet,
     )?;
-    checked_damage(world, resources, notifications, delivery, custody).map(|(released, _)| released)
+    checked_damage(world, resources, notifications, delivery, custody, blast)
+        .map(|(released, _)| released)
 }
 
 /// A packet to the static object in `cell`, if one still stands there.
@@ -343,9 +414,10 @@ pub fn drop_cargo(
 /// it (`FUN_004475F0`) and, the craft waiting at `+6C`, releases it.
 pub fn die(
     world: &mut PossessionWorld<'_>,
-    resources: &ResourceCache,
+    resources: &mut ResourceCache,
     notifications: &mut GameplayNotifications,
     custody: PossessionCustody,
+    blast: PossessionBlast<'_>,
 ) -> Result<Released, PossessedContactBlock> {
     let body = custody.state.body;
     let entity = world
@@ -396,7 +468,12 @@ pub fn die(
     world
         .world_fx
         .emit_player_wreck_burst_raw(position, extent, sea_level, body, body_type);
-    Ok(release(world, resources, custody))
+    Ok(release_with(
+        world,
+        resources,
+        custody,
+        Some((notifications, blast)),
+    ))
 }
 
 /// A particle reaching the possessed body: `FUN_00410EB0` (a primary hit
@@ -410,10 +487,11 @@ pub fn die(
 /// 5 particle).
 pub fn hit_by_particle(
     world: &mut PossessionWorld<'_>,
-    resources: &ResourceCache,
+    resources: &mut ResourceCache,
     notifications: &mut GameplayNotifications,
     impact: crate::world_fx::ParticleEntityImpact,
     custody: PossessionCustody,
+    blast: PossessionBlast<'_>,
 ) -> Result<Option<Released>, PossessedContactBlock> {
     use crate::damage::EntityHitEntry;
     use crate::entity_collision_state::active_model_slot_from_state_flags;
@@ -479,7 +557,8 @@ pub fn hit_by_particle(
     entity.set_velocity_raw(body.linear_velocity_xyz_raw);
     entity.set_rotation_heading_pitch_roll_raw(body.angular_heading_pitch_roll_raw);
     let entity_type = entity.entity_type;
-    let (released, filtered) = checked_damage(world, resources, notifications, delivery, custody)?;
+    let (released, filtered) =
+        checked_damage(world, resources, notifications, delivery, custody, blast)?;
     if primary && filtered != 0 {
         let metadata = world
             .entities
@@ -535,12 +614,14 @@ pub fn hit_by_particle(
 /// its death, which releases it. Returns the release and the filtered damage.
 fn checked_damage(
     world: &mut PossessionWorld<'_>,
-    resources: &ResourceCache,
+    resources: &mut ResourceCache,
     notifications: &mut GameplayNotifications,
     delivery: DamageDeliveryRecord,
     custody: PossessionCustody,
+    blast: PossessionBlast<'_>,
 ) -> Result<(Option<Released>, i32), PossessedContactBlock> {
     let mut released = None;
+    let mut blast = Some(blast);
     let tasks = &mut *world.tasks;
     let retail_tick = world.retail_tick;
     let result = apply_live_actor_checked_damage_with_split(
@@ -576,7 +657,16 @@ fn checked_damage(
                     split,
                 )?;
             }
-            released = Some(die(&mut world, resources, feedback.notifications, custody)?);
+            let blast = blast
+                .take()
+                .ok_or(PossessedContactBlock::Death("second death"))?;
+            released = Some(die(
+                &mut world,
+                resources,
+                feedback.notifications,
+                custody,
+                blast,
+            )?);
             Ok::<_, PossessedContactBlock>(LiveActorDeathResult {
                 returned_nonzero: true,
                 publication: None::<()>,
@@ -641,6 +731,11 @@ pub(crate) fn possessed_particle_hit(
         frame.notifications,
         impact,
         custody,
+        PossessionBlast {
+            static_damage: frame.static_damage,
+            player: Some((frame.player_hull, frame.extra_lives)),
+            active_terminal_calls: Vec::new(),
+        },
     );
     match result {
         Ok(released) => {
@@ -660,7 +755,11 @@ pub(crate) fn possessed_particle_hit(
 /// lethal hit runs its death, which releases it inside the damage call.
 pub(crate) struct PossessedRadialCallbacks<'a> {
     pub scheduler: &'a mut SpecializedActorTaskScheduler,
-    pub resources: &'a ResourceCache,
+    pub resources: &'a mut ResourceCache,
+    pub static_damage: &'a mut StaticDamageScheduler,
+    pub player_hull: &'a mut PlayerHull,
+    pub extra_lives: RetailRuntimeValue<u8>,
+    pub active_terminal_calls: &'a [Intro2RadialTerminalCall],
     pub custody: super::PossessionCustody,
     pub released: Option<Released>,
 }
@@ -732,6 +831,11 @@ impl crate::entity::DynamicRadialLiveCallbacks for PossessedRadialCallbacks<'_> 
             self.resources,
             notifications,
             self.custody,
+            PossessionBlast {
+                static_damage: self.static_damage,
+                player: Some((self.player_hull, self.extra_lives)),
+                active_terminal_calls: self.active_terminal_calls.to_vec(),
+            },
         );
         Some(match result {
             Ok(released) => {
@@ -755,6 +859,7 @@ impl crate::entity::DynamicRadialLiveCallbacks for PossessedRadialCallbacks<'_> 
 pub(crate) fn possessed_pair_damage(
     frame: &mut crate::intro2_contacts::Intro2ContactFrame<'_>,
     delivery: DamageDeliveryRecord,
+    player: Option<(&mut PlayerHull, RetailRuntimeValue<u8>)>,
 ) -> Result<(), PossessedContactBlock> {
     let custody = frame
         .actor_tasks
@@ -771,6 +876,11 @@ pub(crate) fn possessed_pair_damage(
         frame.notifications,
         delivery,
         custody,
+        PossessionBlast {
+            static_damage: frame.static_damage,
+            player,
+            active_terminal_calls: Vec::new(),
+        },
     )?;
     if released.is_some() {
         frame.actor_tasks.possession = None;

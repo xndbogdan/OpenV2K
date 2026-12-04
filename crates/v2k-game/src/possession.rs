@@ -26,9 +26,11 @@ const MIND_BALL_RING_INSTANCES: usize = 4;
 const MIND_BALL_PHASE_US: i32 = 500_000;
 const MIND_BALL_RETURN_BASE_US: i32 = 250_000;
 
-/// The types whose Player Control the port runs: A/B/C/D[E][H][J] bodies
-/// with no swimming (Sub-F) or flight styles.
-pub const PLAYER_CONTROL_TYPES: [u32; 12] = [16, 17, 18, 26, 28, 53, 58, 73, 76, 77, 94, 122];
+/// The types whose Player Control the port runs: A/B/C/D[E][H][J][K][L]
+/// bodies with no swimming (Sub-F) or flight styles.
+pub const PLAYER_CONTROL_TYPES: [u32; 21] = [
+    2, 12, 16, 17, 18, 26, 28, 30, 32, 33, 38, 53, 58, 73, 76, 77, 94, 119, 122, 127, 129,
+];
 
 /// Whether `entity` is a [`PLAYER_CONTROL_TYPES`] body its native owner
 /// built, which then takes it back at the release.
@@ -48,6 +50,12 @@ pub fn native_allocation_authenticates(entity: &crate::entity::Entity) -> bool {
         || crate::native_type76::allocation_authenticates(entity)
         || crate::intro2_type94::intro2_type94_allocation_authenticates(entity)
         || crate::native_type122::type122_allocation_authenticates(entity)
+        // Both rows, 12 and 127.
+        || crate::native_type12::allocation_authenticates(entity)
+        // Both rows, 30 and 33.
+        || crate::native_type30::allocation_authenticates(entity)
+        // 2, 32, 38, 119 and 129; the family's turrets pass no type list.
+        || crate::native_type38::allocation_authenticates(entity)
 }
 
 /// The controller words a takeover changes: `+68` the controlled body, `+6C`
