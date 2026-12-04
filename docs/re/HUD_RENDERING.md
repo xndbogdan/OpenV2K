@@ -56,7 +56,10 @@ screen-up. Marker range is
 `d = 2*isqrt((dx*dx >> 2) + (dz*dz >> 2))`. The `d < 0x4000` test selects the
 normal `sin_q15[d >> 2]` projection and blinking marker variant; it is not a
 range cull. At and beyond `0x4000`, retail substitutes saturated Q31 sine and
-pins the marker toward the globe rim. The M screen likewise presents the fixed
+pins the marker toward the globe rim. A near blip's halo (`0044B144`) shows
+when `(tick / 20 + slot) & 1` is set, `slot` being the low ten bits of the
+body handle's high word, so bodies built one after the other pulse in turn; the
+port uses its body id, which counts in the same order. The M screen likewise presents the fixed
 full 256x256 world (X left-to-right, Z inverted vertically), with no
 recentering, rotation, pan, zoom, or discovery mask.
 

@@ -550,8 +550,14 @@ impl GameplayRadar {
         let distance = integer_sqrt(distance_input.max(0) as u64).saturating_mul(2) as i32;
         let center_x = self.config.width as i32 / 2;
         let center_y = self.config.height as i32 / 2;
+        // 44B144: a near blip's halo shows when the tick's 20s plus its body
+        // handle's slot is odd, so bodies built one after the other pulse in
+        // turn. The port's id is that creation order (a constant offset from
+        // the slot only shifts the whole blink). Retail recycles freed slots
+        // once its 255 have been used; which blips then pulse together depends
+        // on the whole session and is not carried.
         let variant = if distance < 0x4000 {
-            ((retail_tick / 20) & 1) as u8
+            ((retail_tick / 20).wrapping_add(entity.id) & 1) as u8
         } else {
             0
         };
@@ -569,10 +575,6 @@ impl GameplayRadar {
                 q31_mul(sine_q31, dz_i32.wrapping_mul(self.config.height as i32) / 2) / distance;
             (center_x + projected_x, center_y - projected_y)
         };
-
-        // The high word of retail's allocation handle is not retained by
-        // Entity yet. `variant` therefore uses only the proven process-time
-        // half of the parity.
 
         let (palette_index, shape) =
             marker_style(capabilities, entity.collision.state_flags_at_0x08, variant)?;
@@ -1660,6 +1662,31 @@ mod tests {
                 "type={entity_type} cap={capability:#x} state={state:?}"
             );
         }
+    }
+
+    #[v2k_test_support::retail_test]
+    fn near_blips_of_consecutive_bodies_pulse_in_turn() {
+        let (_session, presenter) = presentation_fixture();
+        let player =
+            Entity::unresolved_port_entity(1, crate::entity::EntityKind::from_type(46), 46);
+        let coverage = vec![0x11; COVERAGE_BYTES];
+        let indices = vec![0; WORLD_PIXELS];
+        let terrain = TerrainRadarView {
+            coverage: &coverage,
+            indices: &indices,
+            revision: 1,
+        };
+        let halo = |id: u32, tick: u32| {
+            let mut entity =
+                Entity::unresolved_port_entity(id, crate::entity::EntityKind::from_type(2), 2);
+            entity.capability_flags = 4;
+            entity.collision.state_flags_at_0x08 = RetailStateWord::exact(0x80);
+            let marker = presenter.hud_marker(terrain, &player, &entity, tick, &mut || 0);
+            marker.unwrap().shape & 1 == 1
+        };
+        assert_eq!([halo(2, 0), halo(3, 0)], [false, true]);
+        assert_eq!([halo(2, 19), halo(3, 19)], [false, true]);
+        assert_eq!([halo(2, 20), halo(3, 20)], [true, false]);
     }
 
     #[v2k_test_support::retail_test]
