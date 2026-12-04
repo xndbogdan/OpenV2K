@@ -4,6 +4,8 @@
 //! positional sounds through shared world systems.  Keeping this state out of
 //! the opening renderer lets Intro2 use the same path as later gameplay.
 
+use crate::common_mover::type9_attitude::Type9BodyBasis;
+use crate::native_model_frame::NativeModelFrame;
 use std::borrow::Cow;
 use std::collections::{BTreeSet, VecDeque};
 
@@ -820,7 +822,7 @@ pub struct PositionalSoundEvent {
 /// One active entity's selected Section-8 collision model.
 ///
 /// `radius_raw` comes from the active Section-8 model header at `+0x0A` and
-/// remains in retail unsigned 8.8 units. `orientation_world_from_model` is the
+/// remains in retail unsigned 8.8 units. `body_basis` is the
 /// entity's live local-to-world basis; retail stores the equivalent matrix as
 /// signed Q31 and uses it to forward-transform authored primitive centers.
 #[derive(Debug, Clone)]
@@ -829,7 +831,7 @@ pub struct EntityCollisionModel {
     pub center_world: [f32; 3],
     pub radius_raw: u16,
     pub model_id: usize,
-    pub orientation_world_from_model: [[f32; 3]; 3],
+    pub body_basis: Type9BodyBasis,
     pub anim_vars: AnimVars,
     /// Live state word at `+0x08` for state-gated callbacks (attached-follow
     /// branch selection). `None` when the projection could not resolve it.
@@ -5907,7 +5909,9 @@ impl ParticleAttachmentOwner {
             position_raw: world_position_to_raw(model.center_world),
             state_flags_at_0x08: model.state_flags_at_0x08,
             capability_flags_at_0x64: model.capability_flags_at_0x64,
-            basis: ParticleAttachmentBasis::Projected(model.orientation_world_from_model),
+            basis: ParticleAttachmentBasis::Projected(
+                model.body_basis.orientation_world_from_model(),
+            ),
         }
     }
 }
@@ -6914,7 +6918,9 @@ fn exact_static_tile_probe<P: CollisionModelPool + ?Sized>(
         }
 
         let query_delta = raw_position_delta(probe_raw, center_raw).map(f64::from);
-        match model.collide_sphere_raw(query_delta, scan_radius_raw, anim_vars, model_pool) {
+        let frame = NativeModelFrame::unrotated();
+        match model.collide_sphere_raw(query_delta, scan_radius_raw, &frame, anim_vars, model_pool)
+        {
             Ok(None) => None,
             // Missing interpreter coverage is not an authored miss. Keep
             // the already-successful retail broad sphere conservatively,
@@ -7138,16 +7144,13 @@ fn exact_model_probe<P: CollisionModelPool + ?Sized>(
             return Some(entity.entity_id);
         };
         let world_delta = raw_position_delta(probe_raw, entity_raw).map(f64::from);
-        let basis = entity
-            .orientation_world_from_model
-            .map(|row| row.map(f64::from));
         // Retail forward-transforms authored centers with the entity's Q31
         // basis. This matters for opcode 0x8F: inverse-transforming the query
         // would turn its query-frame AABB into an oriented box.
-        match model.collide_sphere_raw_oriented(
+        match model.collide_sphere_raw(
             world_delta,
             query_radius_raw,
-            basis,
+            &NativeModelFrame::contact(entity.body_basis),
             &entity.anim_vars,
             model_pool,
         ) {
@@ -8719,7 +8722,11 @@ mod tests {
             center_world,
             radius_raw,
             model_id: 0,
-            orientation_world_from_model: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            body_basis: crate::common_mover::type9_attitude::Type9BodyBasis {
+                lateral: [i32::MAX, 0, 0],
+                up: [0, i32::MAX, 0],
+                forward: [0, 0, i32::MAX],
+            },
             anim_vars: AnimVars::default(),
             state_flags_at_0x08: Some(0),
             capability_flags_at_0x64: 0,

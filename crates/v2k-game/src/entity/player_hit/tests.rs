@@ -1094,7 +1094,11 @@ fn authored_class6_traversal_reaches_the_playing_player_cure_bridge() {
         center_world: [0.0; 3],
         radius_raw: session.cache.global_model(41).unwrap().collision_radius_raw,
         model_id: 41,
-        orientation_world_from_model: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        body_basis: crate::common_mover::type9_attitude::Type9BodyBasis {
+            lateral: [i32::MAX, 0, 0],
+            up: [0, i32::MAX, 0],
+            forward: [0, 0, i32::MAX],
+        },
         anim_vars: crate::player::PlayerCraft::new().anim_vars(),
         state_flags_at_0x08: Some(
             CHECKED_DAMAGE_ENABLED_STATE_BIT | ACTIVE_MODEL_SLOT_HIGH_STATE_BIT,

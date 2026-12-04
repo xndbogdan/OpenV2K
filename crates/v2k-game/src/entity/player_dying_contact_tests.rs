@@ -84,7 +84,7 @@ fn level1_dying_terrain_uses_real_entry_model_and_hook_velocity_for_the_physical
     let continuation = begin_player_terrain_contact(
         &ground,
         entry_model,
-        [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+        crate::common_mover::type9_attitude::Type9BodyBasis::from_angle_words(0, 0, 0),
         &Default::default(),
         PlayerTerrainStyleCallback::DyingBounce(PlayerDyingSurfaceContactFrame {
             request: style(&manager),

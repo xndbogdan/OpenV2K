@@ -2615,14 +2615,18 @@ impl Entity {
     /// `FUN_00419C90` hands the effect walk the stored matrix, tilt and all;
     /// the angle words stand in only where no writer has run.
     pub fn effect_walk_frame(&self) -> NativeModelFrame {
-        let basis = match self.physical_body_basis_q31 {
+        NativeModelFrame::world(self.position_raw(), self.stored_or_angle_basis())
+    }
+
+    /// The stored matrix; the angle words stand in only where no writer has run.
+    pub fn stored_or_angle_basis(&self) -> Type9BodyBasis {
+        match self.physical_body_basis_q31 {
             RetailRuntimeValue::Known(basis) => basis,
             RetailRuntimeValue::Unresolved => {
                 let [heading, pitch, roll] = self.rotation_heading_pitch_roll_raw();
                 Type9BodyBasis::from_angle_words(heading, pitch, roll)
             }
-        };
-        NativeModelFrame::world(self.position_raw(), basis)
+        }
     }
 
     /// Atomically commit entity `+0xA2/+0xA4/+0xA6` in contiguous storage order.

@@ -12,11 +12,13 @@
 //! the common physical/damage tail. The water plane is deliberately absent:
 //! retail lets the craft cross it, while the terrain below remains solid.
 
+use crate::common_mover::type9_attitude::Type9BodyBasis;
 use crate::damage::{DamageDeliveryRecord, DamagePacket};
 #[cfg(test)]
 use crate::entity_behavior::behavior_program;
 use crate::entity_behavior::BehaviorContextRuntime;
 use crate::entity_collision_state::RetailRuntimeValue;
+use crate::native_model_frame::NativeModelFrame;
 use crate::player::VehicleMode;
 use crate::player_contact_style::{
     apply_player_dying_surface_contact, player_surface_style, PlayerContactStyleBlock,
@@ -175,7 +177,7 @@ pub struct PlayerTerrainContactContinuation {
 pub fn resolve_player_terrain_contact<'a>(
     terrain: &TerrainGrid,
     active_model: &ModelEntry,
-    active_model_to_world_basis: [[f64; 3]; 3],
+    active_model_basis: Type9BodyBasis,
     active_anim_vars: &AnimVars,
     style_request: impl Into<PlayerTerrainStyleCallback<'a>>,
     position_raw: &mut [i16; 3],
@@ -185,7 +187,7 @@ pub fn resolve_player_terrain_contact<'a>(
     begin_player_terrain_contact(
         terrain,
         active_model,
-        active_model_to_world_basis,
+        active_model_basis,
         active_anim_vars,
         style_request,
         position_raw,
@@ -202,7 +204,7 @@ pub fn resolve_player_terrain_contact<'a>(
 pub fn begin_player_terrain_contact<'a>(
     terrain: &TerrainGrid,
     active_model: &ModelEntry,
-    active_model_to_world_basis: [[f64; 3]; 3],
+    active_model_basis: Type9BodyBasis,
     active_anim_vars: &AnimVars,
     style_request: impl Into<PlayerTerrainStyleCallback<'a>>,
     position_raw: &mut [i16; 3],
@@ -213,7 +215,7 @@ pub fn begin_player_terrain_contact<'a>(
         .collide_terrain_raw_oriented(
             terrain,
             *position_raw,
-            active_model_to_world_basis,
+            &NativeModelFrame::contact(active_model_basis),
             active_anim_vars,
         )
         .map_err(TerrainContactError::CollisionProgram)?

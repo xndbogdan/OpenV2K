@@ -10,6 +10,7 @@
 //! A late failure parks the actual scheduler owner: committed effects cannot
 //! be replayed by another contact visit or overwritten by the next task tick.
 
+use crate::native_model_frame::NativeModelFrame;
 use crate::{
     damage::{DamageDeliveryRecord, DamagePacket},
     entity::{Entity, EntityManager},
@@ -322,9 +323,7 @@ fn resolve(
         .collide_terrain_raw_oriented(
             context.terrain,
             entity.position_raw(),
-            basis
-                .orientation_world_from_model()
-                .map(|row| row.map(f64::from)),
+            &NativeModelFrame::contact(basis),
             &entity.presentation_anim_vars(frame.retail_tick),
         )
         .map_err(Block::Collision)?;

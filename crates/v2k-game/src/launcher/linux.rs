@@ -160,6 +160,7 @@ struct Pending {
     fix_window_monitor: bool,
     fix_net_messages: bool,
     fix_explosion_light: bool,
+    fix_ptero: bool,
     pad_pause: bool,
     pad_notice: bool,
     pad_prompts: bool,
@@ -531,6 +532,7 @@ impl Launcher {
             fix_window_monitor: config.fixes.window_keeps_monitor,
             fix_net_messages: config.fixes.network_messages_push_down,
             fix_explosion_light: config.fixes.explosion_ground_light,
+            fix_ptero: config.fixes.ptero_ground_contact,
             pad_pause: config.fixes.pad_removal_pause,
             pad_notice: config.fixes.pad_notice,
             pad_prompts: config.fixes.pad_prompts,
@@ -586,6 +588,7 @@ impl Launcher {
         config.fixes.window_keeps_monitor = pending.fix_window_monitor;
         config.fixes.network_messages_push_down = pending.fix_net_messages;
         config.fixes.explosion_ground_light = pending.fix_explosion_light;
+        config.fixes.ptero_ground_contact = pending.fix_ptero;
         config.fixes.pad_removal_pause = pending.pad_pause;
         config.fixes.pad_notice = pending.pad_notice;
         config.fixes.pad_prompts = pending.pad_prompts;
@@ -841,6 +844,10 @@ impl Launcher {
                 ui.checkbox(
                     &mut p.fix_explosion_light,
                     "Explosions light the ground (retail: never shows)",
+                );
+                ui.checkbox(
+                    &mut p.fix_ptero,
+                    "A pterodactyl touching the ground isn't thrown into the sky",
                 );
             });
             group(ui, |ui| {

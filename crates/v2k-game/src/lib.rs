@@ -282,6 +282,8 @@ pub mod split_and_explode;
 pub mod static_contact;
 pub mod static_damage;
 pub mod static_damage_live;
+#[cfg(test)]
+mod static_graze_replay_tests;
 pub mod static_kind_catalog;
 pub mod static_objects;
 pub mod static_terrain_burn;

@@ -7,8 +7,8 @@
 
 use crate::damage::EntityHitEntry;
 use crate::entity::{
-    CheckedProjectileDamageOutcome, CheckedProjectileDamageRequest, Entity, EntityKind,
-    EntityManager, Fun00411250Applied, Fun00411250Type9DamageOutcome,
+    CheckedProjectileDamageOutcome, CheckedProjectileDamageRequest, EntityKind, EntityManager,
+    Fun00411250Applied, Fun00411250Type9DamageOutcome,
 };
 use crate::entity_collision_state::{particle_model_collision_eligible, RetailRuntimeValue};
 use crate::gameplay_notifications::GameplayNotifications;
@@ -373,7 +373,7 @@ pub fn intro2_particle_collision_models(
                 center_world: entity.position,
                 radius_raw,
                 model_id,
-                orientation_world_from_model: physical_orientation(entity),
+                body_basis: entity.stored_or_angle_basis(),
                 // FCE0 supplies the type+78 callback words and live entity+5C
                 // context to 6AEF0, just as the physical model submission.
                 anim_vars: entity.presentation_anim_vars(retail_tick),
@@ -387,15 +387,6 @@ pub fn intro2_particle_collision_models(
         }
     }
     projection
-}
-
-fn physical_orientation(entity: &Entity) -> [[f32; 3]; 3] {
-    match entity.physical_body_basis_q31() {
-        RetailRuntimeValue::Known(basis) => basis.orientation_world_from_model(),
-        RetailRuntimeValue::Unresolved => {
-            v2k_render::orientation_from_ypr(std::f32::consts::FRAC_PI_2 - entity.heading, 0.0, 0.0)
-        }
-    }
 }
 
 fn deliver_entity_impact(

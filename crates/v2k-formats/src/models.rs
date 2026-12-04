@@ -558,10 +558,10 @@ pub enum ModelCollisionError {
     },
 }
 
-/// One node's integer frame for the staged-effect walk. Retail builds every
-/// point in whole numbers, each Q31 product truncated on its own, so the walk
-/// takes the engine's native slot resolver rather than the float one.
-pub trait StagedEffectFrame: Sized {
+/// One node's integer frame for the staged-effect and contact walks. Retail
+/// builds every point in whole numbers, each Q31 product truncated on its own,
+/// so both walks take the engine's native slot resolver.
+pub trait NativeNodeFrame: Sized {
     /// This node's point for a slot, in the root's frame.
     fn point(&self, model: &ModelEntry, vars: &AnimVars, slot: u16) -> Option<[i32; 3]>;
     /// The op-`0x05` child: origin at `attach_slot`, importing `linked_slots`.
@@ -573,6 +573,9 @@ pub trait StagedEffectFrame: Sized {
         linked_slots: &[u16],
         basis: &ModelNativeInstanceFrame,
     ) -> Option<Self>;
+    /// Return this node's origin and clear it. `FUN_0046AF20` zeroes every
+    /// context origin and carries a child's attachment in the query offset.
+    fn take_origin(&mut self) -> [i32; 3];
 }
 
 /// One opcode-`0x8E` candidate visited by retail `FUN_00419D90`.
@@ -2299,7 +2302,7 @@ struct StagedEffectInterpreter<'a, P: CollisionModelPool + ?Sized> {
 
 impl<P: CollisionModelPool + ?Sized> StagedEffectInterpreter<'_, P> {
     #[allow(clippy::too_many_arguments)]
-    fn run<F: StagedEffectFrame>(
+    fn run<F: NativeNodeFrame>(
         &self,
         model: &ModelEntry,
         frame: &F,
@@ -2638,29 +2641,30 @@ impl CollisionPrimitiveTable for BoxQuery {
 
 /// Table `004D4968` (`FUN_0046AE40`): each primitive of the moving model
 /// walks the whole target program through the matching query table.
-struct ModelPairQuery<'a, P: CollisionModelPool + ?Sized> {
+struct ModelPairQuery<'a, F: NativeNodeFrame, P: CollisionModelPool + ?Sized> {
     target: &'a ModelEntry,
-    target_basis: [[f64; 3]; 3],
+    target_frame: &'a F,
     target_vars: &'a AnimVars,
     pool: &'a P,
 }
 
-impl<P: CollisionModelPool + ?Sized> ModelPairQuery<'_, P> {
+impl<F: NativeNodeFrame, P: CollisionModelPool + ?Sized> ModelPairQuery<'_, F, P> {
     fn walk_target<T: CollisionPrimitiveTable>(&self, table: &mut T) -> CollisionResult {
         walk_collision_program(
             self.pool,
             self.target,
-            self.target_basis,
-            [0.0; 3],
+            self.target_frame,
+            [0; 3],
             self.target_vars,
-            None,
             0,
             table,
         )
     }
 }
 
-impl<P: CollisionModelPool + ?Sized> CollisionPrimitiveTable for ModelPairQuery<'_, P> {
+impl<F: NativeNodeFrame, P: CollisionModelPool + ?Sized> CollisionPrimitiveTable
+    for ModelPairQuery<'_, F, P>
+{
     // FUN_00469B70
     fn sphere(&mut self, center: [f64; 3], radius: u32) -> CollisionResult {
         self.walk_target(&mut SphereQuery {
@@ -2721,17 +2725,28 @@ impl CollisionPrimitiveTable for TerrainQuery<'_> {
 /// `table`. Retail returns no contact for a model whose collision radius
 /// (header `+0x0A`) is zero, at every level including collision children.
 #[allow(clippy::too_many_arguments)]
-fn walk_collision_program<P, T>(
+/// `PortFixes::ptero_ground_contact`: whether a point the intrinsic table
+/// pins at height -0x7FFF (`FUN_0046EB60`) takes no contact. Retail tests it,
+/// and only the ground is ever that deep.
+static IGNORE_PINNED_COLLISION_POINTS: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(true);
+
+/// Set once from the run's port fixes.
+pub fn set_ignore_pinned_collision_points(ignore: bool) {
+    IGNORE_PINNED_COLLISION_POINTS.store(ignore, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn walk_collision_program<F, P, T>(
     pool: &P,
     model: &ModelEntry,
-    model_to_frame_basis: [[f64; 3]; 3],
-    model_origin: [f64; 3],
+    frame: &F,
+    offset: [i32; 3],
     vars: &AnimVars,
-    linked: Option<&LinkedModelSlots>,
     depth: u8,
     table: &mut T,
 ) -> CollisionResult
 where
+    F: NativeNodeFrame,
     P: CollisionModelPool + ?Sized,
     T: CollisionPrimitiveTable,
 {
@@ -2754,13 +2769,22 @@ where
     let mut previous_hit = None;
     let mut group_end = None;
     let mut group_active = false;
-    // The context's mount basis (ctx+0xC4) in model axes, written by 0x30.
-    // Retail never seeds it for a collision context, so a rotation or a
-    // code-6 child before this program's first 0x30 permutation stays a stop.
-    let mut mount: Option<[[f64; 3]; 3]> = None;
+    // The context's mount basis (ctx+0xC4), written by 0x30. Retail never
+    // seeds it for a collision context, so a rotation or a code-6 child before
+    // this program's first 0x30 permutation stays a stop.
+    let mut mount = Vec::new();
+    let model_origin = offset.map(f64::from);
+    // Whole numbers: the node's own point plus every attachment above it.
+    let ignore_pinned = IGNORE_PINNED_COLLISION_POINTS.load(std::sync::atomic::Ordering::Relaxed);
     let point = |slot: u16| {
-        resolve_collision_slot(model, slot, vars, linked)
-            .map(|local| transform_collision_point(model_to_frame_basis, model_origin, local))
+        frame
+            .point(model, vars, slot)
+            .filter(|local| !(ignore_pinned && local[1] == -0x7FFF))
+            .map(|local| {
+                std::array::from_fn::<_, 3, _>(|axis| {
+                    f64::from(local[axis].wrapping_add(offset[axis]))
+                })
+            })
     };
 
     while pc < program.len() {
@@ -2907,15 +2931,9 @@ where
             // Mount basis (`collision_mount_op`).
             0x30 => {
                 pc = collision_mount_op(program, pc, vars, |command| match command {
-                    ModelNativeMountCommand::Parent(code) => {
-                        mount = Some(permute_negate(&IDENTITY3, code))
-                    }
-                    ModelNativeMountCommand::Rotate { axis, angle } => {
-                        if let Some(basis) = mount.as_mut() {
-                            rotate_mount_basis(basis, axis, angle);
-                        }
-                    }
-                    _ => {}
+                    ModelNativeMountCommand::Rotate { .. } if mount.is_empty() => {}
+                    ModelNativeMountCommand::Rotate { .. } => mount.push(command),
+                    _ => mount = vec![command],
                 })
                 .ok_or(ModelCollisionError::Truncated { pc, opcode })?;
             }
@@ -2943,48 +2961,40 @@ where
                 }
                 // Code 6 copies the mount basis (FUN_0046B6D0); without an
                 // earlier 0x30 in this context retail would read an unseeded one.
-                let child_local_basis = if orientation_code & 7 == 6 {
-                    transpose_basis(
-                        mount.ok_or(ModelCollisionError::UnsupportedOpcode { pc, opcode })?,
-                    )
+                let basis = if orientation_code & 7 != 6 {
+                    ModelNativeInstanceFrame::Parent(orientation_code)
+                } else if mount.is_empty() {
+                    return Err(ModelCollisionError::UnsupportedOpcode { pc, opcode });
                 } else {
-                    transpose_basis(permute_negate(&IDENTITY3, orientation_code))
+                    ModelNativeInstanceFrame::Mount(mount.clone())
                 };
                 let child =
                     pool.collision_model(child_id)
                         .ok_or(ModelCollisionError::MissingChild {
                             global_id: child_id,
                         })?;
-                let Some(attach_pos) = resolve_collision_slot(model, attach_slot, vars, linked)
+                let remap_slots = (payload + 6..next)
+                    .step_by(2)
+                    .filter_map(|offset| collision_u16(program, offset))
+                    .collect::<Vec<_>>();
+                // Imported slots keep the parent's points as they are
+                // (FUN_00470410): the attachment moves them a second time.
+                let Some(mut child_frame) =
+                    frame.child(model, vars, attach_slot, &remap_slots, &basis)
                 else {
                     scratch = None;
                     scratch_hit = false;
                     pc = next;
                     continue;
                 };
-                let child_origin =
-                    transform_collision_point(model_to_frame_basis, model_origin, attach_pos);
-                let child_basis = mat3_mul_f64(model_to_frame_basis, child_local_basis);
-                let remap_slots = (payload + 6..next)
-                    .step_by(2)
-                    .filter_map(|offset| collision_u16(program, offset))
-                    .collect::<Vec<_>>();
-                let child_linked = build_collision_child_links(
-                    model,
-                    linked,
-                    &remap_slots,
-                    vars,
-                    attach_pos,
-                    child_local_basis,
-                );
+                let attach = child_frame.take_origin();
                 // A child replaces the last callback result, including a miss.
                 scratch = walk_collision_program(
                     pool,
                     child,
-                    child_basis,
-                    child_origin,
+                    &child_frame,
+                    std::array::from_fn(|axis| offset[axis].wrapping_add(attach[axis])),
                     vars,
-                    Some(&child_linked),
                     depth + 1,
                     table,
                 )?;
@@ -3387,97 +3397,6 @@ fn collision_cylinder_hit(
     })
 }
 
-fn mat3_apply_f64(matrix: [[f64; 3]; 3], vector: [f64; 3]) -> [f64; 3] {
-    [
-        matrix[0][0] * vector[0] + matrix[0][1] * vector[1] + matrix[0][2] * vector[2],
-        matrix[1][0] * vector[0] + matrix[1][1] * vector[1] + matrix[1][2] * vector[2],
-        matrix[2][0] * vector[0] + matrix[2][1] * vector[1] + matrix[2][2] * vector[2],
-    ]
-}
-
-fn mat3_mul_f64(a: [[f64; 3]; 3], b: [[f64; 3]; 3]) -> [[f64; 3]; 3] {
-    std::array::from_fn(|row| {
-        std::array::from_fn(|column| {
-            a[row][0] * b[0][column] + a[row][1] * b[1][column] + a[row][2] * b[2][column]
-        })
-    })
-}
-
-fn transform_collision_point(basis: [[f64; 3]; 3], origin: [f64; 3], local: [f64; 3]) -> [f64; 3] {
-    let rotated = mat3_apply_f64(basis, local);
-    std::array::from_fn(|axis| origin[axis] + rotated[axis])
-}
-
-fn child_local_from_parent(
-    parent_position: [f64; 3],
-    child_origin: [f64; 3],
-    child_basis: [[f64; 3]; 3],
-) -> [f64; 3] {
-    let relative = [
-        parent_position[0] - child_origin[0],
-        parent_position[1] - child_origin[1],
-        parent_position[2] - child_origin[2],
-    ];
-    // Inverse of an orthonormal child-to-parent basis is its transpose.
-    [
-        child_basis[0][0] * relative[0]
-            + child_basis[1][0] * relative[1]
-            + child_basis[2][0] * relative[2],
-        child_basis[0][1] * relative[0]
-            + child_basis[1][1] * relative[1]
-            + child_basis[2][1] * relative[2],
-        child_basis[0][2] * relative[0]
-            + child_basis[1][2] * relative[1]
-            + child_basis[2][2] * relative[2],
-    ]
-}
-
-fn build_collision_child_links(
-    parent: &ModelEntry,
-    parent_linked: Option<&LinkedModelSlots>,
-    remap_slots: &[u16],
-    vars: &AnimVars,
-    child_origin: [f64; 3],
-    child_basis: [[f64; 3]; 3],
-) -> LinkedModelSlots {
-    remap_slots
-        .iter()
-        .map(|&slot| {
-            let even = resolve_collision_slot(parent, slot, vars, parent_linked).map(|position| {
-                ResolvedModelSlot::clear(child_local_from_parent(
-                    position,
-                    child_origin,
-                    child_basis,
-                ))
-            });
-            let odd =
-                resolve_collision_slot(parent, slot ^ 1, vars, parent_linked).map(|position| {
-                    ResolvedModelSlot::clear(child_local_from_parent(
-                        position,
-                        child_origin,
-                        child_basis,
-                    ))
-                });
-            [even, odd]
-        })
-        .collect()
-}
-
-fn resolve_collision_slot(
-    model: &ModelEntry,
-    slot: u16,
-    vars: &AnimVars,
-    linked: Option<&LinkedModelSlots>,
-) -> Option<[f64; 3]> {
-    // Runtime generators write signed integer model coordinates. The shared
-    // materializer retains fractional f64 interpolation for rendering, so
-    // narrow it here with C's signed truncation semantics. This is especially
-    // relevant to lifter's type-5 midpoint collision slots.
-    model
-        .resolve_slot_with_context(slot, ModelMaterializationContext::intrinsic(vars, linked))
-        .map(|slot| slot.position_raw.map(f64::trunc))
-}
-
 // ── OBJ export ──────────────────────────────────────────────────────────────
 
 impl ModelEntry {
@@ -3534,7 +3453,7 @@ impl ModelEntry {
     /// with their authored attachment, orientation, and linked-slot remaps.
     /// Unsupported opcodes and malformed child recursion remain explicit
     /// errors rather than silently changing the effect layout.
-    pub fn staged_effect_points_raw<F: StagedEffectFrame, P: CollisionModelPool + ?Sized>(
+    pub fn staged_effect_points_raw<F: NativeNodeFrame, P: CollisionModelPool + ?Sized>(
         &self,
         frame: &F,
         vars: &AnimVars,
@@ -3545,52 +3464,27 @@ impl ModelEntry {
         Ok(output)
     }
 
-    /// Evaluate the authored Section-8 collision program against a sphere in
-    /// this model's local raw-coordinate frame.
+    /// Evaluate the authored Section-8 collision program against a sphere
+    /// (`FUN_0046AF20`, entered through `FUN_0046AEF0`).
     ///
-    /// This is the `FUN_0046AF20` path (entered through `FUN_0046AEF0`) used
-    /// after an entity's broad collision radius succeeds. Raw model
-    /// coordinates and signed 8.8 entity/world
-    /// coordinates share the same `/256` gameplay scale. The currently
-    /// supported opcode set covers the Peasant/first-world player,
-    /// Main Base, weight, lifter, and convex fence programs, including lifter's
-    /// collision child. Programs using the remaining transform opcodes return an
-    /// explicit error so callers can distinguish them from an authored miss.
-    pub fn collide_sphere_raw<P: CollisionModelPool + ?Sized>(
+    /// `query_center_raw` is the probe relative to the model's origin in
+    /// world-axis raw units; `frame` rotates the model's points into those
+    /// axes with a zero origin. Remaining transform opcodes return an explicit
+    /// error so callers can distinguish them from an authored miss.
+    pub fn collide_sphere_raw<F: NativeNodeFrame, P: CollisionModelPool + ?Sized>(
         &self,
         query_center_raw: [f64; 3],
         query_radius_raw: u16,
-        vars: &AnimVars,
-        pool: &P,
-    ) -> std::result::Result<Option<ModelCollisionHit>, ModelCollisionError> {
-        self.collide_sphere_raw_oriented(query_center_raw, query_radius_raw, IDENTITY3, vars, pool)
-    }
-
-    /// Evaluate the collision program after forward-transforming authored
-    /// primitive centers through a model-to-query basis.
-    ///
-    /// `query_center_raw` is normally the projectile probe relative to the
-    /// entity origin in world-axis raw units. Retail supplies the entity's
-    /// signed-Q31 local-to-world matrix here. A caller whose live orientation
-    /// is still stored as floating point should pass that orthonormal basis
-    /// directly rather than inventing a lower-precision fixed-point format.
-    /// Forward-transforming centers is significant for opcode `0x8F`: its
-    /// extents stay axis-aligned in the query frame.
-    pub fn collide_sphere_raw_oriented<P: CollisionModelPool + ?Sized>(
-        &self,
-        query_center_raw: [f64; 3],
-        query_radius_raw: u16,
-        model_to_query_basis: [[f64; 3]; 3],
+        frame: &F,
         vars: &AnimVars,
         pool: &P,
     ) -> std::result::Result<Option<ModelCollisionHit>, ModelCollisionError> {
         walk_collision_program(
             pool,
             self,
-            model_to_query_basis,
-            [0.0; 3],
+            frame,
+            [0; 3],
             vars,
-            None,
             0,
             &mut SphereQuery {
                 center: query_center_raw,
@@ -3599,52 +3493,23 @@ impl ModelEntry {
         )
     }
 
-    /// Evaluate this moving model against one identity-oriented static model.
-    ///
-    /// This is the model/model ordering used by Section-10 terrain-object
-    /// contact: `self` is the active entity model, `target` is the selected
-    /// static model, and `query_origin_in_target_raw` is the moving origin
-    /// relative to the static object's origin in raw 8.8 units. The moving
-    /// model's authored primitives are transformed through
-    /// `query_to_target_basis`; the returned normal is expressed in the static
-    /// target/world axes. See [`Self::collide_model_raw_world`].
-    pub fn collide_model_raw_oriented<P: CollisionModelPool + ?Sized>(
-        &self,
-        target: &ModelEntry,
-        query_origin_in_target_raw: [f64; 3],
-        query_to_target_basis: [[f64; 3]; 3],
-        query_vars: &AnimVars,
-        target_vars: &AnimVars,
-        pool: &P,
-    ) -> std::result::Result<Option<ModelCollisionHit>, ModelCollisionError> {
-        self.collide_model_raw_world(
-            target,
-            query_origin_in_target_raw,
-            query_to_target_basis,
-            IDENTITY3,
-            query_vars,
-            target_vars,
-            pool,
-        )
-    }
-
     /// `FUN_0046AE40`: walk this moving model's collision program and, for
     /// each primitive, the whole `target` program through the matching query
     /// table (sphere, upright cylinder or box; convex faces of either side
     /// meet a cylinder or box at depth 1). Retail rotates each model's points
-    /// by its own entity basis into world axes, so boxes stay world-aligned
+    /// by its own entity matrix into world axes, so boxes stay world-aligned
     /// and cylinders upright: `query_origin_raw` is the moving origin minus
-    /// the target origin in world axes, and both bases are model-to-world.
-    /// The normal is in world axes. Sphere tables point it from the target
-    /// toward the moving model; the cylinder-against-sphere entry points it
-    /// the other way, as retail does.
+    /// the target origin in world axes. A static terrain object's frame is
+    /// unrotated. The normal is in world axes. Sphere tables point it from the
+    /// target toward the moving model; the cylinder-against-sphere entry
+    /// points it the other way, as retail does.
     #[allow(clippy::too_many_arguments)]
-    pub fn collide_model_raw_world<P: CollisionModelPool + ?Sized>(
+    pub fn collide_model_raw_world<F: NativeNodeFrame, P: CollisionModelPool + ?Sized>(
         &self,
         target: &ModelEntry,
         query_origin_raw: [f64; 3],
-        query_to_world_basis: [[f64; 3]; 3],
-        target_to_world_basis: [[f64; 3]; 3],
+        query_frame: &F,
+        target_frame: &F,
         query_vars: &AnimVars,
         target_vars: &AnimVars,
         pool: &P,
@@ -3656,14 +3521,13 @@ impl ModelEntry {
         walk_collision_program(
             pool,
             self,
-            query_to_world_basis,
-            query_origin_raw,
+            query_frame,
+            query_origin_raw.map(|component| component as i32),
             query_vars,
-            None,
             0,
             &mut ModelPairQuery {
                 target,
-                target_basis: target_to_world_basis,
+                target_frame,
                 target_vars,
                 pool,
             },
@@ -3675,26 +3539,26 @@ impl ModelEntry {
     ///
     /// `query_origin_world_raw` is the live entity origin in the signed 8.8
     /// world words used by retail. X/Z wrap toroidally through the 256×256
-    /// terrain grid; Y remains signed. `query_to_world_basis` rotates each
-    /// detailed sphere center into world axes before the heightfield callback.
-    /// The returned normal is expressed in world axes and points out of the
-    /// terrain's authored upper surface.
+    /// terrain grid; Y remains signed. `frame` rotates each detailed sphere
+    /// center into world axes before the heightfield callback. The returned
+    /// normal is expressed in world axes and points out of the terrain's
+    /// authored upper surface.
     ///
     /// This compatibility entry has no child-model pool. The active `player4`
     /// sphere/gate program needs none; models with collision-only children use
     /// [`Self::collide_terrain_raw_oriented_with_pool`]. Unavailable children and
     /// unowned transform commands remain explicit errors.
-    pub fn collide_terrain_raw_oriented(
+    pub fn collide_terrain_raw_oriented<F: NativeNodeFrame>(
         &self,
         terrain: &TerrainGrid,
         query_origin_world_raw: [i16; 3],
-        query_to_world_basis: [[f64; 3]; 3],
+        frame: &F,
         query_vars: &AnimVars,
     ) -> std::result::Result<Option<ModelCollisionHit>, ModelCollisionError> {
         self.collide_terrain_raw_oriented_with_pool(
             terrain,
             query_origin_world_raw,
-            query_to_world_basis,
+            frame,
             query_vars,
             &(),
         )
@@ -3702,21 +3566,23 @@ impl ModelEntry {
 
     /// Walk the same authored query-side child hierarchy as model contacts,
     /// retaining the heightfield primitive callback through each nested node.
-    pub fn collide_terrain_raw_oriented_with_pool<P: CollisionModelPool + ?Sized>(
+    pub fn collide_terrain_raw_oriented_with_pool<
+        F: NativeNodeFrame,
+        P: CollisionModelPool + ?Sized,
+    >(
         &self,
         terrain: &TerrainGrid,
         query_origin_world_raw: [i16; 3],
-        query_to_world_basis: [[f64; 3]; 3],
+        frame: &F,
         query_vars: &AnimVars,
         pool: &P,
     ) -> std::result::Result<Option<ModelCollisionHit>, ModelCollisionError> {
         walk_collision_program(
             pool,
             self,
-            query_to_world_basis,
-            query_origin_world_raw.map(f64::from),
+            frame,
+            query_origin_world_raw.map(i32::from),
             query_vars,
-            None,
             0,
             &mut TerrainQuery { terrain },
         )
@@ -4146,15 +4012,15 @@ mod tests {
         );
         let vars = AnimVars::default();
         assert!(sphere
-            .collide_sphere_raw([15.0, 0.0, 0.0], 5, &vars, &())
+            .collide_sphere_raw([15.0, 0.0, 0.0], 5, &TestFrame::of(IDENTITY3), &vars, &())
             .unwrap()
             .is_none());
         assert!(sphere
-            .collide_sphere_raw([14.0, 0.0, 0.0], 5, &vars, &())
+            .collide_sphere_raw([14.0, 0.0, 0.0], 5, &TestFrame::of(IDENTITY3), &vars, &())
             .unwrap()
             .is_some());
         assert!(sphere
-            .collide_sphere_raw([15.01, 0.0, 0.0], 5, &vars, &())
+            .collide_sphere_raw([15.01, 0.0, 0.0], 5, &TestFrame::of(IDENTITY3), &vars, &())
             .unwrap()
             .is_none());
 
@@ -4168,11 +4034,11 @@ mod tests {
             ],
         );
         assert!(gated
-            .collide_sphere_raw([0.0, 0.0, 0.0], 1, &vars, &())
+            .collide_sphere_raw([0.0, 0.0, 0.0], 1, &TestFrame::of(IDENTITY3), &vars, &())
             .unwrap()
             .is_none());
         assert!(gated
-            .collide_sphere_raw([50.0, 0.0, 0.0], 1, &vars, &())
+            .collide_sphere_raw([50.0, 0.0, 0.0], 1, &TestFrame::of(IDENTITY3), &vars, &())
             .unwrap()
             .is_some());
 
@@ -4187,7 +4053,7 @@ mod tests {
             ],
         );
         assert!(tangent_gate
-            .collide_sphere_raw([101.0, 0.0, 0.0], 1, &vars, &())
+            .collide_sphere_raw([101.0, 0.0, 0.0], 1, &TestFrame::of(IDENTITY3), &vars, &())
             .unwrap()
             .is_some());
     }
@@ -4202,7 +4068,13 @@ mod tests {
         // 15 - floor(sqrt(197)) = 1. A floating-point distance leaves only
         // ~0.964 raw penetration and incorrectly fails the 0x88 threshold.
         let hit = sphere
-            .collide_sphere_raw([14.0, 1.0, 0.0], 1, &AnimVars::default(), &())
+            .collide_sphere_raw(
+                [14.0, 1.0, 0.0],
+                1,
+                &TestFrame::of(IDENTITY3),
+                &AnimVars::default(),
+                &(),
+            )
             .unwrap()
             .expect("integer floor distance must preserve one raw unit");
         assert_eq!(hit.penetration_raw, 1.0);
@@ -4238,7 +4110,7 @@ mod tests {
         // Cross=(13056,13056,65536), shifted=(408,408,2048),
         // floor length=2127, signed Q12 normal=(785,785,3943).
         let hit = fence
-            .collide_sphere_raw([0.0, 128.0, 0.0], 8, &vars, &())
+            .collide_sphere_raw([0.0, 128.0, 0.0], 8, &TestFrame::of(IDENTITY3), &vars, &())
             .unwrap()
             .unwrap();
         assert_eq!(hit.penetration_raw, 8.0);
@@ -4248,7 +4120,7 @@ mod tests {
         );
         assert_eq!(
             fence
-                .collide_sphere_raw([0.0, 128.0, 8.0], 8, &vars, &())
+                .collide_sphere_raw([0.0, 128.0, 8.0], 8, &TestFrame::of(IDENTITY3), &vars, &())
                 .unwrap()
                 .unwrap()
                 .penetration_raw,
@@ -4257,13 +4129,13 @@ mod tests {
         // Both points pass both bounding spheres but fail a convex plane.
         for point in [[0.0, 128.0, 9.0], [0.0, 192.0, 0.0]] {
             assert!(fence
-                .collide_sphere_raw(point, 8, &vars, &())
+                .collide_sphere_raw(point, 8, &TestFrame::of(IDENTITY3), &vars, &())
                 .unwrap()
                 .is_none());
         }
         let yaw90 = [[0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]];
         let rotated = fence
-            .collide_sphere_raw_oriented([0.0, 128.0, 0.0], 8, yaw90, &vars, &())
+            .collide_sphere_raw([0.0, 128.0, 0.0], 8, &TestFrame::of(yaw90), &vars, &())
             .unwrap()
             .unwrap();
         assert_eq!(rotated.penetration_raw, 8.0);
@@ -4280,7 +4152,15 @@ mod tests {
         );
         assert_eq!(
             moving
-                .collide_model_raw_oriented(&fence, [0.0, 128.0, 0.0], IDENTITY3, &vars, &vars, &())
+                .collide_model_raw_world(
+                    &fence,
+                    [0.0, 128.0, 0.0],
+                    &TestFrame::of(IDENTITY3),
+                    &TestFrame::of(IDENTITY3),
+                    &vars,
+                    &vars,
+                    &()
+                )
                 .unwrap(),
             Some(hit)
         );
@@ -4295,7 +4175,7 @@ mod tests {
         let group = collision_entry(records.clone(), program.clone());
         let vars = AnimVars::default();
         let hit = group
-            .collide_sphere_raw([1.0, 2.0, 0.0], 5, &vars, &())
+            .collide_sphere_raw([1.0, 2.0, 0.0], 5, &TestFrame::of(IDENTITY3), &vars, &())
             .unwrap()
             .unwrap();
         assert_eq!(
@@ -4306,12 +4186,12 @@ mod tests {
             }
         );
         let tie = group
-            .collide_sphere_raw([2.0, 2.0, 0.0], 5, &vars, &())
+            .collide_sphere_raw([2.0, 2.0, 0.0], 5, &TestFrame::of(IDENTITY3), &vars, &())
             .unwrap()
             .unwrap();
         assert_eq!(tie.normal, [1.0, 0.0, 0.0]);
         assert!(group
-            .collide_sphere_raw([1.0, 5.0, 0.0], 5, &vars, &())
+            .collide_sphere_raw([1.0, 5.0, 0.0], 5, &TestFrame::of(IDENTITY3), &vars, &())
             .unwrap()
             .is_none());
 
@@ -4321,7 +4201,7 @@ mod tests {
         let model = collision_entry(records, with_sphere);
         assert_eq!(
             model
-                .collide_sphere_raw([1.0, 2.0, 0.0], 5, &vars, &())
+                .collide_sphere_raw([1.0, 2.0, 0.0], 5, &TestFrame::of(IDENTITY3), &vars, &())
                 .unwrap()
                 .unwrap()
                 .penetration_raw,
@@ -4342,12 +4222,12 @@ mod tests {
         );
         let vars = AnimVars::default();
         assert!(model
-            .collide_sphere_raw([0.0; 3], 5, &vars, &())
+            .collide_sphere_raw([0.0; 3], 5, &TestFrame::of(IDENTITY3), &vars, &())
             .unwrap()
             .is_none());
         // Plane rejection jumps over the guard, commit and detailed sphere.
         assert!(model
-            .collide_sphere_raw([100.0, 0.0, 0.0], 5, &vars, &())
+            .collide_sphere_raw([100.0, 0.0, 0.0], 5, &TestFrame::of(IDENTITY3), &vars, &())
             .unwrap()
             .is_none());
     }
@@ -4393,7 +4273,7 @@ mod tests {
         );
         assert_eq!(
             fallback
-                .collide_sphere_raw([0.0; 3], 1, &vars, &())
+                .collide_sphere_raw([0.0; 3], 1, &TestFrame::of(IDENTITY3), &vars, &())
                 .unwrap()
                 .unwrap(),
             ModelCollisionHit {
@@ -4412,7 +4292,7 @@ mod tests {
         );
         assert_eq!(
             empty_gate
-                .collide_sphere_raw([0.0; 3], 1, &vars, &())
+                .collide_sphere_raw([0.0; 3], 1, &TestFrame::of(IDENTITY3), &vars, &())
                 .unwrap()
                 .unwrap()
                 .penetration_raw,
@@ -4449,7 +4329,13 @@ mod tests {
             let model = collision_entry(Vec::new(), program);
             assert_eq!(
                 model
-                    .collide_sphere_raw([0.0; 3], 1, &AnimVars::default(), &())
+                    .collide_sphere_raw(
+                        [0.0; 3],
+                        1,
+                        &TestFrame::of(IDENTITY3),
+                        &AnimVars::default(),
+                        &()
+                    )
                     .unwrap_err(),
                 error
             );
@@ -4466,11 +4352,11 @@ mod tests {
         );
         let vars = AnimVars::default();
         assert!(model
-            .collide_sphere_raw([14.0, 0.0, 0.0], 5, &vars, &())
+            .collide_sphere_raw([14.0, 0.0, 0.0], 5, &TestFrame::of(IDENTITY3), &vars, &())
             .unwrap()
             .is_some());
         assert!(model
-            .collide_sphere_raw([15.0, 0.0, 0.0], 5, &vars, &())
+            .collide_sphere_raw([15.0, 0.0, 0.0], 5, &TestFrame::of(IDENTITY3), &vars, &())
             .unwrap()
             .is_none());
     }
@@ -4486,14 +4372,14 @@ mod tests {
         let vars = AnimVars::default();
 
         let positive = model
-            .collide_sphere_raw([14.0, 0.0, 0.0], 5, &vars, &())
+            .collide_sphere_raw([14.0, 0.0, 0.0], 5, &TestFrame::of(IDENTITY3), &vars, &())
             .unwrap()
             .expect("positive-X face");
         assert_eq!(positive.normal, [1.0, 0.0, 0.0]);
         assert_eq!(positive.penetration_raw, 1.0);
 
         let negative = model
-            .collide_sphere_raw([-14.0, 0.0, 0.0], 5, &vars, &())
+            .collide_sphere_raw([-14.0, 0.0, 0.0], 5, &TestFrame::of(IDENTITY3), &vars, &())
             .unwrap()
             .expect("negative-X face");
         assert_eq!(negative.normal, [-1.0, 0.0, 0.0]);
@@ -4509,7 +4395,13 @@ mod tests {
         );
         let vars = AnimVars::default();
         let hit = model
-            .collide_sphere_raw([150.0, 50.0, 0.0], 60, &vars, &())
+            .collide_sphere_raw(
+                [150.0, 50.0, 0.0],
+                60,
+                &TestFrame::of(IDENTITY3),
+                &vars,
+                &(),
+            )
             .unwrap()
             .expect("side contact");
         assert_eq!(hit.normal, [1.0, 0.0, 0.0]);
@@ -4523,7 +4415,7 @@ mod tests {
         ] {
             assert_eq!(
                 model
-                    .collide_sphere_raw([150.0, y, 0.0], 60, &vars, &())
+                    .collide_sphere_raw([150.0, y, 0.0], 60, &TestFrame::of(IDENTITY3), &vars, &())
                     .unwrap()
                     .is_some(),
                 contact,
@@ -4532,7 +4424,13 @@ mod tests {
         }
         // Retail's vertical margin is the cylinder radius, not the query's.
         assert!(model
-            .collide_sphere_raw([0.0, 300.0, 0.0], 1000, &vars, &())
+            .collide_sphere_raw(
+                [0.0, 300.0, 0.0],
+                1000,
+                &TestFrame::of(IDENTITY3),
+                &vars,
+                &()
+            )
             .unwrap()
             .is_none());
     }
@@ -4546,19 +4444,25 @@ mod tests {
         let vars = AnimVars::default();
         // reach 110, length isqrt(10000)=100; Q12 quotients truncate.
         let hit = model
-            .collide_sphere_raw([60.0, 10.0, 80.0], 10, &vars, &())
+            .collide_sphere_raw(
+                [60.0, 10.0, 80.0],
+                10,
+                &TestFrame::of(IDENTITY3),
+                &vars,
+                &(),
+            )
             .unwrap()
             .expect("diagonal contact");
         assert_eq!(hit.normal, [2457.0 / 4096.0, 0.0, 3276.0 / 4096.0]);
         assert_eq!(hit.penetration_raw, 10.0);
         let axis = model
-            .collide_sphere_raw([0.0, 10.0, 0.0], 10, &vars, &())
+            .collide_sphere_raw([0.0, 10.0, 0.0], 10, &TestFrame::of(IDENTITY3), &vars, &())
             .unwrap()
             .expect("on the axis");
         assert_eq!(axis.normal, [1.0, 0.0, 0.0]);
         assert_eq!(axis.penetration_raw, 110.0);
         assert!(model
-            .collide_sphere_raw([110.0, 10.0, 0.0], 0, &vars, &())
+            .collide_sphere_raw([110.0, 10.0, 0.0], 0, &TestFrame::of(IDENTITY3), &vars, &())
             .unwrap()
             .is_none());
     }
@@ -4582,7 +4486,15 @@ mod tests {
         let vars = AnimVars::default();
 
         let hit = query
-            .collide_model_raw_oriented(&target, [0.0; 3], IDENTITY3, &vars, &vars, &())
+            .collide_model_raw_world(
+                &target,
+                [0.0; 3],
+                &TestFrame::of(IDENTITY3),
+                &TestFrame::of(IDENTITY3),
+                &vars,
+                &vars,
+                &(),
+            )
             .unwrap()
             .expect("detailed sphere should touch target");
         assert_eq!(hit.penetration_raw, 1.0);
@@ -4590,14 +4502,30 @@ mod tests {
 
         let yaw_90 = [[0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]];
         let rotated = query
-            .collide_model_raw_oriented(&target, [0.0; 3], yaw_90, &vars, &vars, &())
+            .collide_model_raw_world(
+                &target,
+                [0.0; 3],
+                &TestFrame::of(yaw_90),
+                &TestFrame::of(IDENTITY3),
+                &vars,
+                &vars,
+                &(),
+            )
             .unwrap()
             .expect("rotated detailed sphere should touch target");
         assert_eq!(rotated.penetration_raw, 1.0);
         assert_eq!(rotated.normal, [0.0, 0.0, -1.0]);
 
         assert!(query
-            .collide_model_raw_oriented(&target, [1_000.0, 0.0, 0.0], IDENTITY3, &vars, &vars, &(),)
+            .collide_model_raw_world(
+                &target,
+                [1_000.0, 0.0, 0.0],
+                &TestFrame::of(IDENTITY3),
+                &TestFrame::of(IDENTITY3),
+                &vars,
+                &vars,
+                &()
+            )
             .unwrap()
             .is_none());
     }
@@ -4683,8 +4611,8 @@ mod tests {
             .collide_model_raw_world(
                 &target,
                 [-120.0, 0.0, 0.0],
-                yaw_45,
-                IDENTITY3,
+                &TestFrame::of(yaw_45),
+                &TestFrame::of(IDENTITY3),
                 &vars,
                 &vars,
                 &(),
@@ -4703,8 +4631,8 @@ mod tests {
             .collide_model_raw_world(
                 &target,
                 [-30.0, 0.0, -40.0],
-                IDENTITY3,
-                IDENTITY3,
+                &TestFrame::of(IDENTITY3),
+                &TestFrame::of(IDENTITY3),
                 &vars,
                 &vars,
                 &(),
@@ -4715,7 +4643,12 @@ mod tests {
         assert_eq!(hit.penetration_raw, 1.0);
 
         assert_eq!(
-            boxed.collide_terrain_raw_oriented(&flat_terrain(0), [0; 3], IDENTITY3, &vars),
+            boxed.collide_terrain_raw_oriented(
+                &flat_terrain(0),
+                [0; 3],
+                &TestFrame::of(IDENTITY3),
+                &vars
+            ),
             Err(ModelCollisionError::NonSphereTerrainPrimitive { opcode: 0x8F })
         );
     }
@@ -4758,10 +4691,9 @@ mod tests {
         assert!(walk_collision_program(
             &pool,
             &pool[0],
-            yaw_90,
-            [1_000.0, 2_000.0, 3_000.0],
+            &TestFrame::of(yaw_90),
+            [1_000, 2_000, 3_000],
             &vars,
-            None,
             0,
             &mut spheres,
         )
@@ -4770,22 +4702,24 @@ mod tests {
         assert_eq!(
             spheres.0,
             [
-                // Child slot 0 imports parent slot 2 through remap index 1.
-                ([1_050.0, 2_040.0, 2_870.0], 5.0),
+                // Child slot 0 imports parent slot 2 through remap index 1
+                // as it is, so the attachment moves it a second time.
+                ([1_070.0, 2_050.0, 2_770.0], 5.0),
                 // Orientation 0x10 negates child Y before the root yaw.
                 ([1_050.0, 1_990.0, 2_890.0], 7.0),
             ]
         );
 
         let target = collision_entry(
-            vec![[0, 1_064, 2_040, 2_870]],
+            vec![[0, 1_084, 2_050, 2_770]],
             vec![0x8E, 0, 0, 0, 10, 0, 0, 0, 0, 0, 0x88],
         );
         let hit = pool[0]
-            .collide_model_raw_oriented(
+            .collide_model_raw_world(
                 &target,
                 [1_000.0, 2_000.0, 3_000.0],
-                yaw_90,
+                &TestFrame::of(yaw_90),
+                &TestFrame::of(IDENTITY3),
                 &vars,
                 &vars,
                 &pool,
@@ -4817,7 +4751,15 @@ mod tests {
         let pool = vec![query, child];
         let vars = AnimVars::default();
         let hit = pool[0]
-            .collide_model_raw_oriented(&target, [0.0; 3], IDENTITY3, &vars, &vars, &pool)
+            .collide_model_raw_world(
+                &target,
+                [0.0; 3],
+                &TestFrame::of(IDENTITY3),
+                &TestFrame::of(IDENTITY3),
+                &vars,
+                &vars,
+                &pool,
+            )
             .unwrap()
             .expect("first sibling's promoted hit survives the second sibling's miss");
         assert_eq!(hit.penetration_raw, 3.0);
@@ -4827,10 +4769,11 @@ mod tests {
         let mut unresolved_pool = pool;
         unresolved_pool[0].collision_program[18..20].copy_from_slice(&u16::MAX.to_le_bytes());
         let unresolved = unresolved_pool[0]
-            .collide_model_raw_oriented(
+            .collide_model_raw_world(
                 &target,
                 [0.0; 3],
-                IDENTITY3,
+                &TestFrame::of(IDENTITY3),
+                &TestFrame::of(IDENTITY3),
                 &vars,
                 &vars,
                 &unresolved_pool,
@@ -4859,7 +4802,15 @@ mod tests {
         let mut pool = vec![query, child];
         let vars = AnimVars::default();
         let deeper = pool[0]
-            .collide_model_raw_oriented(&target, [0.0; 3], IDENTITY3, &vars, &vars, &pool)
+            .collide_model_raw_world(
+                &target,
+                [0.0; 3],
+                &TestFrame::of(IDENTITY3),
+                &TestFrame::of(IDENTITY3),
+                &vars,
+                &vars,
+                &pool,
+            )
             .unwrap()
             .unwrap();
         assert_eq!(deeper.penetration_raw, 4.0);
@@ -4867,7 +4818,15 @@ mod tests {
 
         pool[0].records[1][1] = -12;
         let equal = pool[0]
-            .collide_model_raw_oriented(&target, [0.0; 3], IDENTITY3, &vars, &vars, &pool)
+            .collide_model_raw_world(
+                &target,
+                [0.0; 3],
+                &TestFrame::of(IDENTITY3),
+                &TestFrame::of(IDENTITY3),
+                &vars,
+                &vars,
+                &pool,
+            )
             .unwrap()
             .unwrap();
         assert_eq!(equal.penetration_raw, 3.0);
@@ -4894,7 +4853,7 @@ mod tests {
         let vars = AnimVars::default();
         let sphere = |pool: &Vec<ModelEntry>, at: [f64; 3]| {
             pool[0]
-                .collide_sphere_raw(at, 5, &vars, pool)
+                .collide_sphere_raw(at, 5, &TestFrame::of(IDENTITY3), &vars, pool)
                 .unwrap()
                 .is_some()
         };
@@ -4913,7 +4872,7 @@ mod tests {
         ];
         assert_eq!(
             pool[0]
-                .collide_sphere_raw([0.0; 3], 5, &vars, &pool)
+                .collide_sphere_raw([0.0; 3], 5, &TestFrame::of(IDENTITY3), &vars, &pool)
                 .unwrap_err(),
             ModelCollisionError::UnsupportedOpcode {
                 pc: 7,
@@ -4936,7 +4895,15 @@ mod tests {
         );
         assert_eq!(
             pool[0]
-                .collide_model_raw_oriented(&target, [0.0; 3], IDENTITY3, &vars, &vars, &pool)
+                .collide_model_raw_world(
+                    &target,
+                    [0.0; 3],
+                    &TestFrame::of(IDENTITY3),
+                    &TestFrame::of(IDENTITY3),
+                    &vars,
+                    &vars,
+                    &pool
+                )
                 .unwrap_err(),
             ModelCollisionError::UnsupportedOpcode {
                 pc: 0,
@@ -4946,13 +4913,29 @@ mod tests {
         pool[0].collision_program[4] = 0;
         assert_eq!(
             pool[0]
-                .collide_model_raw_oriented(&target, [0.0; 3], IDENTITY3, &vars, &vars, &())
+                .collide_model_raw_world(
+                    &target,
+                    [0.0; 3],
+                    &TestFrame::of(IDENTITY3),
+                    &TestFrame::of(IDENTITY3),
+                    &vars,
+                    &vars,
+                    &()
+                )
                 .unwrap_err(),
             ModelCollisionError::MissingChild { global_id: 0 },
         );
         assert_eq!(
             pool[0]
-                .collide_model_raw_oriented(&target, [0.0; 3], IDENTITY3, &vars, &vars, &pool)
+                .collide_model_raw_world(
+                    &target,
+                    [0.0; 3],
+                    &TestFrame::of(IDENTITY3),
+                    &TestFrame::of(IDENTITY3),
+                    &vars,
+                    &vars,
+                    &pool
+                )
                 .unwrap_err(),
             ModelCollisionError::RecursionLimit,
         );
@@ -4973,7 +4956,12 @@ mod tests {
         let vars = AnimVars::default();
         assert_eq!(
             pool[0]
-                .collide_terrain_raw_oriented(&terrain, [128, 0, 128], IDENTITY3, &vars)
+                .collide_terrain_raw_oriented(
+                    &terrain,
+                    [128, 0, 128],
+                    &TestFrame::of(IDENTITY3),
+                    &vars
+                )
                 .unwrap_err(),
             ModelCollisionError::MissingChild { global_id: 1 },
         );
@@ -4981,7 +4969,7 @@ mod tests {
             .collide_terrain_raw_oriented_with_pool(
                 &terrain,
                 [128, 0, 128],
-                IDENTITY3,
+                &TestFrame::of(IDENTITY3),
                 &vars,
                 &pool,
             )
@@ -5001,7 +4989,7 @@ mod tests {
         let vars = AnimVars::default();
 
         let hit = query
-            .collide_terrain_raw_oriented(&terrain, [128, 9, 128], IDENTITY3, &vars)
+            .collide_terrain_raw_oriented(&terrain, [128, 9, 128], &TestFrame::of(IDENTITY3), &vars)
             .unwrap()
             .expect("sphere should overlap flat terrain by one raw unit");
         assert_eq!(hit.normal, [0.0, 1.0, 0.0]);
@@ -5010,16 +4998,31 @@ mod tests {
         // A tangent can set the interpreter scratch value but is not a final
         // collision until retail's one-raw-unit threshold is reached.
         assert!(query
-            .collide_terrain_raw_oriented(&terrain, [128, 10, 128], IDENTITY3, &vars)
+            .collide_terrain_raw_oriented(
+                &terrain,
+                [128, 10, 128],
+                &TestFrame::of(IDENTITY3),
+                &vars
+            )
             .unwrap()
             .is_none());
         assert!(query
-            .collide_terrain_raw_oriented(&terrain, [128, 11, 128], IDENTITY3, &vars)
+            .collide_terrain_raw_oriented(
+                &terrain,
+                [128, 11, 128],
+                &TestFrame::of(IDENTITY3),
+                &vars
+            )
             .unwrap()
             .is_none());
 
         let below = query
-            .collide_terrain_raw_oriented(&terrain, [128, -5, 128], IDENTITY3, &vars)
+            .collide_terrain_raw_oriented(
+                &terrain,
+                [128, -5, 128],
+                &TestFrame::of(IDENTITY3),
+                &vars,
+            )
             .unwrap()
             .expect("crossing the heightfield underside must not escape contact");
         assert_eq!(below.normal, [0.0, 1.0, 0.0]);
@@ -5036,13 +5039,13 @@ mod tests {
         let vars = AnimVars::default();
 
         assert!(query
-            .collide_terrain_raw_oriented(&terrain, [128, 0, 128], IDENTITY3, &vars)
+            .collide_terrain_raw_oriented(&terrain, [128, 0, 128], &TestFrame::of(IDENTITY3), &vars)
             .unwrap()
             .is_none());
 
         let roll_180 = [[1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, -1.0]];
         let hit = query
-            .collide_terrain_raw_oriented(&terrain, [128, 0, 128], roll_180, &vars)
+            .collide_terrain_raw_oriented(&terrain, [128, 0, 128], &TestFrame::of(roll_180), &vars)
             .unwrap()
             .expect("orientation must move the authored sphere below the hull origin");
         assert_eq!(hit.normal, [0.0, 1.0, 0.0]);
@@ -5075,7 +5078,7 @@ mod tests {
         // Collision uses a common cell plane even on the flat rendered half.
         for (position, depth) in [([64, 3, 64], 41.0), ([192, 129, 192], 13.0)] {
             let hit = query
-                .collide_terrain_raw_oriented(&terrain, position, IDENTITY3, &vars)
+                .collide_terrain_raw_oriented(&terrain, position, &TestFrame::of(IDENTITY3), &vars)
                 .unwrap()
                 .expect("retail averaged cell plane must touch this sphere");
             assert_eq!(
@@ -5100,7 +5103,12 @@ mod tests {
         }
 
         let hit = query
-            .collide_terrain_raw_oriented(&terrain, [-1, 137, 128], IDENTITY3, &AnimVars::default())
+            .collide_terrain_raw_oriented(
+                &terrain,
+                [-1, 137, 128],
+                &TestFrame::of(IDENTITY3),
+                &AnimVars::default(),
+            )
             .unwrap()
             .expect("cell 255 must meet cell 0 across the signed-word seam");
         assert_eq!(hit.normal, [0.0, 1.0, 0.0]);
@@ -5120,8 +5128,8 @@ mod tests {
             .collide_terrain_raw_oriented(
                 &flat_terrain(0),
                 [128, 0, 128],
-                IDENTITY3,
-                &AnimVars::default(),
+                &TestFrame::of(IDENTITY3),
+                &AnimVars::default()
             )
             .unwrap()
             .is_none());
@@ -5138,13 +5146,13 @@ mod tests {
         let vars = AnimVars::default();
         let yaw_90 = [[0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]];
         assert!(model
-            .collide_sphere_raw_oriented([14.0, 0.0, -100.0], 5, yaw_90, &vars, &())
+            .collide_sphere_raw([14.0, 0.0, -100.0], 5, &TestFrame::of(yaw_90), &vars, &())
             .unwrap()
             .is_some());
         // Inverse-transforming the query would incorrectly test this X
         // offset against the much larger local-Z extent and report a hit.
         assert!(model
-            .collide_sphere_raw_oriented([20.0, 0.0, -100.0], 5, yaw_90, &vars, &())
+            .collide_sphere_raw([20.0, 0.0, -100.0], 5, &TestFrame::of(yaw_90), &vars, &())
             .unwrap()
             .is_none());
     }
@@ -5162,19 +5170,130 @@ mod tests {
         let pool = vec![parent, child];
         let vars = AnimVars::default();
         assert!(pool[0]
-            .collide_sphere_raw([100.0, 0.0, 0.0], 1, &vars, &pool)
+            .collide_sphere_raw(
+                [100.0, 0.0, 0.0],
+                1,
+                &TestFrame::of(IDENTITY3),
+                &vars,
+                &pool
+            )
             .unwrap()
             .is_some());
         assert!(pool[0]
-            .collide_sphere_raw([0.0, 0.0, 0.0], 1, &vars, &pool)
+            .collide_sphere_raw([0.0, 0.0, 0.0], 1, &TestFrame::of(IDENTITY3), &vars, &pool)
             .unwrap()
             .is_none());
+    }
+
+    /// Plain and imported records under whole-number bases; the retail Q31
+    /// truncation is the engine frame's, and is tested there.
+    struct TestFrame {
+        basis: [[f64; 3]; 3],
+        origin: [i32; 3],
+        linked: Vec<[Option<[i32; 3]>; 2]>,
+    }
+
+    impl TestFrame {
+        fn of(basis: [[f64; 3]; 3]) -> Self {
+            Self {
+                basis,
+                origin: [0; 3],
+                linked: Vec::new(),
+            }
+        }
+
+        fn rotate(&self, local: [i32; 3]) -> [i32; 3] {
+            std::array::from_fn(|row| {
+                (0..3)
+                    .map(|column| self.basis[row][column] * f64::from(local[column]))
+                    .sum::<f64>()
+                    .floor() as i32
+            })
+        }
+    }
+
+    impl NativeNodeFrame for TestFrame {
+        fn point(&self, model: &ModelEntry, vars: &AnimVars, slot: u16) -> Option<[i32; 3]> {
+            let [kind, x, y, z] = *model.records.get(usize::from(slot >> 1))?;
+            let of = |source: i16| self.point(model, vars, source as u16 ^ (slot & 1));
+            match kind {
+                5 => {
+                    let (b, c) = (of(y)?, of(z)?);
+                    return Some(std::array::from_fn(|axis| (b[axis] + c[axis]) / 2));
+                }
+                6 => {
+                    let (a, b, c) = (of(x)?, of(y)?, of(z)?);
+                    return Some(std::array::from_fn(|axis| a[axis] + b[axis] - c[axis]));
+                }
+                11 => return *self.linked.get(x as usize)?.get(usize::from(slot & 1))?,
+                12 => return of(x),
+                13 => return of(x).map(|[x, _, z]| [x, -0x7FFF, z]),
+                _ => {}
+            }
+            let x = if slot & 1 != 0 { -x } else { x };
+            let turned = self.rotate([x, y, z].map(i32::from));
+            Some(std::array::from_fn(|axis| self.origin[axis] + turned[axis]))
+        }
+
+        fn child(
+            &self,
+            model: &ModelEntry,
+            vars: &AnimVars,
+            attach_slot: u16,
+            linked_slots: &[u16],
+            frame: &ModelNativeInstanceFrame,
+        ) -> Option<Self> {
+            let local = match frame {
+                ModelNativeInstanceFrame::Parent(code) => permute_negate(&IDENTITY3, *code),
+                ModelNativeInstanceFrame::Mount(commands) => {
+                    let mut mount = IDENTITY3;
+                    for command in commands {
+                        match command {
+                            ModelNativeMountCommand::Parent(code) => {
+                                mount = permute_negate(&IDENTITY3, *code)
+                            }
+                            ModelNativeMountCommand::Rotate { axis, angle } => {
+                                rotate_mount_basis(&mut mount, *axis, *angle)
+                            }
+                            _ => unreachable!("collision mounts only permute and turn"),
+                        }
+                    }
+                    mount
+                }
+            };
+            // Consecutive axis vectors become columns of the child basis.
+            let basis = std::array::from_fn(|row| {
+                std::array::from_fn(|column| {
+                    (0..3)
+                        .map(|axis| self.basis[row][axis] * local[column][axis])
+                        .sum::<f64>()
+                        .round()
+                })
+            });
+            Some(Self {
+                basis,
+                origin: self.point(model, vars, attach_slot)?,
+                linked: linked_slots
+                    .iter()
+                    .map(|&slot| {
+                        [
+                            self.point(model, vars, slot),
+                            self.point(model, vars, slot ^ 1),
+                        ]
+                    })
+                    .collect(),
+            })
+        }
+
+        fn take_origin(&mut self) -> [i32; 3] {
+            std::mem::take(&mut self.origin)
+        }
     }
 
     /// The walk's cursor alone: plain records, every child at the root.
     struct RawFrame;
 
-    impl StagedEffectFrame for RawFrame {
+    impl NativeNodeFrame for RawFrame {
         fn point(&self, model: &ModelEntry, _: &AnimVars, slot: u16) -> Option<[i32; 3]> {
             let [_, x, y, z] = *model.records.get(usize::from(slot >> 1))?;
             Some([x, y, z].map(i32::from))
@@ -5189,6 +5308,10 @@ mod tests {
             _: &ModelNativeInstanceFrame,
         ) -> Option<Self> {
             Some(RawFrame)
+        }
+
+        fn take_origin(&mut self) -> [i32; 3] {
+            [0; 3]
         }
     }
 
@@ -5324,7 +5447,13 @@ mod tests {
         let unsupported = collision_entry(Vec::new(), vec![0x91, 0, 0, 0]);
         assert_eq!(
             unsupported
-                .collide_sphere_raw([0.0; 3], 1, &AnimVars::default(), &())
+                .collide_sphere_raw(
+                    [0.0; 3],
+                    1,
+                    &TestFrame::of(IDENTITY3),
+                    &AnimVars::default(),
+                    &()
+                )
                 .unwrap_err(),
             ModelCollisionError::UnsupportedOpcode {
                 pc: 0,
@@ -5335,7 +5464,13 @@ mod tests {
             let truncated = collision_entry(Vec::new(), vec![opcode, 0, 0, 0]);
             assert_eq!(
                 truncated
-                    .collide_sphere_raw([0.0; 3], 1, &AnimVars::default(), &())
+                    .collide_sphere_raw(
+                        [0.0; 3],
+                        1,
+                        &TestFrame::of(IDENTITY3),
+                        &AnimVars::default(),
+                        &()
+                    )
                     .unwrap_err(),
                 ModelCollisionError::Truncated { pc: 0, opcode }
             );

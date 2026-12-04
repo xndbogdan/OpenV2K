@@ -818,9 +818,7 @@ fn possessed_static_contact(
         model_pool: frame.model_pool,
         tick: frame.retail_tick,
         active_model: model,
-        active_model_to_world_basis: basis
-            .orientation_world_from_model()
-            .map(|row| row.map(f64::from)),
+        active_model_basis: basis,
         active_anim_vars: &anim_vars,
         position_raw: entity.position_raw(),
     })

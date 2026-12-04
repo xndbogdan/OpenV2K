@@ -107,6 +107,8 @@ original behavior:
   second time, in the colour of the last fogged texture. Set `fixes.solid_fog` to false for that.
 - **Explosions light the ground:** the original works out that light and clears it again before
   drawing, so it never shows. Set `fixes.explosion_ground_light` to false for that.
+- **Pterodactyls stay near the ground:** in the original, one that touches the ground is thrown
+  high into the sky. Set `fixes.ptero_ground_contact` to false for that.
 
 **Controllers.** On by default, in the launcher's Controls options:
 

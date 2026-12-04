@@ -30,6 +30,7 @@ use crate::entity_scheduler::{
     commit_common_scheduler_post_callback, commit_common_scheduler_prefix,
     common_scheduler_callback_mass, plan_common_scheduler_prefix, CommonSchedulerPrefixFlow,
 };
+use crate::native_model_frame::NativeModelFrame;
 use crate::radial_damage::RadialDamageTemplate;
 use crate::resource_cache::ResourceCache;
 use crate::terrain_contact::TerrainModelContact;
@@ -966,15 +967,11 @@ pub fn resolve_intro2_meteor_terrain_contact(
     let RetailRuntimeValue::Known(buffer) = entity.collision.pre_health_damage_buffer_raw else {
         return Err(Intro2MeteorError::RuntimeState);
     };
-    let axes = [basis.lateral, basis.up, basis.forward];
-    let matrix = std::array::from_fn(|world| {
-        std::array::from_fn(|local| f64::from(axes[local][world]) / 2147483648.0)
-    });
     let Some(hit) = model
         .collide_terrain_raw_oriented(
             context.terrain,
             entity.position_raw(),
-            matrix,
+            &NativeModelFrame::contact(basis),
             &AnimVars::default(),
         )
         .map_err(|_| Intro2MeteorError::CollisionProgram)?

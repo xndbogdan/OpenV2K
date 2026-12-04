@@ -10,6 +10,7 @@ use super::{
     authenticate_weapon_metadata, grenade::*, EntityWeaponBlock, EntityWeaponKind,
     NativeEntityWeaponOwner,
 };
+use crate::native_model_frame::NativeModelFrame;
 use crate::{
     class49_terminal::{
         run_class49_standard_death, Class49TerminalBlock, Class49TerminalFrame, Class49WorldContext,
@@ -259,9 +260,7 @@ fn run<E>(
         .collide_terrain_raw_oriented(
             context.terrain,
             entity.position_raw(),
-            basis
-                .orientation_world_from_model()
-                .map(|row| row.map(f64::from)),
+            &NativeModelFrame::contact(basis),
             &entity.presentation_anim_vars(frame.retail_tick),
         )
         .map_err(EntityWeaponSurfaceBlock::Collision)?;

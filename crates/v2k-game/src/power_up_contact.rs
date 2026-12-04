@@ -9,10 +9,10 @@
 //! deferred destruction required by `FUN_00411AD0` / `FUN_00425AF0`.
 
 use v2k_formats::models::{CollisionModelPool, ModelCollisionError};
-use v2k_render::orientation_from_ypr;
 
 use crate::entity::EntityManager;
 use crate::entity_collision_state::RetailRuntimeValue;
+use crate::native_model_frame::NativeModelFrame;
 use crate::player::{PlayerCraft, FUEL_FULL_RAW, FUEL_PICKUP_ACCEPT_BELOW_RAW};
 use crate::player_hull::PlayerHull;
 use crate::weapon_inventory::{
@@ -656,7 +656,7 @@ pub fn resolve_player_power_up_contacts<P: CollisionModelPool + ?Sized>(
         },
     )?;
     let player_position_raw = player.position_raw();
-    let player_to_world = player_craft.model_orientation(player.heading);
+    let player_frame = NativeModelFrame::contact(player_craft.body_basis(player));
     let player_anim_vars = player_craft.anim_vars();
 
     let candidates = entities
@@ -671,7 +671,7 @@ pub fn resolve_player_power_up_contacts<P: CollisionModelPool + ?Sized>(
             (
                 candidate.id,
                 candidate.position_raw(),
-                candidate.heading,
+                candidate.stored_or_angle_basis(),
                 candidate.model_index.or(candidate.model_slots[0]),
                 candidate.power_up_payload_packed,
                 candidate.presentation_anim_vars(retail_tick),
@@ -697,8 +697,7 @@ pub fn resolve_player_power_up_contacts<P: CollisionModelPool + ?Sized>(
     let mut pass = PlayerPowerUpContactPass::default();
     let mut staged_hold = entities.controller_hold_admission();
 
-    for (entity_id, position_raw, heading, model_id, packed_payload, target_anim_vars) in candidates
-    {
+    for (entity_id, position_raw, basis, model_id, packed_payload, target_anim_vars) in candidates {
         let model_id =
             model_id.ok_or(PlayerPowerUpContactError::PowerUpActiveModelMissing { entity_id })?;
         let target_model = model_pool.collision_model(model_id).ok_or(
@@ -708,19 +707,15 @@ pub fn resolve_player_power_up_contacts<P: CollisionModelPool + ?Sized>(
             },
         )?;
 
-        let target_to_world = orientation_from_ypr(std::f32::consts::FRAC_PI_2 - heading, 0.0, 0.0);
-        let world_to_target = transpose_f64(target_to_world);
         let world_delta_raw = std::array::from_fn(|axis| {
             f64::from(player_position_raw[axis].wrapping_sub(position_raw[axis]))
         });
-        let player_origin_in_target = transform_vector(world_to_target, world_delta_raw);
-        let player_to_target = multiply_basis(world_to_target, player_to_world);
-
         let hit = player_model
-            .collide_model_raw_oriented(
+            .collide_model_raw_world(
                 target_model,
-                player_origin_in_target,
-                player_to_target,
+                world_delta_raw,
+                &player_frame,
+                &NativeModelFrame::contact(basis),
                 &player_anim_vars,
                 &target_anim_vars,
                 model_pool,
@@ -1086,26 +1081,6 @@ fn acquire_non_spawning_power_up(
         selector => return Err(PowerUpContactRejection::UnsupportedSelector { selector }),
     };
     Ok(acquisition)
-}
-
-fn transpose_f64(matrix: [[f32; 3]; 3]) -> [[f64; 3]; 3] {
-    std::array::from_fn(|row| std::array::from_fn(|column| f64::from(matrix[column][row])))
-}
-
-fn transform_vector(matrix: [[f64; 3]; 3], vector: [f64; 3]) -> [f64; 3] {
-    std::array::from_fn(|row| {
-        matrix[row][0] * vector[0] + matrix[row][1] * vector[1] + matrix[row][2] * vector[2]
-    })
-}
-
-fn multiply_basis(left: [[f64; 3]; 3], right: [[f32; 3]; 3]) -> [[f64; 3]; 3] {
-    std::array::from_fn(|row| {
-        std::array::from_fn(|column| {
-            (0..3)
-                .map(|axis| left[row][axis] * f64::from(right[axis][column]))
-                .sum()
-        })
-    })
 }
 
 #[cfg(test)]
@@ -1564,17 +1539,6 @@ mod tests {
         assert!(candidate_ids
             .iter()
             .all(|id| entities.iter_all().any(|entity| entity.id == *id)));
-    }
-
-    #[test]
-    fn oriented_basis_conversion_uses_target_inverse() {
-        let target_to_world = orientation_from_ypr(std::f32::consts::FRAC_PI_2, 0.0, 0.0);
-        let world_to_target = transpose_f64(target_to_world);
-        let in_target = transform_vector(world_to_target, [100.0, -20.0, 30.0]);
-
-        assert!((in_target[0] + 30.0).abs() < 1.0e-5);
-        assert!((in_target[1] + 20.0).abs() < 1.0e-5);
-        assert!((in_target[2] - 100.0).abs() < 1.0e-5);
     }
 
     #[v2k_test_support::retail_test]

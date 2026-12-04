@@ -1,4 +1,5 @@
 use super::*;
+use crate::native_model_frame::NativeModelFrame;
 use crate::{
     actor_task_dispatcher::ActorTaskRuntime,
     actor_task_owner::ActorTaskSlot,
@@ -252,9 +253,7 @@ impl Fixture {
             .collide_terrain_raw_oriented(
                 self.session.cache.level_terrain().unwrap(),
                 entity.position_raw(),
-                basis
-                    .orientation_world_from_model()
-                    .map(|row| row.map(f64::from)),
+                &NativeModelFrame::contact(basis),
                 &entity.presentation_anim_vars(self.retail_tick),
             )
             .unwrap()

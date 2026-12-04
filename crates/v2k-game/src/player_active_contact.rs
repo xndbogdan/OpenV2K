@@ -60,7 +60,6 @@ use crate::type9_descriptor_contact_live::{
 use crate::wander_near_location::WanderNearPrivateState;
 use crate::world_fx::WorldFx;
 use v2k_formats::models::{AnimVars, CollisionModelPool};
-use v2k_render::orientation_from_ypr;
 
 const PLAYER_ENTITY_TYPE: u32 = 46;
 const MAIN_BASE_ENTITY_TYPE: u32 = 6;
@@ -151,7 +150,7 @@ struct RuntimePairSnapshot {
     capability_flags: u32,
     behavior_context: RetailRuntimeValue<Option<BehaviorContextRuntime>>,
     pair_callbacks: EntityPairCallbackRuntimeState,
-    model_to_world: RetailRuntimeValue<[[f32; 3]; 3]>,
+    model_to_world: RetailRuntimeValue<Type9BodyBasis>,
     anim_vars: AnimVars,
     type9_descriptor_contact_owner: Option<Type9DescriptorContactOwner>,
     type17_descriptor_contact_owner: Option<Type17DescriptorContactOwner>,
@@ -162,7 +161,7 @@ struct RuntimePairSnapshot {
 impl RuntimePairSnapshot {
     fn from_entity(
         entity: &Entity,
-        model_to_world: RetailRuntimeValue<[[f32; 3]; 3]>,
+        model_to_world: RetailRuntimeValue<Type9BodyBasis>,
         anim_vars: AnimVars,
         type9_descriptor_contact_owner: Option<Type9DescriptorContactOwner>,
         type17_descriptor_contact_owner: Option<Type17DescriptorContactOwner>,
@@ -918,7 +917,7 @@ fn resolve_player_active_segment(
     let original_subject = subject.clone();
     let mut player_runtime = RuntimePairSnapshot::from_entity(
         player,
-        RetailRuntimeValue::Known(player_craft.model_orientation(player.heading)),
+        RetailRuntimeValue::Known(player_craft.body_basis(player)),
         player_craft.anim_vars(),
         None,
         None,
@@ -967,7 +966,7 @@ fn resolve_player_active_segment(
         .then(|| NativeDescriptorContactSource::capture(entities, scheduler, candidate.id));
         runtime.push(RuntimePairSnapshot::from_entity(
             candidate,
-            entity_pair_to_world(candidate),
+            entity_pair_basis(candidate),
             candidate.presentation_anim_vars(retail_tick),
             descriptor_contact_owner,
             type17_descriptor_contact_owner,
@@ -1252,33 +1251,34 @@ fn native_weapon_owns_pair_lane(manager: &EntityManager, entity: &Entity) -> boo
 /// probe reads. Type-17/47 Targetter lock and the selected-entity ring use
 /// this same matrix. Unresolved both ways stays fail-closed.
 pub fn entity_pair_to_world(entity: &Entity) -> RetailRuntimeValue<[[f32; 3]; 3]> {
-    match candidate_pair_orientation(entity) {
-        RetailRuntimeValue::Known(orientation) => RetailRuntimeValue::Known(orientation),
-        RetailRuntimeValue::Unresolved => match entity.physical_body_basis_q31() {
-            RetailRuntimeValue::Known(basis) => {
-                RetailRuntimeValue::Known(Type9BodyBasis::orientation_world_from_model(basis))
-            }
-            RetailRuntimeValue::Unresolved => RetailRuntimeValue::Unresolved,
-        },
-    }
-}
-
-pub fn candidate_pair_orientation(entity: &Entity) -> RetailRuntimeValue<[[f32; 3]; 3]> {
-    match entity.collision.pair_callbacks.orientation_policy {
-        RetailRuntimeValue::Known(PairOrientationPolicy::LiveHeadingWithAuthoredPitchRoll {
-            pitch_raw,
-            roll_raw,
-        }) => RetailRuntimeValue::Known(orientation_from_ypr(
-            std::f32::consts::FRAC_PI_2 - entity.heading,
-            angle_word_to_radians(pitch_raw),
-            angle_word_to_radians(roll_raw),
-        )),
+    match entity_pair_basis(entity) {
+        RetailRuntimeValue::Known(basis) => {
+            RetailRuntimeValue::Known(basis.orientation_world_from_model())
+        }
         RetailRuntimeValue::Unresolved => RetailRuntimeValue::Unresolved,
     }
 }
 
-fn angle_word_to_radians(angle: u16) -> f32 {
-    angle as f32 * std::f32::consts::TAU / 65_536.0
+/// The matrix words the pair walk rotates this body's model by.
+pub fn entity_pair_basis(entity: &Entity) -> RetailRuntimeValue<Type9BodyBasis> {
+    match candidate_pair_orientation(entity) {
+        RetailRuntimeValue::Known(basis) => RetailRuntimeValue::Known(basis),
+        RetailRuntimeValue::Unresolved => entity.physical_body_basis_q31(),
+    }
+}
+
+pub fn candidate_pair_orientation(entity: &Entity) -> RetailRuntimeValue<Type9BodyBasis> {
+    match entity.collision.pair_callbacks.orientation_policy {
+        RetailRuntimeValue::Known(PairOrientationPolicy::LiveHeadingWithAuthoredPitchRoll {
+            pitch_raw,
+            roll_raw,
+        }) => RetailRuntimeValue::Known(Type9BodyBasis::from_angle_words(
+            entity.rotation_heading_pitch_roll_raw()[0],
+            pitch_raw as i16,
+            roll_raw as i16,
+        )),
+        RetailRuntimeValue::Unresolved => RetailRuntimeValue::Unresolved,
+    }
 }
 
 /// Snapshot the collision-relevant live entity state and selected model used
@@ -1358,9 +1358,9 @@ pub(crate) fn classify_oriented_active_pair_contact<P: CollisionModelPool + ?Siz
     let candidate_body = active_pair_body_from_entity(candidate, model_pool);
     let mut oracle = OrientedPairContactClassifier {
         model_pool,
-        subject_to_world: entity_pair_to_world(subject),
+        subject_to_world: entity_pair_basis(subject),
         subject_anim_vars: subject.presentation_anim_vars(retail_tick),
-        candidate_to_world: entity_pair_to_world(candidate),
+        candidate_to_world: entity_pair_basis(candidate),
         candidate_anim_vars: candidate.presentation_anim_vars(retail_tick),
         contact: None,
     };
@@ -1385,9 +1385,9 @@ pub(crate) fn classify_oriented_active_pair_contact<P: CollisionModelPool + ?Siz
 
 struct OrientedPairContactClassifier<'a, P: CollisionModelPool + ?Sized> {
     model_pool: &'a P,
-    subject_to_world: RetailRuntimeValue<[[f32; 3]; 3]>,
+    subject_to_world: RetailRuntimeValue<Type9BodyBasis>,
     subject_anim_vars: AnimVars,
-    candidate_to_world: RetailRuntimeValue<[[f32; 3]; 3]>,
+    candidate_to_world: RetailRuntimeValue<Type9BodyBasis>,
     candidate_anim_vars: AnimVars,
     contact: Option<ActivePairContact>,
 }
@@ -1507,13 +1507,13 @@ fn rolling_boulder_player_pair_admitted(entity: &Entity) -> bool {
                 None,
                 RetailRuntimeValue::Unresolved,
             )
-        && matches!(entity_pair_to_world(entity), RetailRuntimeValue::Known(_))
+        && matches!(entity_pair_basis(entity), RetailRuntimeValue::Known(_))
 }
 
 fn type17_player_pair_admitted(entity: &Entity) -> bool {
     entity.entity_type == 17
         && entity.intro2_type17_runtime.is_some()
-        && matches!(entity_pair_to_world(entity), RetailRuntimeValue::Known(_))
+        && matches!(entity_pair_basis(entity), RetailRuntimeValue::Known(_))
 }
 
 fn candidate_pair_identity_is_closed(entity: &Entity) -> bool {
@@ -2008,11 +2008,11 @@ mod tests {
                 .expect("test class comes from the weighted behavior catalog"),
             )),
             pair_callbacks: EntityPairCallbackRuntimeState::unresolved(),
-            model_to_world: RetailRuntimeValue::Known([
-                [1.0, 0.0, 0.0],
-                [0.0, 1.0, 0.0],
-                [0.0, 0.0, 1.0],
-            ]),
+            model_to_world: RetailRuntimeValue::Known(Type9BodyBasis {
+                lateral: [i32::MAX, 0, 0],
+                up: [0, i32::MAX, 0],
+                forward: [0, 0, i32::MAX],
+            }),
             anim_vars: AnimVars::default(),
             type9_descriptor_contact_owner: None,
             type17_descriptor_contact_owner: None,
@@ -2030,11 +2030,11 @@ mod tests {
             behavior_context: RetailRuntimeValue::Unresolved,
             pair_callbacks:
                 EntityPairCallbackRuntimeState::unresolved_with_constructor_null_modifier(),
-            model_to_world: RetailRuntimeValue::Known([
-                [1.0, 0.0, 0.0],
-                [0.0, 1.0, 0.0],
-                [0.0, 0.0, 1.0],
-            ]),
+            model_to_world: RetailRuntimeValue::Known(Type9BodyBasis {
+                lateral: [i32::MAX, 0, 0],
+                up: [0, i32::MAX, 0],
+                forward: [0, 0, i32::MAX],
+            }),
             anim_vars: AnimVars::default(),
             type9_descriptor_contact_owner: None,
             type17_descriptor_contact_owner: None,

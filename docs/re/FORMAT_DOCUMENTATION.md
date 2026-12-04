@@ -541,6 +541,27 @@ does. On the Remote Beamer lab capture the world-aligned Main Base box
 reproduces retail's final Type93 push to Z -32100 exactly; the earlier
 candidate-local frame stopped one unit short.
 
+**Contact points are retail's integers.** Every walker point comes from the
+intrinsic table `0x004D4A78`, in whole raw units. A plain vertex
+(`FUN_0046D610`) shifts each of its nine Q31 products down by itself before
+adding them, and a mirrored slot negates its X product. A static terrain
+object's context (`FUN_00427100`) is marked identity, so its points are taken
+as authored; an entity matrix is always multiplied, even a level one, so a
+positive coordinate loses one unit. Generated points are computed from rotated
+points. A collision child adds its attachment to the query offset, and an
+imported slot keeps the parent's point (`FUN_00470410`), so the attachment
+moves it a second time. The port resolves contact points with the same
+`NativeModelFrame` the effect walk uses. Rotating in floating point missed
+and invented grazes of about one unit: lab flights of a world-46 Type119 and
+the world-17 Type40 `047E0001` now match visit for visit, the latter taking
+exactly retail's 153 contacts.
+
+The table's type-13 handler (`FUN_0046EB60`) pins height at -32767. One
+shipped collision program names such slots, `ptero`'s 2 and 3: retail's
+terrain test takes them as buried some 32,000 units, and throws a Type29 on
+the ground that far up (lab, world 20: y -8 to 32475 in one pass). The port's
+fix `fixes.ptero_ground_contact`, on by default, ignores pinned points.
+
 The child command is also valid on the **query** side. `FUN_0046AF20`
 case `0x05` calls `FUN_0046B6D0`, which copies the selected callback context
 and recurses into `FUN_0046AF20` with the child model, attachment-relative

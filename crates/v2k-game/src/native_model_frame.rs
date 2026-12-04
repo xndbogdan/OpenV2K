@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use v2k_formats::fixed_math::retail_sine_q15;
 use v2k_formats::models::{
     AnimVars, ModelEntry, ModelFaceCullPlane, ModelInstance, ModelNativeInstanceFrame,
-    ModelNativeMountCommand, ModelNativeSpatialGenerator, ModelViewSelection, StagedEffectFrame,
+    ModelNativeMountCommand, ModelNativeSpatialGenerator, ModelViewSelection, NativeNodeFrame,
 };
 use v2k_formats::terrain::TerrainGrid;
 
@@ -122,6 +122,26 @@ impl NativeModelFrame {
             identity: false,
             linked_view_slots: Vec::new(),
             external_view_raw: None,
+        }
+    }
+
+    /// A body's contact context: the entity matrix at a zero origin
+    /// (`FUN_00412530`, `FUN_00411AD0`), the query carrying the position.
+    pub fn contact(basis: Type9BodyBasis) -> Self {
+        Self::world([0; 3], basis)
+    }
+
+    /// A static terrain object's contact context (`FUN_00427100`): context
+    /// word `+3C` set, so its points are taken unrotated. Only a collision
+    /// child multiplies, by a permutation of these Q31 ones.
+    pub fn unrotated() -> Self {
+        Self {
+            identity: true,
+            ..Self::contact(Type9BodyBasis {
+                lateral: [i32::MAX, 0, 0],
+                up: [0, i32::MAX, 0],
+                forward: [0, 0, i32::MAX],
+            })
         }
     }
 
@@ -343,8 +363,9 @@ impl NativeModelFrame {
     }
 }
 
-/// The effect walk resolves through the intrinsic table (`0x004D4A78`).
-impl StagedEffectFrame for NativeModelFrame {
+/// The effect and contact walks resolve through the intrinsic table
+/// (`0x004D4A78`).
+impl NativeNodeFrame for NativeModelFrame {
     fn point(&self, model: &ModelEntry, vars: &AnimVars, slot: u16) -> Option<[i32; 3]> {
         self.resolve_model_slot(model, vars, slot)
     }
@@ -365,6 +386,10 @@ impl StagedEffectFrame for NativeModelFrame {
             linked_slots,
             NativeSlotSurface::Intrinsic,
         )
+    }
+
+    fn take_origin(&mut self) -> [i32; 3] {
+        std::mem::take(&mut self.origin_view_raw)
     }
 }
 

@@ -1,9 +1,11 @@
 //! Real-data collision coverage for models observed by the retail pair-runtime census.
 
-use v2k_formats::models::{AnimVars, ModelEntry, ModelMaterializationContext};
+use v2k_formats::models::{AnimVars, CollisionModelPool, ModelEntry, ModelMaterializationContext};
 use v2k_formats::terrain::{TerrainCell, TerrainGrid, GRID_SIZE};
+use v2k_game::common_mover::type9_attitude::Type9BodyBasis;
 use v2k_game::damage::PRIMARY_PROJECTILE_DAMAGE_PACKET;
 use v2k_game::entity_collision_state::RetailRuntimeValue;
+use v2k_game::native_model_frame::NativeModelFrame;
 use v2k_game::player::{PlayerCraft, VehicleMode};
 use v2k_game::player_hull::PlayerHull;
 use v2k_game::session::GameSession;
@@ -15,6 +17,20 @@ use v2k_game::terrain_contact::{
 
 const IDENTITY: [[f64; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
 const QUARTER_TURN_Y: [[f64; 3]; 3] = [[0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]];
+
+/// A body context from its stored Q31 lateral/up/forward columns.
+fn frame(lateral: [i32; 3], up: [i32; 3], forward: [i32; 3]) -> NativeModelFrame {
+    NativeModelFrame::contact(Type9BodyBasis {
+        lateral,
+        up,
+        forward,
+    })
+}
+
+/// `QUARTER_TURN_Y` in the engine's form.
+fn quarter_turn_y() -> NativeModelFrame {
+    frame([0, 0, -i32::MAX], [0, i32::MAX, 0], [i32::MAX, 0, 0])
+}
 
 /// One model selected by the 2026-07-19 retail pair-runtime census.
 ///
@@ -149,11 +165,11 @@ fn runtime_player_basis_keeps_nose_up_tail_out_of_flat_terrain() {
     assert_eq!(player_model.name.as_deref(), Some("player4"));
     let terrain = flat_terrain(0);
     let vars = AnimVars::default();
-    let identity = IDENTITY;
+    let identity = NativeModelFrame::unrotated();
     let origin = [128, 159, 128];
     assert!(i32::from(origin[1]) - i32::from(player_model.radius / 2) > 0);
     assert!(player_model
-        .collide_terrain_raw_oriented(&terrain, origin, identity, &vars)
+        .collide_terrain_raw_oriented(&terrain, origin, &identity, &vars)
         .expect("player4 terrain program")
         .is_none());
 
@@ -162,9 +178,14 @@ fn runtime_player_basis_keeps_nose_up_tail_out_of_flat_terrain() {
     // exact Q31 body columns, rather than a hand-authored test matrix.
     let mut craft = PlayerCraft::new();
     craft.body_pitch = -7572.0 / 65536.0 * std::f32::consts::TAU;
-    let basis = craft.collision_model_orientation(std::f32::consts::FRAC_PI_2);
+    let [lateral, up, forward] = craft.retail_body_basis_q31(std::f32::consts::FRAC_PI_2);
+    let basis = Type9BodyBasis {
+        lateral,
+        up,
+        forward,
+    };
     let hit = player_model
-        .collide_terrain_raw_oriented(&terrain, origin, basis, &vars)
+        .collide_terrain_raw_oriented(&terrain, origin, &NativeModelFrame::contact(basis), &vars)
         .expect("player4 terrain program")
         .expect("the attainable nose-up pose must lower an authored tail sphere");
     assert!(hit.normal[1] > 0.0);
@@ -217,10 +238,13 @@ fn census_models_execute_authored_contact_and_miss_paths() {
             })
             .position_raw;
 
-        for (label, basis) in [("identity", IDENTITY), ("quarter-turn", QUARTER_TURN_Y)] {
+        for (label, basis, frame) in [
+            ("identity", IDENTITY, NativeModelFrame::unrotated()),
+            ("quarter-turn", QUARTER_TURN_Y, quarter_turn_y()),
+        ] {
             let oriented_center = apply_basis(basis, contact_center);
             let hit = model
-                .collide_sphere_raw_oriented(oriented_center, 1, basis, &vars, &session.cache)
+                .collide_sphere_raw(oriented_center, 1, &frame, &vars, &session.cache)
                 .unwrap_or_else(|error| {
                     panic!(
                         "model {} ({}) {label} contact program failed: {error:?}",
@@ -237,7 +261,7 @@ fn census_models_execute_authored_contact_and_miss_paths() {
 
         let miss_center = [f64::from(expected.radius_raw) * 3.0, 0.0, 0.0];
         let miss = model
-            .collide_sphere_raw_oriented(miss_center, 1, QUARTER_TURN_Y, &vars, &session.cache)
+            .collide_sphere_raw(miss_center, 1, &quarter_turn_y(), &vars, &session.cache)
             .unwrap_or_else(|error| {
                 panic!(
                     "model {} ({}) miss path failed: {error:?}",
@@ -283,10 +307,11 @@ fn census_models_execute_as_both_sides_of_pair_contacts() {
             let query_origin =
                 std::array::from_fn(|axis| target_center[axis] - oriented_query_center[axis]);
             let hit = query
-                .collide_model_raw_oriented(
+                .collide_model_raw_world(
                     target,
                     query_origin,
-                    QUARTER_TURN_Y,
+                    &quarter_turn_y(),
+                    &NativeModelFrame::unrotated(),
                     &vars,
                     &vars,
                     &session.cache,
@@ -358,7 +383,13 @@ fn canonical_spider_pen_keeps_intrinsic_collision_slots_and_authored_damage() {
         let mut probe = center;
         probe[1] -= 263.0;
         let hit = model
-            .collide_sphere_raw(probe, 8, &vars, &session.cache)
+            .collide_sphere_raw(
+                probe,
+                8,
+                &NativeModelFrame::unrotated(),
+                &vars,
+                &session.cache,
+            )
             .unwrap_or_else(|error| panic!("{name} collision failed: {error:?}"))
             .expect("one raw unit of detailed-sphere penetration");
         assert_eq!(hit.penetration_raw, 1.0, "{name}");
@@ -368,7 +399,13 @@ fn canonical_spider_pen_keeps_intrinsic_collision_slots_and_authored_damage() {
         // the broad gate cannot become a final contact or damage event.
         probe[1] -= 1.0;
         assert_eq!(
-            model.collide_sphere_raw(probe, 8, &vars, &session.cache),
+            model.collide_sphere_raw(
+                probe,
+                8,
+                &NativeModelFrame::unrotated(),
+                &vars,
+                &session.cache
+            ),
             Ok(None),
             "{name} promoted a broad gate or tangent into a hit"
         );
@@ -398,8 +435,6 @@ fn canonical_spider_pen_keeps_intrinsic_collision_slots_and_authored_damage() {
 #[v2k_test_support::retail_test]
 fn every_shipped_collision_program_walks_including_mount_ops() {
     use v2k_formats::models::{ModelCollisionError, StagedEffectError};
-    use v2k_game::common_mover::type9_attitude::Type9BodyBasis;
-    use v2k_game::native_model_frame::NativeModelFrame;
 
     let level = NativeModelFrame::world([0; 3], Type9BodyBasis::from_angle_words(0, 0, 0));
     let dir = v2k_test_support::retail_dir();
@@ -420,7 +455,7 @@ fn every_shipped_collision_program_walks_including_mount_ops() {
             if model.collision_program.contains(&0x30) {
                 with_mount_op.insert(id);
             }
-            match model.collide_sphere_raw([0.0; 3], 50, &vars, cache) {
+            match model.collide_sphere_raw([0.0; 3], 50, &level, &vars, cache) {
                 Err(ModelCollisionError::UnsupportedOpcode { pc, opcode }) => {
                     panic!("model {id}: opcode {opcode:#x} at {pc} unported")
                 }
@@ -439,5 +474,188 @@ fn every_shipped_collision_program_walks_including_mount_ops() {
     }
     for id in [180, 1113] {
         assert!(with_mount_op.contains(&id), "{with_mount_op:?}");
+    }
+}
+
+fn tier_overlay(name: &str) -> v2k_formats::ovl::OvlFile {
+    let path = v2k_test_support::retail_dir().join("Overlay").join(name);
+    let data = std::fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    v2k_formats::ovl::OvlFile::parse(&data)
+        .unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+}
+
+struct Level3ModelPool<'a>(&'a v2k_formats::models::ModelCollection);
+
+impl CollisionModelPool for Level3ModelPool<'_> {
+    fn collision_model(&self, global_id: usize) -> Option<&ModelEntry> {
+        // System level 2 contributes the first 13 entries to DAT_004FE640;
+        // 0X3XX begins at global model id 13.
+        self.0.all_entries.get(global_id.checked_sub(13)?)
+    }
+}
+
+fn named<'a>(models: &'a v2k_formats::models::ModelCollection, name: &str) -> &'a ModelEntry {
+    models
+        .all_entries
+        .iter()
+        .find(|model| model.name.as_deref() == Some(name))
+        .unwrap_or_else(|| panic!("missing {name} model"))
+}
+
+#[v2k_test_support::retail_test]
+fn section8_player4_model_pair_executes_first_world_static_programs() {
+    let ovl = tier_overlay("0X3XX.OVL");
+    let models = v2k_formats::sections::parse_models(&ovl).unwrap();
+    let pool = Level3ModelPool(&models);
+    let vars = AnimVars::default();
+    let player = named(&models, "player4");
+    for (name, expected_normal, expected_penetration) in [
+        ("weight", [0.0, -1.0, 0.0], 105.0),
+        ("college", [0.0, 1.0, 0.0], 400.0),
+        ("lifter", [1.0, 0.0, 0.0], 490.0),
+    ] {
+        let hit = player
+            .collide_model_raw_world(
+                named(&models, name),
+                [0.0; 3],
+                &NativeModelFrame::unrotated(),
+                &NativeModelFrame::unrotated(),
+                &vars,
+                &vars,
+                &pool,
+            )
+            .unwrap_or_else(|error| panic!("{name} model pair failed: {error:?}"))
+            .unwrap_or_else(|| panic!("{name} should overlap player4 at a shared origin"));
+        assert_eq!(hit.normal, expected_normal, "{name} normal");
+        assert_eq!(
+            hit.penetration_raw, expected_penetration,
+            "{name} penetration"
+        );
+    }
+}
+
+#[v2k_test_support::retail_test]
+fn section8_player4_pitched_detail_contacts_terrain_before_scalar_clearance() {
+    let ovl = tier_overlay("1X3XX.OVL");
+    let models = v2k_formats::sections::parse_models(&ovl).unwrap();
+    let player = named(&models, "player4");
+    let vars = AnimVars::default();
+    // The 20260719-123523 guided retail survey's dry-ground response at tick
+    // 6184 has origin Y=-344, scalar bottom Y=-484, and interpolated terrain
+    // Y=-580. A flat -576 fixture preserves its decisive 92-raw scalar gap.
+    let terrain = flat_terrain(-18);
+    let captured = frame(
+        [-2_147_090_432, 0, 37_027_840],
+        [-36_175_872, -460_062_720, -2_097_086_464],
+        [7_929_856, -2_097_414_144, 459_931_648],
+    );
+    let origin = [-25_086, -344, 32_287];
+
+    // The legacy scalar check used half the model header/LOD radius. It still
+    // reports 92 raw units of clearance here, and the unpitched detailed
+    // spheres agree that there is no contact.
+    assert_eq!(
+        i32::from(origin[1]) - i32::from(player.radius / 2) - (-576),
+        92
+    );
+    assert!(player
+        .collide_terrain_raw_oriented(&terrain, origin, &NativeModelFrame::unrotated(), &vars)
+        .expect("player4 terrain program should be supported")
+        .is_none());
+
+    // Retail's captured pitch rotates authored detailed geometry into the
+    // terrain despite that positive scalar clearance.
+    let hit = player
+        .collide_terrain_raw_oriented(&terrain, origin, &captured, &vars)
+        .expect("player4 terrain program should be supported")
+        .expect("pitched detailed player4 sphere must contact flat terrain");
+    assert!(hit.normal[1] > 0.0);
+    assert!(hit.penetration_raw >= 1.0);
+}
+
+#[v2k_test_support::retail_test]
+fn section8_player4_nose_up_tail_contacts_terrain_before_scalar_clearance() {
+    let ovl = tier_overlay("1X3XX.OVL");
+    let models = v2k_formats::sections::parse_models(&ovl).unwrap();
+    let player = named(&models, "player4");
+    let vars = AnimVars::default();
+    let terrain = flat_terrain(0);
+    // player4's nose points along local -Z. This quarter-turn raises the nose
+    // and rotates the authored tail spheres down toward the terrain.
+    let nose_up_90 = frame([i32::MAX, 0, 0], [0, 0, i32::MAX], [0, -i32::MAX, 0]);
+    let origin = [128, 190, 128];
+
+    assert_eq!(i32::from(origin[1]) - i32::from(player.radius / 2), 50);
+    assert!(player
+        .collide_terrain_raw_oriented(&terrain, origin, &NativeModelFrame::unrotated(), &vars)
+        .expect("player4 terrain program should be supported")
+        .is_none());
+
+    let hit = player
+        .collide_terrain_raw_oriented(&terrain, origin, &nose_up_90, &vars)
+        .expect("player4 terrain program should be supported")
+        .expect("nose-up player4 tail sphere must contact flat terrain");
+    assert!(hit.normal[1] > 0.0);
+    assert!(hit.penetration_raw >= 1.0);
+}
+
+/// The intrinsic table pins `ptero`'s slots 2 and 3 at height -0x7FFF
+/// (`FUN_0046EB60`). With the fix off a world-20 Type29 at ground level takes
+/// retail's contact with them, some 32,000 units deep (the retail lab's flyer
+/// goes from y -8 to 32475 in one pass).
+#[v2k_test_support::retail_test]
+fn a_ptero_on_the_ground_takes_its_pinned_points_only_with_the_fix_off() {
+    let mut session = census_session();
+    session
+        .load_level_by_id(20, 1)
+        .expect("present world-20 overlay must parse");
+    let model = session.cache.global_model(258).expect("ptero model");
+    assert_eq!(model.name.as_deref(), Some("ptero"));
+    let terrain = session.cache.terrain().expect("level terrain");
+    let level = NativeModelFrame::contact(Type9BodyBasis::from_angle_words(0, 0, 0));
+    let depth = || {
+        model
+            .collide_terrain_raw_oriented(
+                terrain,
+                [32000, -24, 25088],
+                &level,
+                &AnimVars::default(),
+            )
+            .expect("ptero terrain program")
+            .map_or(0.0, |hit| hit.penetration_raw)
+    };
+    assert!(depth() < 1_000.0, "{}", depth());
+    v2k_formats::models::set_ignore_pinned_collision_points(false);
+    let retail = depth();
+    v2k_formats::models::set_ignore_pinned_collision_points(true);
+    assert!(retail > 30_000.0, "{retail}");
+}
+
+#[v2k_test_support::retail_test]
+fn section8_first_world_collision_programs_execute_on_real_models() {
+    let ovl = tier_overlay("0X3XX.OVL");
+    let models = v2k_formats::sections::parse_models(&ovl).unwrap();
+    let pool = Level3ModelPool(&models);
+    let vars = AnimVars::default();
+
+    for name in ["player4", "weight", "college", "lifter"] {
+        let model = named(&models, name);
+        assert!(
+            !model.collision_program.is_empty(),
+            "{name} collision bytes"
+        );
+        assert!(
+            model
+                .collide_sphere_raw(
+                    [0.0; 3],
+                    u16::MAX,
+                    &NativeModelFrame::unrotated(),
+                    &vars,
+                    &pool,
+                )
+                .unwrap_or_else(|error| panic!("{name} collision program failed: {error:?}"))
+                .is_some(),
+            "{name} should resolve at least one authored primitive"
+        );
     }
 }

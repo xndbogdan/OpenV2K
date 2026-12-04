@@ -1869,9 +1869,9 @@ one visit each of Types 12, 32 and 119, which later damage or static contacts
 move, one shot of Type32, and seven visits of Type38 with a contact. In the
 windy worlds 32 and 47 the wind turns the angle words after the body matrix is
 built, so those tests seed the matrix from retail's. A Type119 walked in world
-46 crushes the building at cell (18, 88). Known gap: the port's static-model
-narrowphase misses grazes of about one unit that retail takes (Type119's first
-visits there).
+46 crushes the building at cell (18, 88). Its first visits graze that building
+by about one unit; they match since contact points became retail's integers
+([the format notes](FORMAT_DOCUMENTATION.md)).
 
 A lethal hit runs each body's own death while possessed: the release and the
 MindBall, with a Type30 or 33 taking its class-12 death, a Type2, 12, 32, 38 or
@@ -1903,10 +1903,9 @@ velocities, but for one Type109 visit that damage moves. A lethal hit splits a
 Type40 into eight Type56s and a Type31 into eight Type105s (class 18, which a
 possessed body already dying takes at its release); a Type109 splits first and
 then takes its quiet death, as a Type73 does. These deaths are run by port
-tests, not captured in the retail lab. Known gap: where the other world-17
-Type40 walks against a building, the port takes one-unit static contacts that
-retail does not (the narrowphase graze gap above), and a shot born in such a
-visit inherits the contact's velocity.
+tests, not captured in the retail lab. The other world-17 Type40 walks against
+a building: the port takes exactly retail's static contacts, and shots born
+there leave with retail's velocity (`static_graze_replay_tests`).
 
 **The possessed body's pickup.** `FUN_00447D70` on a body without
 capability bit 0 picks up a live body with a nonzero state word, without the

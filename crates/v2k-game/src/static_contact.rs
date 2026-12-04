@@ -6,11 +6,13 @@
 //! feed a hull-damage packet, while the water-plane branch has distinct
 //! penetration/entry behavior.
 
+use crate::common_mover::type9_attitude::Type9BodyBasis;
 use crate::damage::DamagePacket;
 use crate::entity_collision_state::{
     EntityCollisionRuntimeState, RetailRuntimeValue, PAIR_COLLISION_ENABLED_STATE_BIT,
     PAIR_COLLISION_FIXED_STATE_BIT, PAIR_COLLISION_INELIGIBLE_STATE_BIT, REMOTE_OWNED_STATE_BIT,
 };
+use crate::native_model_frame::NativeModelFrame;
 use crate::player::{FuelPickupOutcome, PlayerCraft};
 use crate::player_contact_style::{
     player_contact_haptic, player_surface_style, PlayerContactStyleBlock,
@@ -168,14 +170,14 @@ pub enum StaticContactError {
 ///
 /// The caller owns subject eligibility and any callback between selecting a
 /// contact and applying its response. Positions use wrapping signed 8.8 words;
-/// the basis maps the active model's raw-local coordinates into world axes.
+/// the basis is the entity's stored Q31 matrix.
 pub struct StaticContactQuery<'a, P: CollisionModelPool + ?Sized> {
     pub terrain: &'a TerrainGrid,
     pub terrain_objects: &'a TerrainObjectTable,
     pub model_pool: &'a P,
     pub tick: u32,
     pub active_model: &'a ModelEntry,
-    pub active_model_to_world_basis: [[f64; 3]; 3],
+    pub active_model_basis: Type9BodyBasis,
     pub active_anim_vars: &'a AnimVars,
     pub position_raw: [i16; 3],
 }
@@ -230,7 +232,7 @@ pub fn resolve_player_static_contact<P: CollisionModelPool + ?Sized>(
     model_pool: &P,
     tick: u32,
     active_model: &ModelEntry,
-    active_model_to_world_basis: [[f64; 3]; 3],
+    active_model_basis: Type9BodyBasis,
     active_anim_vars: &AnimVars,
     style_frame: PlayerStaticStyleCallbackFrame<'_>,
     position_raw: &mut [i16; 3],
@@ -244,7 +246,7 @@ pub fn resolve_player_static_contact<P: CollisionModelPool + ?Sized>(
         model_pool,
         tick,
         active_model,
-        active_model_to_world_basis,
+        active_model_basis,
         active_anim_vars,
         position_raw: *position_raw,
     })?
@@ -365,7 +367,7 @@ pub fn scan_deepest_static_contact<P: CollisionModelPool + ?Sized>(
         model_pool,
         tick,
         active_model,
-        active_model_to_world_basis,
+        active_model_basis,
         active_anim_vars,
         position_raw,
     } = query;
@@ -386,6 +388,8 @@ pub fn scan_deepest_static_contact<P: CollisionModelPool + ?Sized>(
     let start_x_raw = position_raw[0].wrapping_sub(scan_radius_raw);
     let start_z_raw = position_raw[2].wrapping_sub(scan_radius_raw);
     let anim_vars = static_collision_anim_vars(tick);
+    let active_frame = NativeModelFrame::contact(active_model_basis);
+    let static_frame = NativeModelFrame::unrotated();
     let mut deepest: Option<(StaticModelContact, f64)> = None;
 
     // Retail visits X outside Z. Equal penetration therefore retains the
@@ -433,10 +437,11 @@ pub fn scan_deepest_static_contact<P: CollisionModelPool + ?Sized>(
                 f64::from(position_raw[axis].wrapping_sub(center_raw[axis]))
             });
             let hit = active_model
-                .collide_model_raw_oriented(
+                .collide_model_raw_world(
                     model,
                     query_delta_raw,
-                    active_model_to_world_basis,
+                    &active_frame,
+                    &static_frame,
                     active_anim_vars,
                     &anim_vars,
                     model_pool,
@@ -875,7 +880,8 @@ mod tests {
                 model_pool: &pool,
                 tick: 0,
                 active_model: &active_model,
-                active_model_to_world_basis: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+                active_model_basis:
+                    crate::common_mover::type9_attitude::Type9BodyBasis::from_angle_words(0, 0, 0),
                 active_anim_vars: &vars,
                 position_raw: [2815, 0, 2687],
             })
@@ -1036,7 +1042,7 @@ mod tests {
             &pool,
             0,
             &active_model,
-            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            crate::common_mover::type9_attitude::Type9BodyBasis::from_angle_words(0, 0, 0),
             &AnimVars::default(),
             PlayerStaticStyleCallbackFrame {
                 request: PlayerContactStyleRequest {
@@ -1104,7 +1110,7 @@ mod tests {
             &pool,
             0,
             &active_model,
-            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            crate::common_mover::type9_attitude::Type9BodyBasis::from_angle_words(0, 0, 0),
             &AnimVars::default(),
             PlayerStaticStyleCallbackFrame {
                 request: PlayerContactStyleRequest {
@@ -1161,7 +1167,7 @@ mod tests {
                 &pool,
                 0,
                 &active,
-                [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+                crate::common_mover::type9_attitude::Type9BodyBasis::from_angle_words(0, 0, 0),
                 &AnimVars::default(),
                 PlayerStaticStyleCallbackFrame {
                     request: PlayerContactStyleRequest {
@@ -1215,7 +1221,7 @@ mod tests {
                 &pool,
                 0,
                 &active,
-                [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+                crate::common_mover::type9_attitude::Type9BodyBasis::from_angle_words(0, 0, 0),
                 &AnimVars::default(),
                 PlayerStaticStyleCallbackFrame {
                     request: PlayerContactStyleRequest {

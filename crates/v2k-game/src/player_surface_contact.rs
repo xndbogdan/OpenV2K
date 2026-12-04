@@ -152,9 +152,7 @@ impl PlayerSurfaceContactFrame<'_> {
         let Some(continuation) = begin_player_terrain_contact(
             self.request.terrain,
             model,
-            basis
-                .orientation_world_from_model()
-                .map(|row| row.map(f64::from)),
+            basis,
             self.request.entry_anim_vars,
             style,
             &mut position,

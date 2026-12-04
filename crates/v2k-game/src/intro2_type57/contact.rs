@@ -5,6 +5,7 @@
 //! The entry model and outer scan gates survive those synchronous callbacks.
 
 use super::{death::*, intro2_type57_allocation_authenticates};
+use crate::native_model_frame::NativeModelFrame;
 use crate::{
     class49_terminal::Class49RadialReport,
     damage::{velocity_delta_impact_raw, DamageDeliveryRecord, DamagePacket},
@@ -189,9 +190,7 @@ fn resolve(
             .collide_terrain_raw_oriented(
                 terrain,
                 entity.position_raw(),
-                basis
-                    .orientation_world_from_model()
-                    .map(|row| row.map(f64::from)),
+                &NativeModelFrame::contact(basis),
                 &entity.presentation_anim_vars(frame.retail_tick),
             )
             .map_err(Block::Geometry)?;
@@ -331,9 +330,7 @@ fn resolve_static_phase(
             .resources
             .global_model(model_id)
             .ok_or(Block::Runtime("entry model"))?,
-        active_model_to_world_basis: basis
-            .orientation_world_from_model()
-            .map(|row| row.map(f64::from)),
+        active_model_basis: basis,
         active_anim_vars: &entity.presentation_anim_vars(frame.retail_tick),
         position_raw: entity.position_raw(),
     })

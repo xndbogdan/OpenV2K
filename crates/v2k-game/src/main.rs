@@ -134,6 +134,7 @@ use v2k_game::native_entity_weapons::{
     },
     EntityWeaponConstructionRequest, EntityWeaponKind,
 };
+use v2k_game::native_model_frame::NativeModelFrame;
 use v2k_game::opening::{
     active_captions, intro2_backdrop, intro2_finished, intro2_uses_live_actor_pose,
     intro_actor_heading, intro_actor_pose, intro_actor_visible, story_caption_cursor_visible,
@@ -147,7 +148,7 @@ use v2k_game::player::{
     AnalogInput, FuelWarningCadence, MotionChannels, PlayerCraft, PlayerHoverAttitudeRequest,
     ReaderSettings, VehicleModeToggleOutcome,
 };
-use v2k_game::player_active_contact::entity_pair_to_world;
+use v2k_game::player_active_contact::{entity_pair_basis, entity_pair_to_world};
 use v2k_game::retail_input::{wheel_weapon_step, JoystickMode, JoystickSample};
 
 use v2k_game::player_contact_style::PlayerContactStyleRequest;
@@ -2481,6 +2482,7 @@ fn run_game(
     log!("Port fixes: {port_fixes:?}");
     v2k_render::edge_quads::set_drop_wrapped_ribbons(port_fixes.far_ribbons);
     v2k_render::set_window_keeps_monitor(port_fixes.window_keeps_monitor);
+    v2k_formats::models::set_ignore_pinned_collision_points(port_fixes.ptero_ground_contact);
     let beam_expiry = v2k_game::entity::BeamExpiry::from_port_fix(port_fixes.beam_commands);
 
     // Determine backend
@@ -9812,10 +9814,7 @@ fn run_game(
                             ) => {
                                 let mut position_raw = player.position_raw();
                                 let mut velocity_raw = player.velocity_raw();
-                                let active_model_to_world_basis =
-                                    player_body_basis(&player_craft, player)
-                                        .orientation_world_from_model()
-                                        .map(|row| row.map(f64::from));
+                                let active_model_basis = player_body_basis(&player_craft, player);
                                 let active_anim_vars = player_contact_anim_vars.clone();
                                 let result = resolve_player_static_contact(
                                     terrain,
@@ -9823,7 +9822,7 @@ fn run_game(
                                     &session.cache,
                                     retail_tick,
                                     active_model,
-                                    active_model_to_world_basis,
+                                    active_model_basis,
                                     &active_anim_vars,
                                     PlayerStaticStyleCallbackFrame {
                                         request: PlayerContactStyleRequest {
@@ -18707,10 +18706,10 @@ fn build_particle_collision_model(
         center_world: entity.position,
         radius_raw,
         model_id,
-        orientation_world_from_model: if is_player {
-            player_model_orientation(player_craft, entity)
+        body_basis: if is_player {
+            player_craft.body_basis(entity)
         } else {
-            non_player_entity_orientation(entity.heading, entity.physical_body_basis_q31())
+            entity.stored_or_angle_basis()
         },
         anim_vars: if is_player {
             player_craft.anim_vars()
@@ -18822,12 +18821,14 @@ mod particle_collision_projection_tests {
         assert_eq!(refreshed.radius_raw, 315);
         assert_eq!(refreshed.anim_vars.registers, [0; 64]);
         assert_eq!(refreshed.anim_vars.dynamic, [0; 64]);
-        assert_eq!(
-            refreshed.orientation_world_from_model,
-            non_player_model_orientation(entity.heading)
-        );
+        // Contact takes the retail angle-word matrix; it must stay the yaw drawn.
+        let drawn = non_player_model_orientation(entity.heading);
+        let contact = refreshed.body_basis.orientation_world_from_model();
+        for (a, b) in contact.iter().flatten().zip(drawn.iter().flatten()) {
+            assert!((a - b).abs() < 1.0e-3, "{contact:?} != {drawn:?}");
+        }
         assert_ne!(
-            refreshed.orientation_world_from_model, before.orientation_world_from_model,
+            refreshed.body_basis, before.body_basis,
             "the production projection builder must not retain frame-start yaw"
         );
     }
@@ -18978,14 +18979,13 @@ fn update_targetter_runtime(
                 return TargetterModelProbe::Miss;
             }
             let delta_raw = offset_raw.map(f64::from);
-            let RetailRuntimeValue::Known(orientation) = entity_pair_to_world(entity) else {
+            let RetailRuntimeValue::Known(basis) = entity_pair_basis(entity) else {
                 return TargetterModelProbe::Unresolved;
             };
-            let orientation = orientation.map(|row| row.map(f64::from));
-            match model.collide_sphere_raw_oriented(
+            match model.collide_sphere_raw(
                 delta_raw,
                 radius_raw,
-                orientation,
+                &NativeModelFrame::contact(basis),
                 &entity.presentation_anim_vars(retail_tick),
                 cache,
             ) {
@@ -19002,17 +19002,7 @@ fn update_targetter_runtime(
 /// matrix consumer reads that retained basis; only legacy allocations with
 /// no authenticated writer use the previous angle-derived fallback.
 fn player_body_basis(craft: &PlayerCraft, player: &Entity) -> Type9BodyBasis {
-    match player.physical_body_basis_q31() {
-        RetailRuntimeValue::Known(basis) => basis,
-        RetailRuntimeValue::Unresolved => {
-            let [lateral, up, forward] = craft.retail_body_basis_q31(player.heading);
-            Type9BodyBasis {
-                lateral,
-                up,
-                forward,
-            }
-        }
-    }
+    craft.body_basis(player)
 }
 
 /// `FUN_00424650`'s angle words: heading, then the craft's pitch and roll.
@@ -19142,7 +19132,7 @@ mod player_environment_presentation_tests {
         )
         .unwrap()
         .expect("native active player hull is collidable");
-        assert_eq!(model.orientation_world_from_model, expected);
+        assert_eq!(model.body_basis, retained);
         assert_eq!(
             player_primary_fire_direction(&craft, player),
             expected.map(|row| row[2])

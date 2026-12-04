@@ -103,6 +103,7 @@ const ID_FIX_MAP_COLOUR: usize = 224;
 const ID_FIX_WINDOW_MONITOR: usize = 225;
 const ID_FIX_NET_MESSAGES: usize = 226;
 const ID_FIX_EXPLOSION_LIGHT: usize = 227;
+const ID_FIX_PTERO: usize = 228;
 const WORKER_TIMER: usize = 1;
 const HEADER_TIMER: usize = 2;
 
@@ -146,6 +147,7 @@ struct OptionControls {
     fix_window_monitor: Handle,
     fix_net_messages: Handle,
     fix_explosion_light: Handle,
+    fix_ptero: Handle,
     pad_pause: Handle,
     pad_notice: Handle,
     pad_prompts: Handle,
@@ -1558,7 +1560,7 @@ impl WindowState {
             560,
             12,
             536,
-            294,
+            318,
         );
         let fix_beam = self.checkbox(
             window,
@@ -1659,12 +1661,21 @@ impl WindowState {
             512,
             config.fixes.explosion_ground_light,
         );
+        let fix_ptero = self.checkbox(
+            window,
+            "A pterodact&yl touching the ground isn't thrown into the sky",
+            ID_FIX_PTERO,
+            572,
+            300,
+            512,
+            config.fixes.ptero_ground_contact,
+        );
         // Beyond retail: off by default.
         self.group(
             window,
             " Cheats and extras (off is retail) ",
             560,
-            318,
+            342,
             536,
             54,
         );
@@ -1673,7 +1684,7 @@ impl WindowState {
             "Depth b&uffer (OpenGL)",
             ID_EXTRA_DEPTH,
             572,
-            342,
+            366,
             512,
             config.extras.depth_buffer,
         );
@@ -1753,6 +1764,7 @@ impl WindowState {
             fix_window_monitor,
             fix_net_messages,
             fix_explosion_light,
+            fix_ptero,
             pad_pause,
             pad_notice,
             pad_prompts,
@@ -1856,6 +1868,7 @@ impl WindowState {
         config.fixes.window_keeps_monitor = checked(controls.fix_window_monitor);
         config.fixes.network_messages_push_down = checked(controls.fix_net_messages);
         config.fixes.explosion_ground_light = checked(controls.fix_explosion_light);
+        config.fixes.ptero_ground_contact = checked(controls.fix_ptero);
         config.fixes.pad_removal_pause = checked(controls.pad_pause);
         config.fixes.pad_notice = checked(controls.pad_notice);
         config.fixes.pad_prompts = checked(controls.pad_prompts);

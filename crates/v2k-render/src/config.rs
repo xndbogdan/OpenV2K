@@ -342,6 +342,11 @@ pub struct PortFixes {
     /// before drawing, so it never shows.
     #[serde(default = "default_true")]
     pub explosion_ground_light: bool,
+    /// A Type29 (pterodactyl) that touches the ground stays near it. Retail
+    /// also tests two points of its model that its point table pins at height
+    /// -32767 (`FUN_0046EB60`), and throws the flyer 32,000 units up.
+    #[serde(default = "default_true")]
+    pub ptero_ground_contact: bool,
 }
 
 impl Default for PortFixes {
@@ -361,6 +366,7 @@ impl Default for PortFixes {
             window_keeps_monitor: true,
             network_messages_push_down: true,
             explosion_ground_light: true,
+            ptero_ground_contact: true,
         }
     }
 }

@@ -5,6 +5,7 @@
 //! through the solid response without changing health. The buried-bee oracle
 //! pins retail's averaged cell plane, which the former triangle test missed.
 
+use v2k_game::native_model_frame::NativeModelFrame;
 use v2k_game::{
     actor_task_owner::ActorTaskSlot,
     entity::{EntityConstructionResources, EntityManager},
@@ -187,9 +188,7 @@ fn shallow_overlap_bounces_through_solid_response() {
         .collide_terrain_raw_oriented(
             session.cache.terrain().unwrap(),
             position,
-            basis
-                .orientation_world_from_model()
-                .map(|row| row.map(f64::from)),
+            &NativeModelFrame::contact(basis),
             &entity.presentation_anim_vars(325),
         )
         .unwrap()
@@ -275,7 +274,7 @@ fn buried_bee_uses_retail_cell_plane_instead_of_missing_triangle_projections() {
         .collide_terrain_raw_oriented(
             session.cache.terrain().unwrap(),
             position,
-            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            &NativeModelFrame::unrotated(),
             &v2k_formats::models::AnimVars::default(),
         )
         .unwrap()

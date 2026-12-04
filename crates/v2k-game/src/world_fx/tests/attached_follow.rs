@@ -77,7 +77,11 @@ fn attached_follow_rotates_offset_by_owner_basis_with_rotated_state() {
         radius_raw: 100,
         model_id: 0,
         // 90-degree yaw: world X takes model Z, world Z takes model X.
-        orientation_world_from_model: [[0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]],
+        body_basis: crate::common_mover::type9_attitude::Type9BodyBasis {
+            lateral: [0, 0, i32::MAX],
+            up: [0, i32::MAX, 0],
+            forward: [i32::MAX, 0, 0],
+        },
         anim_vars: AnimVars::default(),
         state_flags_at_0x08: Some(ATTACHED_FOLLOW_ROTATED_STATE_BIT),
         capability_flags_at_0x64: 0,

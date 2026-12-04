@@ -16,10 +16,12 @@
 //! type-46 yaw/bank step round trip through the executable's native signed-angle
 //! domain every frame.
 
+use crate::entity_collision_state::RetailRuntimeValue;
 use std::collections::HashSet;
 
 use sdl2::keyboard::Keycode;
 
+use crate::common_mover::type9_attitude::Type9BodyBasis;
 use crate::key_hold::FrameKeyEvents;
 use v2k_formats::models::AnimVars;
 use v2k_formats::terrain::TerrainGrid;
@@ -1110,17 +1112,20 @@ impl PlayerCraft {
         [basis.lateral, basis.up, basis.forward]
     }
 
-    /// Bit-faithful local-to-world orientation for authored collision models.
-    ///
-    /// Retail stores lateral/up/forward as Q31 columns. Collision geometry uses
-    /// those narrowed words directly, so this transposes them into the row-major
-    /// `world = M * local` convention without rebuilding the attitude in float.
-    pub fn collision_model_orientation(&self, heading: f32) -> [[f64; 3]; 3] {
-        const Q31_SCALE: f64 = 2_147_483_648.0;
-        let columns = self.retail_body_basis_q31(heading);
-        std::array::from_fn(|world_axis| {
-            std::array::from_fn(|local_axis| f64::from(columns[local_axis][world_axis]) / Q31_SCALE)
-        })
+    /// The craft's stored matrix words, or those its angle words build where
+    /// no writer has run: what every contact walk consumes.
+    pub fn body_basis(&self, player: &crate::entity::Entity) -> Type9BodyBasis {
+        match player.physical_body_basis_q31() {
+            RetailRuntimeValue::Known(basis) => basis,
+            RetailRuntimeValue::Unresolved => {
+                let [lateral, up, forward] = self.retail_body_basis_q31(player.heading);
+                Type9BodyBasis {
+                    lateral,
+                    up,
+                    forward,
+                }
+            }
+        }
     }
 
     /// Current body-forward vector retained as a convenience for projectile
@@ -1610,25 +1615,6 @@ mod tests {
             PlayerCraft::new().retail_body_forward_q31(std::f32::consts::FRAC_PI_2),
             [0, 0, 0x7ffe_0000]
         );
-    }
-
-    #[test]
-    fn collision_orientation_transposes_the_exact_retail_q31_body_columns() {
-        let mut craft = PlayerCraft::new();
-        craft.body_pitch = angle_word_to_rad(68);
-        craft.body_roll = angle_word_to_rad(702);
-        let heading = angle_word_to_rad(37_125u16 as i16);
-        let columns = craft.retail_body_basis_q31(heading);
-        let orientation = craft.collision_model_orientation(heading);
-
-        for local_axis in 0..3 {
-            for world_axis in 0..3 {
-                assert_eq!(
-                    (orientation[world_axis][local_axis] * 2_147_483_648.0).round() as i32,
-                    columns[local_axis][world_axis]
-                );
-            }
-        }
     }
 
     #[test]
