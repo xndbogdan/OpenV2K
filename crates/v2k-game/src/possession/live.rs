@@ -835,6 +835,10 @@ pub fn hit_by_particle(
             .ok_or(PossessedContactBlock::Death("allocation"))?
             .collision
             .last_hit_presentation_tick_at_0x34 = RetailRuntimeValue::Known(world.retail_tick);
+        if crate::shared_actor_impact::static_route_hit(&impact) {
+            crate::shared_actor_impact::play_static_route_cue(world.entities, world.world_fx, id)
+                .map_err(|reason| PossessedContactBlock::Damage(reason.to_owned()))?;
+        }
     } else {
         let applied = world
             .entities
@@ -872,7 +876,7 @@ pub fn hit_by_particle(
     apply_impact_reaction(
         &mut body,
         id,
-        delivery.packet.impact_sum_raw(),
+        crate::shared_actor_impact::impact_strength(&impact, delivery.packet.impact_sum_raw()),
         impact.velocity_raw,
         || u32::from(fx.next_shared_retail_random_u16()),
     )
@@ -882,7 +886,7 @@ pub fn hit_by_particle(
     let entity_type = entity.entity_type;
     let (released, filtered) =
         checked_damage(world, resources, notifications, delivery, custody, blast)?;
-    if primary && filtered != 0 {
+    if primary && !crate::shared_actor_impact::static_route_hit(&impact) && filtered != 0 {
         let metadata = world
             .entities
             .type_runtime_metadata(entity_type)

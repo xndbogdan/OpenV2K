@@ -356,15 +356,17 @@ tests do not replace uninterrupted visual Intro2 comparison.
 The shared descriptor surface owner now retains `442420`'s source-specific
 replacement and same-visit E3D0 ground tail; subsequent mode0 visits intentionally
 skip contacts. The [Type57 surface contract](INTRO2_TYPE57.md#projectile-surface-replacement)
-owns its complete decision matrix. Type57 method24 is the known
-emitter of this family (class68); 52/85 emitters are unaudited. The local
-player ([PLAYER_CRAFT.md](PLAYER_CRAFT.md)) and the native ground actors
-(Types 53, 122, 18, 28, 30, 40 and 56) own `11180`; other target families
-without an owner explicitly reject the route rather than entering their
-F590-style owners. Immediate target-record unlink/recycling by an unowned
-wrapper would require cached physical entity-record custody across11180/F610;
-the live-handle adapter does not invent that memory history. Those boundaries
-limit full projectile-family fidelity.
+owns its complete decision matrix. The emitters of this family are Type57
+method24 (class68, Intro2), Type58 (class52, worlds 14, 24 and 31), Types 39
+and 108 (class52, worlds 31 and 42) and Type110 (classes 85 and 68, world 47). `11180` is the same for
+every type: the `+34` stamp, the living (no `0x4000`) target's type `+80` cue,
+the type's `+14` hit hook, `11030` with eight times the `25590` sum, then
+`15040` with no suffix. Every hit owner (the player, possession, class0, the
+flyers, gun turrets, the boulder, the ground actors and each native family)
+runs it with those three differences from `10EB0`
+(`shared_actor_impact::play_static_route_cue` and `impact_strength`). Only a
+body that no owner holds refuses the route, so it never reaches a `10EB0`
+fallback.
 
 ### Attached callback and direct checked damage
 

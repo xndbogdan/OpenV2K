@@ -124,6 +124,10 @@ fn run(
         entity.collision.last_hit_presentation_tick_at_0x34 =
             RetailRuntimeValue::Known(retail_tick);
         *committed = true;
+        if crate::shared_actor_impact::static_route_hit(&impact) {
+            crate::shared_actor_impact::play_static_route_cue(manager, world_fx, id)
+                .map_err(Block::Runtime)?;
+        }
     }
     let entity = manager.entity_mut(id).unwrap();
     let RetailRuntimeValue::Known(Some(context)) = entity.current_behavior_context else {
@@ -153,7 +157,7 @@ fn run(
     let reaction = apply_impact_reaction(
         &mut body,
         id,
-        delivery.packet.impact_sum_raw(),
+        crate::shared_actor_impact::impact_strength(&impact, delivery.packet.impact_sum_raw()),
         impact.velocity_raw,
         || u32::from(world_fx.next_shared_retail_random_u16()),
     )
@@ -200,7 +204,11 @@ fn run(
     }
     // Type6's exact capability 0x20 has no class5 accepted-hit emission.
     // 10EB0 tests the filter's signed nonzero return, not post-buffer damage.
-    if !infected && !cured && checked.filtered_damage_raw != 0 {
+    if !infected
+        && !cured
+        && !crate::shared_actor_impact::static_route_hit(&impact)
+        && checked.filtered_damage_raw != 0
+    {
         let entity = manager.entity_mut(id).unwrap();
         if state_bits(entity, DYING_STATE_BIT)? == 0 {
             world_fx.queue_fixed_positional_sound_raw(7, entity.position_raw());

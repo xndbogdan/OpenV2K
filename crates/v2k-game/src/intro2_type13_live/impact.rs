@@ -241,6 +241,10 @@ fn run(
             .collision
             .last_hit_presentation_tick_at_0x34 = RetailRuntimeValue::Known(retail_tick);
         *committed = true;
+        if crate::shared_actor_impact::static_route_hit(&impact) {
+            crate::shared_actor_impact::play_static_route_cue(manager, world_fx, id)
+                .map_err(Block::Runtime)?;
+        }
     }
 
     // --- C690 style callback ---
@@ -331,7 +335,7 @@ fn run(
         let reaction = apply_impact_reaction(
             &mut body,
             id,
-            delivery.packet.impact_sum_raw(),
+            crate::shared_actor_impact::impact_strength(&impact, delivery.packet.impact_sum_raw()),
             impact.velocity_raw,
             || u32::from(world_fx.next_shared_retail_random_u16()),
         )
@@ -401,7 +405,11 @@ fn run(
     })?;
 
     // --- primary accepted-hit suffix ---
-    if !infected && !cured && checked.filtered_damage_raw != 0 {
+    if !infected
+        && !cured
+        && !crate::shared_actor_impact::static_route_hit(&impact)
+        && checked.filtered_damage_raw != 0
+    {
         let entity = manager.entity_mut(id).unwrap();
         let flags = state_bits(entity, DYING_STATE_BIT | 0x2000 | 0x4000 | 0x8000_0000)?;
         if flags & DYING_STATE_BIT == 0 {

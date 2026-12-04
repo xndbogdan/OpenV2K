@@ -496,8 +496,16 @@ fn type13_static_hit_uses_eightfold_reaction_force_not_primary_force() {
         .find(|e| e.id == id)
         .unwrap()
         .velocity_raw();
-    let primary_velocity = run_primary_velocity(class68_impact(id, 1))
-        .expect("primary entry still accepts the class68 impact shape");
+    // The playing entry takes 11180 for the same class68 shot.
+    assert_eq!(
+        run_primary_velocity(class68_impact(id, 1)),
+        Some(static_velocity)
+    );
+    let primary_velocity = run_primary_velocity(ParticleEntityImpact {
+        source_particle_class: 16,
+        ..class68_impact(id, 1)
+    })
+    .expect("a class16 shot takes 10EB0");
     assert_ne!(
         static_velocity, primary_velocity,
         "411180 must strike 11030 with 8x the 25590 sum, not the primary force"

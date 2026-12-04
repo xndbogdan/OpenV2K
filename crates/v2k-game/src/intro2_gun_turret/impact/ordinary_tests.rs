@@ -253,47 +253,73 @@ fn ordinary_type97_nested_radial_death_uses_the_receipt_backed_playing_owner() {
 }
 
 #[v2k_test_support::retail_test]
-fn ordinary_type97_foreign_manager_and_411180_entries_reject_before_hit_prefix() {
-    for class in [5, 16, 52, 68, 85] {
+fn ordinary_type97_foreign_manager_rejects_before_hit_prefix() {
+    for class in [5, 16] {
         let mut f = World::new(31);
-        if matches!(class, 5 | 16) {
-            let mut other = World::new(31);
-            std::mem::swap(
-                f.manager.entity_mut(f.id).unwrap(),
-                other.manager.entity_mut(other.id).unwrap(),
-            );
-        }
+        let mut other = World::new(31);
+        std::mem::swap(
+            f.manager.entity_mut(f.id).unwrap(),
+            other.manager.entity_mut(other.id).unwrap(),
+        );
         let before = f.manager.entity_mut(f.id).unwrap().collision.clone();
         let mut expected = f.fx.fork_for_main_base_abort_transaction();
         let result = f.shared_hit(class, 7100);
-        if matches!(class, 52 | 68 | 85) {
-            assert!(
-                matches!(
-                    result,
-                    Some(SharedActorImpactOutcome::UnsupportedStaticRouteTarget {
-                        entity_type: 97
-                    })
-                ),
-                "{result:?}"
-            );
-        } else {
-            assert!(
-                matches!(
-                    result,
-                    Some(SharedActorImpactOutcome::GunTurret(
-                        Intro2GunTurretImpactOutcome::Blocked {
-                            committed_prefix: false,
-                            ..
-                        }
-                    ))
-                ),
-                "{result:?}"
-            );
-        }
+        assert!(
+            matches!(
+                result,
+                Some(SharedActorImpactOutcome::GunTurret(
+                    Intro2GunTurretImpactOutcome::Blocked {
+                        committed_prefix: false,
+                        ..
+                    }
+                ))
+            ),
+            "{result:?}"
+        );
         assert_eq!(f.manager.entity_mut(f.id).unwrap().collision, before);
         assert_eq!(
             f.fx.next_shared_retail_random_u16(),
             expected.next_shared_retail_random_u16()
         );
+    }
+}
+
+/// G75: a class52/68/85 shot at a world-31 Type97 takes 11180: stamp, the
+/// same checked damage as 10EB0, an eightfold jolt and no suffix.
+#[v2k_test_support::retail_test]
+fn ordinary_type97_static_route_hit_takes_411180() {
+    // Release the fixture's 0x08000000 hold so 11030 jolts.
+    let world = || {
+        let mut f = World::new(31);
+        let entity = f.manager.entity_mut(f.id).unwrap();
+        entity
+            .collision
+            .state_flags_at_0x08
+            .overwrite(0x0800_0000, 0);
+        f
+    };
+    let mut primary = world();
+    let Intro2GunTurretImpactOutcome::Applied(expected) = primary.hit(16, 3100) else {
+        panic!()
+    };
+    let primary_velocity = primary
+        .manager
+        .entity_mut(primary.id)
+        .unwrap()
+        .velocity_raw();
+    assert_ne!(primary_velocity, [0; 3]);
+    for class in [52, 68, 85] {
+        let mut f = world();
+        let result = f.hit(class, 3100);
+        let Intro2GunTurretImpactOutcome::Applied(applied) = result else {
+            panic!("class{class}: {result:?}")
+        };
+        assert_eq!(applied.filtered_damage_raw, expected.filtered_damage_raw);
+        let entity = f.manager.entity_mut(f.id).unwrap();
+        assert_eq!(
+            entity.collision.last_hit_presentation_tick_at_0x34,
+            RetailRuntimeValue::Known(501)
+        );
+        assert_ne!(entity.velocity_raw(), primary_velocity, "class{class}");
     }
 }

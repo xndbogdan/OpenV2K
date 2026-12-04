@@ -37,8 +37,7 @@ pub enum SharedActorImpactOutcome {
     UnsupportedCuredTarget {
         entity_type: u32,
     },
-    /// 442950 needs the distinct 11180 wrapper. An unsupported target must
-    /// never enter its ordinary 10EB0/11250 adapter by class coincidence.
+    /// An 11180 hit on a body no owner here holds.
     UnsupportedStaticRouteTarget {
         entity_type: u32,
     },
@@ -147,23 +146,49 @@ pub struct PlayingActorImpactFrame<'a> {
     pub retail_tick: u32,
 }
 
-/// Targets whose owner runs the static-route `11180` wrapper: peasants, the
-/// constructed Type26, the shared fish and the native ground actors.
-fn static_route_target_owned(entity: &crate::entity::Entity) -> bool {
-    match entity.entity_type {
-        9 => true,
-        26 => entity.intro2_type26_sub_d_runtime.is_some(),
-        53 => entity.intro2_type53_runtime.is_some(),
-        122 => entity.native_type122_runtime.is_some(),
-        18 => entity.native_type18_runtime.is_some(),
-        28 => entity.native_type28_runtime.is_some(),
-        30 | 33 => entity.native_type30_runtime.is_some(),
-        40 => entity.native_type40_runtime.is_some(),
-        56 => entity.native_type56_runtime.is_some(),
-        31 | 105 | 73 | 109 => entity.native_type31_runtime.is_some(),
-        type_id => {
-            crate::shared_fish::is_shared_fish_type(type_id) && entity.shared_fish_runtime.is_some()
-        }
+/// 442950's entity hit enters 11180, not 10EB0: after the +34 stamp a living
+/// target (no 0x4000) plays its type's +80 cue before the type's hit hook,
+/// 11030 takes eight times the packet's sum, and nothing follows 15040.
+/// Every owner applies these three differences itself.
+pub(crate) fn static_route_hit(impact: &ParticleEntityImpact) -> bool {
+    crate::world_fx::particle_uses_static_route_entity_hit(impact.source_particle_class)
+}
+
+/// 11180's cue, between the stamp and the type's hit hook.
+pub(crate) fn play_static_route_cue(
+    manager: &EntityManager,
+    world_fx: &mut WorldFx,
+    id: u32,
+) -> Result<(), &'static str> {
+    use crate::entity_collision_state::{RetailRuntimeValue, DYING_STATE_BIT};
+    let entity = manager
+        .iter_all()
+        .find(|entity| entity.id == id)
+        .ok_or("static-route target")?;
+    let RetailRuntimeValue::Known(sound) = manager
+        .type_runtime_metadata(entity.entity_type)
+        .ok_or("metadata")?
+        .accepted_hit_presentation_sound_id
+    else {
+        return Err("accepted-hit sound");
+    };
+    let RetailRuntimeValue::Known(dying) =
+        entity.collision.state_flags_at_0x08.masked(DYING_STATE_BIT)
+    else {
+        return Err("state bits");
+    };
+    if let (0, Some(sound)) = (dying, sound) {
+        world_fx.queue_fixed_positional_sound_raw(sound, entity.position_raw());
+    }
+    Ok(())
+}
+
+/// 11030's strength: 11180 strikes with eight times the packet's sum.
+pub(crate) fn impact_strength(impact: &ParticleEntityImpact, sum: i32) -> i32 {
+    if static_route_hit(impact) {
+        sum.wrapping_mul(8)
+    } else {
+        sum
     }
 }
 
@@ -181,13 +206,6 @@ pub fn apply_playing_actor_particle_hit(
         return Some(SharedActorImpactOutcome::NativeWeapon(
             crate::native_entity_weapons::impact::apply_native_weapon_particle_hit(frame, impact),
         ));
-    }
-    if crate::world_fx::particle_uses_static_route_entity_hit(impact.source_particle_class)
-        && !static_route_target_owned(entity)
-    {
-        return Some(SharedActorImpactOutcome::UnsupportedStaticRouteTarget {
-            entity_type: entity.entity_type,
-        });
     }
     if let Some(custody) = frame
         .scheduler
@@ -419,13 +437,6 @@ pub fn apply_shared_actor_particle_hit(
         .entities
         .iter_all()
         .find(|entity| entity.id == impact.target_entity_id)?;
-    if crate::world_fx::particle_uses_static_route_entity_hit(impact.source_particle_class)
-        && !static_route_target_owned(entity)
-    {
-        return Some(SharedActorImpactOutcome::UnsupportedStaticRouteTarget {
-            entity_type: entity.entity_type,
-        });
-    }
     if matches!(entity.entity_type, 14 | 15 | 39 | 41 | 87 | 108)
         && entity.intro2_flyer_frame_owner.is_some()
     {
@@ -526,6 +537,13 @@ pub fn apply_shared_actor_particle_hit(
                 && entity.native_type86_runtime.is_some() =>
         {
             86
+        }
+        // A target with no owner here must not reach main.rs's 10EB0
+        // fallbacks with an 11180 hit.
+        _ if static_route_hit(&impact) => {
+            return Some(SharedActorImpactOutcome::UnsupportedStaticRouteTarget {
+                entity_type: entity.entity_type,
+            });
         }
         _ => {
             return crate::world_fx::particle_uses_fun_0043f7c0_entity_hit(

@@ -1,4 +1,4 @@
-//! Native class0 hits: 10EB0/11250/11320 -> 11030 -> 15040.
+//! Native class0 hits: 10EB0/11180/11250/11320 -> 11030 -> 15040.
 //!
 //! Class0's style 4C7468 has null +20/+24/+28, so a hit never reselects;
 //! so do Type50's class36 4C7390 and Type89's class38 4C7348. Lethal checked
@@ -167,6 +167,10 @@ fn run(
             .collision
             .last_hit_presentation_tick_at_0x34 = RetailRuntimeValue::Known(retail_tick);
         *committed = true;
+        if crate::shared_actor_impact::static_route_hit(&impact) {
+            crate::shared_actor_impact::play_static_route_cue(manager, world_fx, id)
+                .map_err(Block::Runtime)?;
+        }
     }
     let entity = manager.entity_mut(id).unwrap();
     let entity_type = entity.entity_type;
@@ -231,7 +235,7 @@ fn run(
     let reaction = apply_impact_reaction(
         &mut body,
         id,
-        delivery.packet.impact_sum_raw(),
+        crate::shared_actor_impact::impact_strength(&impact, delivery.packet.impact_sum_raw()),
         impact.velocity_raw,
         || u32::from(world_fx.next_shared_retail_random_u16()),
     )
@@ -335,7 +339,10 @@ fn run(
     })?;
     // 10EB0's accepted-hit suffix: no row has a +80 sound; Type110 alone has
     // capability 8, which emits class 5 from its model's +08 below it.
-    if primary && checked.filtered_damage_raw != 0 {
+    if primary
+        && !crate::shared_actor_impact::static_route_hit(&impact)
+        && checked.filtered_damage_raw != 0
+    {
         let entity = manager.entity_mut(id).unwrap();
         if entity.capability_flags & 8 != 0 {
             let flags = state_bits(entity, 0x2000 | 0x4000 | 0x8000_0000)?;

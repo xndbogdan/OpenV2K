@@ -234,11 +234,6 @@ fn run(
     let delivery = impact
         .packet_delivery()
         .map_err(|()| Block::Runtime("particle provenance"))?;
-    // 11180 is a distinct static-route wrapper with eightfold force and
-    // pre-cue ordering. It must never become this primary entry by coincidence.
-    if crate::world_fx::particle_uses_static_route_entity_hit(impact.source_particle_class) {
-        return Err(Block::Runtime("static-route wrapper unowned"));
-    }
     let entity = manager.iter_all().find(|entity| entity.id == id).unwrap();
     let explodes = crate::intro2_flyers_live::flyer_explodes(entity.entity_type);
     let metadata = manager
@@ -290,6 +285,10 @@ fn run(
             .collision
             .last_hit_presentation_tick_at_0x34 = RetailRuntimeValue::Known(retail_tick);
         *committed = true;
+        if crate::shared_actor_impact::static_route_hit(&impact) {
+            crate::shared_actor_impact::play_static_route_cue(manager, world_fx, id)
+                .map_err(Block::Runtime)?;
+        }
     }
     let entity = manager.entity_mut(id).unwrap();
     let RetailRuntimeValue::Known(Some(context)) = entity.current_behavior_context else {
@@ -339,7 +338,7 @@ fn run(
     let reaction = apply_impact_reaction(
         &mut body,
         id,
-        delivery.packet.impact_sum_raw(),
+        crate::shared_actor_impact::impact_strength(&impact, delivery.packet.impact_sum_raw()),
         impact.velocity_raw,
         || u32::from(world_fx.next_shared_retail_random_u16()),
     )
@@ -418,8 +417,12 @@ fn run(
 
     // 10EB0 tests the signed nonzero 15040 return, before buffer absorption.
     // Dying suppresses +80 sound only; capability8's class5 suffix still runs.
-    // 11250/11320 never execute this primary-only suffix and never stamps +34.
-    if !infected && !cured && checked.filtered_damage_raw != 0 {
+    // 11180, 11250 and 11320 never execute this primary-only suffix.
+    if !infected
+        && !cured
+        && !crate::shared_actor_impact::static_route_hit(&impact)
+        && checked.filtered_damage_raw != 0
+    {
         let entity = manager.entity_mut(id).unwrap();
         let flags = state_bits(entity, DYING_STATE_BIT | 0x2000 | 0x4000 | 0x8000_0000)?;
         if flags & DYING_STATE_BIT == 0 {
