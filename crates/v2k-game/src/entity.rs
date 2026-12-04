@@ -7119,6 +7119,7 @@ impl EntityManager {
                     EntityCollisionRuntimeState::from_constructor(Some(&metadata), 0, state_flags);
                 // 12DA0 visits a power-up every frame and leaves +B2 zero.
                 collision.animation_offset_at_0xb2 = RetailRuntimeValue::Known(0);
+                crate::native_type61::clear_damage_hooks(&mut collision);
                 collision
             },
             initial_behavior: initializer.initial_behavior,

@@ -37,6 +37,16 @@ provenance. Ordinary pickups use the shared terminal receipt so nested radial
 callbacks cannot replay their burst. Reusing a handle from another manager
 does not authenticate an allocation.
 
+A Working Factory builds its product through the same `104B0` body and
+class23 style, so it takes shots and radials exactly as an authored power-up:
+the null hooks, the checked damage and this class49 death. Its birth
+provenance, written only by `append_factory_pickup`, stands for the native
+allocation, and the birth installs the same null modifier and type-hit
+callbacks. Only the Main Base abort keeps the factory-birth adapter. Before,
+every shot at one stopped (`TargetSurvivorPolicy`,
+`UnsupportedStaticRouteTarget`) and a radial reaching one stopped the whole
+blast.
+
 Pickup effects, hidden trophy bit2, time-award bit8, and their distinct reward
 semantics remain in [Factory System](FACTORY_SYSTEM.md) and
 [HUD rendering](HUD_RENDERING.md#time-trophy-and-countdown). This constructor
