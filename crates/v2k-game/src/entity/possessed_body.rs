@@ -30,7 +30,7 @@ use crate::common_mover::SubAPropulsionRuntime;
 use crate::damage::velocity_delta_impact_raw;
 use crate::hover::{apply_horizontal_velocity_raw, q31_mul, steering_step_raw, HoverPhysicsConfig};
 use crate::intro2_common_mover::Intro2KlComponents;
-use crate::intro2_native_ballistic_aim::PossessedFire;
+use crate::intro2_native_ballistic_aim::{NativeBallisticAimError, PossessedFire};
 use crate::native_entity_weapons::launch::emitter_basis_q31;
 use crate::resource_cache::ResourceCache;
 use crate::static_contact::{
@@ -313,7 +313,8 @@ impl EntityManager {
                         .map(|axis| q31_mul(axis, i32::MAX)),
                 };
                 let emitter = match entity_type {
-                    16 => crate::intro2_type16::aim::fire_possessed_type16,
+                    47 | 71 => fire_possessed_gunner,
+                    16 | 128 => crate::intro2_type16::aim::fire_possessed_type16,
                     18 => crate::native_type18::aim::fire_possessed_type18,
                     58 => crate::intro2_type58::aim::fire_possessed_type58,
                     76 | 77 => crate::native_type76::aim::fire_possessed_type76_family,
@@ -424,10 +425,25 @@ impl EntityManager {
     }
 }
 
+/// Types 47 and 71 queue into the gunners' own FIFO.
+fn fire_possessed_gunner(
+    entity: &mut Entity,
+    _: Option<&EntityTypeRuntimeMetadata>,
+    fire: PossessedFire,
+) -> Result<(usize, Option<u16>), NativeBallisticAimError> {
+    let id = entity.id;
+    entity
+        .ordinary_type47_aim_and_fire_runtime
+        .as_mut()
+        .ok_or(NativeBallisticAimError::RuntimeUnavailable)?
+        .fire_possessed(id, fire)
+        .map_err(|_| NativeBallisticAimError::RuntimeContractMismatch)
+}
+
 /// The body's own Sub-D runtime, where its native owner keeps it.
 fn sub_d_runtime(entity: &mut Entity) -> Option<&mut Type9SubDRuntime> {
     match entity.entity_type {
-        16 => entity
+        16 | 128 => entity
             .intro2_type16_runtime
             .as_mut()
             .map(|runtime| &mut runtime.sub_d_runtime),
@@ -469,6 +485,7 @@ fn sub_d_runtime(entity: &mut Entity) -> Option<&mut Type9SubDRuntime> {
             .native_type122_runtime
             .as_mut()
             .map(|runtime| &mut runtime.sub_d_runtime),
+        47 | 71 => entity.intro2_type47_sub_d_runtime.as_mut(),
         53 => entity
             .intro2_type53_runtime
             .as_mut()

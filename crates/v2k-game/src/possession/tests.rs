@@ -475,6 +475,9 @@ fn possessed_armed_bodies_fly_and_fire_like_the_retail_lab() {
     run!(26, 77, 906);
     run!(24, 94, 917);
     run!(24, 122, 917);
+    run!(28, 128, 1073);
+    run!(14, 47, 1116);
+    run!(28, 71, 1073);
 }
 
 /// The bodies with Sub-K or Sub-L: motion, every shot and the model words the
@@ -611,6 +614,9 @@ fn possessed_bodies_fly_release_and_die_under_their_own_owners() {
 
     for (level, entity_type, family) in [
         (18, 16, Family::Intro2Type16),
+        (28, 128, Family::Intro2Type16),
+        (14, 47, Family::Intro2Type47Scheduler),
+        (28, 71, Family::Intro2Type47Scheduler),
         (16, 18, Family::NativeType18),
         (14, 58, Family::Intro2Type58),
         (26, 76, Family::NativeType76Family),
@@ -674,10 +680,10 @@ fn possessed_bodies_fly_release_and_die_under_their_own_owners() {
                 )
                 .unwrap_or_else(|block| panic!("world{level} {t}: {block:?}"));
             if let Some(contact) = contact {
-                // Types 26, 28, 30, 32 and 119 hold 0x400 in +C0.
+                // Types 16, 26, 28, 30, 32, 119 and 128 hold 0x400 in +C0.
                 assert_eq!(
                     contact.crush,
-                    matches!(entity_type, 26 | 28 | 30 | 32 | 119)
+                    matches!(entity_type, 16 | 26 | 28 | 30 | 32 | 119 | 128)
                 );
             }
             let pairs = crate::native_actor_capture::pair::resolve_native_captor_active_contacts(
@@ -776,7 +782,7 @@ fn possessed_bodies_fly_release_and_die_under_their_own_owners() {
             .expect("the death runs")
         });
         assert_eq!(released.behavior_stop, None, "world{level}");
-        if matches!(entity_type, 2 | 12 | 32 | 38 | 119 | 127 | 129) {
+        if matches!(entity_type, 2 | 12 | 32 | 38 | 71 | 119 | 127 | 128 | 129) {
             // The class1/class63 alternate has run its explosion.
             assert_eq!(tasks.family_for(body), None);
             assert!(

@@ -28,8 +28,9 @@ const MIND_BALL_RETURN_BASE_US: i32 = 250_000;
 
 /// The types whose Player Control the port runs: A/B/C/D[E][H][J][K][L]
 /// bodies with no swimming (Sub-F) or flight styles.
-pub const PLAYER_CONTROL_TYPES: [u32; 21] = [
-    2, 12, 16, 17, 18, 26, 28, 30, 32, 33, 38, 53, 58, 73, 76, 77, 94, 119, 122, 127, 129,
+pub const PLAYER_CONTROL_TYPES: [u32; 24] = [
+    2, 12, 16, 17, 18, 26, 28, 30, 32, 33, 38, 47, 53, 58, 71, 73, 76, 77, 94, 119, 122, 127, 128,
+    129,
 ];
 
 /// Whether `entity` is a [`PLAYER_CONTROL_TYPES`] body its native owner
@@ -41,9 +42,8 @@ pub fn native_allocation_authenticates(entity: &crate::entity::Entity) -> bool {
         || crate::native_type31::allocation_authenticates(entity)
         || crate::native_type28::allocation_authenticates(entity)
         || crate::intro2_type53::intro2_type53_allocation_authenticates(entity)
-        // Type128 rows share the Type16 owner but are not possessable here.
-        || (entity.entity_type == 16
-            && crate::intro2_type16::intro2_type16_allocation_authenticates(entity))
+        // Both rows, 16 and 128.
+        || crate::intro2_type16::intro2_type16_allocation_authenticates(entity)
         || crate::native_type18::allocation_authenticates(entity)
         || crate::intro2_type58::intro2_type58_allocation_authenticates(entity)
         // Both rows, 76 and 77.
@@ -54,6 +54,10 @@ pub fn native_allocation_authenticates(entity: &crate::entity::Entity) -> bool {
         || crate::native_type12::allocation_authenticates(entity)
         // Both rows, 30 and 33.
         || crate::native_type30::allocation_authenticates(entity)
+        // Both gunners, 47 and 71.
+        || entity
+            .native_type47_construction
+            .is_some_and(|receipt| receipt.entity_authenticates(entity))
         // 2, 32, 38, 119 and 129; the family's turrets pass no type list.
         || crate::native_type38::allocation_authenticates(entity)
 }

@@ -131,6 +131,8 @@ fn release_with(
                 profile,
                 NativeExplosionSourceProfile::Type38Family(_)
                     | NativeExplosionSourceProfile::Type12Family(_)
+                    | NativeExplosionSourceProfile::Type16Carrier(_)
+                    | NativeExplosionSourceProfile::Type71Gunner
             )
         });
     let behavior_stop = if dying && explodes {

@@ -1792,8 +1792,8 @@ then takes its class-2 quiet death (`FUN_0040C470`).
 
 Held, each with one logged stop a run:
 
-- A target other than a Type2, 12, 16, 17, 18, 26, 28, 30, 32, 33, 38, 53, 58,
-  73, 76, 77, 94, 119, 122, 127 or 129 in custody, empty-handed
+- A target other than a Type2, 12, 16, 17, 18, 26, 28, 30, 32, 33, 38, 47, 53,
+  58, 71, 73, 76, 77, 94, 119, 122, 127, 128 or 129 in custody, empty-handed
   or holding its captured body; the lock ends there as before. Every lockable type (capability bit 3) whose body can lose state
   bit `0x8000000` is a target in retail: types 2, 5, 10-21, 25, 26, 28-33,
   37-41, 43, 44, 47, 53, 55-58, 71, 73, 76, 77, 80, 81, 87, 94, 105, 108,
@@ -1855,6 +1855,17 @@ damage from one channel only. The release gives each its own behavior and
 native owner back. These deaths are run by port tests, not captured in the
 retail lab.
 
+**Types 47, 71 and 128.** Type128 is Type16's row with a silent emitter. Types
+47 and 71 are the gunners: a possessed one queues into their own Sub-E FIFO
+(methods 30 and 24, sounds 70 and 105) in the same direct mode, and their
+release is the type's own weighted choice (Guard Location or Wander). The
+retail lab flew Types 128 and 71 in world 28 and Type47 in world 14 for 469
+visits each with the fire key, thrust and both turns, then TAB; retail-backed
+tests match position, velocity, angles and all 25 shot velocities, but for
+three Type128 visits that a later pair moves. A lethal hit gives Type47 its
+class-12 death, and Types 71 and 128 their class-63 radial death with its
+Type61; these deaths are run by port tests, not captured in the retail lab.
+
 **The possessed body's pickup.** `FUN_00447D70` on a body without
 capability bit 0 picks up a live body with a nonzero state word, without the
 dying bit and with capability `0xC00`, when `FUN_00418410` finds room in its
@@ -1905,7 +1916,7 @@ A row's code is the power-up word: operation in the low byte, amount above.
 
 | Weapon | Row | Firing | Body and program | Port |
 | --- | --- | --- | --- | --- |
-| Possession Ray | `0x3E71B` | selector `0x1B`, infinite, 400 ms; row `{0, 1000, 0, 0}` | no body: `FUN_0044E770` starts the [lock](#mind-control) | ported for Types 2, 12, 16, 17, 18, 26, 28, 30, 32, 33, 38, 53, 58, 73, 76, 77, 94, 119, 122, 127 and 129; other targets held |
+| Possession Ray | `0x3E71B` | selector `0x1B`, infinite, 400 ms; row `{0, 1000, 0, 0}` | no body: `FUN_0044E770` starts the [lock](#mind-control) | ported for Types 2, 12, 16, 17, 18, 26, 28, 30, 32, 33, 38, 47, 53, 58, 71, 73, 76, 77, 94, 119, 122, 127, 128 and 129; other targets held |
 | Guided Missiles | `0x3E711` | selector `0x11`, 999, 1 s, sound 79; row `{1, 1, 0, 45}` | Type45 (model 240), class 28 | ported |
 | Proximity Mines | `0xA09` (10) | selector 9, 1 s, sound 60; row `{0, 1000, 0, 48}`; `FUN_00424650` aims selectors 4 and 9 alike, so a mine is dropped as a depth charge is | Type48 (model 241), class 34, death class 49 | ported |
 | Virus Bomb, Antidote Bomb | `0x3E71C`, `0x3E71D` | selectors `0x1C`/`0x1D`, 400 ms; particles 77/78 at 2000 | no body; see below | ported |

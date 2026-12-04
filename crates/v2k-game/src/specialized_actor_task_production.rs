@@ -1752,6 +1752,9 @@ impl SpecializedActorTaskScheduler {
             SpecializedActorTaskOwner::NativeType12Family(owner) => owner.entity_id() == entity_id,
             SpecializedActorTaskOwner::NativeType30(owner) => owner.entity_id() == entity_id,
             SpecializedActorTaskOwner::NativeType38Family(owner) => owner.entity_id() == entity_id,
+            SpecializedActorTaskOwner::Intro2Type47Scheduler(owner) => {
+                owner.entity_id() == entity_id
+            }
             _ => false,
         }) else {
             return false;
@@ -1784,7 +1787,7 @@ impl SpecializedActorTaskScheduler {
             .ok_or("the body is gone")?
             .entity_type;
         let owner = match entity_type {
-            16 => {
+            16 | 128 => {
                 crate::intro2_type16::behavior::reselect(
                     manager,
                     entity_id,
@@ -1796,6 +1799,15 @@ impl SpecializedActorTaskScheduler {
                 let owner = crate::intro2_type16::Intro2Type16Owner::adopt(manager, entity_id)
                     .map_err(|block| format!("{block:?}"))?;
                 self.register_intro2_type16(owner);
+                return Ok(());
+            }
+            47 | 71 => {
+                crate::type47_impact_live::release_possessed_gunner(manager, entity_id, world_fx)
+                    .map_err(|block| format!("{block:?}"))?;
+                let owner = Intro2Type47WorldOwner::adopt(manager, entity_id)
+                    .map_err(|block| format!("{block:?}"))?;
+                self.owners
+                    .push(SpecializedActorTaskOwner::Intro2Type47Scheduler(owner));
                 return Ok(());
             }
             18 => {
