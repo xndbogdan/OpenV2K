@@ -260,6 +260,55 @@ fn the_defender_ball_hits_a_touching_body_and_meets_another_ball_with_an_a300() 
     );
 }
 
+/// A spider walking into the Defender Ball: the ball's 40C800 hits the
+/// spider, the pair's collision damage kills the ball (health 1), and its
+/// 10C10 death is class2 (tasks cleared, removal staged), as F9's ball meets
+/// Level 1's spiders.
+#[v2k_test_support::retail_test]
+fn a_spider_bumping_the_defender_ball_kills_it_through_class2() {
+    for vz in [-12_000i16, 12_000] {
+        let (mut session, mut entities, mut fx) =
+            crate::native_type122::construction_tests::native_fixture_with_player(13);
+        let mut tasks = SpecializedActorTaskScheduler::new();
+        assert!(tasks.adopt_intro2_type17(&entities) > 0);
+        let ball = birth_ball(&session, &mut entities, &mut fx, &mut tasks);
+        let spider = entities
+            .iter_all()
+            .find(|e| e.entity_type == 17)
+            .unwrap()
+            .id;
+        let pair = in_live_order(&entities, ball, spider);
+        overlap(&mut entities, &session, pair);
+        let at = actor(&entities, spider).unwrap().position_raw();
+        entities
+            .entity_mut(spider)
+            .unwrap()
+            .set_motion_raw(at, [0, 0, vz]);
+        let outcome = walk(&mut session, &mut entities, &mut fx, &mut tasks, pair[0]);
+        assert!(
+            matches!(outcome, NativeCaptorPairOutcome::Resolved { .. })
+                && outcome.general_stop_lines().is_empty(),
+            "{outcome:?}"
+        );
+        let ball_body = actor(&entities, ball).unwrap();
+        if ball_body.collision.health_raw != RetailRuntimeValue::Known(0) {
+            continue;
+        }
+        assert_eq!(
+            ball_body
+                .collision
+                .state_flags_at_0x08
+                .masked(DYING_STATE_BIT),
+            RetailRuntimeValue::Known(DYING_STATE_BIT)
+        );
+        assert!(entities
+            .pending_actor_deferred_destroy_ids()
+            .contains(&ball));
+        return;
+    }
+    panic!("no bump killed the ball");
+}
+
 /// 40C800 on a Main Base: its checked {1, 40000} goes through the Main
 /// Base's own 15040 entry, and nothing holds the pair.
 #[v2k_test_support::retail_test]

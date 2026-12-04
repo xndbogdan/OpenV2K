@@ -9368,8 +9368,29 @@ impl EntityManager {
                 descriptor_ids.push(original.id);
             }
         }
+        // Only a published Wander has the dedicated Type-9 owner; a native in
+        // any other style lends custody through its completed owner, as in
+        // the native pair lane.
+        let (wander_ids, other_ids): (Vec<u32>, Vec<u32>) =
+            descriptor_ids.iter().partition(|&&id| {
+                self.entities.iter().any(|entity| {
+                    entity.id == id
+                        && entity
+                            .ordinary_type9_selected_component_runtime
+                            .is_some_and(|selected| {
+                                selected.kind()
+                                    == crate::ordinary_type9_live::OrdinaryType9SelectedRuntimeKind::WanderNearPublished
+                            })
+                })
+            });
+        if let Some(&entity_id) = other_ids
+            .iter()
+            .find(|&&id| !scheduler.prepare_native_actor_mutation(&*self, id))
+        {
+            return Err(PlayerActivePairError::TaskCustodyUnavailable { entity_id });
+        }
         scheduler
-            .consume_type9_player_contact_visits(self, &descriptor_ids)
+            .consume_type9_player_contact_visits(self, &wander_ids)
             .map_err(|entity_id| PlayerActivePairError::TaskCustodyUnavailable { entity_id })?;
 
         // Every fallible body and descriptor-owner check has completed. Apply

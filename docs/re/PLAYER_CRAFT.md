@@ -2022,7 +2022,7 @@ A row's code is the power-up word: operation in the low byte, amount above.
 | Proximity Mines | `0xA09` (10) | selector 9, 1 s, sound 60; row `{0, 1000, 0, 48}`; `FUN_00424650` aims selectors 4 and 9 alike, so a mine is dropped as a depth charge is | Type48 (model 241), class 34, death class 49 | ported |
 | Virus Bomb, Antidote Bomb | `0x3E71C`, `0x3E71D` | selectors `0x1C`/`0x1D`, 400 ms; particles 77/78 at 2000 | no body; see below | ported |
 | Megablast | `0x539` | operation `0x39`; deployed by A and `/` held together | Type65 (model 243), class 55 | ported |
-| Defender Ball | `0x3F38` | operation `0x38`: a Type63 born at the player into the hold | Type63 (model 244), class 50 | ported; its pair hook held |
+| Defender Ball | `0x3F38` | operation `0x38`: a Type63 born at the player into the hold | Type63 (model 244), class 50 | ported |
 | Autobot | `0x4038` | operation `0x38` with Type64 | Type64 (model 248), class 53 Defender Drone, death class 11 | ported |
 
 **Proximity Mines.** Class 34's first style (`0x4C8548`, initializer
@@ -2366,7 +2366,8 @@ The port runs the Defender Ball whole on the class0 constructor (model 244,
 mass 10, capability `0x40`, health 1, initializer state `0x404`, axis
 `{0, 8}`, alternate class2, death cue 62): class50's Primary, the pitch draw,
 the visit, and the class2 death (`FUN_00410C10`: health 0, dying, cue 62,
-tasks cleared, removal staged) from the hold walk, a particle hit or a radial.
+tasks cleared, removal staged) from the hold walk, a particle hit, a radial
+or a pair's collision damage (a spider walking into it).
 The walk runs in every player hit that goes through the checked-damage owner
 (shots, particles, radials) and in a collision on the craft. Without a live
 ball, each live Autobot in the list takes the packet under a temporary

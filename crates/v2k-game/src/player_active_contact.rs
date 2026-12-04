@@ -960,8 +960,11 @@ fn resolve_player_active_segment(
         });
         let type17_descriptor_contact_owner = metadata
             .and_then(|metadata| Type17DescriptorContactOwner::authenticate(candidate, metadata));
-        // Type9 and Type17 keep their dedicated owners above.
-        let native_descriptor_source = (!matches!(candidate.entity_type, 9 | 17)
+        // Type17 keeps its dedicated owner above, and Type9 its Wander one; a
+        // Type9 in any other style (Attract Attention's tasks) takes the
+        // general per-slot 02DA0 walk, as the native pair lane does.
+        let native_descriptor_source = (candidate.entity_type != 17
+            && !(candidate.entity_type == 9 && descriptor_contact_owner.is_some())
             && !component_callbacks_are_noop(candidate.collision.pair_callbacks))
         .then(|| NativeDescriptorContactSource::capture(entities, scheduler, candidate.id));
         runtime.push(RuntimePairSnapshot::from_entity(

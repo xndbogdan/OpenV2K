@@ -80,6 +80,8 @@ pub enum NativeCaptorPairBlock {
     PossessedDamage(String),
     /// The Autobot's checked hit or its class11 death stopped.
     AutobotPairDamage,
+    /// The Defender Ball's checked hit or its class2 death stopped.
+    DefenderBallPairDamage,
     /// `FUN_0040CAF0` past its receiver: the Type93 or its attach stopped.
     RemoteBeam {
         beamer: u32,
@@ -2573,6 +2575,37 @@ fn apply_pair_checked_damage(
         .map_err(|error| {
             *committed |= error.committed_prefix;
             NativeCaptorPairBlock::AutobotPairDamage
+        });
+    }
+    // The Defender Ball's 15040 (health 1), its 10C10 death class2.
+    if kind == DEFENDER_BALL && frame.entities.defender_ball_hit_ready(target) {
+        return crate::live_actor_checked_damage::apply_live_actor_checked_damage(
+            frame.entities,
+            frame.world_fx,
+            crate::live_actor_checked_damage::LiveActorDamageRequest {
+                ratio_numerator: 0,
+                ratio_denominator: 0,
+                entity_id: target,
+                delivery,
+                entry: crate::live_actor_checked_damage::LiveActorDamageEntry::Checked,
+                feedback: Some(crate::live_actor_checked_damage::LiveActorDamageFeedback {
+                    notifications: &mut *frame.notifications,
+                    retail_tick: frame.retail_tick,
+                }),
+            },
+            |manager, world_fx, _| {
+                manager.apply_megablast_death(target, world_fx).map(|()| {
+                    crate::live_actor_checked_damage::LiveActorDeathResult {
+                        returned_nonzero: true,
+                        publication: Some(()),
+                    }
+                })
+            },
+        )
+        .map(|_| ())
+        .map_err(|error| {
+            *committed |= error.committed_prefix;
+            NativeCaptorPairBlock::DefenderBallPairDamage
         });
     }
     // The Main Base's 15040, its 10C10 death the revival 19750.
