@@ -524,6 +524,7 @@ fn a_possessed_captor_carries_its_captured_body_and_drops_it() {
             world_fx: &mut f.fx,
             retail_tick: 301,
         },
+        &f.session.cache,
         &mut f.notifications,
         body,
     )
@@ -557,6 +558,7 @@ fn a_possessed_captor_carries_its_captured_body_and_drops_it() {
                 world_fx: &mut f.fx,
                 retail_tick: 301,
             },
+            &f.session.cache,
             &mut f.notifications,
             body,
         ),
@@ -626,18 +628,17 @@ fn a_possessed_captor_drops_its_captive_when_it_dies_and_holds_a_carrying_releas
 }
 
 /// The possessed body's pairs take Player Control's `FUN_00447D70` on a body
-/// without capability bit 0 (world 14's captor, possessed): against a body
-/// it could pick up (a person, capability `0xC00`, with room in its hold) the
-/// pickup `FUN_00443B50` is held before the visit; against another spider the
+/// without capability bit 0 (world 14's captor, possessed): a body it can
+/// pick up (a person, capability `0xC00`, with room in its hold) goes into
+/// its hold by `FUN_00443B50` with no physical response, and the drop key
+/// sets a Type93 down for it (`FUN_00443D30`); against another spider the
 /// hook returns null and the visit's response and collision damage run, a
 /// lethal hit releasing the body inside the walk.
 #[v2k_test_support::retail_test]
 fn a_possessed_bodys_pairs_take_player_controls_pair_hook() {
     use crate::entity_collision_state::RetailRuntimeValue;
     use crate::intro2_type17::pair::tests::{ChildOrder, Fixture};
-    use crate::native_actor_capture::pair::{
-        ActivePairHoldReason, NativeCaptorPairOutcome, NativeCaptorPairStage,
-    };
+    use crate::native_actor_capture::pair::{NativeCaptorPairOutcome, NativeCaptorPairStage};
 
     let possess = |f: &mut Fixture| {
         let previous_context = match f
@@ -660,47 +661,77 @@ fn a_possessed_bodys_pairs_take_player_controls_pair_hook() {
         });
     };
 
-    // A person in reach: the pickup is held and nothing moves.
+    // A person in reach: it is picked up and neither body is pushed.
     let mut f = Fixture::ready(14, None, ChildOrder::First);
     possess(&mut f);
-    let before = [f.spider, f.child].map(|id| {
+    let position = |f: &Fixture, id| {
         f.entities
             .iter_all()
             .find(|entity| entity.id == id)
             .unwrap()
             .position_raw()
-    });
+    };
+    let before = [f.spider, f.child].map(|id| position(&f, id));
     let NativeCaptorPairOutcome::Resolved { visits } =
         f.pair(crate::intro2_type17::pair::CaptureFeedbackPolicy::Gameplay)
     else {
         panic!("the walk resolves");
     };
-    let person = f
-        .entities
-        .iter_all()
-        .find(|entity| entity.id == f.child)
-        .unwrap()
-        .entity_type;
-    assert!(visits.iter().any(|visit| visit.candidate_id
-        == if f.subject == f.spider {
-            f.child
-        } else {
-            f.spider
-        }
-        && visit.stages
-            == [NativeCaptorPairStage::Held(
-                ActivePairHoldReason::PossessedPickup {
-                    entity_type: person
-                }
-            )]));
-    let after = [f.spider, f.child].map(|id| {
+    assert!(visits
+        .iter()
+        .any(|visit| visit.physical_suppressed && !visit.stages.is_empty()));
+    assert_eq!(before, [f.spider, f.child].map(|id| position(&f, id)));
+    let held = |f: &Fixture| {
         f.entities
             .iter_all()
-            .find(|entity| entity.id == id)
+            .find(|entity| entity.id == f.child)
             .unwrap()
-            .position_raw()
-    });
-    assert_eq!(before, after);
+            .attached_to
+    };
+    assert_eq!(held(&f), Some(f.spider));
+    assert!(crate::native_actor_capture::holds_captured_child(
+        &f.entities,
+        f.spider
+    ));
+
+    // The drop key: FUN_00443D30 hands the person to a Type93.
+    let dropped = live::drop_cargo(
+        &mut live::PossessionWorld {
+            entities: &mut f.entities,
+            tasks: &mut f.scheduler,
+            world_fx: &mut f.fx,
+            retail_tick: 301,
+        },
+        &f.session.cache,
+        &mut f.notifications,
+        f.spider,
+    );
+    assert_eq!(dropped, Ok(Some(f.child)));
+    let proxy = held(&f).expect("the Type93 holds the person");
+    assert_ne!(proxy, f.spider);
+    assert!(f
+        .entities
+        .iter_all()
+        .any(|entity| entity.id == proxy && entity.entity_type == 93));
+
+    // The Type93 falls, settles and releases the person.
+    for pass in 0..400 {
+        let blocked =
+            f.entities
+                .update_late_tail_materialisers(crate::entity::LateTailMaterialiserFrame {
+                    elapsed_micros: 20_000,
+                    terrain: f.session.cache.level_terrain().unwrap(),
+                    world_fx: &mut f.fx,
+                    scheduler: &mut f.scheduler,
+                    notifications: &mut f.notifications,
+                    retail_tick: 302 + pass,
+                });
+        assert_eq!(blocked, []);
+        if held(&f).is_none() {
+            break;
+        }
+    }
+    assert_eq!(held(&f), None);
 
     // Another spider: the visit runs, and a lethal collision releases.
     let mut f = Fixture::ready(14, None, ChildOrder::First);

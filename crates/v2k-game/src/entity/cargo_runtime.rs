@@ -3,6 +3,9 @@
 use super::*;
 use crate::gameplay_notifications::GameplayNotifications;
 use crate::intro2_type8::NativeWorkerProfile;
+use crate::native_actor_capture::{
+    CaptureBlock, CaptureChildFrame, CaptureChildOperation, CaptureContext,
+};
 use crate::native_type86::NativeFourChoiceProfile;
 use crate::ordinary_type9_cargo::{
     self, Type9CargoAttachPlan, Type9CargoReleasePosition, Type9CargoReleasePrepared,
@@ -906,6 +909,163 @@ impl EntityManager {
             Type93LifecyclePurpose::RelationDrop,
         );
         Ok(materialiser.entity_id)
+    }
+}
+
+/// `FUN_00408F00`'s `16700` through a captor row's child custody.
+struct CustodyAttach<'c, 'a> {
+    context: &'c mut CaptureContext<'a>,
+    failure: Option<CaptureBlock>,
+}
+
+impl CargoRelationCallbacks for CustodyAttach<'_, '_> {
+    type AttachPlan = (u32, u32);
+    type ReleasePlan = ();
+
+    fn spawn_materialiser(
+        &mut self,
+        _: &mut EntityManager,
+        _: u32,
+        _: [i16; 3],
+        _: &TerrainGrid,
+    ) -> Option<Type93MaterialiserSpawn> {
+        None
+    }
+
+    fn prepare_attach(&mut self, _: &EntityManager, cargo: u32, parent: u32) -> Option<(u32, u32)> {
+        Some((cargo, parent))
+    }
+
+    fn commit_attach(
+        &mut self,
+        manager: &mut EntityManager,
+        (child, parent): (u32, u32),
+        publish_sub_j: impl FnOnce(&mut EntityManager),
+    ) {
+        let mut publish_sub_j = Some(publish_sub_j);
+        self.failure = self
+            .context
+            .tasks
+            .mutate_capture_child(
+                manager,
+                CaptureChildFrame {
+                    child,
+                    operation: CaptureChildOperation::Attach { captor: parent },
+                    world_fx: self.context.world_fx,
+                    notifications: self.context.notifications,
+                    retail_tick: self.context.retail_tick,
+                    result_screen: self.context.result_screen,
+                },
+                &mut |manager| {
+                    publish_sub_j.take().expect("one row prefix")(manager);
+                    Ok(())
+                },
+            )
+            .err();
+    }
+
+    fn prepare_release(
+        &mut self,
+        _: &EntityManager,
+        _: u32,
+        _: u32,
+        _: Type9CargoReleasePosition,
+    ) -> Option<()> {
+        None
+    }
+
+    fn commit_release(&mut self, _: &mut EntityManager, _: ()) {}
+
+    fn report_materialiser_block(&mut self, _: u32, _: &'static str) {}
+}
+
+impl EntityManager {
+    /// `FUN_00418500` on a row `FUN_00443B50` pushed for a parent that is not
+    /// the player: `FUN_00443D30` builds a Type93 (its selector's word),
+    /// releases the child (`FUN_00416750`), links it to the Type93
+    /// (`FUN_00408F00`) and plays sound 8 there.
+    pub(crate) fn drop_picked_up_row(
+        &mut self,
+        parent: u32,
+        child: u32,
+        context: &mut CaptureContext<'_>,
+    ) -> Result<(), CaptureBlock> {
+        let terrain = context
+            .resources
+            .and_then(|resources| resources.level_terrain())
+            .ok_or(CaptureBlock::new("picked-up drop terrain"))?;
+        let carrier = self
+            .iter_all()
+            .find(|entity| entity.id == parent)
+            .ok_or(CaptureBlock::new("picked-up drop parent"))?;
+        let RetailRuntimeValue::Known(basis) = carrier.physical_body_basis_q31() else {
+            return Err(CaptureBlock::new("picked-up drop basis"));
+        };
+        let target =
+            cargo_drop_target_q31(carrier.position_raw(), basis.up, basis.forward, terrain);
+        // FUN_00443D30 sends a peer's body (state bit 31) to its owner
+        // instead; that message is not built for a possessed parent.
+        if self
+            .iter_all()
+            .find(|entity| entity.id == child)
+            .ok_or(CaptureBlock::new("picked-up drop child"))?
+            .is_network_remote()
+        {
+            return Err(CaptureBlock::new("picked-up drop of a peer's body"));
+        }
+        if !context.tasks.capture_child_mutation_ready(self, child) {
+            return Err(CaptureBlock::new("picked-up drop child custody"));
+        }
+        let materialiser = construct_type93_materialiser(self, target, terrain, context.world_fx)
+            .ok_or(CaptureBlock::new("picked-up drop Type93"))?;
+        let proxy_id = materialiser.entity_id;
+        context.tasks.mutate_capture_child(
+            self,
+            CaptureChildFrame {
+                child,
+                operation: CaptureChildOperation::Release {
+                    captor: parent,
+                    defer_destroy: false,
+                },
+                world_fx: context.world_fx,
+                notifications: context.notifications,
+                retail_tick: context.retail_tick,
+                result_screen: context.result_screen,
+            },
+            &mut |manager| {
+                let entity = manager.entity_mut(parent).expect("carrier");
+                if let RetailRuntimeValue::Known(Some(rows)) = &mut entity.sub_j_attachment_runtime
+                {
+                    rows.pop_last();
+                }
+                if let Some(relation) = entity.native_capture_relation.as_mut() {
+                    relation.row_present = false;
+                }
+                Ok(())
+            },
+        )?;
+        let mut callbacks = CustodyAttach {
+            context,
+            failure: None,
+        };
+        self.link_cargo_to_materialiser(
+            &mut callbacks,
+            (child, proxy_id),
+            child,
+            materialiser,
+            target,
+            Type93LifecyclePurpose::PlayerCargoDrop,
+        );
+        if let Some(block) = callbacks.failure {
+            return Err(block);
+        }
+        self.cargo_proxy_events.push(CargoProxyEvent::Spawned {
+            proxy_id,
+            cargo_id: child,
+            target: raw_position_world(target),
+            sound_id: CARGO_DROP_SOUND_ID,
+        });
+        Ok(())
     }
 }
 

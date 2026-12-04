@@ -1,9 +1,13 @@
-//! C910's captor-owned row and the distinct D040/D0B0/CF90 consumers.
+//! C910's captor-owned row and the distinct D040/D0B0/CF90 consumers, and the
+//! row a possessed captor picks up itself.
 //!
-//! The row callbacks are CAD0 (FUN_0040CAD0: 16750 with the captor argument) and
-//! 443D10 (FUN_00443D10: 16750 with the child argument, then 10B70 on success). These are not the
-//! player's materialiser callback. All child work is synchronous, including
-//! while the actor-list cursor owns the child in its pending/retained storage.
+//! C910's row callbacks are CAD0 (FUN_0040CAD0: 16750 with the captor argument)
+//! and 443D10 (FUN_00443D10: 16750 with the child argument, then 10B70 on
+//! success). A possessed captor's Player Control picks a person up through
+//! FUN_00443B50, whose row is [FUN_00443D30, FUN_00443D10]: popping it by
+//! FUN_00418500 sets a Type93 materialiser down, as the craft's drop does.
+//! All child work is synchronous, including while the actor-list cursor owns
+//! the child in its pending/retained storage.
 
 pub(crate) mod carry_tasks;
 pub mod pair;
@@ -29,6 +33,8 @@ pub struct NativeCaptureRelation {
     pub(crate) captor: MainBaseAbortActorLease,
     pub(crate) child: MainBaseAbortActorLease,
     pub(crate) row_present: bool,
+    /// The row is FUN_00443B50's: its drop callback is FUN_00443D30.
+    picked_up: bool,
 }
 
 /// Shared retail callbacks do not grant a shared construction identity.
@@ -298,6 +304,47 @@ pub fn attach_capture_child(
     child: u32,
     context: &mut CaptureContext<'_>,
 ) -> Result<(), CaptureBlock> {
+    append_row(manager, id, child, false, context)
+}
+
+/// `FUN_00443B50` for the possessed captor `id`, which `FUN_00447D70` calls
+/// on a touched person while its hold has room: the row, `16700`, the
+/// "collected" and "weight" hints, then the child's `0x40000` clear. The
+/// suffix's particle needs the parent's capability bit 0, which no captor has.
+pub(crate) fn pick_up_child(
+    manager: &mut EntityManager,
+    id: u32,
+    child: u32,
+    context: &mut CaptureContext<'_>,
+) -> Result<(), CaptureBlock> {
+    append_row(manager, id, child, true, context)?;
+    let entity = actor(manager, child).map_err(CaptureBlock::committed)?;
+    if entity.capability_flags & 0x800 != 0 {
+        context
+            .notifications
+            .queue_cargo_collected(context.retail_tick as i32);
+    }
+    if entity.entity_type == 68 {
+        context
+            .notifications
+            .queue_weight_collected(context.retail_tick as i32);
+    }
+    manager
+        .entity_mut(child)
+        .expect("just attached")
+        .collision
+        .state_flags_at_0x08
+        .overwrite(0x40000, 0);
+    Ok(())
+}
+
+fn append_row(
+    manager: &mut EntityManager,
+    id: u32,
+    child: u32,
+    picked_up: bool,
+    context: &mut CaptureContext<'_>,
+) -> Result<(), CaptureBlock> {
     let profile = NativeCaptorProfile::authenticate(manager, id)?;
     let entity = captor(manager, id)?;
     let RetailRuntimeValue::Known(Some(rows)) = &entity.sub_j_attachment_runtime else {
@@ -307,7 +354,10 @@ pub fn attach_capture_child(
         || rows.capacity() != 1
         || rows.policy_raw_at_0x0c() != 0
         || !rows.is_empty()
-        || entity.native_capture_relation.is_some()
+        // A row FUN_00418640 compacted away leaves only its receipt.
+        || entity
+            .native_capture_relation
+            .is_some_and(|relation| relation.row_present)
     {
         return Err(CaptureBlock::new("capture free row custody"));
     }
@@ -319,6 +369,7 @@ pub fn attach_capture_child(
             .ok_or(CaptureBlock::new("capture child allocation"))?
             .lease,
         row_present: true,
+        picked_up,
     };
     context.tasks.mutate_capture_child(
         manager,
@@ -414,8 +465,8 @@ pub(crate) fn holds_captured_child(manager: &EntityManager, id: u32) -> bool {
 
 /// `FUN_00418500` on a possessed captor's row (the drop key's
 /// `FUN_00446D30`, or the death's `FUN_00447590`): the row's first callback
-/// is CAD0, `16750` with the captor, and no Capture root follows it, so
-/// the relation ends with the row. The released child, if any.
+/// runs and no Capture root follows it, so the relation ends with the row.
+/// The released child, if any.
 pub(crate) fn drop_possessed_captured_child(
     manager: &mut EntityManager,
     id: u32,
@@ -435,6 +486,16 @@ fn pop_child(
     let Some(child) = held_child(manager, id)? else {
         return Ok(None);
     };
+    if !destroy
+        && manager
+            .iter_all()
+            .find(|entity| entity.id == id)
+            .and_then(|entity| entity.native_capture_relation)
+            .is_some_and(|relation| relation.picked_up)
+    {
+        manager.drop_picked_up_row(id, child, context)?;
+        return Ok(Some(child));
+    }
     context.tasks.mutate_capture_child(
         manager,
         CaptureChildFrame {

@@ -187,8 +187,7 @@ pub enum PossessedContactBlock {
     UnsupportedStaticKind(u32),
     Damage(String),
     Death(&'static str),
-    /// The hold is not a captor's captured row: the possessed body's own
-    /// pickups (`FUN_00443B50`'s rows) are held.
+    /// The hold has a row that is not a captor's own.
     Cargo,
 }
 
@@ -274,10 +273,12 @@ pub fn deliver_static_contact(
 /// `FUN_00418500` on the possessed body's hold, from the drop key
 /// (`FUN_00446D30`) or the death (`FUN_00447590`): the last row's callback
 /// runs. A captor's captured body takes CAD0 (`FUN_0040CAD0`, `16750` with
-/// the captor) and is set down where it hangs. The released body, or `None`
-/// for an empty hold.
+/// the captor) and is set down where it hangs; one the possessed body picked
+/// up takes `FUN_00443D30`, a Type93 drop. The released body, or `None` for
+/// an empty hold.
 pub fn drop_cargo(
     world: &mut PossessionWorld<'_>,
+    resources: &ResourceCache,
     notifications: &mut GameplayNotifications,
     body: u32,
 ) -> Result<Option<u32>, PossessedContactBlock> {
@@ -291,7 +292,7 @@ pub fn drop_cargo(
         world.entities,
         body,
         &mut crate::native_actor_capture::CaptureContext {
-            resources: None,
+            resources: Some(resources),
             tasks: &mut *world.tasks,
             world_fx: &mut *world.world_fx,
             notifications,
@@ -344,7 +345,7 @@ pub fn die(
             .queue_networked_positional_sound_raw(sound, position);
     }
     // FUN_00447590: every row of the hold through FUN_00418500.
-    while drop_cargo(world, notifications, body)?.is_some() {}
+    while drop_cargo(world, resources, notifications, body)?.is_some() {}
     let entity = world.entities.entity_mut(body).expect("found above");
     // FUN_004475F0: the burst sized by half the radius of the model the
     // dying state selects, and sound 0x3E.

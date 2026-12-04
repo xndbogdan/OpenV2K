@@ -254,11 +254,6 @@ pub enum ActivePairHoldReason {
     /// `443AF0` and returns `4C20C0` against a body without `0xC00`, which
     /// skips the other body's hook and ends the walk after the response.
     PassivePlayer,
-    /// The possessed body's `447D70` would pick this body up (`443B50`
-    /// into its own hold, with the player's row callbacks).
-    PossessedPickup {
-        entity_type: u32,
-    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1158,16 +1153,12 @@ fn general_pair_hold(
             }));
         }
         let opposite = actor(frame.entities, opposite)?;
+        // The possessed body's FUN_00447D70 is owned whole.
         if frame
             .actor_tasks
             .possession
             .is_some_and(|custody| custody.state.body == owner)
         {
-            if !possessed_pair_hook_is_null(entity, opposite)? {
-                return Ok(Some(ActivePairHoldReason::PossessedPickup {
-                    entity_type: opposite.entity_type,
-                }));
-            }
             continue;
         }
         // Passive Player's `447D70` fails `443AF0` (the controller's `+68`
@@ -1195,14 +1186,20 @@ fn general_pair_hold(
             return Ok(Some(reason));
         }
     }
-    // A Power-Up's A300 cancels 12760, so no body moves.
+    // A Power-Up's A300 or a possessed body's pickup cancels 12760, so no
+    // body moves.
+    let possessed_body = frame
+        .actor_tasks
+        .possession
+        .map(|custody| custody.state.body);
     let suppressed = [(id, candidate_id), (candidate_id, id)]
         .into_iter()
         .map(|(owner, opposite)| {
-            Ok(power_up_cancels_response(
-                actor(frame.entities, owner)?,
-                actor(frame.entities, opposite)?,
-            ))
+            let entity = actor(frame.entities, owner)?;
+            let opposite = actor(frame.entities, opposite)?;
+            Ok(power_up_cancels_response(entity, opposite)
+                || (possessed_body == Some(owner)
+                    && !possessed_pair_hook_is_null(entity, opposite)?))
         })
         .collect::<Result<Vec<_>, NativeCaptorPairBlock>>()?
         .contains(&true);
@@ -1473,14 +1470,31 @@ fn behavior(
         .possession
         .is_some_and(|custody| custody.state.body == owner)
     {
-        return if possessed_pair_hook_is_null(entity, actor(frame.entities, opposite)?)? {
-            Ok(NativeCaptorPairBehaviorResult::Null)
-        } else {
-            Err(NativeCaptorPairBlock::UnsupportedBehavior {
-                entity_id: owner,
-                style: style_address(entity)?,
-            })
-        };
+        if possessed_pair_hook_is_null(entity, actor(frame.entities, opposite)?)? {
+            return Ok(NativeCaptorPairBehaviorResult::Null);
+        }
+        // 443B50, then 4C20D0: the A300 that cancels 12760.
+        let result = capture::pick_up_child(
+            frame.entities,
+            owner,
+            opposite,
+            &mut capture::CaptureContext {
+                resources: Some(&*frame.resources),
+                tasks: frame.actor_tasks,
+                world_fx: frame.world_fx,
+                notifications: frame.notifications,
+                retail_tick: frame.retail_tick,
+                result_screen:
+                    crate::main_base_type9_abort::MainBaseType9ResultScreenState::NotShown,
+                hive_dying: Default::default(),
+            },
+        );
+        if let Err(error) = result {
+            *committed |= error.committed_prefix;
+            return Err(NativeCaptorPairBlock::Capture(error));
+        }
+        *committed = true;
+        return Ok(NativeCaptorPairBehaviorResult::CaptureAcceptedA300);
     }
     let context = match entity.current_behavior_context {
         RetailRuntimeValue::Known(Some(context)) => context,

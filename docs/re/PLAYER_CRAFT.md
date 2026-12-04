@@ -1762,22 +1762,6 @@ Held, each with one logged stop a run:
   rather than capturing). The release itself runs (the craft's controller and
   the MindBall); the body keeps its captured body and stays without an owner,
   with a logged stop.
-- The possessed body's pickup: `FUN_00447D70` on a body without capability
-  bit 0 picks up a live body with a nonzero state word, without the dying
-  bit and with capability `0xC00`, when `FUN_00418410` finds room in its
-  hold. The retail lab (Level 1, a person moved onto the possessed Type17 at
-  pass 2100) shows it: `FUN_00443B50` pushes the row with the player's row
-  callbacks `FUN_00443D30`/`FUN_00443D10` into the body's hold, then
-  `FUN_00416700`, and the hook returns the `0xA300` tag `0x4C20D0`, so the
-  pair has no physical response. The port holds that pair before its visit
-  (`PossessedPickup`): it needs a carrier other than the craft for the
-  port's Sub-J append, `FUN_00443D30`'s Type93 drop from the body's own basis
-  and the rows' pose. The death drop of such a row is the same callback: the
-  lab's body died with the person in its hold, and `FUN_00418500` ->
-  `FUN_00443D30` put a Type93 at the drop point and ran `FUN_00416750`
-  before the release and its MindBall. At 20 ms steps the drop key never
-  drops: its `+20E` countdown of -80 reaches exactly zero, which
-  `FUN_00446640` takes as no expiry.
 - The craft's pairs while a body is possessed. Passive Player's
   `FUN_00447D70` (capability bit 0) fails `FUN_00443AF0`, the controller's
   `+68` being the body, and returns `0x4C20C0` (code `0x8802`, not `0xA300`)
@@ -1805,6 +1789,23 @@ Held, each with one logged stop a run:
   holding the `0xC00` stop in the same walk. Held: the craft's pairs with
   weapons and sharks, whose lanes assume the craft's own controller, and
   against a body with `0xC00`, whose branch is not ported (`PassivePlayer`).
+
+**The possessed body's pickup.** `FUN_00447D70` on a body without
+capability bit 0 picks up a live body with a nonzero state word, without the
+dying bit and with capability `0xC00`, when `FUN_00418410` finds room in its
+hold. `FUN_00443B50` pushes the row with the player's row callbacks
+`FUN_00443D30`/`FUN_00443D10` into the body's hold, then `FUN_00416700`, the
+collected hints and the child's `0x40000` clear, and the hook returns the
+`0xA300` tag `0x4C20D0`, so the pair has no physical response (retail lab,
+Level 1, a person moved onto the possessed Type17 at pass 2100). The drop key
+and the death pop that row through `FUN_00443D30`: a Type93 at the drop point
+from the body's up and forward axes, the release (`FUN_00416750`), the link
+(`FUN_00408F00`) and sound 8 (in the lab the body died with the person in its
+hold and did exactly this before the release and its MindBall). At 20 ms
+steps the drop key never drops: its `+20E` countdown of -80 reaches exactly
+zero, which `FUN_00446640` takes as no expiry. The port runs this on a native
+captor's row. Held: the drop of a peer's body, whose `FUN_00443D30` message
+is not built for a possessed parent.
 
 Two things retail does not allow, so nothing is held for them:
 

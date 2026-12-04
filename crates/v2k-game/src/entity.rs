@@ -14889,11 +14889,6 @@ fn unit_to_q31(component: f32) -> i32 {
 
 /// Match the executable's signed `imul`, then doubled high-dword extraction:
 /// `(q31 * distance) >> 31`, narrowed to the position word used by `sub cx,ax`.
-fn q31_distance_raw(component: f32, distance_raw: i32) -> i16 {
-    let product = i64::from(unit_to_q31(component)) * i64::from(distance_raw);
-    (product >> 31) as i16
-}
-
 /// D4A0's terrain/model/Sub-C placement before the immutable +90 copy.
 pub(crate) fn type47_d4a0_immutable_anchor_raw(
     metadata: Option<&EntityTypeRuntimeMetadata>,
@@ -14975,26 +14970,32 @@ fn cargo_drop_target_raw(
     carrier_orientation: [[f32; 3]; 3],
     terrain: &TerrainGrid,
 ) -> [i16; 3] {
-    let carrier_raw = world_position_raw(carrier_position);
-    let mut x_raw = carrier_raw[0].wrapping_sub(q31_distance_raw(
-        carrier_orientation[0][1],
-        CARGO_DROP_BODY_OFFSET_RAW,
-    ));
-    let mut z_raw = carrier_raw[2].wrapping_sub(q31_distance_raw(
-        carrier_orientation[2][1],
-        CARGO_DROP_BODY_OFFSET_RAW,
-    ));
+    cargo_drop_target_q31(
+        world_position_raw(carrier_position),
+        std::array::from_fn(|axis| unit_to_q31(carrier_orientation[axis][1])),
+        std::array::from_fn(|axis| unit_to_q31(carrier_orientation[axis][2])),
+        terrain,
+    )
+}
+
+/// `FUN_00443D30`'s target: 200 back along the carrier's up axis onto the
+/// ground, and when the carrier is under 400 above it, 400 back along its
+/// forward axis.
+fn cargo_drop_target_q31(
+    carrier_raw: [i16; 3],
+    up_q31: [i32; 3],
+    forward_q31: [i32; 3],
+    terrain: &TerrainGrid,
+) -> [i16; 3] {
+    let back =
+        |component: i32, distance: i32| ((i64::from(component) * i64::from(distance)) >> 31) as i16;
+    let mut x_raw = carrier_raw[0].wrapping_sub(back(up_q31[0], CARGO_DROP_BODY_OFFSET_RAW));
+    let mut z_raw = carrier_raw[2].wrapping_sub(back(up_q31[2], CARGO_DROP_BODY_OFFSET_RAW));
     let mut terrain_y_raw = terrain_height_raw(terrain, x_raw, z_raw);
 
     if i32::from(carrier_raw[1]) - i32::from(terrain_y_raw) < CARGO_DROP_LOW_ALTITUDE_RAW {
-        x_raw = x_raw.wrapping_sub(q31_distance_raw(
-            carrier_orientation[0][2],
-            CARGO_DROP_LOW_ALTITUDE_RAW,
-        ));
-        z_raw = z_raw.wrapping_sub(q31_distance_raw(
-            carrier_orientation[2][2],
-            CARGO_DROP_LOW_ALTITUDE_RAW,
-        ));
+        x_raw = x_raw.wrapping_sub(back(forward_q31[0], CARGO_DROP_LOW_ALTITUDE_RAW));
+        z_raw = z_raw.wrapping_sub(back(forward_q31[2], CARGO_DROP_LOW_ALTITUDE_RAW));
         terrain_y_raw = terrain_height_raw(terrain, x_raw, z_raw);
     }
 

@@ -1219,7 +1219,8 @@ static POSSESSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool:
 /// The possessed body, for the reader's hold key.
 static POSSESSED_BODY: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
-const POSSESSION_PAIRS_HELD: &str = "Possession: a possessed body's pair walk stopped (its FUN_00447D70 pickup of a person, FUN_00443B50, is held); the rest of its walk this frame is skipped";
+const POSSESSION_PAIRS_HELD: &str =
+    "Possession: a possessed body's pair walk stopped; the rest of its walk this frame is skipped";
 
 fn possession_stop(reported: &mut HashSet<&'static str>, stop: &'static str) {
     if reported.insert(stop) {
@@ -1348,6 +1349,7 @@ fn advance_possession(frame: PossessionFrame<'_>) {
                     world_fx,
                     retail_tick,
                 },
+                cache,
                 notifications,
                 state.body,
             ) {

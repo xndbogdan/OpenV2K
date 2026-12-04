@@ -602,8 +602,8 @@ people, Hive impact, and the Type74 remote beam. These fail closed: a block
 parks the visit's committed prefix and ends the subject's walk.
 
 A possessed body (the Possession Ray's) takes the general visit through
-Player Control's `447D70`, whose null branch the preflight admits; its
-pickup is held. The craft's pairs while a body is possessed return
+Player Control's `447D70`: its null branch, or the pickup of a person into
+the body's hold, which cancels the response. The craft's pairs while a body is possessed return
 `0x4C20C0`, which ends the whole pass after the pair; those with weapons,
 sharks and `0xC00` bodies are held
 ([mind control](PLAYER_CRAFT.md#mind-control)).
