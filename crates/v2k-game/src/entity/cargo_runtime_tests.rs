@@ -404,3 +404,263 @@ fn a_dying_craft_drops_everyone_aboard() {
         .count();
     assert_eq!(spawned, aboard.len());
 }
+
+/// One actor pass; the outcomes of `id`'s Type38-family visit.
+fn type38_visits(
+    tasks: &mut SpecializedActorTaskScheduler,
+    manager: &mut EntityManager,
+    session: &mut crate::session::GameSession,
+    fx: &mut WorldFx,
+    notifications: &mut GameplayNotifications,
+    t: u32,
+    id: u32,
+) -> Vec<crate::native_type38::Type38Outcome> {
+    use crate::specialized_actor_task_production::{
+        SpecializedActorTaskProductionFrame, SpecializedActorTaskProductionOutcome as Outcome,
+        SpecializedActorTaskWorld,
+    };
+    let pass = tasks.tick(
+        manager,
+        SpecializedActorTaskProductionFrame {
+            world: SpecializedActorTaskWorld::Cinematic,
+            hive_components: None,
+            notification_phase: crate::gameplay_notifications::GameplayNotificationPhase::Playing,
+            resources: &mut session.cache,
+            world_fx: fx,
+            static_damage: &mut crate::static_damage::StaticDamageScheduler::new(),
+            elapsed_micros: 20_000,
+            global_elapsed_micros: t * 20_000,
+            retail_tick: t,
+            main_base_abort_active: false,
+        },
+        notifications,
+    );
+    pass.outcomes
+        .into_iter()
+        .filter_map(|outcome| match outcome {
+            Outcome::NativeType38Family(outcome) if outcome.entity_id() == id => Some(outcome),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Search's CE70 carries a mobile turret in class7 variant2 (`4C7AE0`):
+/// ADB0's None and one 06070 word. 12DA0 still runs it aboard, and CE90
+/// reselects it when it is set down.
+#[v2k_test_support::retail_test]
+fn a_mobile_turret_is_carried_in_searchs_carrying_style_and_reselects_on_release() {
+    use crate::native_type38::Type38Outcome;
+    let (mut session, mut manager, mut fx) = native_fixture_with_player(31);
+    let id = manager
+        .iter_all()
+        .find(|entity| {
+            entity.entity_type == 107 && crate::native_type38::cargo::attach_hook(entity)
+        })
+        .unwrap()
+        .id;
+    let player = manager.player_id.unwrap();
+    // Callback-enabled and detailed, as the Type107 fixture runs them.
+    let body = manager.entity_mut(id).unwrap();
+    body.collision
+        .state_flags_at_0x08
+        .overwrite(0x0202_8000, 0x0202_8000);
+    body.collision.subject_scan_gate_at_0x70 = RetailRuntimeValue::Known(0);
+    let mut tasks = SpecializedActorTaskScheduler::new();
+    tasks.adopt_type38_family(&manager);
+    manager
+        .player_sub_j_runtime_mut()
+        .unwrap()
+        .set_capacity_clamped(5);
+    let mut notifications = GameplayNotifications::new();
+    let mut oracle = fx.fork_for_main_base_abort_transaction();
+    {
+        let mut callbacks = LiveCargoCallbacks {
+            scheduler: &mut tasks,
+            world_fx: &mut fx,
+            notifications: &mut notifications,
+            retail_tick: 5000,
+            terrain: session.cache.terrain(),
+            radar: None,
+            blocked: Vec::new(),
+        };
+        callbacks.attach_to_player(&mut manager, id).unwrap();
+        assert!(callbacks.blocked.is_empty(), "{:?}", callbacks.blocked);
+    }
+    let style = |manager: &EntityManager| {
+        let RetailRuntimeValue::Known(Some(context)) = actor(manager, id).current_behavior_context
+        else {
+            panic!("context");
+        };
+        context.active_style().style_address()
+    };
+    let body = actor(&manager, id);
+    assert_eq!(style(&manager), 0x004c_7ae0);
+    assert!(matches!(
+        body.actor_task_state(ActorTaskSlot::Primary),
+        Some(ActorTaskRuntime::None)
+    ));
+    assert!(body.actor_task_state(ActorTaskSlot::Secondary).is_none());
+    assert!(body.actor_task_state(ActorTaskSlot::Tertiary).is_none());
+    assert_eq!(
+        body.collision.state_flags_at_0x08.masked(0x9000),
+        RetailRuntimeValue::Known(0x1000)
+    );
+    assert_eq!(body.attached_to, Some(player));
+    // 06070's one shared word, then the stream continues in step.
+    oracle.next_shared_retail_random_u16();
+    assert_eq!(
+        fx.next_shared_retail_random_u16(),
+        oracle.next_shared_retail_random_u16()
+    );
+    let mut advanced = 0;
+    for t in 1..=10 {
+        for outcome in type38_visits(
+            &mut tasks,
+            &mut manager,
+            &mut session,
+            &mut fx,
+            &mut notifications,
+            t,
+            id,
+        ) {
+            assert!(
+                matches!(
+                    outcome,
+                    Type38Outcome::Advanced { .. } | Type38Outcome::Waiting { .. }
+                ),
+                "tick{t}: {outcome:?}"
+            );
+            advanced += usize::from(matches!(outcome, Type38Outcome::Advanced { .. }));
+        }
+    }
+    assert!(advanced > 0);
+    assert_eq!(style(&manager), 0x004c_7ae0);
+    assert_eq!(actor(&manager, id).attached_to, Some(player));
+    let [x, y, z] = actor(&manager, id).position_raw();
+    let raw = [x, y, z.wrapping_add(300)];
+    {
+        let mut callbacks = LiveCargoCallbacks {
+            scheduler: &mut tasks,
+            world_fx: &mut fx,
+            notifications: &mut notifications,
+            retail_tick: 5010,
+            terrain: session.cache.terrain(),
+            radar: None,
+            blocked: Vec::new(),
+        };
+        let plan = callbacks
+            .prepare_release(
+                &manager,
+                id,
+                player,
+                Type9CargoReleasePosition::Materialiser(raw),
+            )
+            .unwrap_or_else(|| panic!("{:?}", callbacks.blocked));
+        assert!(matches!(plan, CargoReleasePlan::Type38(_)));
+        manager.player_sub_j_runtime_mut().unwrap().pop_last();
+        callbacks.commit_release(&mut manager, plan);
+    }
+    let body = actor(&manager, id);
+    assert_eq!(body.attached_to, None);
+    assert_eq!(body.position_raw(), raw);
+    assert_eq!(body.native_type38_runtime.as_ref().unwrap().anchor_raw, raw);
+    assert_eq!(
+        body.collision.state_flags_at_0x08.masked(0x1000),
+        RetailRuntimeValue::Known(0)
+    );
+    assert_eq!(
+        body.collision.default_state_flags_at_0xc8,
+        RetailRuntimeValue::Known(0x8039)
+    );
+    // AC60 over the type default: the Type121 base is in range, so class29.
+    assert_eq!(style(&manager), 0x004c_8230);
+    assert!(
+        crate::intro2_radial::Intro2RadialTaskCustody::prepare_native_actor_mutation(
+            &mut tasks, &manager, id
+        )
+    );
+    for t in 11..=15 {
+        for outcome in type38_visits(
+            &mut tasks,
+            &mut manager,
+            &mut session,
+            &mut fx,
+            &mut notifications,
+            t,
+            id,
+        ) {
+            assert!(
+                !matches!(
+                    outcome,
+                    Type38Outcome::Blocked { .. } | Type38Outcome::Dropped { .. }
+                ),
+                "tick{t}: {outcome:?}"
+            );
+        }
+    }
+    // Class29's +08 is null: aboard, its turret still runs. Its +0C D1C0
+    // aligns the body to the terrain (16AC0) before the same AC60.
+    {
+        let mut callbacks = LiveCargoCallbacks {
+            scheduler: &mut tasks,
+            world_fx: &mut fx,
+            notifications: &mut notifications,
+            retail_tick: 5020,
+            terrain: session.cache.terrain(),
+            radar: None,
+            blocked: Vec::new(),
+        };
+        callbacks.attach_to_player(&mut manager, id).unwrap();
+        assert!(callbacks.blocked.is_empty(), "{:?}", callbacks.blocked);
+    }
+    assert_eq!(style(&manager), 0x004c_8230);
+    assert_eq!(actor(&manager, id).attached_to, Some(player));
+    for t in 16..=20 {
+        for outcome in type38_visits(
+            &mut tasks,
+            &mut manager,
+            &mut session,
+            &mut fx,
+            &mut notifications,
+            t,
+            id,
+        ) {
+            assert!(
+                matches!(
+                    outcome,
+                    Type38Outcome::Advanced { .. } | Type38Outcome::Waiting { .. }
+                ),
+                "tick{t}: {outcome:?}"
+            );
+        }
+    }
+    let at = actor(&manager, id).position_raw();
+    {
+        let mut callbacks = LiveCargoCallbacks {
+            scheduler: &mut tasks,
+            world_fx: &mut fx,
+            notifications: &mut notifications,
+            retail_tick: 5030,
+            terrain: session.cache.terrain(),
+            radar: None,
+            blocked: Vec::new(),
+        };
+        let plan = callbacks
+            .prepare_release(&manager, id, player, Type9CargoReleasePosition::Retained)
+            .unwrap_or_else(|| panic!("{:?}", callbacks.blocked));
+        assert!(matches!(plan, CargoReleasePlan::Type38(_)));
+        manager.player_sub_j_runtime_mut().unwrap().pop_last();
+        callbacks.commit_release(&mut manager, plan);
+    }
+    let body = actor(&manager, id);
+    assert_eq!(body.attached_to, None);
+    assert_eq!(body.position_raw(), at);
+    assert_eq!(
+        body.physical_body_basis_q31,
+        RetailRuntimeValue::Known(crate::terrain_crater::terrain_aligned_actor_basis(
+            session.cache.terrain().unwrap(),
+            at
+        ))
+    );
+    assert!(crate::native_type38::Type38FamilyOwner::adopt(&manager, id).is_ok());
+}

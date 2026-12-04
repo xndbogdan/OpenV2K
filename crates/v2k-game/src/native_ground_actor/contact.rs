@@ -1362,6 +1362,10 @@ fn contact_task_hook(
         (0x4c8230 | 0x4c71e0, None, None) if matches!(entity.entity_type, 107 | 121) => {
             Ok(NativeGroundStaticTaskHook::Null)
         }
+        // A carried turret's 403230 None has no contact hook.
+        (0x4c7ae0, Some(Task::None), None) if matches!(entity.entity_type, 107 | 121) => {
+            Ok(NativeGroundStaticTaskHook::Null)
+        }
         (0x4c78a0, Some(Task::BoulderRolling(_)), None)
         | (0x4c78e8, Some(Task::BoulderResting(_)), None)
         | (0x4c7150 | 0x4c73d8, None, None)

@@ -334,10 +334,16 @@ fn run_frame<P: NativeGroundActorProfile>(
             | SCHEDULER_RANDOM_WAIT_DISABLED_STATE_BIT
             | COMMON_MASTER_MOTION_REQUIRED_STATE_MASK,
     )?;
-    if state & (REMOTE_OWNED_STATE_BIT | DYING_STATE_BIT | 0x1000) != 0
-        || entity.attached_to.is_some()
+    // 12DA0 still runs a carried body. Only Search's carrying 4C7AE0 (CE70)
+    // and class29's null-hook turret are carried graphs this host owns.
+    let carried = state & 0x1000 != 0;
+    if state & (REMOTE_OWNED_STATE_BIT | DYING_STATE_BIT) != 0
+        || carried != entity.attached_to.is_some()
+        || (carried
+            && !matches!(entity.current_behavior_context, RetailRuntimeValue::Known(Some(context))
+                if matches!(context.active_style().style_address(), 0x4c7ae0 | 0x4c8230)))
     {
-        return Err(Block::Runtime("local living unattached owner"));
+        return Err(Block::Runtime("local living owner"));
     }
     let callback_enabled = state & COMMON_SCHEDULER_CALLBACK_ENABLED_STATE_BIT != 0;
     let metadata = manager
@@ -363,6 +369,16 @@ fn run_frame<P: NativeGroundActorProfile>(
     else {
         return Ok(NativeGroundActorOutcome::Waiting { entity_id: id });
     };
+    if carried
+        && !manager
+            .resolve_carried_relation(id)
+            .map_err(Block::Runtime)?
+    {
+        return Err(Block::Runtime(
+            "FUN_004180F0 for a body whose carrier is gone",
+        ));
+    }
+    let entity = manager.entity_mut(id).unwrap();
     if !callback_enabled {
         commit_motion(entity, dt)?;
         return Ok(NativeGroundActorOutcome::Advanced {
@@ -606,6 +622,12 @@ fn run_frame<P: NativeGroundActorProfile>(
             result,
             crate::follow_beacons::FollowBeaconsFollowingPostUnwind::Transition(_)
         )
+    } else if matches!(
+        entity.actor_task_state(ActorTaskSlot::Primary),
+        Some(ActorTaskRuntime::None)
+    ) {
+        // 403250 does nothing; these rows own no Sub-I.
+        false
     } else {
         tick_primary::<P>(
             entity,

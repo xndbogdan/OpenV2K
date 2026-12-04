@@ -106,6 +106,27 @@ A primary hit on class29 calls nothing (`+28` is null); an infected or cured
 hit's `+20` reselects. The late static walk finds null hooks in class29 and in
 the finished class49 style `4C71E0`.
 
+## Cargo
+
+Capability `0x1000` makes both rows collectible. Search's styles `4C7A50`
+and `4C7A98` hold `FUN_0040CE70` at `+08`, so `FUN_00416700` ends in
+`FUN_0040CD70`'s no-cue arm (`0x1000` set, `0xC00` clear): clear `0x8000`,
+then `FUN_0040C6B0` switches to class7 variant2 (`4C7AE0`), keeping the
+context's target and choice list. Its `+34` 0x80 applies as written and
+`+38` 0x2 reversed; `FUN_0040ADB0` clears Tertiary then Secondary and
+installs the None task through the shared constructor suffix: one shared
+word, Sub-A only. Class29's `+08` is null: a turret is carried as it is.
+
+`FUN_00412DA0` still runs a carried body after its relation prelude. In
+`4C7AE0` the effective policy is `(0x8039 | 0x80) & !2`: the None task does
+nothing and the body runs the uncarried physics without `FUN_0040DF70`.
+
+Release (`FUN_00409030`, then `FUN_00416750` with `+C0` 0x8039) calls
+`4C7AE0`'s `FUN_0040CE90` (set `0x8000`; no Sub-I) or class29's
+`FUN_0040D1C0` (the terrain basis and `0x28`), then the weighted reselect
+over the type default choices. The port's owner is
+[`cargo`](../../crates/v2k-game/src/native_type38/cargo.rs).
+
 ## Death
 
 Both die through class49: `FUN_0040BAF0` scatters ten class37 particles, then

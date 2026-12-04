@@ -843,6 +843,7 @@ enum CargoAttachPlan {
         parent: u32,
         plan: crate::native_type86::cargo::Type86AttachPlan,
     },
+    Type38(crate::native_type38::cargo::Type38AttachPlan),
     Other(u32, u32),
 }
 
@@ -870,6 +871,7 @@ enum CargoReleasePlan {
         cargo: u32,
         plan: crate::native_type86::cargo::Type86ReleasePlan,
     },
+    Type38(crate::native_type38::cargo::Type38ReleasePlan),
     Other(u32, Type9CargoReleasePosition),
 }
 
@@ -1285,6 +1287,14 @@ impl LiveCargoCallbacks<'_> {
         self.blocked.push((cargo, format!("{reason:?}")));
         None
     }
+
+    fn type38_boundary(&mut self, manager: &EntityManager, cargo: u32) -> bool {
+        crate::intro2_radial::Intro2RadialTaskCustody::prepare_native_actor_mutation(
+            &mut *self.scheduler,
+            manager,
+            cargo,
+        )
+    }
 }
 
 impl CargoRelationCallbacks for LiveCargoCallbacks<'_> {
@@ -1326,11 +1336,13 @@ impl CargoRelationCallbacks for LiveCargoCallbacks<'_> {
         let entity = manager.iter_all().find(|entity| entity.id == cargo)?;
         let native_class0 = manager.native_class0_construction_present(cargo);
         let radar = crate::portable_radar::allocation_authenticates(entity);
+        let turret = crate::native_type38::cargo::release_hook(entity);
         if (matches!(entity.entity_type, 9 | 49 | 123)
             || NativeWorkerProfile::from_entity_type(entity.entity_type).is_some()
             || NativeFourChoiceProfile::from_entity_type(entity.entity_type).is_some()
             || native_class0
-            || radar)
+            || radar
+            || turret)
             && entity
                 .collision
                 .state_flags_at_0x08
@@ -1401,6 +1413,24 @@ impl CargoRelationCallbacks for LiveCargoCallbacks<'_> {
                 parent,
                 Type9CargoReleasePosition::Retained,
                 terrain,
+            ) {
+                return self.blocked(cargo, reason);
+            }
+        }
+        if turret {
+            if !self.type38_boundary(manager, cargo) {
+                return self.blocked(cargo, "Type38 task callback is not at a completed boundary");
+            }
+            let Some(parent) = entity.attached_to else {
+                return self.blocked(cargo, "Type38 drop relation unavailable");
+            };
+            // Close the release's AC60 reads before the proxy's selector word.
+            if let Err(reason) = crate::native_type38::cargo::prepare_release(
+                manager,
+                cargo,
+                parent,
+                Type9CargoReleasePosition::Retained,
+                Some(terrain),
             ) {
                 return self.blocked(cargo, reason);
             }
@@ -1528,6 +1558,16 @@ impl CargoRelationCallbacks for LiveCargoCallbacks<'_> {
                     parent,
                     plan,
                 }),
+                Err(reason) => self.blocked(cargo, reason),
+            };
+        }
+        // Search's CE70 carries a mobile turret; class29's +08 is null.
+        if crate::native_type38::cargo::attach_hook(entity) {
+            if !self.type38_boundary(manager, cargo) {
+                return self.blocked(cargo, "Type38 task callback is not at a completed boundary");
+            }
+            return match crate::native_type38::cargo::prepare_attach(manager, cargo, parent) {
+                Ok(plan) => Some(CargoAttachPlan::Type38(plan)),
                 Err(reason) => self.blocked(cargo, reason),
             };
         }
@@ -1660,6 +1700,17 @@ impl CargoRelationCallbacks for LiveCargoCallbacks<'_> {
                 );
                 self.scheduler
                     .finish_native_actor_attachment(cargo, outcome);
+            }
+            CargoAttachPlan::Type38(plan) => {
+                let (cargo, parent) = (plan.cargo, plan.parent);
+                assert!(self.type38_boundary(manager, cargo));
+                publish_sub_j(manager);
+                project_relation_attach(manager.entity_mut(cargo).unwrap(), parent);
+                crate::native_type38::cargo::commit_attach(manager, plan, self.world_fx);
+                self.scheduler.register_type38_family(
+                    crate::native_type38::Type38FamilyOwner::adopt(manager, cargo)
+                        .expect("completed Type38 carrying graph"),
+                );
             }
             CargoAttachPlan::Other(cargo, parent) => {
                 AttachmentProjectionCallbacks.commit_attach(manager, (cargo, parent), publish_sub_j)
@@ -1819,6 +1870,21 @@ impl CargoRelationCallbacks for LiveCargoCallbacks<'_> {
                 Err(reason) => self.blocked(cargo, reason),
             };
         }
+        if crate::native_type38::cargo::release_hook(entity) {
+            if !self.type38_boundary(manager, cargo) {
+                return self.blocked(cargo, "Type38 task callback is not at a completed boundary");
+            }
+            return match crate::native_type38::cargo::prepare_release(
+                manager,
+                cargo,
+                parent,
+                position,
+                self.terrain,
+            ) {
+                Ok(plan) => Some(CargoReleasePlan::Type38(plan)),
+                Err(reason) => self.blocked(cargo, reason),
+            };
+        }
         if entity.entity_type != 9 {
             return Some(CargoReleasePlan::Other(cargo, position));
         }
@@ -1924,6 +1990,15 @@ impl CargoRelationCallbacks for LiveCargoCallbacks<'_> {
                     self.world_fx,
                 );
                 self.scheduler.register_native_type123(owner);
+            }
+            CargoReleasePlan::Type38(plan) => {
+                let owner = crate::native_type38::cargo::commit_release(
+                    manager,
+                    plan,
+                    self.world_fx,
+                    self.retail_tick,
+                );
+                self.scheduler.register_type38_family(owner);
             }
             CargoReleasePlan::Other(cargo, position) => {
                 AttachmentProjectionCallbacks.commit_release(manager, (cargo, position))
