@@ -8,7 +8,7 @@ use crate::class49_terminal::{
     run_possessed_class49_death, Class49TerminalFrame, Class49WorldContext,
 };
 use crate::damage::{DamageDeliveryRecord, DamagePacket};
-use crate::entity::{EntityManager, PossessedStaticContact};
+use crate::entity::{EntityManager, PossessedBodyBlock, PossessedStaticContact};
 use crate::entity_collision_state::{
     active_model_slot_from_state_flags, RetailRuntimeValue, DYING_STATE_BIT,
 };
@@ -389,20 +389,25 @@ pub enum PossessedContactBlock {
     Death(&'static str),
     /// The hold has a row that is not a captor's own.
     Cargo,
+    /// The static contact's scan or response.
+    Static(PossessedBodyBlock),
 }
 
-/// `FUN_00411AD0`'s solid and water phases for a possessed body that keeps
-/// state `0x10000` (the flyers and swimmers; walkers lack it). Both Player
-/// Control styles hold `FUN_00448280` at `+10` (force feedback and the
-/// selector-7 ground's damage) and nothing at `+14`.
+/// `FUN_00411AD0`'s phases before the pairs for a possessed body, in retail's
+/// order: ground and water for a body that keeps state `0x10000` (the flyers
+/// and swimmers; walkers lack it), then buildings and objects
+/// (`FUN_00412CF0`). Both Player Control styles hold `FUN_00448280` at `+10`
+/// (force feedback and the selector-7 ground's damage) and nothing at `+14`.
 ///
-/// `Ok(None)` also for a body 11AD0 skips. A death releases the body: the
-/// release is returned for the session's MindBall.
-pub fn resolve_surface_contact(
+/// A death releases the body: the release is returned for the session's
+/// MindBall. The flag says whether the static phase found a contact.
+// shortcut: a ground or water death skips that visit's building contact, which
+// retail still runs on the dying body; add it with the dying style's hooks.
+pub fn resolve_possessed_contact(
     frame: &mut Intro2ContactFrame<'_>,
     custody: PossessionCustody,
-    player: PlayingPlayerContact<'_>,
-) -> Result<Option<Released>, PossessedContactBlock> {
+    mut player: PlayingPlayerContact<'_>,
+) -> Result<(Option<Released>, bool), PossessedContactBlock> {
     let id = custody.state.body;
     let entity = frame
         .entities
@@ -413,11 +418,11 @@ pub fn resolve_surface_contact(
     else {
         return Err(PossessedContactBlock::Death("state"));
     };
-    if state & 0x1_8000 != 0x1_8000
+    if state & 0x8000 == 0
         || state & 0x8800_1000 != 0
         || entity.collision.subject_scan_gate_at_0x70 != RetailRuntimeValue::Known(0)
     {
-        return Ok(None);
+        return Ok((None, false));
     }
     let entity_type = entity.entity_type as usize;
     let model_id = entity
@@ -428,8 +433,50 @@ pub fn resolve_surface_contact(
         .global_model(model_id)
         .is_none_or(|model| model.collision_radius_raw == 0)
     {
-        return Ok(None);
+        return Ok((None, false));
     }
+    if state & 0x1_0000 != 0 {
+        let released = surface_contact(frame, custody, player.reborrow(), entity_type, model_id)?;
+        if released.is_some() {
+            return Ok((released, false));
+        }
+    }
+    let Some(contact) = frame
+        .entities
+        .possessed_static_contact(id, model_id, frame.resources, frame.retail_tick)
+        .map_err(PossessedContactBlock::Static)?
+    else {
+        return Ok((None, false));
+    };
+    let released = deliver_static_contact(
+        &mut PossessionWorld {
+            entities: &mut *frame.entities,
+            tasks: &mut *frame.actor_tasks,
+            world_fx: &mut *frame.world_fx,
+            retail_tick: frame.retail_tick,
+        },
+        &mut *frame.resources,
+        PossessionBlast {
+            static_damage: &mut *frame.static_damage,
+            player: Some((player.hull, player.extra_lives)),
+            active_terminal_calls: Vec::new(),
+        },
+        &mut *frame.notifications,
+        contact,
+        custody,
+    )?;
+    Ok((released, true))
+}
+
+/// `FUN_00412870` and `FUN_004129B0` for the possessed body.
+fn surface_contact(
+    frame: &mut Intro2ContactFrame<'_>,
+    custody: PossessionCustody,
+    player: PlayingPlayerContact<'_>,
+    entity_type: usize,
+    model_id: usize,
+) -> Result<Option<Released>, PossessedContactBlock> {
+    let id = custody.state.body;
     let record = frame
         .resources
         .global_entity_type(entity_type)
@@ -543,7 +590,7 @@ pub fn resolve_surface_contact(
 /// then to the body (`FUN_00415040`). A lethal hit runs the body's death,
 /// whose initializer releases it: the returned release.
 #[allow(clippy::too_many_arguments)]
-pub fn deliver_static_contact(
+pub(crate) fn deliver_static_contact(
     world: &mut PossessionWorld<'_>,
     resources: &mut ResourceCache,
     blast: PossessionBlast<'_>,

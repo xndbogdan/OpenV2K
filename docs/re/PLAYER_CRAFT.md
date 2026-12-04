@@ -1658,7 +1658,9 @@ common tail runs with the style's environment mask `0x10010` over the type's
 test: from retail's entry state, each of 301 Player Control visits lands on
 retail's next entry except where a contact moves the body (one pass of the
 later contact walk, and the static contacts, whose responses depend on the
-legs' Sub-H frames the capture does not hold). The craft runs Passive Player:
+legs' Sub-H frames the capture does not hold). That walk resolves a possessed
+body in `FUN_00411AD0`'s order: ground and water first (state bit `0x10000`),
+then buildings and objects (`FUN_00412CF0`), then pairs. The craft runs Passive Player:
 no reader, lock, weapon or warnings; its fan channels ease toward full and it
 keeps the Hover tail without Sub-A; under 20000 health at its entry one
 shared word gives a 1-in-`health >> 13` chance (at least 2) of Player

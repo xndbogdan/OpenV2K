@@ -1234,7 +1234,6 @@ struct PossessionFrame<'a> {
     em: &'a mut EntityManager,
     tasks: &'a mut SpecializedActorTaskScheduler,
     cache: &'a mut v2k_game::resource_cache::ResourceCache,
-    static_damage: &'a mut StaticDamageScheduler,
     notifications: &'a mut GameplayNotifications,
     world_fx: &'a mut WorldFx,
     mind_ball: &'a mut Option<(u32, MindBallFlight)>,
@@ -1257,9 +1256,6 @@ struct PossessionFrame<'a> {
     fuel_raw: &'a mut i32,
     fuel_warning: &'a mut FuelWarningCadence,
     self_righting: u8,
-    /// The player a possessed death's explosion reaches.
-    player_hull: &'a mut PlayerHull,
-    extra_lives: u8,
 }
 
 /// Why the takeover of a lock's target is held.
@@ -1317,8 +1313,7 @@ fn take_over_possession_target(
 
 /// The possessed body's Player Control visit (`FUN_00446640`): the `+70`
 /// countdown, then `FUN_00446D70`'s release or the hover integrator over its
-/// own components and its static contact's hook and deliveries, whose lethal
-/// hit releases it through its death; then the MindBall's flight
+/// own components; then the MindBall's flight
 /// (`FUN_00409460`) and its end (`FUN_00409420`). A body gone without that
 /// death leaves the controller bodiless, which the frame's end turns into the
 /// player's death (`FUN_0044FFA0` -> `FUN_00450980`).
@@ -1327,7 +1322,6 @@ fn advance_possession(frame: PossessionFrame<'_>) -> Option<v2k_game::entity::Po
         em,
         tasks,
         cache,
-        static_damage,
         notifications,
         world_fx,
         mind_ball,
@@ -1342,8 +1336,6 @@ fn advance_possession(frame: PossessionFrame<'_>) -> Option<v2k_game::entity::Po
         weapons,
         elapsed_micros,
         retail_tick,
-        player_hull,
-        extra_lives,
         fuel_raw,
         fuel_warning,
         self_righting,
@@ -1456,8 +1448,8 @@ fn advance_possession(frame: PossessionFrame<'_>) -> Option<v2k_game::entity::Po
                         channels.body_pitch_raw(heading, pitch, self_righting),
                     )
                 });
-            let visit = match (cache.level_terrain(), cache.terrain_objects()) {
-                (Some(terrain), Some(terrain_objects)) => em.possessed_body_player_control(
+            let visit = match cache.level_terrain() {
+                Some(terrain) => em.possessed_body_player_control(
                     state.body,
                     v2k_game::entity::PossessedBodyFrame {
                         turn_channel,
@@ -1468,7 +1460,6 @@ fn advance_possession(frame: PossessionFrame<'_>) -> Option<v2k_game::entity::Po
                         fuel_cue: &mut fuel_cue,
                         elapsed_micros,
                         terrain,
-                        terrain_objects,
                         model_pool: cache,
                         water_enabled,
                         retail_tick,
@@ -1477,51 +1468,11 @@ fn advance_possession(frame: PossessionFrame<'_>) -> Option<v2k_game::entity::Po
                         world_fx,
                     },
                 ),
-                _ => Err(v2k_game::entity::PossessedBodyBlock::Components),
+                None => Err(v2k_game::entity::PossessedBodyBlock::Components),
             };
-            match visit {
-                Ok(None) => {}
-                Ok(Some(contact)) => {
-                    match v2k_game::possession::live::deliver_static_contact(
-                        &mut v2k_game::possession::live::PossessionWorld {
-                            entities: em,
-                            tasks,
-                            world_fx,
-                            retail_tick,
-                        },
-                        cache,
-                        v2k_game::possession::live::PossessionBlast {
-                            static_damage: &mut *static_damage,
-                            player: Some((
-                                &mut *player_hull,
-                                RetailRuntimeValue::Known(extra_lives),
-                            )),
-                            active_terminal_calls: Vec::new(),
-                        },
-                        notifications,
-                        contact,
-                        v2k_game::possession::PossessionCustody { state, ..custody },
-                    ) {
-                        Ok(None) => {}
-                        Ok(Some(release)) => {
-                            tasks.possession = None;
-                            released = Some(release);
-                        }
-                        Err(block) => {
-                            if stops.insert("possessed static contact") {
-                                eprintln!(
-                                    "Possession: the possessed body's static contact stopped: {block:?}"
-                                );
-                            }
-                        }
-                    }
-                }
-                Err(block) => {
-                    if stops.insert("possessed body") {
-                        eprintln!(
-                            "Possession: the possessed body's Player Control stopped: {block:?}"
-                        );
-                    }
+            if let Err(block) = visit {
+                if stops.insert("possessed body") {
+                    eprintln!("Possession: the possessed body's Player Control stopped: {block:?}");
                 }
             }
         }
@@ -9768,7 +9719,6 @@ fn run_game(
                             em,
                             tasks: &mut specialized_actor_tasks,
                             cache: &mut session.cache,
-                            static_damage: &mut static_damage,
                             notifications: &mut gameplay_notifications,
                             world_fx: &mut world_fx,
                             mind_ball: &mut mind_ball,
@@ -9792,8 +9742,6 @@ fn run_game(
                             weapons: &mut weapon_inventory,
                             elapsed_micros,
                             retail_tick,
-                            player_hull: &mut player_hull,
-                            extra_lives: player_campaign_progress.extra_lives(),
                             fuel_raw: &mut player_craft.fuel_raw,
                             fuel_warning: &mut fuel_warning_cadence,
                             self_righting: config.self_righting,
@@ -11713,11 +11661,11 @@ fn run_game(
                         .possession
                         .filter(|custody| custody.state.body == id)
                     {
-                        // A possessed flyer or swimmer keeps its terrain and water
-                        // contact; the static response ran in its Player Control
-                        // visit, and its type's own phases must not see Player
-                        // Control's style. Its pairs take FUN_00447D70.
-                        match v2k_game::possession::live::resolve_surface_contact(
+                        // A possessed body's ground, water, building and object
+                        // contact, in retail's order; its type's own phases must
+                        // not see Player Control's style. Its pairs take
+                        // FUN_00447D70.
+                        match v2k_game::possession::live::resolve_possessed_contact(
                             &mut contact_frame,
                             custody,
                             v2k_game::native_actor_capture::pair::PlayingPlayerContact {
@@ -11728,16 +11676,16 @@ fn run_game(
                                 ),
                             },
                         ) {
-                            Ok(None) => {}
-                            Ok(released) => {
+                            Ok((None, _)) => {}
+                            Ok((released, _)) => {
                                 contact_frame.actor_tasks.possession = None;
                                 contact_frame.actor_tasks.possession_released = released;
                                 continue;
                             }
                             Err(block) => {
-                                if possession_stops_reported.insert("possessed surface contact") {
+                                if possession_stops_reported.insert("possessed contact") {
                                     eprintln!(
-                                        "Possession: the possessed body's surface contact stopped: {block:?}"
+                                        "Possession: the possessed body's contact stopped: {block:?}"
                                     );
                                 }
                             }

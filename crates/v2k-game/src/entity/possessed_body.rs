@@ -72,7 +72,6 @@ pub struct PossessedBodyFrame<'a> {
     pub fuel_cue: &'a mut Option<PossessedFuelCue>,
     pub elapsed_micros: u32,
     pub terrain: &'a TerrainGrid,
-    pub terrain_objects: &'a v2k_formats::anim_frames::TerrainObjectTable,
     pub model_pool: &'a ResourceCache,
     /// Section-13 `+84`: the wave clock moves the sea.
     pub water_enabled: bool,
@@ -117,8 +116,8 @@ pub enum PossessedBodyBlock {
     Flight,
 }
 
-/// A static-model contact the visit responded to, for its hook and
-/// deliveries ([`crate::possession::live::deliver_static_contact`]).
+/// A static-model contact [`EntityManager::possessed_static_contact`]
+/// responded to, for its hook and deliveries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PossessedStaticContact {
     pub contact: crate::static_contact::StaticModelContact,
@@ -162,15 +161,90 @@ impl EntityManager {
         })
     }
 
-    /// One possessed body's Player Control visit and its common tail.
-    /// A static-model contact gets retail's physical response (`FUN_00411760`
-    /// through `FUN_0040D920`); its hook and damage deliveries are returned
-    /// for the caller to hold.
+    /// `00411AD0 -> 00412CF0 -> 0040D920`, after the body's terrain and water
+    /// contact: the deepest static-model contact of the walk's entry model
+    /// gets `FUN_00411760`'s response; the Hovering style has no `+20` task
+    /// hook, and its `+1C` hook (`FUN_00447C90`) and the deliveries are left
+    /// to the caller.
+    pub fn possessed_static_contact(
+        &mut self,
+        id: u32,
+        model_id: usize,
+        resources: &ResourceCache,
+        retail_tick: u32,
+    ) -> Result<Option<PossessedStaticContact>, PossessedBodyBlock> {
+        let entity = self
+            .entities
+            .iter_mut()
+            .find(|entity| entity.id == id && entity.active)
+            .ok_or(PossessedBodyBlock::BodyUnavailable)?;
+        let model = resources
+            .global_model(model_id)
+            .ok_or(PossessedBodyBlock::ActiveModel)?;
+        match static_contact_subject_eligible(&entity.collision, model.collision_radius_raw) {
+            RetailRuntimeValue::Known(true) => {}
+            RetailRuntimeValue::Known(false) => return Ok(None),
+            RetailRuntimeValue::Unresolved => return Err(PossessedBodyBlock::StateFlags),
+        }
+        let RetailRuntimeValue::Known(basis) = entity.physical_body_basis_q31() else {
+            return Err(PossessedBodyBlock::BodyBasis);
+        };
+        let anim_vars = entity.presentation_anim_vars(retail_tick);
+        let Some(contact) = scan_deepest_static_contact(StaticContactQuery {
+            terrain: resources
+                .level_terrain()
+                .ok_or(PossessedBodyBlock::StaticScan)?,
+            terrain_objects: resources
+                .terrain_objects()
+                .ok_or(PossessedBodyBlock::StaticScan)?,
+            model_pool: resources,
+            tick: retail_tick,
+            active_model: model,
+            active_model_basis: basis,
+            active_anim_vars: &anim_vars,
+            position_raw: entity.position_raw(),
+        })
+        .map_err(|_| PossessedBodyBlock::StaticScan)?
+        else {
+            return Ok(None);
+        };
+        // FUN_00412CF0 first plays the type's contact sound (+8A).
+        let contact_sound = resources
+            .global_entity_type(entity.entity_type as usize)
+            .map(|record| u16::from_le_bytes([record.raw_header[0x8a], record.raw_header[0x8b]]))
+            .ok_or(PossessedBodyBlock::Components)?;
+        // FUN_0040D920's 0x400 test, a bit neither style's mask touches.
+        let RetailRuntimeValue::Known(type_flags) = entity.collision.default_state_flags_at_0xc8
+        else {
+            return Err(PossessedBodyBlock::StateFlags);
+        };
+        let position_before_raw = entity.position_raw();
+        let velocity_before_raw = entity.velocity_raw();
+        let mut position_raw = entity.position_raw();
+        let mut velocity_raw = velocity_before_raw;
+        apply_contact_response_raw(&mut position_raw, &mut velocity_raw, contact);
+        entity.set_motion_raw(position_raw, velocity_raw);
+        Ok(Some(PossessedStaticContact {
+            contact,
+            contact_sound: (contact_sound != 0).then_some((contact_sound, position_before_raw)),
+            velocity_before_raw,
+            impact_raw: velocity_delta_impact_raw(
+                velocity_before_raw,
+                velocity_raw,
+                entity.mass_raw,
+            ),
+            crush: type_flags & 0x400 != 0,
+        }))
+    }
+
+    /// One possessed body's Player Control visit and its common tail. Its
+    /// contacts run later, in `FUN_00411A80`'s walk
+    /// ([`crate::possession::live::resolve_possessed_contact`]).
     pub fn possessed_body_player_control(
         &mut self,
         id: u32,
         frame: PossessedBodyFrame<'_>,
-    ) -> Result<Option<PossessedStaticContact>, PossessedBodyBlock> {
+    ) -> Result<(), PossessedBodyBlock> {
         let elapsed = frame.elapsed_micros.min(RETAIL_FRAME_DELTA_MAX_US);
         let environment = self.common_environment_physics();
         let entity_type = self
@@ -418,8 +492,7 @@ impl EntityManager {
     }
 
     /// The common tail: `FUN_00413F70`, `FUN_0040E100`'s gravity and drag
-    /// under the effective flags, then `FUN_00412DA0`'s motion and the static
-    /// contact.
+    /// under the effective flags, then `FUN_00412DA0`'s motion.
     fn finish_possessed_visit(
         &mut self,
         id: u32,
@@ -433,7 +506,7 @@ impl EntityManager {
             attached_cargo_mass,
             carries,
         }: PossessedTail,
-    ) -> Result<Option<PossessedStaticContact>, PossessedBodyBlock> {
+    ) -> Result<(), PossessedBodyBlock> {
         let elapsed = frame.elapsed_micros.min(RETAIL_FRAME_DELTA_MAX_US);
         let environment = self.common_environment_physics();
         let entity = self
@@ -507,8 +580,7 @@ impl EntityManager {
             .find(|entity| entity.id == id)
             .expect("found above");
         commit_known_common_master_motion(entity, elapsed);
-
-        possessed_static_contact(entity, frame, effective_flags & 0x400 != 0)
+        Ok(())
     }
 
     /// A body without Sub-C: a swimmer (Sub-F), a flyer (Sub-G) or Type43. Its first
@@ -524,7 +596,7 @@ impl EntityManager {
         id: u32,
         metadata: &EntityTypeRuntimeMetadata,
         mut frame: PossessedBodyFrame<'_>,
-    ) -> Result<Option<PossessedStaticContact>, PossessedBodyBlock> {
+    ) -> Result<(), PossessedBodyBlock> {
         let elapsed = frame.elapsed_micros.min(RETAIL_FRAME_DELTA_MAX_US);
         let (
             RetailRuntimeValue::Known(sub_b),
@@ -1118,63 +1190,6 @@ pub(crate) fn kl_components(entity: &mut Entity) -> Option<&mut Intro2KlComponen
             .map(|runtime| &mut runtime.kl_components),
         _ => None,
     }
-}
-
-/// `00411AD0 -> 00412CF0 -> 0040D920`: the deepest static-model contact gets
-/// `FUN_00411760`'s response; the Hovering style has no `+20` task hook and
-/// no crush bit, and its `+1C` hook (`FUN_00447C90`) and the deliveries are
-/// left to the caller.
-fn possessed_static_contact(
-    entity: &mut Entity,
-    frame: &PossessedBodyFrame<'_>,
-    crush: bool,
-) -> Result<Option<PossessedStaticContact>, PossessedBodyBlock> {
-    let model = entity
-        .model_index
-        .and_then(|model| frame.model_pool.global_model(model))
-        .ok_or(PossessedBodyBlock::ActiveModel)?;
-    match static_contact_subject_eligible(&entity.collision, model.collision_radius_raw) {
-        RetailRuntimeValue::Known(true) => {}
-        RetailRuntimeValue::Known(false) => return Ok(None),
-        RetailRuntimeValue::Unresolved => return Err(PossessedBodyBlock::StateFlags),
-    }
-    let RetailRuntimeValue::Known(basis) = entity.physical_body_basis_q31() else {
-        return Err(PossessedBodyBlock::BodyBasis);
-    };
-    let anim_vars = entity.presentation_anim_vars(frame.retail_tick);
-    let Some(contact) = scan_deepest_static_contact(StaticContactQuery {
-        terrain: frame.terrain,
-        terrain_objects: frame.terrain_objects,
-        model_pool: frame.model_pool,
-        tick: frame.retail_tick,
-        active_model: model,
-        active_model_basis: basis,
-        active_anim_vars: &anim_vars,
-        position_raw: entity.position_raw(),
-    })
-    .map_err(|_| PossessedBodyBlock::StaticScan)?
-    else {
-        return Ok(None);
-    };
-    // FUN_00412CF0 first plays the type's contact sound (+8A).
-    let contact_sound = frame
-        .model_pool
-        .global_entity_type(entity.entity_type as usize)
-        .map(|record| u16::from_le_bytes([record.raw_header[0x8a], record.raw_header[0x8b]]))
-        .ok_or(PossessedBodyBlock::Components)?;
-    let position_before_raw = entity.position_raw();
-    let velocity_before_raw = entity.velocity_raw();
-    let mut position_raw = entity.position_raw();
-    let mut velocity_raw = velocity_before_raw;
-    apply_contact_response_raw(&mut position_raw, &mut velocity_raw, contact);
-    entity.set_motion_raw(position_raw, velocity_raw);
-    Ok(Some(PossessedStaticContact {
-        contact,
-        contact_sound: (contact_sound != 0).then_some((contact_sound, position_before_raw)),
-        velocity_before_raw,
-        impact_raw: velocity_delta_impact_raw(velocity_before_raw, velocity_raw, entity.mass_raw),
-        crush,
-    }))
 }
 
 /// Why a MindBall could not be born or flown.

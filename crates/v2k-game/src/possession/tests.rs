@@ -279,7 +279,6 @@ fn replay_lab(
             fuel_cue: &mut None,
             elapsed_micros: swim[pass].0,
             terrain: cache.level_terrain().unwrap(),
-            terrain_objects: cache.terrain_objects().unwrap(),
             model_pool: cache,
             water_enabled,
             retail_tick: start_tick + pass as u32,
@@ -298,7 +297,7 @@ fn replay_lab(
         let outcome = manager.possessed_body_player_control(id, frame);
         assert!(outcome.is_ok(), "pass {pass}: {outcome:?}");
         // Retail launches the queued shots after the pass's contacts.
-        contact_pass(manager, cache, &mut fx, id, start_tick + pass as u32);
+        let static_contact = contact_pass(manager, cache, &mut fx, id, start_tick + pass as u32);
         let before = fx.particle_count();
         let beams_before: std::collections::HashSet<u32> =
             manager.iter_all().map(|entity| entity.id).collect();
@@ -411,7 +410,7 @@ fn replay_lab(
                 ));
             }
         }
-        if got != want && matches!(outcome, Ok(None)) && !hit.contains(&pass) {
+        if got != want && !static_contact && !hit.contains(&pass) {
             mismatches.push(format!(
                 "pass {pass}: {outcome:?} got {got:?} want {want:?}"
             ));
@@ -420,20 +419,20 @@ fn replay_lab(
     mismatches
 }
 
-/// The possessed body's terrain and water phases of the pass's 11A80 walk.
+/// The possessed body's terrain, water and static phases of the pass's 11A80 walk.
 fn contact_pass(
     manager: &mut crate::entity::EntityManager,
     cache: &mut crate::resource_cache::ResourceCache,
     world_fx: &mut crate::world_fx::WorldFx,
     id: u32,
     retail_tick: u32,
-) {
+) -> bool {
     let previous_context = match manager.entity_mut(id).unwrap().current_behavior_context {
         crate::entity_collision_state::RetailRuntimeValue::Known(Some(context)) => context,
         other => panic!("behavior context {other:?}"),
     };
     let mut tasks = Default::default();
-    let released = crate::possession::live::resolve_surface_contact(
+    let contact = crate::possession::live::resolve_possessed_contact(
         &mut crate::intro2_contacts::Intro2ContactFrame {
             entities: manager,
             resources: cache,
@@ -454,7 +453,9 @@ fn contact_pass(
             extra_lives: crate::entity_collision_state::RetailRuntimeValue::Known(2),
         },
     );
-    assert_eq!(released, Ok(None), "surface contact");
+    let (released, static_contact) = contact.expect("contact");
+    assert_eq!(released, None, "contact");
+    static_contact
 }
 
 /// The lab's first possessed visits ran 40 to 120 ms: the body keeps
@@ -1179,7 +1180,7 @@ fn possessed_bodies_fly_release_and_die_under_their_own_owners() {
                 t,
             );
             assert!(pass.block.is_none(), "world{level} {t}: {:?}", pass.block);
-            let contact = manager
+            manager
                 .possessed_body_player_control(
                     body,
                     PossessedBodyFrame {
@@ -1191,7 +1192,6 @@ fn possessed_bodies_fly_release_and_die_under_their_own_owners() {
                         fuel_cue: &mut None,
                         elapsed_micros: 20_000,
                         terrain: session.cache.level_terrain().unwrap(),
-                        terrain_objects: session.cache.terrain_objects().unwrap(),
                         model_pool: &session.cache,
                         water_enabled: false,
                         retail_tick: t,
@@ -1201,6 +1201,10 @@ fn possessed_bodies_fly_release_and_die_under_their_own_owners() {
                         world_fx: &mut fx,
                     },
                 )
+                .unwrap_or_else(|block| panic!("world{level} {t}: {block:?}"));
+            let model = manager.entity_mut(body).unwrap().model_index.unwrap();
+            let contact = manager
+                .possessed_static_contact(body, model, &session.cache, t)
                 .unwrap_or_else(|block| panic!("world{level} {t}: {block:?}"));
             if let Some(contact) = contact {
                 // Types 16, 26, 28, 30, 31, 32, 109, 119 and 128 hold 0x400 in +C0.
@@ -1710,7 +1714,6 @@ fn a_possessed_captor_carries_its_captured_body_and_drops_it() {
         throttle_q16: 0,
         elapsed_micros: 20_000,
         terrain: f.session.cache.level_terrain().unwrap(),
-        terrain_objects: f.session.cache.terrain_objects().unwrap(),
         model_pool: &f.session.cache,
         water_enabled: false,
         retail_tick: 301,

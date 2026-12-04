@@ -147,7 +147,6 @@ fn replay(
             fuel_cue: &mut None,
             elapsed_micros: 20_000,
             terrain: session.cache.terrain().unwrap(),
-            terrain_objects: session.cache.terrain_objects().unwrap(),
             model_pool: &session.cache,
             water_enabled,
             retail_tick: start_tick + pass as u32,
@@ -156,7 +155,11 @@ fn replay(
             world_fx: &mut fx,
         };
         let outcome = manager.possessed_body_player_control(id, frame);
-        let outcome = outcome.unwrap_or_else(|error| panic!("pass {pass}: {error:?}"));
+        outcome.unwrap_or_else(|error| panic!("pass {pass}: {error:?}"));
+        let model = manager.entity_mut(id).unwrap().model_index.unwrap();
+        let outcome = manager
+            .possessed_static_contact(id, model, &session.cache, start_tick + pass as u32)
+            .unwrap_or_else(|error| panic!("pass {pass}: {error:?}"));
         if outcome.is_some() {
             contacts.push(pass);
         }
