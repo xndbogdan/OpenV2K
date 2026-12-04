@@ -100,6 +100,9 @@ pub enum NetworkEvent {
     UnknownAttachmentList,
     /// A peer's body the port built without its constructor.
     HollowPeerBody { entity_type: u32, reason: String },
+    /// A peer's mine was built: `FUN_004104B0`'s tail runs the fifteen-mine
+    /// cull for a copy too.
+    PeerMineBuilt,
     /// `FUN_00456750`: a winner was named.
     WinnerFlash,
     /// `FUN_00450CC0`: the session was lost, or this machine became the host
@@ -704,6 +707,10 @@ impl NetworkGame {
             sync.extras |= 4;
             sync.sequence = word as u16;
         }
+        if let Some(words) = entities.weapon_model_words(id) {
+            flags |= 0x80;
+            sync.model_variables = words.to_vec();
+        }
         // The weapon trails' change bits (`+84`).
         sync.extras |= entity.model_effect_bits() & (CHANGE_SMOKE_TRAIL | CHANGE_WAKE_TRAIL);
         if let Some(player) = player {
@@ -1017,6 +1024,11 @@ impl NetworkGame {
                     return;
                 };
                 let id = birth.id();
+                if matches!(birth, PeerBirth::Native(_))
+                    && entity_type == crate::native_entity_weapons::mine::MINE_ENTITY_TYPE
+                {
+                    self.events.push(NetworkEvent::PeerMineBuilt);
+                }
                 if let PeerBirth::Hollow { reason, .. } = birth {
                     self.events.push(NetworkEvent::HollowPeerBody {
                         entity_type,

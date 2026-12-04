@@ -473,6 +473,9 @@ rows of its own bodies) as it does in single player.
 `FUN_00414AE0`'s kind 10 is not sent. Its handle and attitude words are
 other calls' stack contents (above), which no port can reproduce, and the
 owner would add them to whichever of its bodies the stale handle names.
+A blast otherwise treats a peer's body as retail does: it adds its impulse
+to the copy's velocity, which the copy then moves by, and the damage goes to
+the owner as kind 9.
 
 A peer's copy is built by the port's constructor for its type's authored
 record, given the empty record above (the Sub-M's null template included),
@@ -510,12 +513,29 @@ has three), is built by the meteor's own constructor
 record: class19's tasks and one selector word, and no owner. It is drawn with
 its fire, and a harmful-sea pass over it sends kind 9 to its owner.
 
+The weapon bodies a player fires are built the same way, each by the
+constructor its type runs locally, from the empty record and with no owner:
+the rocket (type 42), the guided missile (45), the proximity mine (48) and
+the grenade and depth charge (both type 59, one constructor). A copy runs no
+task: the network step moves it by its velocity, births the trails its change
+bits ask and lapses it, and the owner's kind 8 removes it. Their styles'
+hit hooks (`+20..+28`) are null, so a hit adds nothing past the wrapper.
+Their pair hook is `FUN_0040CEF0`, whose `FUN_00410C10` returns at once on a
+copy: each machine detonates only its own weapons, and contact damage lands
+only where the other body is local. The mine's record carries its two Sub-K
+model words (flag `0x80`). `FUN_004104B0` also runs for a mine's copy the
+cull that keeps 15 live mines: copies count toward the 15, and only this
+machine's own mines can burn. The port runs that cull after the message's
+records rather than inside the copy's constructor, which moves only its
+random draws.
+
 The Hive (type 67), the exploding ring (type 60) and the warp gate (type 111)
 are built the same way. A Hive copy has no animation data and so no emitter:
 it draws its selector word, takes class 46's style and is fixed. A ring copy
 takes the type row's model and is drawn as an ordinary body. A gate copy gets
 its class-0 constructor without `FUN_00416FF0`'s writes. The port sends a
-ring's control word to no one (only the player's Sub-K words travel), so a
+ring's control word to no one (only the player's and a mine's Sub-K words
+travel), so a
 ring copy does not animate.
 
 A particle's hit on a peer's craft runs the wrapper its class takes on the
@@ -609,9 +629,8 @@ Held, each with a logged stop ("Network: ... is held"):
 - a peer's copy of a type the port does not build, or whose record carries
   no position: hollow copies carry the zeroed Sub-M, so searches and remote
   damage skip them instead of stopping on unknown words ("a peer's TypeN
-  copy (its constructor is not ported)"); idle runs of the six arenas send no
-  such type, but the weapon bodies a player fires (types 42, 45, 48 and 59)
-  have no copy constructor;
+  copy (its constructor is not ported)"); neither idle runs of the six arenas
+  nor firing every weapon in arena 1 sends such a type;
 - the type's hit hook on a hit to a peer's copy other than a native
   flyer's ("a hit on a peer's TypeN copy's hit hook (a separate port per
   class)"); a native flyer's copy (types 14, 15, 39, 41, 87 and 108, whose

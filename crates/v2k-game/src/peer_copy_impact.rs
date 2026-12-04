@@ -14,6 +14,9 @@
 //! jolt (`FUN_00411030`, whose deltas go to the owner as kind 10), the
 //! checked damage (`FUN_00415040`, whose filtered amount goes to the owner
 //! as kind 9), and `FUN_00410EB0`'s suffix.
+//!
+//! A weapon body's styles have null `+20`/`+24`/`+28` hit hooks
+//! (`FUN_0040DAC0`), so a hit on its copy holds nothing.
 
 use crate::entity_collision_state::{
     active_model_slot_from_state_flags, RetailRuntimeValue, CHECKED_DAMAGE_ENABLED_STATE_BIT,
@@ -68,9 +71,16 @@ pub fn apply_peer_copy_particle_hit(
         return PeerCopyImpactOutcome::NotApplicable;
     };
     let mut committed = false;
-    let mut held = vec![format!(
-        "a hit on a peer's Type{entity_type} copy's hit hook (a separate port per class)"
-    )];
+    let weapon = manager
+        .iter_all()
+        .any(|entity| entity.id == id && entity.native_entity_weapon_runtime.is_some());
+    let mut held = if weapon {
+        Vec::new()
+    } else {
+        vec![format!(
+            "a hit on a peer's Type{entity_type} copy's hit hook (a separate port per class)"
+        )]
+    };
     match run_peer_copy(
         manager,
         entity_type,

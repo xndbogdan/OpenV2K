@@ -18,9 +18,7 @@ use crate::intro2_flyers_live::{
     NativeFlyerConstructionRequest, TYPE51_ENTITY_TYPE,
 };
 use crate::intro2_meteors::emit_4061a0_trail;
-use crate::native_entity_weapons::{
-    meteor::METEOR_ENTITY_TYPE, EntityWeaponConstructionRequest, EntityWeaponKind,
-};
+use crate::native_entity_weapons::{EntityWeaponConstructionRequest, EntityWeaponKind};
 use crate::network::protocol::BodySync;
 use crate::ordinary_type47_shot_math::normalize_retail_vector_q31;
 use crate::player::{fan_sound_frame, step_fan_drive, PlayerFanSoundFrame};
@@ -53,7 +51,7 @@ pub struct PeerBirthWorld<'a> {
     pub terrain_objects: Option<&'a TerrainObjectTable>,
     /// The models' Section-8 extents, for `FUN_0040D4A0`'s placement.
     pub model_extent_raw: Option<&'a dyn Fn(usize) -> Option<u16>>,
-    /// The loaded type records and models, for a meteor's constructor.
+    /// The loaded type records and models, for a weapon body's constructor.
     pub resources: &'a crate::resource_cache::ResourceCache,
     pub world_fx: &'a mut WorldFx,
     pub retail_tick: u32,
@@ -243,8 +241,9 @@ impl EntityManager {
                     Err(reason) => format!("its constructor stopped: {reason}"),
                 }
             }
-            (METEOR_ENTITY_TYPE, Some(position), Some(world)) => {
-                match self.append_peer_meteor(position, world) {
+            (_, Some(position), Some(world)) if peer_weapon_kind(entity_type).is_some() => {
+                let kind = peer_weapon_kind(entity_type)?;
+                match self.append_peer_weapon(kind, position, world) {
                     Ok(id) => return Some(PeerBirth::Native(id)),
                     Err(reason) => format!("its constructor stopped: {reason}"),
                 }
@@ -453,17 +452,19 @@ impl EntityManager {
         Ok(id)
     }
 
-    /// A Type35 launcher's meteor: D720's class19 constructor, as a local
+    /// A weapon body (a player's rocket, missile, mine, grenade or depth
+    /// charge, a Type35 launcher's meteor): D720's constructor as a local
     /// birth runs it. No owner is queued: no copy runs a task.
-    fn append_peer_meteor(
+    fn append_peer_weapon(
         &mut self,
+        kind: EntityWeaponKind,
         position_raw: [i16; 3],
         world: PeerBirthWorld<'_>,
     ) -> Result<u32, String> {
         let owner = self
             .construct_entity_weapon(
                 EntityWeaponConstructionRequest {
-                    kind: EntityWeaponKind::Meteor,
+                    kind,
                     source_actor_id: 0,
                     position_raw,
                     velocity_raw: [0; 3],
@@ -1075,6 +1076,13 @@ impl EntityManager {
         true
     }
 
+    /// `FUN_00417240`'s Sub-K words of this machine's mine, its two bank
+    /// words, which the copy draws. Only the mine's row has a Sub-K.
+    pub(crate) fn weapon_model_words(&self, id: u32) -> Option<[u16; 2]> {
+        let weapon = self.network_entity(id)?.native_entity_weapon_runtime?;
+        (weapon.kind == EntityWeaponKind::ProximityMine).then_some(weapon.sub_k_raw)
+    }
+
     /// A weapon body's trail bits, which a sent record consumes.
     pub fn clear_model_effect_bits(&mut self, id: u32) {
         if let Some(weapon) = self
@@ -1162,6 +1170,20 @@ impl EntityManager {
             .map(std::mem::take)
             .unwrap_or_default()
     }
+}
+
+/// The weapon body a peer's type builds. Types 59's two selectors (grenade
+/// and depth charge) share one constructor.
+fn peer_weapon_kind(entity_type: u32) -> Option<EntityWeaponKind> {
+    [
+        EntityWeaponKind::Rocket,
+        EntityWeaponKind::GuidedMissile,
+        EntityWeaponKind::ProximityMine,
+        EntityWeaponKind::Grenade,
+        EntityWeaponKind::Meteor,
+    ]
+    .into_iter()
+    .find(|kind| kind.entity_type() as u32 == entity_type)
 }
 
 /// The forward (`+24`) and lateral (`+0C`) rows each word back to Q31,

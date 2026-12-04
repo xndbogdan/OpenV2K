@@ -1146,3 +1146,138 @@ fn a_peers_meteor_is_built_by_the_meteor_constructor() {
         &manager, copy
     ));
 }
+
+/// A player's rocket, missile, mine, grenade or depth charge arrives as an
+/// ordinary record: `FUN_00438080` runs the weapon's own constructor, with
+/// the same draws as a local birth, and a hit on the copy has no style hook
+/// to hold. Its owner's destroy is the only death it takes.
+#[v2k_test_support::retail_test]
+fn a_peers_weapon_bodies_are_built_by_their_constructors() {
+    use crate::actor_task_owner::ActorTaskSlot;
+    use crate::native_entity_weapons::{EntityWeaponConstructionRequest, EntityWeaponKind};
+    let mut fx = WorldFx::new();
+    let (session, mut manager) = client_arena_one(&mut fx);
+    for kind in [
+        EntityWeaponKind::Rocket,
+        EntityWeaponKind::GuidedMissile,
+        EntityWeaponKind::ProximityMine,
+        EntityWeaponKind::Grenade,
+    ] {
+        let entity_type = kind.entity_type() as u32;
+        let mut local_fx = fx.fork_for_main_base_abort_transaction();
+        let mut local_world = client_arena_one(&mut WorldFx::new()).1;
+        local_world
+            .construct_entity_weapon(
+                EntityWeaponConstructionRequest {
+                    kind,
+                    source_actor_id: 0,
+                    position_raw: [0x5000, 0x600, 0x5000],
+                    velocity_raw: [0; 3],
+                    rotation_raw: [0; 3],
+                },
+                &session.cache,
+                &mut local_fx,
+                0,
+            )
+            .unwrap();
+        let birth = peer_copy(&session, &mut manager, &mut fx, entity_type);
+        let PeerBirth::Native(id) = birth else {
+            panic!("Type{entity_type}: {birth:?}");
+        };
+        assert_eq!(
+            fx.next_shared_retail_random_u16(),
+            local_fx.next_shared_retail_random_u16(),
+            "Type{entity_type} draws"
+        );
+        let copy = manager.network_entity(id).unwrap();
+        assert!(copy.is_network_remote());
+        assert!(crate::native_entity_weapons::entity_authenticates(copy));
+        assert!(copy
+            .actor_tasks
+            .task_in_slot(ActorTaskSlot::Primary)
+            .is_some());
+        for slot in ActorTaskSlot::IN_RETAIL_TICK_ORDER {
+            assert!(
+                crate::native_actor_descriptor_contact::peer_slot_contact_ported(
+                    &manager, id, slot
+                )
+            );
+        }
+        assert_eq!(
+            copy.collision.pair_callbacks.damage_modifier_address,
+            RetailRuntimeValue::Known(None)
+        );
+        // FUN_00410C10 returns at once on a copy.
+        assert!(crate::class49_death::begin_class49_standard_death(
+            &mut manager,
+            id,
+            &session.cache,
+            &mut fx,
+            0
+        )
+        .unwrap()
+        .is_none());
+        let outcome = crate::peer_copy_impact::apply_peer_copy_particle_hit(
+            &mut manager,
+            &session.cache,
+            &mut fx,
+            7,
+            crate::world_fx::ParticleEntityImpact {
+                source_particle_class: 2,
+                impact_position_argument_va: 0,
+                target_entity_id: id,
+                position_world: [0x50 as f32, 6.0, 0x50 as f32],
+                velocity_raw: [0x4000, 0, 0],
+                damage: None,
+                no_packet: true,
+            },
+        );
+        assert!(
+            matches!(&outcome, crate::peer_copy_impact::PeerCopyImpactOutcome::Applied { held, .. } if held.is_empty()),
+            "Type{entity_type}: {outcome:?}"
+        );
+        // FUN_00414AE0 moves the copy (the words it integrates), and its
+        // owner gets the damage (kind 9) and the held kind 10.
+        let origin = manager.network_entity(id).unwrap().position_raw();
+        fx.set_network_sends(true);
+        let blasted = manager.apply_native_playing_radial_target(
+            id,
+            &mut crate::entity::DynamicRadialLiveRequest {
+                origin_raw: [origin[0].wrapping_sub(0x40), origin[1], origin[2]],
+                template: crate::radial_damage::RadialDamageTemplate {
+                    inner_radius_raw: 0x100,
+                    outer_radius_raw: 0x200,
+                    impulse_raw: 2_000,
+                    packet: crate::damage::DamagePacket {
+                        channels: [1, 3],
+                        amounts_raw: [1_000, 1_000],
+                    },
+                    trailing_raw: [46, 0],
+                },
+                world_fx: &mut fx,
+                retail_tick: 0,
+                notifications: &mut Default::default(),
+                callbacks: &mut |_: &EntityManager, _: u32| false,
+            },
+            &mut Default::default(),
+        );
+        assert!(
+            matches!(blasted, Ok(true)),
+            "Type{entity_type}: {blasted:?}"
+        );
+        let moved = manager.network_entity(id).unwrap();
+        assert_ne!(moved.network_body().unwrap().velocity_raw, [0; 3]);
+        let sends = fx.take_network_sends();
+        assert!(
+            matches!(sends[0], crate::world_fx::NetworkSend::BlastImpulse { entity_id } if entity_id == id)
+                && sends.iter().any(|send| matches!(send, crate::world_fx::NetworkSend::Damage { entity_id, .. } if *entity_id == id)),
+            "Type{entity_type}: {sends:?}"
+        );
+        fx.set_network_sends(false);
+        // Only the mine has Sub-K words to send.
+        assert_eq!(
+            manager.weapon_model_words(id).is_some(),
+            kind == EntityWeaponKind::ProximityMine
+        );
+    }
+}

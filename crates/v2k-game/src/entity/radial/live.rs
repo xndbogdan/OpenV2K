@@ -328,10 +328,6 @@ fn apply_live_target(
     let impulse = (kind != IMPULSE_SUPPRESSED_ENTITY_TYPE)
         .then_some(scaled.impulse_vector_raw)
         .flatten();
-    if impulse.is_some() {
-        require_local_ownership(id, &entity.collision)
-            .map_err(|e| runtime_error(Phase::Impulse, false, e))?;
-    }
     if !crate::native_checked_damage::prepare_native_actor_damage_mutation(
         manager,
         id,
@@ -351,9 +347,14 @@ fn apply_live_target(
     if let Some(impulse) = impulse {
         let entity = manager.entity_mut(id).expect("retained radial target");
         let velocity = entity.velocity_raw();
-        entity.velocity = super::super::raw_position_world(std::array::from_fn(|i| {
+        // A peer's body moves here too (the words its copy integrates), and
+        // its owner is sent kind 10; 14E90 below sends it the damage.
+        entity.set_peer_velocity_raw(std::array::from_fn(|i| {
             velocity[i].wrapping_add(impulse[i])
         }));
+        if entity.is_network_remote() {
+            request.world_fx.hold_network_blast_impulse(id);
+        }
         committed = true;
     }
     let checked = crate::native_checked_damage::apply_native_actor_checked_damage(

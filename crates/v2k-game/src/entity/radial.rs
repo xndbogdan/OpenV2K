@@ -364,7 +364,7 @@ impl EntityManager {
                 .get_mut(mutation.index)
                 .expect("radial plan index remains live until commit");
             debug_assert_eq!(entity.id, mutation.target_id);
-            entity.velocity = super::raw_position_world(mutation.velocity_raw);
+            entity.set_peer_velocity_raw(mutation.velocity_raw);
             entity.collision = mutation.collision;
             entity.base_factory_runtime = mutation.base_factory_runtime;
             if mutation.class2_death {
@@ -812,24 +812,6 @@ fn required<T: Copy>(
 
 fn unresolved(target_id: u32, reason: DynamicRadialUnresolvedReason) -> DynamicRadialUnresolved {
     DynamicRadialUnresolved { target_id, reason }
-}
-
-fn require_local_ownership(
-    target_id: u32,
-    collision: &EntityCollisionRuntimeState,
-) -> Result<(), DynamicRadialUnresolved> {
-    let remote = required(
-        collision.state_flags_at_0x08.masked(REMOTE_OWNED_STATE_BIT),
-        target_id,
-        DynamicRadialRuntimeField::RemoteOwnership,
-    )?;
-    if remote != 0 {
-        return Err(unresolved(
-            target_id,
-            DynamicRadialUnresolvedReason::RemoteDamageDispatchRequired,
-        ));
-    }
-    Ok(())
 }
 
 fn admit_damage_modifier(

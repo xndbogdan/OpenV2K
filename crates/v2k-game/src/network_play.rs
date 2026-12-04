@@ -544,6 +544,25 @@ pub fn advance_network_world(
                 entity_type,
                 reason,
             } => report_held(format!("a peer's Type{entity_type} copy ({reason})")),
+            // shortcut: run after the message's records rather than inside
+            // the copy's constructor; only the cull's draws move.
+            NetworkEvent::PeerMineBuilt => {
+                if let Err(block) = v2k_game::class49_terminal::cull_proximity_mines(
+                    v2k_game::class49_terminal::ProximityMineCapFrame {
+                        entities: &mut *em,
+                        resources: &mut *cache,
+                        world_fx: &mut *world_fx,
+                        static_damage: &mut *static_damage,
+                        notifications: &mut *notifications,
+                        retail_tick,
+                        scheduler: &mut *scheduler,
+                        player_hull: &mut *hull,
+                        extra_lives: RetailRuntimeValue::Known(extra_lives),
+                    },
+                ) {
+                    report_held(format!("the mine cull for a peer's mine ({block:?})"));
+                }
+            }
             NetworkEvent::UnknownAttachmentList => {
                 report_held("a peer's body named by an unresolved attachment list".into())
             }
