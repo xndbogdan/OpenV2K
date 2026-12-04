@@ -173,8 +173,9 @@ the corresponding original-game visual comparison.
 
 ## Remaining boundaries
 
-Nonzero solid+86 cues need the source inward-speed gain; these admitted rows
-have zero solid cues.
+A nonzero solid `+86` cue plays after separation when the body was moving into
+the ground (`FUN_004141D0`): local only, at volume inward speed times 64, full
+from speed `0x400`. No retail or demo type record sets one.
 
 The13/10/57/15/87 birth/custody adapters authenticate their existing Intro2 allocations.
 Native Type15 Hive children also retain the

@@ -400,15 +400,14 @@ fn resolve(
         .resources
         .global_entity_type(entity_type as usize)
         .ok_or(Block::Runtime("type record"))?;
-    if record.raw_header.get(0x86..0x8a) != Some(&[0, 0, 0, 0]) {
-        return Err(Block::Runtime("native flyer contact cues"));
-    }
+    let sound = |at| u16::from_le_bytes([record.raw_header[at], record.raw_header[at + 1]]);
+    let (solid_sound, water_sound) = (sound(0x86), sound(0x88));
     resolve_null_hook_flying_surface(
         frame,
         id,
         model_id,
-        0,
-        0,
+        solid_sound,
+        water_sound,
         playing,
         committed,
         |death_frame| {

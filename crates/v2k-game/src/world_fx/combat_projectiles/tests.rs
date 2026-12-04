@@ -691,6 +691,7 @@ fn turret_ground_spray_consumes_eight_direction_entries_then_one_sound_word() {
         assert_eq!(
             fx.ready_sounds,
             vec![PositionalSoundEvent {
+                volume_q16: 0x1_0000,
                 sound_id: 83,
                 position: raw_position_to_world([100, 99, 200]),
                 frequency_q16: rate

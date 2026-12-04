@@ -16253,6 +16253,7 @@ fn play_world_audio(
         let request = PositionalSoundRequest {
             position_raw: world_position_raw(sound.position),
             playback: SoundPlaybackRequest {
+                volume_q16: sound.volume_q16,
                 frequency_q16: sound.frequency_q16,
                 ..SoundPlaybackRequest::centered(sound.sound_id)
             },

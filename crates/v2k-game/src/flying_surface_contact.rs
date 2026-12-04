@@ -156,9 +156,12 @@ pub(crate) fn resolve_null_hook_flying_surface<E, D: Copy>(
             .overwrite(0x800000, 0x800000);
         entity.set_position_raw(response.position_raw);
         *committed = true;
-        if response.particle_scale_raw != 0 && solid_sound != 0 {
-            return Err(Block::Runtime("native solid gain cue"));
-        }
+        frame.world_fx.queue_ground_contact_sound_raw(
+            solid_sound,
+            response.position_raw,
+            normal_q12,
+            entity.velocity_raw(),
+        );
         if response.particle_scale_raw != 0 {
             let sign = surface_bits(entity, 0x8000_0000)? != 0;
             let selector = context.ground_response_selectors[usize::from(material)];

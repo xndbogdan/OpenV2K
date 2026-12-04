@@ -455,6 +455,7 @@ fn class49_nonzero_header_death_cue_precedes_scatter_sound_without_rng() {
         vec![
             PositionalSoundEvent::fixed(62, [100.0 / 256.0, 10_000.0 / 256.0, 65_236.0 / 256.0]),
             PositionalSoundEvent {
+                volume_q16: 0x1_0000,
                 sound_id: 62,
                 position: [100.0 / 256.0, 10_000.0 / 256.0, 65_236.0 / 256.0],
                 frequency_q16: expected_rate,

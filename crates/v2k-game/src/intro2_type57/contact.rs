@@ -550,16 +550,21 @@ fn apply_terrain_tail(
         .overwrite(0x800000, 0x800000);
     entity.set_position_raw(response.position_raw);
     *committed = true;
-    if response.particle_scale_raw != 0 {
-        if frame
+    let solid_sound = {
+        let record = frame
             .resources
             .global_entity_type(57)
-            .ok_or(Block::Runtime("type record"))?
-            .raw_header[0x86..0x88]
-            != [0, 0]
-        {
-            return Err(Block::Runtime("solid gain cue"));
-        }
+            .ok_or(Block::Runtime("type record"))?;
+        u16::from_le_bytes([record.raw_header[0x86], record.raw_header[0x87]])
+    };
+    // 141D0's +86 cue follows separation and precedes scatter.
+    frame.world_fx.queue_ground_contact_sound_raw(
+        solid_sound,
+        response.position_raw,
+        contact.normal_q12,
+        entity.velocity_raw(),
+    );
+    if response.particle_scale_raw != 0 {
         let selector = context.ground_response_selectors[usize::from(material)];
         let class = *[7, 8, 9, 10, 7, 11, 13, 12, 59, 10, 10, 10, 7]
             .get(usize::from(selector))

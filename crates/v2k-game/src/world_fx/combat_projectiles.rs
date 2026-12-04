@@ -763,6 +763,7 @@ impl WorldFx {
                     let frequency_q16 =
                         0xE000 + u32::from(retail_random_u16(&mut self.rng_state) >> 2);
                     self.ready_sounds.push(PositionalSoundEvent {
+                        volume_q16: 0x1_0000,
                         sound_id: 83,
                         position: particle.position,
                         frequency_q16,

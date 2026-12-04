@@ -334,12 +334,13 @@ fn resolve(
         let material = nearest_cell_material_code(context.terrain, original[0], original[2]);
         // This pure planner implements the same 141D0 solid mode used by the
         // meteor; it carries no meteor-specific identity or death policy.
+        let normal_q12 = hit.normal.map(|n| (n * 4096.0).round() as i16);
         let response = plan_meteor_terrain_response(
             original,
             entity.velocity_raw(),
             entity.mass_raw,
             TerrainModelContact {
-                normal_q12: hit.normal.map(|n| (n * 4096.0).round() as i16),
+                normal_q12,
                 penetration_raw: hit.penetration_raw as i32,
             },
         );
@@ -353,12 +354,14 @@ fn resolve(
             .overwrite(0x800000, 0x800000);
         entity.set_position_raw(response.position_raw);
         *committed = true;
+        // 141D0's +86 cue follows separation and precedes scatter.
+        frame.world_fx.queue_ground_contact_sound_raw(
+            solid_sound,
+            response.position_raw,
+            normal_q12,
+            entity.velocity_raw(),
+        );
         if response.particle_scale_raw != 0 {
-            // 141D0's optional +86 cue follows separation and precedes scatter.
-            // A nonzero cue requires its inward-speed gain, not a full-gain call.
-            if solid_sound != 0 {
-                return Err(Block::Runtime("native solid gain cue"));
-            }
             let sign = bits(entity, 0x8000_0000)? != 0;
             let selector = context.ground_response_selectors[usize::from(material)];
             let class = *[7, 8, 9, 10, 7, 11, 13, 12, 59, 10, 10, 10, 7]

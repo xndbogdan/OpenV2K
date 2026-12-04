@@ -813,6 +813,8 @@ pub struct PositionalSoundEvent {
     /// Global Section-11 sound-pool id.
     pub sound_id: usize,
     pub position: [f32; 3],
+    /// Volume in unsigned 16.16 units; full except for the ground contact cue.
+    pub volume_q16: u32,
     /// Playback frequency in original unsigned 16.16 units. Callers own any
     /// random pitch selection before creating this logical sound record;
     /// later audible playback separately resolves Section-11 aliases.
@@ -1421,6 +1423,7 @@ impl PositionalSoundEvent {
         Self {
             sound_id,
             position,
+            volume_q16: 0x1_0000,
             frequency_q16: 0x1_0000,
         }
     }
@@ -3209,6 +3212,7 @@ impl WorldFx {
             position_raw[2],
         ];
         self.push_ready_sound(PositionalSoundEvent {
+            volume_q16: 0x1_0000,
             sound_id: COMMON_EXPLOSION_SOUND_ID,
             position: raw_position_to_world(debris_origin_raw),
             frequency_q16: sound_rate_q16,
@@ -3750,6 +3754,7 @@ impl WorldFx {
         let randomized_rate =
             METEOR_IMPACT_RATE_MIN_16_16 + u32::from(self.next_shared_retail_random_u16() >> 3);
         self.push_ready_sound(PositionalSoundEvent {
+            volume_q16: 0x1_0000,
             sound_id: METEOR_IMPACT_SOUND_ID,
             position: raw_position_to_world(sound_position_raw),
             frequency_q16: randomized_rate,
@@ -3820,6 +3825,7 @@ impl WorldFx {
             PLAYER_WRECK_FIXED_RATE_16_16,
         );
         self.push_ready_sound(PositionalSoundEvent {
+            volume_q16: 0x1_0000,
             sound_id: PLAYER_WRECK_SOUND_ID,
             position: origin,
             frequency_q16: PLAYER_WRECK_FIXED_RATE_16_16,
@@ -4198,6 +4204,7 @@ impl WorldFx {
                     let rate = PRIMARY_TERRAIN_IMPACT_RATE_MIN_16_16
                         + u32::from(retail_random_u16(&mut self.rng_state) >> 2);
                     self.push_ready_sound(PositionalSoundEvent {
+                        volume_q16: 0x1_0000,
                         sound_id: PRIMARY_TERRAIN_IMPACT_SOUND_ID,
                         position: sound_position,
                         frequency_q16: rate,
@@ -4271,6 +4278,7 @@ impl WorldFx {
         let sample = retail_random_u16(&mut self.rng_state);
         let rate = 0x1_0000 + u32::from(sample >> 3);
         self.push_ready_sound(PositionalSoundEvent {
+            volume_q16: 0x1_0000,
             sound_id,
             position,
             frequency_q16: rate,
@@ -4852,6 +4860,7 @@ impl WorldFx {
         let rate =
             SPECIAL_SURFACE_RATE_MIN_16_16 + u32::from(retail_random_u16(&mut self.rng_state) >> 2);
         self.push_ready_sound(PositionalSoundEvent {
+            volume_q16: 0x1_0000,
             sound_id,
             position,
             frequency_q16: rate,
@@ -4969,6 +4978,38 @@ impl WorldFx {
 
     /// Enqueue one full-gain, fixed-rate positional sound at signed-word
     /// retail coordinates.
+    /// `FUN_004141D0`'s own cue on a ground hit (type `+86`): none unless the
+    /// body was moving into the surface, quieter under speed `0x400`, and
+    /// local only (`FUN_0044F450`).
+    pub(crate) fn queue_ground_contact_sound_raw(
+        &mut self,
+        sound_id: u16,
+        position_raw: [i16; 3],
+        normal_q12: [i16; 3],
+        velocity_raw: [i16; 3],
+    ) {
+        let inward = (0..3)
+            .fold(0i32, |sum, axis| {
+                sum.wrapping_add(i32::from(normal_q12[axis]) * i32::from(velocity_raw[axis]))
+            })
+            .wrapping_shr(12)
+            .wrapping_neg();
+        if sound_id == 0 || inward <= 0 {
+            return;
+        }
+        self.queue(WorldEvent::PositionalSound(PositionalSoundEvent {
+            volume_q16: if inward >= 0x400 {
+                0x1_0000
+            } else {
+                (inward as u32) << 6
+            },
+            ..PositionalSoundEvent::fixed(
+                usize::from(sound_id),
+                raw_position_to_world(position_raw),
+            )
+        }));
+    }
+
     pub fn queue_fixed_positional_sound_raw(&mut self, sound_id: u16, position_raw: [i16; 3]) {
         self.queue_fixed_positional_sound_raw_at_rate(sound_id, position_raw, 0x1_0000);
     }
@@ -4995,6 +5036,7 @@ impl WorldFx {
         rate_q16: u32,
     ) {
         self.queue(WorldEvent::PositionalSound(PositionalSoundEvent {
+            volume_q16: 0x1_0000,
             sound_id: usize::from(sound_id),
             position: raw_position_to_world(position_raw),
             frequency_q16: rate_q16,
@@ -9825,6 +9867,7 @@ mod tests {
                 let rate = SPECIAL_SURFACE_RATE_MIN_16_16
                     + u32::from(retail_random_u16(&mut expected_rng) >> 2);
                 expected_sounds.push(PositionalSoundEvent {
+                    volume_q16: 0x1_0000,
                     sound_id,
                     position: parent_position,
                     frequency_q16: rate,
@@ -10215,6 +10258,7 @@ mod tests {
         assert_eq!(
             fx.take_positional_sounds(),
             vec![PositionalSoundEvent {
+                volume_q16: 0x1_0000,
                 sound_id: 0x32,
                 position: [1.0, -2.0, 3.0],
                 frequency_q16: 0xAAAA,
@@ -10257,6 +10301,7 @@ mod tests {
             vec![
                 PositionalSoundEvent::fixed(62, raw_position_to_world(position)),
                 PositionalSoundEvent {
+                    volume_q16: 0x1_0000,
                     sound_id: 62,
                     position: raw_position_to_world(position),
                     frequency_q16: expected_random_rate,
@@ -11395,11 +11440,13 @@ mod tests {
             fx.ready_sounds,
             [
                 PositionalSoundEvent {
+                    volume_q16: 0x1_0000,
                     sound_id: 90,
                     position: parent.position,
                     frequency_q16: expected_rate,
                 },
                 PositionalSoundEvent {
+                    volume_q16: 0x1_0000,
                     sound_id: 90,
                     position: parent.position,
                     frequency_q16: tail_rate,
@@ -11668,17 +11715,20 @@ mod tests {
             fx.ready_sounds,
             [
                 PositionalSoundEvent {
+                    volume_q16: 0x1_0000,
                     sound_id: 90,
                     position: parent.position,
                     frequency_q16: rate_90,
                 },
                 PositionalSoundEvent {
+                    volume_q16: 0x1_0000,
                     sound_id: 62,
                     position: parent.position,
                     frequency_q16: rate_62,
                 },
                 // FF10's free (442B40) runs 41850 again.
                 PositionalSoundEvent {
+                    volume_q16: 0x1_0000,
                     sound_id: 90,
                     position: parent.position,
                     frequency_q16: 0x1_0000 + u32::from(retail_random_u16(&mut rng_state) >> 3),
@@ -11764,17 +11814,20 @@ mod tests {
             fx.ready_sounds,
             [
                 PositionalSoundEvent {
+                    volume_q16: 0x1_0000,
                     sound_id: 90,
                     position: parent.position,
                     frequency_q16: rate_90,
                 },
                 PositionalSoundEvent {
+                    volume_q16: 0x1_0000,
                     sound_id: 62,
                     position: parent.position,
                     frequency_q16: rate_62,
                 },
                 // FF10's free (442B40) runs 41850 again.
                 PositionalSoundEvent {
+                    volume_q16: 0x1_0000,
                     sound_id: 90,
                     position: parent.position,
                     frequency_q16: 0x1_0000 + u32::from(retail_random_u16(&mut rng_state) >> 3),
@@ -12616,6 +12669,7 @@ mod tests {
         assert_eq!(
             fx.take_positional_sounds(),
             vec![PositionalSoundEvent {
+                volume_q16: 0x1_0000,
                 sound_id: expected_sound,
                 position: [4.0, 0.0, 5.0],
                 frequency_q16: expected_rate,
@@ -13643,6 +13697,7 @@ mod tests {
         assert_eq!(
             fx.take_positional_sounds(),
             vec![PositionalSoundEvent {
+                volume_q16: 0x1_0000,
                 sound_id: PRIMARY_TERRAIN_IMPACT_SOUND_ID,
                 position,
                 frequency_q16: expected_rate,
@@ -13884,6 +13939,7 @@ mod tests {
         assert_eq!(
             fx.take_positional_sounds(),
             vec![PositionalSoundEvent {
+                volume_q16: 0x1_0000,
                 sound_id,
                 position: impact_position,
                 frequency_q16: rate,
@@ -14241,11 +14297,13 @@ mod tests {
             fx.take_positional_sounds(),
             vec![
                 PositionalSoundEvent {
+                    volume_q16: 0x1_0000,
                     sound_id: PLAYER_WRECK_SOUND_ID,
                     position: raw_position_to_world(ORIGIN_RAW),
                     frequency_q16: expected_random_rate,
                 },
                 PositionalSoundEvent {
+                    volume_q16: 0x1_0000,
                     sound_id: PLAYER_WRECK_SOUND_ID,
                     position: raw_position_to_world(ORIGIN_RAW),
                     frequency_q16: PLAYER_WRECK_FIXED_RATE_16_16,
@@ -14359,6 +14417,7 @@ mod tests {
         assert_eq!(
             fx.take_positional_sounds(),
             vec![PositionalSoundEvent {
+                volume_q16: 0x1_0000,
                 sound_id: METEOR_IMPACT_SOUND_ID,
                 position: raw_position_to_world(POSITION_RAW),
                 frequency_q16: expected_random_rate,
@@ -14483,6 +14542,7 @@ mod tests {
         assert_eq!(
             fx.take_positional_sounds(),
             vec![PositionalSoundEvent {
+                volume_q16: 0x1_0000,
                 sound_id: METEOR_IMPACT_SOUND_ID,
                 position: raw_position_to_world([100, 200, 300]),
                 frequency_q16: expected_random_rate,
@@ -14519,6 +14579,7 @@ mod tests {
                 assert_eq!(
                     fx.take_positional_sounds(),
                     vec![PositionalSoundEvent {
+                        volume_q16: 0x1_0000,
                         sound_id: METEOR_IMPACT_SOUND_ID,
                         position: raw_position_to_world(expected_position_raw),
                         frequency_q16: expected_rate,
@@ -14541,6 +14602,7 @@ mod tests {
             fx.take_positional_sounds(),
             vec![
                 PositionalSoundEvent {
+                    volume_q16: 0x1_0000,
                     sound_id: PLAYER_WRECK_SOUND_ID,
                     position: raw_position_to_world([36, -20, 300]),
                     frequency_q16: expected_rate,
@@ -14579,6 +14641,7 @@ mod tests {
             fx.take_positional_sounds(),
             vec![
                 PositionalSoundEvent {
+                    volume_q16: 0x1_0000,
                     sound_id: PLAYER_WRECK_SOUND_ID,
                     position: [0.0; 3],
                     frequency_q16: expected_random_rate,
@@ -14643,6 +14706,7 @@ mod tests {
         assert_eq!(
             fx.take_positional_sounds(),
             vec![PositionalSoundEvent {
+                volume_q16: 0x1_0000,
                 sound_id: METEOR_IMPACT_SOUND_ID,
                 position,
                 frequency_q16: METEOR_IMPACT_RATE_MIN_16_16,
@@ -14651,6 +14715,7 @@ mod tests {
         assert_eq!(
             PositionalSoundEvent::fixed(7, position),
             PositionalSoundEvent {
+                volume_q16: 0x1_0000,
                 sound_id: 7,
                 position,
                 frequency_q16: 0x1_0000,
@@ -15676,6 +15741,7 @@ mod tests {
         assert_eq!(
             fx.take_positional_sounds(),
             vec![PositionalSoundEvent {
+                volume_q16: 0x1_0000,
                 sound_id: COMMON_EXPLOSION_SOUND_ID,
                 position: raw_position_to_world([
                     center[0],
@@ -16521,5 +16587,26 @@ mod tests {
             Some(34),
         ));
         assert_eq!(fx.pending_event_count(), 2);
+    }
+}
+
+#[cfg(test)]
+mod ground_contact_sound_tests {
+    use super::*;
+
+    #[test]
+    fn ground_contact_cue_is_local_and_louder_with_the_inward_speed() {
+        let mut fx = WorldFx::new();
+        // Falling onto flat ground at 0x100 and 0x500 a visit.
+        for (sound, vertical) in [(7, -0x100), (7, -0x500), (7, 0x100), (0, -0x500)] {
+            fx.queue_ground_contact_sound_raw(sound, [0; 3], [0, 4096, 0], [0, vertical, 0]);
+        }
+        fx.process_pending();
+        let heard: Vec<_> = fx
+            .take_positional_sounds()
+            .iter()
+            .map(|sound| (sound.sound_id, sound.volume_q16))
+            .collect();
+        assert_eq!(heard, [(7, 0x4000), (7, 0x1_0000)]);
     }
 }
