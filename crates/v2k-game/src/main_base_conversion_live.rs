@@ -187,9 +187,10 @@ pub enum MainBaseMaterialiserBlock {
 
 /// The Main Base's 11AD0 pass against each Type93 materialiser, a tail
 /// allocation and so always its successor. 258A0 returns at once for a body
-/// without capability 0x800; the Materialiser style `4C82C0` and both
-/// Primaries (`25CD0`, `090C0`) have null pair hooks. Only 12760 remains:
-/// the fixed Base pushes the Type93 out of its body. Returns the pushed ids.
+/// without capability 0x800, and a destroyed Base's class0 wreck (`4C7468`)
+/// has a null `+18`; the Materialiser style `4C82C0` and both Primaries
+/// (`25CD0`, `090C0`) have null pair hooks. Only 12760 remains: the fixed
+/// Base pushes the Type93 out of its body. Returns the pushed ids.
 pub fn resolve_main_base_materialiser_contacts<P: CollisionModelPool + ?Sized>(
     entities: &mut EntityManager,
     model_pool: &P,
@@ -207,8 +208,8 @@ pub fn resolve_main_base_materialiser_contacts<P: CollisionModelPool + ?Sized>(
         let proxy = entities.iter_all().find(|entity| entity.id == id).unwrap();
         let block = |reason| (id, reason);
         if !matches!(base.current_behavior_context, RetailRuntimeValue::Known(Some(context))
-            if context.active_style().pair_contact_callback_policy()
-                == PairContactCallbackPolicy::MainBaseConversion)
+            if matches!(context.active_style().pair_contact_callback_policy(),
+                PairContactCallbackPolicy::MainBaseConversion | PairContactCallbackPolicy::None))
             || proxy.capability_flags & MAIN_BASE_TARGET_CAPABILITY != 0
             || !matches!(proxy.current_behavior_context, RetailRuntimeValue::Known(Some(context))
                 if context.active_style().pair_contact_callback_policy()

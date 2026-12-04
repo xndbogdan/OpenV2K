@@ -383,7 +383,9 @@ both Primaries (`25CD0`, `090C0`) have null pair hooks, so only 12760 runs
 and the fixed Base pushes the Type93 out (`main_base_conversion_live`, after
 the conversions of the same pass). Each push is a movement for `091B0`, which
 keeps resetting the settle timer, so the person stays held longer than at a
-drop on open ground.
+drop on open ground. A destroyed Base is a class0 wreck (`4C7468`) whose null
+`+18` writes nothing either, so it still pushes; the port used to stop that
+contact (`Behavior`).
 
 A tampered retail run of world 21 (Skip to World, then the person
 `04870001` written onto the beamer `048F0001` for ten passes) beams it at

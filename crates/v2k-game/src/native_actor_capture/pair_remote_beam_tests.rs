@@ -13,6 +13,17 @@ use crate::{
 
 #[v2k_test_support::retail_test]
 fn a_person_touching_a_remote_beamer_is_beamed_to_the_main_base() {
+    beam_to_the_main_base(false);
+}
+
+/// G69: a destroyed Main Base is a class0 wreck (`4C7468`), whose null `+18`
+/// writes nothing against the Type93, as `4258A0` does: 12760 still pushes it.
+#[v2k_test_support::retail_test]
+fn a_main_base_wreck_still_pushes_its_type93() {
+    beam_to_the_main_base(true);
+}
+
+fn beam_to_the_main_base(wreck: bool) {
     let (mut session, mut entities, mut fx) =
         crate::native_type122::construction_tests::native_fixture(21);
     let beamer = entities
@@ -153,6 +164,26 @@ fn a_person_touching_a_remote_beamer_is_beamed_to_the_main_base() {
             .recent_relation_id_at_0x60,
         RetailRuntimeValue::Known(Some(main_base))
     );
+    if wreck {
+        // The progressive death's end: 10C10's health/state and wreck model,
+        // then 19750's class zero.
+        let base = entities.entity_mut(main_base).unwrap();
+        base.collision.health_raw = RetailRuntimeValue::Known(0);
+        base.collision.state_flags_at_0x08.overwrite(0x4000, 0x4000);
+        let RetailRuntimeValue::Known(slot) = base.collision.active_model_slot() else {
+            panic!("model selector")
+        };
+        base.select_active_model_slot(slot | 1).unwrap();
+        let program = crate::entity_behavior::audited_behavior_program(0).unwrap();
+        let RetailRuntimeValue::Known(Some(context)) = base.current_behavior_context else {
+            panic!("context")
+        };
+        base.current_behavior_context = RetailRuntimeValue::Known(Some(
+            context
+                .reselect_audited_type_default(program, 0, program.initial_style)
+                .unwrap(),
+        ));
+    }
     // Type93's settled release lets the person go where it stands.
     let mut released = None;
     let mut last = [0; 3];
@@ -185,6 +216,9 @@ fn a_person_touching_a_remote_beamer_is_beamed_to_the_main_base() {
     }
     released.expect("the Type93 releases its person");
     assert!(!entities.iter_all().any(|e| e.id == proxy));
+    if wreck {
+        return;
+    }
     // Retail's world-21 lab beam: the Base pushed its Type93 from Z -31744
     // through -31931, -32052, -32090 and -32098 to -32100 (Y 3228 at the
     // first push), and the person was let go there, at Y 3009. The Base's
