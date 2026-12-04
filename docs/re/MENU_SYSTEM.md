@@ -1292,12 +1292,16 @@ retail's craft kills its target, at a time when the port's craft could not
 fire undrawn. Its transform-only pass (`FUN_0040A9F0` with Sub-G) now runs,
 and that comparison has not been run again.
 
-**Held, each with a logged stop:**
+A demo after a played world builds the same craft: every return to the
+frontend (`FUN_0044FEB0`) copies the boot record `DAT_004D0B30` back over the
+session record and the controller.
 
-- damage to it (`FUN_004484A0`, type 46's modifier) and its death into class
-  25, which park it ("Attract demo craft N stopped");
-- a demo after a played world: the session record then holds that world's
-  player, which the port does not carry ("Attract demo craft held").
+**Held, with a logged stop:** damage to it (`FUN_004484A0`, type 46's
+modifier) and its death, which park it ("Attract demo craft N stopped"). The
+death is the player's own: the craft is the controller's body, so
+`FUN_00410C10` reaches class 25's `FUN_00447280` with a controller (hold
+drop, wreck burst, text `D9` at the boot record's zero lives, the 3000 ms
+wreck), after which the session returns to the frontend.
 
 Its fans turn only through the first correction's word; `FUN_00420920`'s fan
 loop and Player Control's `FUN_00420A50` never run under class 7.

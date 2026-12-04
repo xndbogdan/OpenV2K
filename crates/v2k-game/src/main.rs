@@ -3098,9 +3098,6 @@ fn run_game(
     let mut idle_countdown = v2k_game::attract_demo::IdleCountdown::default();
     // Type 46's shared Sub-E record keeps FUN_004503C0's last writes.
     let mut attract_sub_e_record: Option<v2k_game::intro2_flyer_aim::CraftEmitterArming> = None;
-    // The session's player record (+0x38) is the boot record until a world
-    // with a player has been played.
-    let mut session_player_record_played = false;
     let mut pending_attract: Option<v2k_game::attract_demo::AttractMode> = None;
     let mut attract_intro = false;
     // The last press was a key or mouse button, not a pad control.
@@ -5570,17 +5567,6 @@ fn run_game(
                             }
                             _ => direct_world_arrival,
                         };
-                        let attract_craft_held = matches!(
-                            &purpose,
-                            LoadingPurpose::AttractDemo { row, .. } if row.has_player()
-                        ) && session_player_record_played;
-                        if attract_craft_held {
-                            eprintln!(
-                                "Attract demo craft held: the session's player record holds the last played world's state (pose, health, weapons), which the port does not carry; the world plays without it"
-                            );
-                        }
-                        session_player_record_played |=
-                            player_arrival.is_some() || native_restore.is_some();
                         let construction = v2k_game::entity::AuthoredWorldConstruction {
                             logical_world_index: (lid - WORLD_OVERLAY_CONTROL_SLOT_OFFSET) as i32,
                             level: level_desc,
@@ -5609,9 +5595,11 @@ fn run_game(
                         }
                         let construction = match (native_restore, &purpose) {
                             // FUN_00451AF0 in phase 4: the row's craft, at
-                            // its arrival lifted by FUN_00451C00.
+                            // its arrival lifted by FUN_00451C00. The session
+                            // record is the boot one even after play: every
+                            // return to the frontend copies it back (44FEB0).
                             (None, LoadingPurpose::AttractDemo { row, .. }) => {
-                                let craft = (row.has_player() && !attract_craft_held).then(|| {
+                                let craft = row.has_player().then(|| {
                                     v2k_game::entity::AttractCraftArrival {
                                         position_raw: row.player_position_raw(
                                             gameplay_chase_terrain(&session.cache)
