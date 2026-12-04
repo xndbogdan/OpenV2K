@@ -90,13 +90,14 @@ fn native_terrain_materials(
     let mut blocks: HashMap<*const v2k_formats::sprites::SpriteAtlas, Arc<[u16]>> = HashMap::new();
     let count = v2k_render::water::SHORELINE_BASE_OFFSET + v2k_render::water::SHORELINE_FRAME_COUNT;
     let mut sprites = Vec::with_capacity(count as usize);
+    // The ground fillers step just past a tile's edge, into its neighbours.
+    let pool = cache.software_texel_pool();
     for offset in 0..count {
         let gid = u16::try_from(base.checked_add(offset)?).ok()?;
         let (atlas, entry) = cache.global_sprite(gid)?;
         if entry.pal_size & 0x02 != 0 {
             return None;
         }
-        let indices = atlas.decode_indices(entry).ok()?.indices;
         let block = blocks
             .entry(atlas as *const _)
             .or_insert_with(|| Arc::from(atlas.display_palette_words()))
@@ -109,8 +110,9 @@ fn native_terrain_materials(
             shade_count: entry.shade_count,
             width,
             height,
-            texels: NativeTexels::Indexed {
-                indices: &indices,
+            texels: NativeTexels::Pooled {
+                pool: pool.clone(),
+                origin: entry.tex_offset as usize,
                 palette: NativePalette {
                     block,
                     start: entry.pal_offset as usize / 2,

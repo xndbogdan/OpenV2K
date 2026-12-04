@@ -610,6 +610,22 @@ impl ResourceCache {
     section_accessor!(fixup_data, fixup_data, FixupTable);
     section_accessor!(fixup_code, fixup_code, FixupTable);
     section_accessor!(sprites, sprites, SpriteAtlas);
+
+    /// Retail's shared texel pool (`DAT_004FC2FC`) for the loaded layers:
+    /// every Section 3 of the current tier's size in load order, zero
+    /// elsewhere.
+    // shortcut: rectangles left by worlds loaded earlier, and retail's 16-bit
+    // conversion of the two raw sprites, are not carried; carry them if a
+    // comparison ever shows a texel from either.
+    pub fn software_texel_pool(&self) -> std::sync::Arc<[u8]> {
+        let atlases = || self.layers.iter().filter_map(|l| l.state.sprites.as_ref());
+        let size = atlases().map(|a| a.atlas.len()).max().unwrap_or(0);
+        let mut pool = vec![0u8; size];
+        for atlas in atlases().filter(|a| a.atlas.len() == size) {
+            atlas.place_into(&mut pool);
+        }
+        pool.into()
+    }
     section_accessor!(params, params, ParamTable);
     section_accessor!(display_modes, display_modes, Vec<DisplayMode>);
     section_accessor!(fog_gradient, fog_gradient, Vec<FogGradientEntry>);

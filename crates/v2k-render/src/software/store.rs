@@ -19,8 +19,9 @@ pub struct OwnedMaterial {
     pub shade_count: u16,
     pub width: u16,
     pub height: u16,
-    /// Rows of [`ATLAS_STRIDE`] bytes starting at the texel origin.
-    pub atlas: Vec<u8>,
+    /// Rows of [`ATLAS_STRIDE`] bytes; the texel pointer is `atlas[origin]`.
+    pub atlas: Arc<[u8]>,
+    pub origin: usize,
     /// Display-format palette block shared with the record's neighbours
     /// (empty for raw materials), and where this record's palette starts.
     pub palette: Arc<[u16]>,
@@ -82,7 +83,8 @@ impl OwnedMaterial {
             shade_count: 0,
             width: columns as u16,
             height: rows as u16,
-            atlas,
+            atlas: atlas.into(),
+            origin: 0,
             palette: Arc::from([]),
             palette_start: 0,
         }
@@ -160,7 +162,8 @@ impl OwnedMaterial {
             shade_count: (palette.len() / 16) as u16,
             width: columns as u16,
             height: rows as u16,
-            atlas,
+            atlas: atlas.into(),
+            origin: 0,
             palette: Arc::from(palette),
             palette_start: 0,
         }
@@ -168,6 +171,23 @@ impl OwnedMaterial {
 
     /// A record registered through [`crate::Renderer::create_native_sprite`].
     pub fn from_native(sprite: &NativeSprite<'_>) -> Self {
+        if let NativeTexels::Pooled {
+            pool,
+            origin,
+            palette,
+        } = &sprite.texels
+        {
+            return Self {
+                flags: sprite.flags,
+                shade_count: sprite.shade_count,
+                width: sprite.width,
+                height: sprite.height,
+                atlas: pool.clone(),
+                origin: *origin,
+                palette: palette.block.clone(),
+                palette_start: palette.start,
+            };
+        }
         let (width, height) = (usize::from(sprite.width), usize::from(sprite.height));
         let mut atlas = vec![0u8; ATLAS_STRIDE * height];
         let (palette, palette_start) = match &sprite.texels {
@@ -179,6 +199,7 @@ impl OwnedMaterial {
                 }
                 (palette.block.clone(), palette.start)
             }
+            NativeTexels::Pooled { .. } => unreachable!("handled above"),
             NativeTexels::Raw { words } => {
                 let columns = width.min(ATLAS_STRIDE / 2);
                 for y in 0..height {
@@ -196,7 +217,8 @@ impl OwnedMaterial {
             shade_count: sprite.shade_count,
             width: sprite.width,
             height: sprite.height,
-            atlas,
+            atlas: atlas.into(),
+            origin: 0,
             palette,
             palette_start,
         }
@@ -209,7 +231,7 @@ impl OwnedMaterial {
             width: self.width,
             height: self.height,
             atlas: &self.atlas,
-            origin: 0,
+            origin: self.origin,
             palette: self.palette.get(self.palette_start..).unwrap_or(&[]),
         }
     }
@@ -287,6 +309,32 @@ mod tests {
             .flat_map(|i| [((i & 0x1F) << 3) as u8, ((i >> 5) << 2) as u8, 8, 255])
             .collect();
         assert!(OwnedMaterial::indexed_from_rgba(&many, 256, 1, 0).is_none());
+    }
+
+    #[test]
+    fn pooled_materials_read_past_their_rectangle() {
+        let pool: Arc<[u8]> = (0..3 * ATLAS_STRIDE).map(|i| i as u8).collect();
+        let material = OwnedMaterial::from_native(&NativeSprite {
+            flags: 0,
+            shade_count: 1,
+            width: 2,
+            height: 1,
+            texels: NativeTexels::Pooled {
+                pool: pool.clone(),
+                origin: ATLAS_STRIDE + 5,
+                palette: crate::renderer::NativePalette {
+                    block: Arc::from([0u16; 16]),
+                    start: 0,
+                },
+            },
+        });
+        let view = material.view();
+        assert_eq!(view.texel_byte(0), pool[ATLAS_STRIDE + 5]);
+        assert_eq!(view.texel_byte(2), pool[ATLAS_STRIDE + 7]);
+        assert_eq!(
+            view.texel_byte(ATLAS_STRIDE as u32),
+            pool[2 * ATLAS_STRIDE + 5]
+        );
     }
 
     #[test]

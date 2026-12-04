@@ -129,6 +129,13 @@ data, and mixed indexed/raw atlas with 2048-byte stride. `FUN_004788D0` is a
 masked software scanline filler that consumes a resolved sprite record; it is
 not the Section-3 loader.
 
+**One shared pool:** every Section 3 loaded reads its rectangles into one
+buffer (`DAT_004FC2FC`, reallocated only when the size changes), so a record's
+neighbours include other overlays' rectangles. A retail dump of it matched the
+union of the loaded rectangles byte for byte, zero elsewhere. Software ground
+spans step one texel past a tile's edge, so the port binds its software
+terrain records to the same pool.
+
 **Texel format and flags:** the low byte at `+0x04` selects rendering:
 `0x01` keys zero, `0x02` selects raw RGB555 words instead of indexed bytes,
 `0x04` selects fixed palette row 28 (`pal_offset + 0x380`) for indexed

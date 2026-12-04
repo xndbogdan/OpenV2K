@@ -88,6 +88,14 @@ pub enum NativeTexels<'a> {
         indices: &'a [u8],
         palette: NativePalette,
     },
+    /// Indices read in place from retail's shared texel pool, where the
+    /// record's texel pointer is `pool[origin]`: a span that leaves the
+    /// record's rectangle reads its neighbours.
+    Pooled {
+        pool: std::sync::Arc<[u8]>,
+        origin: usize,
+        palette: NativePalette,
+    },
     Raw {
         words: &'a [u16],
     },

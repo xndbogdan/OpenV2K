@@ -121,6 +121,22 @@ pub struct SpriteAtlas {
 }
 
 impl SpriteAtlas {
+    /// Copy this atlas's rectangles into a shared texel pool, as
+    /// `FUN_004ABB80` reads each loaded Section 3 into one buffer.
+    pub fn place_into(&self, pool: &mut [u8]) {
+        for rect in &self.rects {
+            let width = usize::from(rect.width);
+            for y in 0..usize::from(rect.height) {
+                let at = (usize::from(rect.y_start) + y) * ATLAS_STRIDE + usize::from(rect.x_start);
+                if let (Some(to), Some(from)) =
+                    (pool.get_mut(at..at + width), self.atlas.get(at..at + width))
+                {
+                    to.copy_from_slice(from);
+                }
+            }
+        }
+    }
+
     fn rect_for(&self, entry: &SpriteEntry) -> Result<&PixelRect> {
         self.rects
             .iter()
