@@ -121,15 +121,80 @@ fn triple(text: &str) -> [i16; 3] {
     position(text)
 }
 
+/// Each captured Player Control visit from retail's entry state: the visits
+/// that do not land on retail's next entry (a static contact's response aside,
+/// which depends on Sub-H frames the capture does not carry).
+fn replay_lab(
+    manager: &mut crate::entity::EntityManager,
+    cache: &crate::resource_cache::ResourceCache,
+    id: u32,
+    capture: &str,
+    start_tick: u32,
+    water_enabled: bool,
+) -> Vec<String> {
+    use crate::common_mover::type9_attitude::Type9BodyBasis;
+    use crate::common_mover::SubAPropulsionRuntime;
+    use crate::entity::PossessedBodyFrame;
+    use crate::entity_collision_state::RetailRuntimeValue;
+
+    let rows: Vec<Vec<&str>> = capture
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .map(|line| line.split(' ').collect())
+        .collect();
+    let mut mismatches = Vec::new();
+    for (pass, pair) in rows.windows(2).enumerate() {
+        let (row, next) = (&pair[0], &pair[1]);
+        let angles = triple(row[2]);
+        let [target, direction] = [words(row[4])[0], words(row[4])[1]];
+        let channels = words(row[3]);
+        let entity = manager.entity_mut(id).unwrap();
+        entity.set_motion_raw(triple(row[0]), triple(row[1]));
+        entity.set_rotation_heading_pitch_roll_raw(angles);
+        entity.physical_body_basis_q31 = RetailRuntimeValue::Known(
+            Type9BodyBasis::from_angle_words(angles[0], angles[1], angles[2]),
+        );
+        entity.sub_a_propulsion_runtime =
+            RetailRuntimeValue::Known(Some(SubAPropulsionRuntime::from_retail_words(
+                RetailRuntimeValue::Known(target),
+                direction,
+                100,
+            )));
+        let frame = PossessedBodyFrame {
+            turn_channel: channels[0] as i16,
+            throttle_q16: channels[1],
+            elapsed_micros: 20_000,
+            terrain: cache.level_terrain().unwrap(),
+            terrain_objects: cache.terrain_objects().unwrap(),
+            model_pool: cache,
+            water_enabled,
+            retail_tick: start_tick + pass as u32,
+        };
+        let outcome = manager.possessed_body_player_control(id, frame);
+        assert!(outcome.is_ok(), "pass {pass}: {outcome:?}");
+        let entity = manager.iter_all().find(|entity| entity.id == id).unwrap();
+        let got = [
+            entity.position_raw(),
+            entity.velocity_raw(),
+            entity.rotation_heading_pitch_roll_raw(),
+        ];
+        let want = [triple(next[0]), triple(next[1]), triple(next[2])];
+        if got != want && matches!(outcome, Ok(None)) {
+            mismatches.push(format!(
+                "pass {pass}: {outcome:?} got {got:?} want {want:?}"
+            ));
+        }
+    }
+    mismatches
+}
+
 /// The retail lab's possessed Type17, from the takeover on, with the throttle
 /// held for a second and then the left turn: each Player Control visit from
 /// retail's entry state lands on retail's next entry.
 #[v2k_test_support::retail_test]
 fn level1_possessed_type17_matches_the_retail_lab_pass_for_pass() {
-    use crate::common_mover::type9_attitude::Type9BodyBasis;
-    use crate::common_mover::SubAPropulsionRuntime;
-    use crate::entity::{EntityManager, PossessedBodyFrame};
-    use crate::entity_collision_state::{EntityTypeRuntimeMetadata, RetailRuntimeValue};
+    use crate::entity::EntityManager;
+    use crate::entity_collision_state::EntityTypeRuntimeMetadata;
     use crate::session::GameSession;
     use crate::world_fx::WorldFx;
 
@@ -173,54 +238,14 @@ fn level1_possessed_type17_matches_the_retail_lab_pass_for_pass() {
         .and_then(|level| level.raw_u32(0x84))
         .unwrap_or(0)
         != 0;
-    let rows: Vec<Vec<&str>> = include_str!("level1_possessed.txt")
-        .lines()
-        .filter(|line| !line.starts_with('#'))
-        .map(|line| line.split(' ').collect())
-        .collect();
-    let mut mismatches = Vec::new();
-    for (pass, pair) in rows.windows(2).enumerate() {
-        let (row, next) = (&pair[0], &pair[1]);
-        let angles = triple(row[2]);
-        let [target, direction] = [words(row[4])[0], words(row[4])[1]];
-        let channels = words(row[3]);
-        let entity = manager.entity_mut(id).unwrap();
-        entity.set_motion_raw(triple(row[0]), triple(row[1]));
-        entity.set_rotation_heading_pitch_roll_raw(angles);
-        entity.physical_body_basis_q31 = RetailRuntimeValue::Known(
-            Type9BodyBasis::from_angle_words(angles[0], angles[1], angles[2]),
-        );
-        entity.sub_a_propulsion_runtime =
-            RetailRuntimeValue::Known(Some(SubAPropulsionRuntime::from_retail_words(
-                RetailRuntimeValue::Known(target),
-                direction,
-                100,
-            )));
-        let frame = PossessedBodyFrame {
-            turn_channel: channels[0] as i16,
-            throttle_q16: channels[1],
-            elapsed_micros: 20_000,
-            terrain: session.cache.level_terrain().unwrap(),
-            terrain_objects: session.cache.terrain_objects().unwrap(),
-            model_pool: &session.cache,
-            water_enabled,
-            retail_tick: 1453 + pass as u32,
-        };
-        let outcome = manager.possessed_body_player_control(id, frame);
-        assert!(outcome.is_ok(), "pass {pass}: {outcome:?}");
-        let entity = manager.iter_all().find(|entity| entity.id == id).unwrap();
-        let got = [
-            entity.position_raw(),
-            entity.velocity_raw(),
-            entity.rotation_heading_pitch_roll_raw(),
-        ];
-        let want = [triple(next[0]), triple(next[1]), triple(next[2])];
-        if got != want && matches!(outcome, Ok(None)) {
-            mismatches.push(format!(
-                "pass {pass}: {outcome:?} got {got:?} want {want:?}"
-            ));
-        }
-    }
+    let mismatches = replay_lab(
+        &mut manager,
+        &session.cache,
+        id,
+        include_str!("level1_possessed.txt"),
+        1453,
+        water_enabled,
+    );
     // Pass 65 ends in a contact of the later contact pass (11A80), which
     // this visit does not own. A static-model contact's response depends on
     // the legs' Sub-H frames, which the capture does not carry, so those
@@ -238,6 +263,266 @@ fn level1_possessed_type17_matches_the_retail_lab_pass_for_pass() {
 "
         )
     );
+}
+
+/// The first retail-built body of `entity_type` in world `level`, flown as
+/// the lab flew it: the visits that part from retail's.
+fn flown_world(level: u32, entity_type: u32, capture: &str, start_tick: u32) -> Vec<String> {
+    let (session, mut manager, _) = crate::native_type28::tests::fixture(level);
+    let id = manager
+        .iter_all()
+        .find(|entity| entity.entity_type == entity_type)
+        .expect("a body of the type")
+        .id;
+    let water_enabled = session
+        .cache
+        .level_desc()
+        .and_then(|level| level.raw_u32(0x84))
+        .unwrap_or(0)
+        != 0;
+    replay_lab(
+        &mut manager,
+        &session.cache,
+        id,
+        capture,
+        start_tick,
+        water_enabled,
+    )
+}
+
+/// World 21's Type28 under Player Control: coasting, the throttle, both
+/// turns and the throttle with a turn, to the TAB release.
+#[v2k_test_support::retail_test]
+fn a_possessed_type28_matches_the_retail_lab_pass_for_pass() {
+    let mismatches = flown_world(21, 28, include_str!("world21_possessed_type28.txt"), 170);
+    assert_eq!(mismatches, Vec::<String>::new());
+}
+
+/// World 14's Type53 the same way, until it runs into another body, which
+/// the later contact pass moves.
+#[v2k_test_support::retail_test]
+fn a_possessed_type53_matches_the_retail_lab_pass_for_pass() {
+    let mismatches = flown_world(14, 53, include_str!("world14_possessed_type53.txt"), 239);
+    assert_eq!(mismatches, Vec::<String>::new());
+}
+
+/// `FUN_004480E0`'s install as the session makes it, on a body in its own
+/// native owner's custody.
+fn possess(
+    manager: &mut crate::entity::EntityManager,
+    tasks: &mut crate::specialized_actor_task_production::SpecializedActorTaskScheduler,
+    body: u32,
+) -> PossessionCustody {
+    let entity = manager.iter_all().find(|entity| entity.id == body).unwrap();
+    assert!(native_allocation_authenticates(entity));
+    let crate::entity_collision_state::RetailRuntimeValue::Known(Some(previous_context)) =
+        entity.current_behavior_context
+    else {
+        panic!("a context")
+    };
+    let context = manager.player_control_context(body).expect("a context");
+    assert!(tasks.release_body_for_possession(body));
+    manager.possess_body_tasks(body, context);
+    let craft = manager.player().expect("the craft").id;
+    let custody = PossessionCustody {
+        state: Possession::take_over(craft, body),
+        native_owner: true,
+        previous_context,
+    };
+    tasks.possession = Some(custody);
+    custody
+}
+
+/// A Type28 and a Type53 flown over their worlds with the pair walk, then
+/// released into their own owner, taken again and killed into class12.
+#[v2k_test_support::retail_test]
+fn possessed_type28_and_type53_fly_release_and_die_under_their_own_owners() {
+    use crate::entity::PossessedBodyFrame;
+    use crate::gameplay_notifications::GameplayNotifications;
+    use crate::native_type28::tests::{adopt_world, fixture, lethal_hit, tick};
+    use crate::specialized_actor_task_production::SpecializedActorTaskFamily as Family;
+    use crate::static_damage::StaticDamageScheduler;
+
+    for (level, entity_type, family) in [
+        (21, 28, Family::NativeType28),
+        (14, 53, Family::Intro2Type53),
+    ] {
+        let (mut session, mut manager, mut fx) = fixture(level);
+        let mut tasks = adopt_world(&mut manager);
+        let mut static_damage = StaticDamageScheduler::new();
+        let mut notifications = GameplayNotifications::new();
+        let body = manager
+            .iter_all()
+            .find(|entity| entity.entity_type == entity_type)
+            .unwrap()
+            .id;
+        assert_eq!(tasks.family_for(body), Some(family));
+        let custody = possess(&mut manager, &mut tasks, body);
+        assert_eq!(tasks.family_for(body), None);
+        for t in 5000..5200 {
+            let pass = tick(
+                &mut tasks,
+                &mut manager,
+                &mut session,
+                &mut fx,
+                &mut static_damage,
+                &mut notifications,
+                t,
+            );
+            assert!(pass.block.is_none(), "world{level} {t}: {:?}", pass.block);
+            let contact = manager
+                .possessed_body_player_control(
+                    body,
+                    PossessedBodyFrame {
+                        turn_channel: if t % 100 < 50 { 2303 } else { 0 },
+                        throttle_q16: 65536,
+                        elapsed_micros: 20_000,
+                        terrain: session.cache.level_terrain().unwrap(),
+                        terrain_objects: session.cache.terrain_objects().unwrap(),
+                        model_pool: &session.cache,
+                        water_enabled: false,
+                        retail_tick: t,
+                    },
+                )
+                .unwrap_or_else(|block| panic!("world{level} {t}: {block:?}"));
+            if let Some(contact) = contact {
+                // Type28's +C0 holds 0x400, Type53's does not.
+                assert_eq!(contact.crush, entity_type == 28);
+            }
+            let pairs = crate::native_actor_capture::pair::resolve_native_captor_active_contacts(
+                &mut crate::intro2_contacts::Intro2ContactFrame {
+                    entities: &mut manager,
+                    resources: &mut session.cache,
+                    world_fx: &mut fx,
+                    static_damage: &mut static_damage,
+                    notifications: &mut notifications,
+                    retail_tick: t,
+                    actor_tasks: &mut tasks,
+                },
+                body,
+                crate::native_actor_capture::pair::CaptureFeedbackPolicy::Gameplay,
+            );
+            assert!(
+                !matches!(
+                    pairs,
+                    crate::native_actor_capture::pair::NativeCaptorPairOutcome::Blocked { .. }
+                ),
+                "world{level} {t}: {pairs:?}"
+            );
+        }
+        let released = live::release(
+            &mut live::PossessionWorld {
+                entities: &mut manager,
+                tasks: &mut tasks,
+                world_fx: &mut fx,
+                retail_tick: 5200,
+            },
+            &session.cache,
+            custody,
+        );
+        tasks.possession = None;
+        assert_eq!(released.behavior_stop, None, "world{level}");
+        assert!(released.mind_ball.is_ok(), "world{level}");
+        assert_eq!(tasks.family_for(body), Some(family), "world{level}");
+        for t in 5201..5300 {
+            let pass = tick(
+                &mut tasks,
+                &mut manager,
+                &mut session,
+                &mut fx,
+                &mut static_damage,
+                &mut notifications,
+                t,
+            );
+            assert!(pass.block.is_none(), "world{level} {t}: {:?}", pass.block);
+        }
+
+        let custody = possess(&mut manager, &mut tasks, body);
+        let released = live::hit_by_particle(
+            &mut live::PossessionWorld {
+                entities: &mut manager,
+                tasks: &mut tasks,
+                world_fx: &mut fx,
+                retail_tick: 5300,
+            },
+            &session.cache,
+            &mut notifications,
+            lethal_hit(body),
+            custody,
+        )
+        .expect("the hit")
+        .expect("a lethal hit releases");
+        assert_eq!(released.behavior_stop, None, "world{level}");
+        assert_eq!(
+            tasks.family_for(body),
+            Some(Family::Intro2CommonDying),
+            "world{level}"
+        );
+    }
+}
+
+/// `FUN_0040D9B0` ahead of the style hook: a `0x400` body's contact damages
+/// the touched cell even with no impact of its own.
+#[v2k_test_support::retail_test]
+fn a_possessed_crushing_body_damages_what_it_touches() {
+    use crate::entity::PossessedStaticContact;
+    use crate::gameplay_notifications::GameplayNotifications;
+    use crate::static_damage::StaticDamageScheduler;
+
+    let (mut session, mut manager, mut fx) = crate::native_type28::tests::fixture(21);
+    let mut tasks = crate::native_type28::tests::adopt_world(&mut manager);
+    let body = manager
+        .iter_all()
+        .find(|entity| entity.entity_type == 28)
+        .unwrap()
+        .id;
+    let custody = possess(&mut manager, &mut tasks, body);
+    let cell = (0..=u16::MAX)
+        .map(u16::to_le_bytes)
+        .find(|&cell| {
+            matches!(
+                crate::static_damage_live::resolve_current_static_damage_target(
+                    &session.cache,
+                    cell
+                ),
+                Ok(Some(_))
+            )
+        })
+        .expect("a static object");
+    for crush in [false, true] {
+        let mut static_damage = StaticDamageScheduler::new();
+        let contact = PossessedStaticContact {
+            contact: crate::static_contact::StaticModelContact {
+                cell,
+                attribute: 0,
+                terrain_type: 0,
+                model_id: 0,
+                kind_index: 0,
+                normal_q12: [0; 3],
+                penetration_raw: 0,
+                response_raw: 0,
+            },
+            contact_sound: None,
+            velocity_before_raw: [0; 3],
+            impact_raw: 0,
+            crush,
+        };
+        live::deliver_static_contact(
+            &mut live::PossessionWorld {
+                entities: &mut manager,
+                tasks: &mut tasks,
+                world_fx: &mut fx,
+                retail_tick: 5000,
+            },
+            &mut session.cache,
+            &mut static_damage,
+            &mut GameplayNotifications::new(),
+            contact,
+            custody,
+        )
+        .expect("delivered");
+        assert_eq!(static_damage.contains_cell(cell), crush);
+    }
 }
 
 #[test]
@@ -472,7 +757,7 @@ fn a_possessed_captor_carries_its_captured_body_and_drops_it() {
     let (body, child) = (f.parent, f.child);
     assert!(live::takeover_keeps_hold(&f.manager, body));
     let context = f.manager.player_control_context(body).expect("a context");
-    assert!(f.scheduler.release_type17_for_possession(body));
+    assert!(f.scheduler.release_body_for_possession(body));
     f.manager.possess_body_tasks(body, context);
     let mass = f.manager.attached_mass_for_entity(body);
     assert_eq!(
@@ -589,7 +874,7 @@ fn a_possessed_captor_drops_its_captive_when_it_dies_and_keeps_it_when_released(
             _ => panic!("a context"),
         };
         let context = f.manager.player_control_context(body).expect("a context");
-        assert!(f.scheduler.release_type17_for_possession(body));
+        assert!(f.scheduler.release_body_for_possession(body));
         f.manager.possess_body_tasks(body, context);
         let custody = PossessionCustody {
             state: Possession::take_over(0, body),
@@ -746,7 +1031,7 @@ fn a_possessed_bodys_pairs_take_player_controls_pair_hook() {
             _ => panic!("a context"),
         };
         let context = f.entities.player_control_context(f.spider).unwrap();
-        assert!(f.scheduler.release_type17_for_possession(f.spider));
+        assert!(f.scheduler.release_body_for_possession(f.spider));
         f.entities.possess_body_tasks(f.spider, context);
         f.scheduler.possession = Some(PossessionCustody {
             state: Possession::take_over(u32::MAX, f.spider),
@@ -951,7 +1236,7 @@ fn a_possessed_crafts_pairs_take_passive_players_pair_hook() {
         _ => panic!("a context"),
     };
     let context = entities.player_control_context(spider).expect("a context");
-    assert!(scheduler.release_type17_for_possession(spider));
+    assert!(scheduler.release_body_for_possession(spider));
     entities.possess_body_tasks(spider, context);
     scheduler.possession = Some(PossessionCustody {
         state: Possession::take_over(craft, spider),

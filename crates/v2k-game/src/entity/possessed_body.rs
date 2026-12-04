@@ -4,7 +4,8 @@
 //! The takeover (`FUN_004480E0`) gives the target Type46's behavior source,
 //! whose Hovering style (`0x4CD940`) installs Player Control with movement
 //! style 0. Its update reads the controls and runs the hover integrator
-//! (`FUN_00444CF0`) over the target's own components: for a Type17, Sub-D
+//! (`FUN_00444CF0`) over the target's own components. For the A/B/C/D/H[J]
+//! bodies the port runs (Types 17, 28 and 53), Sub-D
 //! turns it by `turn * 0x34 / 64` (`FUN_00420360`), Sub-C holds it over the
 //! ground (`FUN_0041F1C0`), Sub-B removes sideways speed (`FUN_0041EB50`) and
 //! Sub-A drives it while the throttle is held (`FUN_0041E9E0`, direction from
@@ -12,13 +13,15 @@
 //! mode controller, weapon and the later dampers do nothing, and its Sub-H
 //! steps (`FUN_0041D0A0`). The style's environment mask `0x10010` joins the
 //! type's `+C0` flags for the common tail; its `+20` hook is null and its
-//! `+1C` hook is `FUN_00447C90`.
+//! `+1C` hook is `FUN_00447C90`. A type whose flags hold `0x400` (Type28)
+//! still crushes what it touches (`FUN_0040D920` -> `FUN_0040D9B0`).
 
 use super::*;
 use crate::common_mover::environment::{
     apply_common_wind_drag_raw, CommonWindDrag, CommonWindDragFrame,
 };
 use crate::common_mover::sub_c::sub_c_uses_wave_surface;
+use crate::common_mover::sub_d::Type9SubDRuntime;
 use crate::common_mover::type9_attitude::{
     plan_type9_terrain_attitude_raw, Type9TerrainAttitudeInput,
 };
@@ -54,7 +57,7 @@ pub struct PossessedBodyFrame<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PossessedBodyBlock {
     BodyUnavailable,
-    /// Only Type17's A/B/C/D/H/J bodies run the possessed Player Control.
+    /// Only [`crate::possession::PLAYER_CONTROL_TYPES`] run here.
     UnsupportedType(u32),
     Components,
     BodyBasis,
@@ -79,10 +82,13 @@ pub struct PossessedStaticContact {
     pub contact_sound: Option<(u16, [i16; 3])>,
     pub velocity_before_raw: [i16; 3],
     pub impact_raw: i32,
+    /// `FUN_0040D920`'s `0x400` test: `FUN_0040D9B0` crushes the touched
+    /// cell before the style hook.
+    pub crush: bool,
 }
 
 impl EntityManager {
-    /// One possessed Type17's Player Control visit and its common tail.
+    /// One possessed body's Player Control visit and its common tail.
     /// A static-model contact gets retail's physical response (`FUN_00411760`
     /// through `FUN_0040D920`); its hook and damage deliveries are returned
     /// for the caller to hold.
@@ -99,7 +105,7 @@ impl EntityManager {
             .find(|entity| entity.id == id && entity.active)
             .ok_or(PossessedBodyBlock::BodyUnavailable)?
             .entity_type;
-        if entity_type != 17 {
+        if !crate::possession::PLAYER_CONTROL_TYPES.contains(&entity_type) {
             return Err(PossessedBodyBlock::UnsupportedType(entity_type));
         }
         let metadata = self
@@ -186,7 +192,7 @@ impl EntityManager {
         let [heading_before, pitch_before, roll_before] = entity.rotation_heading_pitch_roll_raw();
         let step = steering_step_raw(frame.turn_channel, elapsed, sub_d.steering_divisor_raw);
         let heading = heading_before.wrapping_sub(step);
-        if let Some(runtime) = entity.type17_sub_d_runtime.as_mut() {
+        if let Some(runtime) = sub_d_runtime(entity) {
             runtime.yaw_rate_raw = i32::from(frame.turn_channel)
                 * PLAYER_CONTROL_STEERING_NUMERATOR
                 / sub_d.steering_divisor_raw;
@@ -343,8 +349,24 @@ impl EntityManager {
             .expect("found above");
         commit_known_common_master_motion(entity, elapsed);
 
-        let contact = possessed_static_contact(entity, frame)?;
+        let contact = possessed_static_contact(entity, frame, effective_flags & 0x400 != 0)?;
         Ok(contact)
+    }
+}
+
+/// The body's own Sub-D runtime, where its native owner keeps it.
+fn sub_d_runtime(entity: &mut Entity) -> Option<&mut Type9SubDRuntime> {
+    match entity.entity_type {
+        17 => entity.type17_sub_d_runtime.as_mut(),
+        28 => entity
+            .native_type28_runtime
+            .as_mut()
+            .map(|runtime| &mut runtime.sub_d_runtime),
+        53 => entity
+            .intro2_type53_runtime
+            .as_mut()
+            .map(|runtime| &mut runtime.sub_d_runtime),
+        _ => None,
     }
 }
 
@@ -355,6 +377,7 @@ impl EntityManager {
 fn possessed_static_contact(
     entity: &mut Entity,
     frame: PossessedBodyFrame<'_>,
+    crush: bool,
 ) -> Result<Option<PossessedStaticContact>, PossessedBodyBlock> {
     let model = entity
         .model_index
@@ -402,6 +425,7 @@ fn possessed_static_contact(
         contact_sound: (contact_sound != 0).then_some((contact_sound, position_before_raw)),
         velocity_before_raw,
         impact_raw: velocity_delta_impact_raw(velocity_before_raw, velocity_raw, entity.mass_raw),
+        crush,
     }))
 }
 

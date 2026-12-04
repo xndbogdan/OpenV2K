@@ -1252,7 +1252,7 @@ struct PossessionFrame<'a> {
 /// Why the takeover of a lock's target is held.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TakeoverHeld {
-    /// Player Control runs only on a Type17 here.
+    /// The port's Player Control does not run on this type.
     Type(u32),
     /// The target's hold is not a native captor's captured row.
     Carrying,
@@ -1275,14 +1275,13 @@ fn take_over_possession_target(
         .iter_all()
         .find(|entity| entity.id == target)
         .ok_or(TakeoverHeld::Custody)?;
-    if entity.entity_type != 17 {
+    if !v2k_game::possession::PLAYER_CONTROL_TYPES.contains(&entity.entity_type) {
         return Err(TakeoverHeld::Type(entity.entity_type));
     }
     if !v2k_game::possession::live::takeover_keeps_hold(em, target) {
         return Err(TakeoverHeld::Carrying);
     }
-    let native_owner =
-        v2k_game::intro2_type17::intro2_type17_allocation_authenticates_public(entity);
+    let native_owner = v2k_game::possession::native_allocation_authenticates(entity);
     let previous_context = match entity.current_behavior_context {
         RetailRuntimeValue::Known(Some(context)) => context,
         _ => return Err(TakeoverHeld::Custody),
@@ -1290,7 +1289,7 @@ fn take_over_possession_target(
     let context = em
         .player_control_context(target)
         .ok_or(TakeoverHeld::Custody)?;
-    if !tasks.release_type17_for_possession(target) {
+    if !tasks.release_body_for_possession(target) {
         return Err(TakeoverHeld::Custody);
     }
     world_fx.next_shared_retail_random_u16();
@@ -11611,6 +11610,38 @@ fn run_game(
                         retail_tick,
                         actor_tasks: &mut specialized_actor_tasks,
                     };
+                    if contact_frame
+                        .actor_tasks
+                        .possession
+                        .is_some_and(|custody| custody.state.body == id)
+                    {
+                        // A possessed body has no terrain or water contact (its state
+                        // lacks 0x10000) and its static response ran in its Player
+                        // Control visit; its type's own phases must not see Player
+                        // Control's style. Its pairs take FUN_00447D70.
+                        let pairs = v2k_game::intro2_type17::pair::resolve_type17_active_contacts_with_playing(
+                            &mut contact_frame,
+                            id,
+                            v2k_game::intro2_type17::pair::CaptureFeedbackPolicy::Gameplay,
+                            Some(v2k_game::native_actor_capture::pair::PlayingPlayerContact {
+                                craft: Some(&player_craft),
+                                hull: &mut player_hull,
+                                extra_lives: RetailRuntimeValue::Known(
+                                    player_campaign_progress.extra_lives(),
+                                ),
+                            }),
+                        );
+                        report_active_pair_stops(&pairs, &mut active_pair_stops_reported);
+                        if let v2k_game::intro2_type17::pair::Type17PairOutcome::Blocked {
+                            reason,
+                            ..
+                        } = &pairs
+                        {
+                            possession_stop(&mut possession_stops_reported, POSSESSION_PAIRS_HELD);
+                            log!("Possessed body {id} contacts stopped: {reason:?}");
+                        }
+                        continue;
+                    }
                     // FUN_00411AD0 runs a body's surface and static phases
                     // only without state 0x88000000: a peer's body (bit 31)
                     // goes straight to its pairs.
@@ -11809,36 +11840,6 @@ fn run_game(
                                 continue;
                             }
                         }
-                    }
-                    if contact_frame
-                        .actor_tasks
-                        .possession
-                        .is_some_and(|custody| custody.state.body == id)
-                    {
-                        // Its static response ran in its Player Control visit;
-                        // its pairs take Player Control's FUN_00447D70.
-                        let pairs = v2k_game::intro2_type17::pair::resolve_type17_active_contacts_with_playing(
-                            &mut contact_frame,
-                            id,
-                            v2k_game::intro2_type17::pair::CaptureFeedbackPolicy::Gameplay,
-                            Some(v2k_game::native_actor_capture::pair::PlayingPlayerContact {
-                                craft: Some(&player_craft),
-                                hull: &mut player_hull,
-                                extra_lives: RetailRuntimeValue::Known(
-                                    player_campaign_progress.extra_lives(),
-                                ),
-                            }),
-                        );
-                        report_active_pair_stops(&pairs, &mut active_pair_stops_reported);
-                        if let v2k_game::intro2_type17::pair::Type17PairOutcome::Blocked {
-                            reason,
-                            ..
-                        } = &pairs
-                        {
-                            possession_stop(&mut possession_stops_reported, POSSESSION_PAIRS_HELD);
-                            log!("Possessed body {id} contacts stopped: {reason:?}");
-                        }
-                        continue;
                     }
                     let result = resolve_type17_static_contact(&mut contact_frame, id);
                     if !matches!(

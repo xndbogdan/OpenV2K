@@ -128,14 +128,14 @@ pub fn release(
     } else if native_owner {
         world
             .tasks
-            .release_possessed_intro2_type17(
+            .release_possessed_native(
                 world.entities,
+                resources,
                 body,
                 world.retail_tick,
                 world.world_fx,
             )
             .err()
-            .map(|block| format!("{block:?}"))
     } else {
         match world
             .entities
@@ -211,6 +211,20 @@ pub fn deliver_static_contact(
     if let Some(haptic) = haptic {
         crate::pad_vibration::submit(haptic.strength_raw);
     }
+    if contact.crush {
+        // FUN_0040D9B0: 40,000 on channel 1 to the touched cell, ahead of
+        // the style hook.
+        hit_static_cell(
+            world,
+            resources,
+            static_damage,
+            contact.contact.cell,
+            DamagePacket {
+                channels: [1, 0],
+                amounts_raw: [40_000, 0],
+            },
+        )?;
+    }
     if contact.contact.kind_index == CRATER_KIND
         && matches!(
             static_damage.submit_crater_destruction(contact.contact.cell, CRATER_KIND),
@@ -233,33 +247,50 @@ pub fn deliver_static_contact(
         source_entity_type_raw: entity_type,
         owner_handle: body,
     };
-    if let Some(target) = crate::static_damage_live::resolve_current_static_damage_target(
+    hit_static_cell(
+        world,
         resources,
+        static_damage,
         contact.contact.cell,
-    )
-    .map_err(|error| PossessedContactBlock::StaticLookup(format!("{error:?}")))?
-    {
-        match static_damage.submit_hit(target, delivery.packet, &mut || {
-            world.world_fx.next_shared_retail_random_u16()
-        }) {
-            StaticDamageOutcome::UnsupportedKind { kind_index } => {
-                return Err(PossessedContactBlock::UnsupportedStaticKind(kind_index))
-            }
-            StaticDamageOutcome::BurnedKind10Transition { cell, .. } => {
-                resources.apply_burned_kind_10_transition(cell);
-            }
-            StaticDamageOutcome::ImmediateBurn { cell, .. } => {
-                crate::static_terrain_burn::apply_immediate_static_burn(
-                    cell,
-                    resources,
-                    world.world_fx,
-                )
-                .map_err(|error| PossessedContactBlock::StaticLookup(format!("{error:?}")))?;
-            }
-            _ => {}
-        }
-    }
+        delivery.packet,
+    )?;
     checked_damage(world, resources, notifications, delivery, custody).map(|(released, _)| released)
+}
+
+/// A packet to the static object in `cell`, if one still stands there.
+fn hit_static_cell(
+    world: &mut PossessionWorld<'_>,
+    resources: &mut ResourceCache,
+    static_damage: &mut StaticDamageScheduler,
+    cell: [u8; 2],
+    packet: DamagePacket,
+) -> Result<(), PossessedContactBlock> {
+    let Some(target) =
+        crate::static_damage_live::resolve_current_static_damage_target(resources, cell)
+            .map_err(|error| PossessedContactBlock::StaticLookup(format!("{error:?}")))?
+    else {
+        return Ok(());
+    };
+    match static_damage.submit_hit(target, packet, &mut || {
+        world.world_fx.next_shared_retail_random_u16()
+    }) {
+        StaticDamageOutcome::UnsupportedKind { kind_index } => {
+            return Err(PossessedContactBlock::UnsupportedStaticKind(kind_index))
+        }
+        StaticDamageOutcome::BurnedKind10Transition { cell, .. } => {
+            resources.apply_burned_kind_10_transition(cell);
+        }
+        StaticDamageOutcome::ImmediateBurn { cell, .. } => {
+            crate::static_terrain_burn::apply_immediate_static_burn(
+                cell,
+                resources,
+                world.world_fx,
+            )
+            .map_err(|error| PossessedContactBlock::StaticLookup(format!("{error:?}")))?;
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 /// `FUN_00418500` on the possessed body's hold, from the drop key

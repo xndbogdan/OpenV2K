@@ -1735,10 +1735,12 @@ impl SpecializedActorTaskScheduler {
     /// `FUN_004480E0` replaces a Follow Beacons Type17's behavior with
     /// Player Control: its owner leaves custody. False when the body has no
     /// such owner, which the takeover then holds.
-    pub fn release_type17_for_possession(&mut self, entity_id: u32) -> bool {
+    pub fn release_body_for_possession(&mut self, entity_id: u32) -> bool {
         let Some(index) = self.owners.iter().position(|owner| match owner {
             SpecializedActorTaskOwner::Type17FollowBeacons(owner) => owner.entity_id() == entity_id,
             SpecializedActorTaskOwner::Intro2Type17(owner) => owner.entity_id() == entity_id,
+            SpecializedActorTaskOwner::Intro2Type53(owner) => owner.entity_id() == entity_id,
+            SpecializedActorTaskOwner::NativeType28(owner) => owner.entity_id() == entity_id,
             _ => false,
         }) else {
             return false;
@@ -1753,25 +1755,68 @@ impl SpecializedActorTaskScheduler {
         self.owners.retain(|owner| owner.entity_id() != entity_id);
     }
 
-    /// `FUN_00446D70`'s `FUN_0040AC60` on a released Type17 the native
-    /// owner held before the takeover: its own behavior chosen afresh
-    /// (`FUN_0040C690`'s path), and the new task back in custody.
-    pub fn release_possessed_intro2_type17(
+    /// `FUN_00446D70`'s `FUN_0040AC60` on a released body its native owner
+    /// held before the takeover (Type17, 28 or 53): its own behavior chosen
+    /// afresh (`FUN_0040C690`'s path), and the new task back in custody.
+    pub fn release_possessed_native(
         &mut self,
         manager: &mut EntityManager,
+        resources: &crate::resource_cache::ResourceCache,
         entity_id: u32,
         retail_tick: u32,
         world_fx: &mut WorldFx,
-    ) -> Result<(), crate::intro2_type17::Intro2Type17Block> {
-        crate::intro2_type17::behavior::reselect(
-            manager,
-            entity_id,
-            retail_tick,
-            world_fx,
-            crate::intro2_type17::behavior::ReselectionEntry::Impact,
-        )?;
-        let owner = crate::intro2_type17::Intro2Type17Owner::adopt(manager, entity_id)?;
-        self.register_intro2_type17(owner);
+    ) -> Result<(), String> {
+        use crate::native_ground_actor::behavior::{reselect, ReselectionEntry};
+        let entity_type = manager
+            .iter_all()
+            .find(|entity| entity.id == entity_id)
+            .ok_or("the body is gone")?
+            .entity_type;
+        let owner = match entity_type {
+            17 => {
+                crate::intro2_type17::behavior::reselect(
+                    manager,
+                    entity_id,
+                    retail_tick,
+                    world_fx,
+                    crate::intro2_type17::behavior::ReselectionEntry::Impact,
+                )
+                .map_err(|block| format!("{block:?}"))?;
+                let owner = crate::intro2_type17::Intro2Type17Owner::adopt(manager, entity_id)
+                    .map_err(|block| format!("{block:?}"))?;
+                self.register_intro2_type17(owner);
+                return Ok(());
+            }
+            28 => {
+                reselect::<crate::native_type28::profile::Type28Profile>(
+                    manager,
+                    entity_id,
+                    retail_tick,
+                    world_fx,
+                    Some(resources),
+                    ReselectionEntry::Impact,
+                )
+                .map_err(|block| format!("{block:?}"))?;
+                crate::native_type28::Type28Owner::adopt(manager, entity_id)
+                    .map(SpecializedActorTaskOwner::NativeType28)
+            }
+            53 => {
+                reselect::<crate::intro2_type53::profile::Type53Profile>(
+                    manager,
+                    entity_id,
+                    retail_tick,
+                    world_fx,
+                    Some(resources),
+                    ReselectionEntry::Impact,
+                )
+                .map_err(|block| format!("{block:?}"))?;
+                crate::intro2_type53::Intro2Type53Owner::adopt(manager, entity_id)
+                    .map(SpecializedActorTaskOwner::Intro2Type53)
+            }
+            other => return Err(format!("Type{other} has no release")),
+        }
+        .map_err(|block| format!("{block:?}"))?;
+        self.owners.push(owner);
         Ok(())
     }
 
