@@ -184,7 +184,7 @@ impl EntityManager {
                 .append_native_hive_type94(request, context, world_fx)
                 .map(NativeHiveNewborn::Type94);
         }
-        if crate::shared_fish::is_shark(request.entity_type) {
+        if crate::shared_fish::is_shared_fish_type(request.entity_type) {
             return self
                 .append_native_hive_swimmer(request, context, world_fx)
                 .map(NativeHiveNewborn::SharedFish);
