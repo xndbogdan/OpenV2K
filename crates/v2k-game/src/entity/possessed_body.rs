@@ -4,16 +4,16 @@
 //! The takeover (`FUN_004480E0`) gives the target Type46's behavior source,
 //! whose Hovering style (`0x4CD940`) installs Player Control with movement
 //! style 0. Its update reads the controls and runs the hover integrator
-//! (`FUN_00444CF0`) over the target's own components. For the A/B/C/D/H[J]
-//! bodies the port runs (Types 17, 28 and 53), Sub-D
+//! (`FUN_00444CF0`) over the target's own components. For the A/B/C/D[H][J]
+//! bodies the port runs (`PLAYER_CONTROL_TYPES`), Sub-D
 //! turns it by `turn * 0x34 / 64` (`FUN_00420360`), Sub-C holds it over the
 //! ground (`FUN_0041F1C0`), Sub-B removes sideways speed (`FUN_0041EB50`) and
 //! Sub-A drives it while the throttle is held (`FUN_0041E9E0`, direction from
 //! the throttle's sign); it has no Sub-O, Sub-E, Sub-F, Sub-K or Sub-L, so the
-//! mode controller, weapon and the later dampers do nothing, and its Sub-H
+//! mode controller, weapon and the later dampers do nothing, and any Sub-H
 //! steps (`FUN_0041D0A0`). The style's environment mask `0x10010` joins the
 //! type's `+C0` flags for the common tail; its `+20` hook is null and its
-//! `+1C` hook is `FUN_00447C90`. A type whose flags hold `0x400` (Type28)
+//! `+1C` hook is `FUN_00447C90`. A type whose flags hold `0x400` (26, 28)
 //! still crushes what it touches (`FUN_0040D920` -> `FUN_0040D9B0`).
 
 use super::*;
@@ -117,7 +117,7 @@ impl EntityManager {
             RetailRuntimeValue::Known(Some(sub_b)),
             RetailRuntimeValue::Known(Some(sub_c)),
             RetailRuntimeValue::Known(Some(sub_d)),
-            RetailRuntimeValue::Known(Some(sub_h)),
+            RetailRuntimeValue::Known(sub_h),
         ) = (
             metadata.sub_a_propulsion_descriptor,
             metadata.sub_b_lateral_descriptor,
@@ -163,6 +163,7 @@ impl EntityManager {
         // A captor keeps its captured body (FUN_004480E0 runs no callback of
         // the old style); its mass reaches the lift (FUN_004185C0).
         let carries = match &entity.sub_j_attachment_runtime {
+            RetailRuntimeValue::Known(None) => false,
             RetailRuntimeValue::Known(Some(runtime)) if runtime.is_empty() => false,
             RetailRuntimeValue::Known(Some(_)) if entity.native_capture_relation.is_some() => true,
             _ => return Err(PossessedBodyBlock::Cargo),
@@ -281,16 +282,18 @@ impl EntityManager {
         );
         entity.sub_a_propulsion_runtime = RetailRuntimeValue::Known(Some(propulsion));
 
-        // Player Control's Sub-H step after the integrator.
-        let RetailRuntimeValue::Known(Some(runtime)) = &mut entity.sub_h_external_frame_runtime
-        else {
-            return Err(PossessedBodyBlock::SubH);
-        };
-        let cues = runtime
-            .update(&sub_h, elapsed as i32)
-            .map_err(|_| PossessedBodyBlock::SubH)?;
-        if !cues.is_empty() {
-            return Err(PossessedBodyBlock::SubHCue);
+        // Player Control's Sub-H step after the integrator, for a body with H.
+        if let Some(sub_h) = &sub_h {
+            let RetailRuntimeValue::Known(Some(runtime)) = &mut entity.sub_h_external_frame_runtime
+            else {
+                return Err(PossessedBodyBlock::SubH);
+            };
+            let cues = runtime
+                .update(sub_h, elapsed as i32)
+                .map_err(|_| PossessedBodyBlock::SubH)?;
+            if !cues.is_empty() {
+                return Err(PossessedBodyBlock::SubHCue);
+            }
         }
 
         // The common tail: FUN_00413F70, FUN_0040E100's gravity and drag
@@ -358,12 +361,17 @@ impl EntityManager {
 fn sub_d_runtime(entity: &mut Entity) -> Option<&mut Type9SubDRuntime> {
     match entity.entity_type {
         17 => entity.type17_sub_d_runtime.as_mut(),
+        26 => entity.intro2_type26_sub_d_runtime.as_mut(),
         28 => entity
             .native_type28_runtime
             .as_mut()
             .map(|runtime| &mut runtime.sub_d_runtime),
         53 => entity
             .intro2_type53_runtime
+            .as_mut()
+            .map(|runtime| &mut runtime.sub_d_runtime),
+        73 => entity
+            .native_type31_runtime
             .as_mut()
             .map(|runtime| &mut runtime.sub_d_runtime),
         _ => None,

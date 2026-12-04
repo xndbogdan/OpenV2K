@@ -41,20 +41,30 @@ pub(crate) fn reselect_after_static_contact(
     frame: &mut crate::intro2_contacts::Intro2ContactFrame<'_>,
     id: u32,
 ) -> Result<(), &'static str> {
+    let owner = reselect_on_impact(frame.entities, id, frame.resources, frame.world_fx)?;
+    frame.actor_tasks.register_intro2_type26(owner);
+    Ok(())
+}
+
+/// `FUN_0040C690` from outside the task result: a fresh behavior and the
+/// owner that takes it into custody.
+pub(crate) fn reselect_on_impact(
+    manager: &mut crate::entity::EntityManager,
+    id: u32,
+    resources: &crate::resource_cache::ResourceCache,
+    world_fx: &mut crate::world_fx::WorldFx,
+) -> Result<Intro2Type26WorldOwner, &'static str> {
     world::reselect_behavior(
-        frame.entities,
+        manager,
         id,
         world::Type26ReselectionFrame {
-            resources: frame.resources,
-            world_fx: frame.world_fx,
+            resources,
+            world_fx,
             entry: world::Type26ReselectionEntry::Impact,
         },
     )
-    .map_err(|_| "Type26 static C690 suffix")?;
-    let owner = Intro2Type26WorldOwner::adopt(frame.entities, id)
-        .map_err(|_| "Type26 post-static owner")?;
-    frame.actor_tasks.register_intro2_type26(owner);
-    Ok(())
+    .map_err(|_| "Type26 C690 suffix")?;
+    Intro2Type26WorldOwner::adopt(manager, id).map_err(|_| "Type26 reselected owner")
 }
 
 use v2k_formats::collision::{

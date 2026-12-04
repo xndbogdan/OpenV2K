@@ -206,7 +206,20 @@ pub fn begin_quiet_standard_death(
         .collision
         .state_flags_at_0x08
         .overwrite(DYING_STATE_BIT, DYING_STATE_BIT);
-    // Alternate rule1/class2 is selected directly after dying; no 25680 draw.
+    install_quiet_terminal(manager, id, terminal);
+    Ok(LiveActorDeathResult {
+        returned_nonzero: true,
+        publication: Some(NativeGroundTerminalPublication::Deferred(
+            NativeGroundDeferredDeathReceipt::new(allocation, terminal),
+        )),
+    })
+}
+
+/// `FUN_0040C470` on the already dying body: alternate rule1/class2 is
+/// selected directly (no `FUN_00425680` draw), the slots clear and 14990 is
+/// marked.
+fn install_quiet_terminal(manager: &mut EntityManager, id: u32, terminal: BehaviorContextRuntime) {
+    let entity = manager.entity_mut(id).expect("checked by the caller");
     entity.current_behavior_context = RetailRuntimeValue::Known(Some(terminal));
     for slot in ActorTaskSlot::IN_RETAIL_TICK_ORDER {
         entity.actor_tasks.clear_slot(slot);
@@ -215,15 +228,42 @@ pub fn begin_quiet_standard_death(
     entity
         .native_type31_runtime
         .as_mut()
-        .unwrap()
+        .expect("checked by the caller")
         .quiet_death_context = Some(terminal);
     manager.queue_actor_deferred_destroy(id);
-    Ok(LiveActorDeathResult {
-        returned_nonzero: true,
-        publication: Some(NativeGroundTerminalPublication::Deferred(
-            NativeGroundDeferredDeathReceipt::new(allocation, terminal),
-        )),
-    })
+}
+
+/// `FUN_0040AC60`'s alternate for a quiet-death body that is already dying:
+/// the release of a possessed one (`FUN_00446D70`).
+pub(crate) fn publish_quiet_dying_alternate(
+    manager: &mut EntityManager,
+    id: u32,
+) -> Result<(), Type31DeathBlock> {
+    if !manager_allocation_authenticates(manager, id) {
+        return Err(Type31DeathBlock::Allocation);
+    }
+    let entity = manager
+        .iter_all()
+        .find(|entity| entity.id == id)
+        .ok_or(Type31DeathBlock::Allocation)?;
+    if type31_row(entity).is_none_or(|row| row.alternate_behavior_class() != 2)
+        || entity.collision.state_flags_at_0x08.masked(DYING_STATE_BIT)
+            != RetailRuntimeValue::Known(DYING_STATE_BIT)
+    {
+        return Err(Type31DeathBlock::Runtime("dying alternate entry"));
+    }
+    let RetailRuntimeValue::Known(Some(context)) = entity.current_behavior_context else {
+        return Err(Type31DeathBlock::Graph);
+    };
+    let terminal = context
+        .reselect_audited_type_default(
+            &QUIET_DEATH_BEHAVIOR_PROGRAM,
+            QUIET_DEATH_BEHAVIOR_PROGRAM.initial_style_table_index_raw,
+            QUIET_DEATH_BEHAVIOR_PROGRAM.initial_style,
+        )
+        .ok_or(Type31DeathBlock::Graph)?;
+    install_quiet_terminal(manager, id, terminal);
+    Ok(())
 }
 
 pub struct Type31Class18Frame<'a> {

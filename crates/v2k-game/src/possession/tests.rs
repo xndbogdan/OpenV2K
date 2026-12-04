@@ -265,6 +265,15 @@ fn level1_possessed_type17_matches_the_retail_lab_pass_for_pass() {
     );
 }
 
+fn level_water(session: &crate::session::GameSession) -> bool {
+    session
+        .cache
+        .level_desc()
+        .and_then(|level| level.raw_u32(0x84))
+        .unwrap_or(0)
+        != 0
+}
+
 /// The first retail-built body of `entity_type` in world `level`, flown as
 /// the lab flew it: the visits that part from retail's.
 fn flown_world(level: u32, entity_type: u32, capture: &str, start_tick: u32) -> Vec<String> {
@@ -274,12 +283,7 @@ fn flown_world(level: u32, entity_type: u32, capture: &str, start_tick: u32) -> 
         .find(|entity| entity.entity_type == entity_type)
         .expect("a body of the type")
         .id;
-    let water_enabled = session
-        .cache
-        .level_desc()
-        .and_then(|level| level.raw_u32(0x84))
-        .unwrap_or(0)
-        != 0;
+    let water_enabled = level_water(&session);
     replay_lab(
         &mut manager,
         &session.cache,
@@ -304,6 +308,43 @@ fn a_possessed_type28_matches_the_retail_lab_pass_for_pass() {
 fn a_possessed_type53_matches_the_retail_lab_pass_for_pass() {
     let mismatches = flown_world(14, 53, include_str!("world14_possessed_type53.txt"), 239);
     assert_eq!(mismatches, Vec::<String>::new());
+}
+
+/// World 18's Type73 (no legs, no hold) the same way, and its Type26, which
+/// meets a static object: its contact passes land too, until retail's crush
+/// has removed the object (visit 186), which the replay then does.
+#[v2k_test_support::retail_test]
+fn a_possessed_type26_and_type73_match_the_retail_lab_pass_for_pass() {
+    const GONE: usize = 186;
+    let type73 = flown_world(18, 73, include_str!("world18_possessed_type73.txt"), 199);
+    assert_eq!(type73, Vec::<String>::new(), "Type73");
+
+    let (mut session, mut manager, _) = crate::native_type28::tests::fixture(18);
+    let id = manager
+        .iter_all()
+        .find(|entity| entity.entity_type == 26)
+        .expect("a Type26")
+        .id;
+    let rows: Vec<&str> = include_str!("world18_possessed_type26.txt")
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .collect();
+    let water = level_water(&session);
+    let touched = rows[..=GONE].join(
+        "
+",
+    );
+    let mismatches = replay_lab(&mut manager, &session.cache, id, &touched, 200, water);
+    assert_eq!(mismatches, Vec::<String>::new(), "Type26 up to the crush");
+    let terrain = session.cache.level_terrain_mut().expect("world 18 terrain");
+    terrain.cells[111 * v2k_formats::terrain::GRID_SIZE + 92].attribute = 0;
+    let clear = rows[GONE..].join(
+        "
+",
+    );
+    let start = 200 + GONE as u32;
+    let mismatches = replay_lab(&mut manager, &session.cache, id, &clear, start, water);
+    assert_eq!(mismatches, Vec::<String>::new(), "Type26 after the crush");
 }
 
 /// `FUN_004480E0`'s install as the session makes it, on a body in its own
@@ -333,10 +374,11 @@ fn possess(
     custody
 }
 
-/// A Type28 and a Type53 flown over their worlds with the pair walk, then
-/// released into their own owner, taken again and killed into class12.
+/// Each body flown over its world with the pair walk, then released into its
+/// own owner, taken again and killed: class12, or Type73's lethal split and
+/// quiet death.
 #[v2k_test_support::retail_test]
-fn possessed_type28_and_type53_fly_release_and_die_under_their_own_owners() {
+fn possessed_bodies_fly_release_and_die_under_their_own_owners() {
     use crate::entity::PossessedBodyFrame;
     use crate::gameplay_notifications::GameplayNotifications;
     use crate::native_type28::tests::{adopt_world, fixture, lethal_hit, tick};
@@ -346,6 +388,8 @@ fn possessed_type28_and_type53_fly_release_and_die_under_their_own_owners() {
     for (level, entity_type, family) in [
         (21, 28, Family::NativeType28),
         (14, 53, Family::Intro2Type53),
+        (18, 26, Family::Intro2Type26),
+        (18, 73, Family::NativeType31Family),
     ] {
         let (mut session, mut manager, mut fx) = fixture(level);
         let mut tasks = adopt_world(&mut manager);
@@ -386,8 +430,8 @@ fn possessed_type28_and_type53_fly_release_and_die_under_their_own_owners() {
                 )
                 .unwrap_or_else(|block| panic!("world{level} {t}: {block:?}"));
             if let Some(contact) = contact {
-                // Type28's +C0 holds 0x400, Type53's does not.
-                assert_eq!(contact.crush, entity_type == 28);
+                // Types 26 and 28 hold 0x400 in +C0.
+                assert_eq!(contact.crush, matches!(entity_type, 26 | 28));
             }
             let pairs = crate::native_actor_capture::pair::resolve_native_captor_active_contacts(
                 &mut crate::intro2_contacts::Intro2ContactFrame {
@@ -438,6 +482,13 @@ fn possessed_type28_and_type53_fly_release_and_die_under_their_own_owners() {
         }
 
         let custody = possess(&mut manager, &mut tasks, body);
+        let split_bodies = |manager: &crate::entity::EntityManager| {
+            manager
+                .iter_all()
+                .filter(|entity| entity.entity_type == 73)
+                .count()
+        };
+        let before = split_bodies(&manager);
         let released = live::hit_by_particle(
             &mut live::PossessionWorld {
                 entities: &mut manager,
@@ -453,11 +504,18 @@ fn possessed_type28_and_type53_fly_release_and_die_under_their_own_owners() {
         .expect("the hit")
         .expect("a lethal hit releases");
         assert_eq!(released.behavior_stop, None, "world{level}");
-        assert_eq!(
-            tasks.family_for(body),
-            Some(Family::Intro2CommonDying),
-            "world{level}"
-        );
+        if entity_type == 73 {
+            // 416820's two births, then FUN_0040C470.
+            assert_eq!(split_bodies(&manager), before + 2);
+            assert_eq!(tasks.family_for(body), None);
+            assert!(crate::native_type31::death::finished_terminal_authenticates(&manager, body));
+        } else {
+            assert_eq!(
+                tasks.family_for(body),
+                Some(Family::Intro2CommonDying),
+                "world{level} Type{entity_type}"
+            );
+        }
     }
 }
 

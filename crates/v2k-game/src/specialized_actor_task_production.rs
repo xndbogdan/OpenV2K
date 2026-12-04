@@ -1741,6 +1741,8 @@ impl SpecializedActorTaskScheduler {
             SpecializedActorTaskOwner::Intro2Type17(owner) => owner.entity_id() == entity_id,
             SpecializedActorTaskOwner::Intro2Type53(owner) => owner.entity_id() == entity_id,
             SpecializedActorTaskOwner::NativeType28(owner) => owner.entity_id() == entity_id,
+            SpecializedActorTaskOwner::Intro2Type26(owner) => owner.entity_id() == entity_id,
+            SpecializedActorTaskOwner::NativeType31Family(owner) => owner.entity_id() == entity_id,
             _ => false,
         }) else {
             return false;
@@ -1756,7 +1758,7 @@ impl SpecializedActorTaskScheduler {
     }
 
     /// `FUN_00446D70`'s `FUN_0040AC60` on a released body its native owner
-    /// held before the takeover (Type17, 28 or 53): its own behavior chosen
+    /// held before the takeover (a Player Control type): its own behavior chosen
     /// afresh (`FUN_0040C690`'s path), and the new task back in custody.
     pub fn release_possessed_native(
         &mut self,
@@ -1786,6 +1788,26 @@ impl SpecializedActorTaskScheduler {
                     .map_err(|block| format!("{block:?}"))?;
                 self.register_intro2_type17(owner);
                 return Ok(());
+            }
+            26 => {
+                let owner = crate::intro2_type26_defecate_virus::reselect_on_impact(
+                    manager, entity_id, resources, world_fx,
+                )?;
+                self.register_intro2_type26(owner);
+                return Ok(());
+            }
+            73 => {
+                reselect::<crate::native_type31::profile::Type73Profile>(
+                    manager,
+                    entity_id,
+                    retail_tick,
+                    world_fx,
+                    Some(resources),
+                    ReselectionEntry::Impact,
+                )
+                .map_err(|block| format!("{block:?}"))?;
+                crate::native_type31::Type31FamilyOwner::adopt(manager, entity_id)
+                    .map(SpecializedActorTaskOwner::NativeType31Family)
             }
             28 => {
                 reselect::<crate::native_type28::profile::Type28Profile>(

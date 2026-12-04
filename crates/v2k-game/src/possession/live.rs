@@ -8,8 +8,8 @@ use crate::entity::{EntityManager, PossessedStaticContact};
 use crate::entity_collision_state::{RetailRuntimeValue, DYING_STATE_BIT};
 use crate::gameplay_notifications::GameplayNotifications;
 use crate::live_actor_checked_damage::{
-    apply_live_actor_checked_damage, LiveActorDamageEntry, LiveActorDamageFeedback,
-    LiveActorDamageRequest, LiveActorDeathResult,
+    apply_live_actor_checked_damage_with_split, LethalSplitRequest, LiveActorDamageEntry,
+    LiveActorDamageFeedback, LiveActorDamageRequest, LiveActorDeathEntry, LiveActorDeathResult,
 };
 use crate::resource_cache::ResourceCache;
 use crate::specialized_actor_task_production::SpecializedActorTaskScheduler;
@@ -90,7 +90,16 @@ pub fn release(
         .find(|entity| entity.id == body)
         .map(|entity| entity.collision.state_flags_at_0x08.masked(DYING_STATE_BIT))
         == Some(RetailRuntimeValue::Known(DYING_STATE_BIT));
-    let behavior_stop = if dying && native_owner {
+    let quiet = world
+        .entities
+        .iter_all()
+        .find(|entity| entity.id == body)
+        .is_some_and(|entity| crate::native_type31::type31_row(entity).is_some());
+    let behavior_stop = if dying && quiet {
+        crate::native_type31::death::publish_quiet_dying_alternate(world.entities, body)
+            .err()
+            .map(|block| format!("dying alternate: {block:?}"))
+    } else if dying && native_owner {
         match crate::intro2_common_dying::publish_intro2_common_dying_alternate(
             world.entities,
             body,
@@ -534,7 +543,7 @@ fn checked_damage(
     let mut released = None;
     let tasks = &mut *world.tasks;
     let retail_tick = world.retail_tick;
-    let result = apply_live_actor_checked_damage(
+    let result = apply_live_actor_checked_damage_with_split(
         world.entities,
         world.world_fx,
         LiveActorDamageRequest {
@@ -548,7 +557,9 @@ fn checked_damage(
                 retail_tick,
             }),
         },
-        |entities, world_fx, feedback| {
+        // A possessed Type73 keeps its 416820 modifier.
+        true,
+        |entities, world_fx, feedback, entry| {
             let mut world = PossessionWorld {
                 entities,
                 tasks,
@@ -556,6 +567,15 @@ fn checked_damage(
                 retail_tick,
             };
             let feedback = feedback.ok_or(PossessedContactBlock::Death("feedback"))?;
+            if let LiveActorDeathEntry::LethalSplit(split) = entry {
+                split_before_death(
+                    &mut world,
+                    resources,
+                    feedback.notifications,
+                    custody.state.body,
+                    split,
+                )?;
+            }
             released = Some(die(&mut world, resources, feedback.notifications, custody)?);
             Ok::<_, PossessedContactBlock>(LiveActorDeathResult {
                 returned_nonzero: true,
@@ -565,6 +585,34 @@ fn checked_damage(
     )
     .map_err(|error| PossessedContactBlock::Damage(format!("{error:?}")))?;
     Ok((released, result.filtered_damage_raw))
+}
+
+/// `FUN_00416820` ahead of a possessed split body's death.
+fn split_before_death(
+    world: &mut PossessionWorld<'_>,
+    resources: &ResourceCache,
+    notifications: &mut GameplayNotifications,
+    body: u32,
+    split: LethalSplitRequest,
+) -> Result<(), PossessedContactBlock> {
+    let row = world
+        .entities
+        .iter_all()
+        .find(|entity| entity.id == body)
+        .and_then(crate::native_type31::type31_row)
+        .ok_or(PossessedContactBlock::Death("split body"))?;
+    crate::native_type31::split::lethal_split_prefix(
+        row,
+        world.entities,
+        body,
+        resources,
+        world.world_fx,
+        world.retail_tick,
+        world.tasks,
+        split,
+        Some(notifications),
+    )
+    .map_err(|block| PossessedContactBlock::Damage(format!("lethal split: {block:?}")))
 }
 
 /// What a shot did to the possessed body.
@@ -620,6 +668,44 @@ pub(crate) struct PossessedRadialCallbacks<'a> {
 impl crate::entity::DynamicRadialLiveCallbacks for PossessedRadialCallbacks<'_> {
     fn before_native_actor_mutation(&mut self, _: &EntityManager, _: u32) -> bool {
         true
+    }
+
+    fn lethal_split_custody(&self) -> bool {
+        true
+    }
+
+    fn lethal_split(
+        &mut self,
+        manager: &mut EntityManager,
+        id: u32,
+        world_fx: &mut WorldFx,
+        retail_tick: u32,
+        notifications: &mut GameplayNotifications,
+        split: LethalSplitRequest,
+    ) -> Option<
+        Result<
+            LiveActorDeathResult<crate::entity::DynamicRadialDeathPublication>,
+            crate::entity::DynamicRadialLiveBlockReason,
+        >,
+    > {
+        let prefix = split_before_death(
+            &mut PossessionWorld {
+                entities: manager,
+                tasks: self.scheduler,
+                world_fx,
+                retail_tick,
+            },
+            self.resources,
+            notifications,
+            id,
+            split,
+        );
+        if let Err(block) = prefix {
+            return Some(Err(crate::entity::DynamicRadialLiveBlockReason::Possessed(
+                block,
+            )));
+        }
+        self.standard_death(manager, id, 0, world_fx, retail_tick, notifications)
     }
 
     fn standard_death(
