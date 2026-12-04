@@ -391,9 +391,18 @@ fn master_motion_bits(entity: &Entity) -> Result<u32, Intro2Type13WorldBlock> {
 }
 
 fn preflight_suffix(entity: &Entity) -> Result<(), Intro2Type13WorldBlock> {
-    if entity.attached_to.is_some()
-        || entity.collision.recent_relation_id_at_0x60 != RetailRuntimeValue::Known(None)
-    {
+    // 1BEB0 writes a Hive child's source handle to +60 after 104B0 returns.
+    // It is not the +80 attachment; with 0x1000 excluded, 12DA0's flight
+    // suffix never reads it (as for the native flyers).
+    let relation_supported = if entity.native_type13_allocation.is_some() {
+        matches!(
+            entity.collision.recent_relation_id_at_0x60,
+            RetailRuntimeValue::Known(_)
+        )
+    } else {
+        entity.collision.recent_relation_id_at_0x60 == RetailRuntimeValue::Known(None)
+    };
+    if entity.attached_to.is_some() || !relation_supported {
         return Err(Intro2Type13WorldBlock::UnsupportedRelation);
     }
     if entity.actor_animation_runtime != RetailRuntimeValue::Known(None)

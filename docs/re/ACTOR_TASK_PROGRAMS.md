@@ -1258,7 +1258,10 @@ A Hive child (world 42's Hive gives birth to Type13s from tick 153) runs the
 same birth from the zeroed record: no authored index, zero angles and D4A0's
 placement, then G's word before the process Sub-D allocation, as the other
 Hive families do ([HIVE_WRECK.md](HIVE_WRECK.md)). Its receipt carries the
-lease and no spawn index.
+lease and no spawn index. `1BEB0` then writes the Hive's handle to `+60`; that
+is not the `+80` attachment, and with `0x1000` clear `12DA0`'s flight suffix
+never reads it, so a receipt-held Type13 accepts any `+60` (as the native
+flyers do). Before, every visit of the child stopped (`UnsupportedRelation`).
 
 Effective flags 8 keep drag bit 8, and E100 (`FUN_0040E100`) passes the callback
 delta to EC60 (`FUN_0044EC60`) unchanged. Wind mode 0 takes the plain drag

@@ -802,6 +802,18 @@ fn hive_world_births(
                     "world{level} tick{t}: {outcome:?}"
                 );
             }
+            if let SpecializedActorTaskProductionOutcome::Intro2Type13SearchAttack(outcome) =
+                outcome
+            {
+                assert!(
+                    !matches!(
+                        outcome,
+                        crate::intro2_type13_live::Intro2Type13WorldOutcome::Blocked { .. }
+                            | crate::intro2_type13_live::Intro2Type13WorldOutcome::Dropped { .. }
+                    ),
+                    "world{level} tick{t}: {outcome:?}"
+                );
+            }
             if let SpecializedActorTaskProductionOutcome::Intro2FlyerScheduler(outcome) = outcome {
                 assert!(
                     !matches!(
@@ -1012,10 +1024,10 @@ fn world26_hive_births_type26_through_its_constructor() {
 }
 
 /// Retail (lab): world42's Hive gives birth to a Type13 at tick 153, through
-/// Type13's 09A80.
+/// Type13's 09A80. Its visits then run with the Hive at +60 (G47).
 #[v2k_test_support::retail_test]
 fn world42_hive_births_type13_through_its_constructor() {
-    let (manager, scheduler, births) = hive_world_births(42, 160);
+    let (manager, scheduler, births) = hive_world_births(42, 400);
     let type13: Vec<_> = births.iter().filter(|birth| birth.1 == 13).collect();
     assert_eq!(type13.len(), 1, "{births:?}");
     assert_eq!(type13[0].0, 151, "retail's coarse-gated visit lands on 153");
