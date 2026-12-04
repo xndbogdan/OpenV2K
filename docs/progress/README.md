@@ -11,7 +11,7 @@ and RE notes cite by address (for example `FUN_0042D030`).
 |---|---:|---:|
 | Game functions in retail `V2000.EXE` | 2,403 | |
 | Marked not needed (excluded below) | 645 | |
-| Validated against retail (not skipped) | 1,478 | |
+| Validated against retail (not skipped) | 1,669 | |
 | **Referenced by port code** | **1,757** | **99.9%** |
 | Referenced by code or RE notes | 1,758 | 100.0% |
 | Library functions (CRT, DirectX stubs; not counted) | 408 | |
@@ -34,10 +34,9 @@ start. Run `scripts/progress.ps1 -ListUnresolved` to list them.
 
 Each square is one retail function, in address order inside the RE note that
 cites its functions most often (hover a group for its validated count).
-Blue is validated against retail, green is ported (referenced by port code),
-gray is not looked into, and muted red is skipped (`not-needed`). Validated
+Blue is validated against retail, green is ported (referenced by port code), and muted red is skipped (`not-needed`). Validated
 means a private audit compared the function with retail and no open divergence
-still cites it ([`validated.csv`](validated.csv)). 1 functions that only RE notes cite show as gray. A function only catalog notes cite (small functions,
+still cites it ([`validated.csv`](validated.csv)). A function only catalog notes cite (small functions,
 the Infestation cross-reference, the fidelity-gap list) joins its nearest
 neighbour's note.
 

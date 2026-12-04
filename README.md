@@ -18,8 +18,10 @@ That includes the retail frontend (intro, menu ring, New Game / Load /
 settings, the attract demo), native save loading, campaign checkpoints and the
 cheats. Every map-placed actor in the 36 campaign worlds runs its recovered
 retail behavior. Pieces that are not proven yet stop with a logged message
-instead of guessing; the largest are the Possession Ray's takeover and its
-MindBall. Network play, retail's deathmatch for up to eight players, runs
+instead of guessing. The largest known difference is frame order: retail
+updates the player's craft among the other actors, the port after them, so
+shared random numbers are drawn in a different order. Network play, retail's
+deathmatch for up to eight players, runs
 between port machines over the port's own transport; its held parts are in
 [`docs/re/MULTIPLAYER.md`](docs/re/MULTIPLAYER.md#the-port).
 [`docs/re/PORT_FIDELITY_GAPS.md`](docs/re/PORT_FIDELITY_GAPS.md) and
