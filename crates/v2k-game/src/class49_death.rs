@@ -762,7 +762,8 @@ fn prepare(
         }
         _ => {}
     }
-    if profile == NativeExplosionSourceProfile::Intro2Type13 {
+    // A released possessed body holds Player Control's tasks, not its own.
+    if profile == NativeExplosionSourceProfile::Intro2Type13 && !matches!(entry, Entry::Possessed) {
         crate::intro2_type13_live::Intro2Type13SchedulerOwner::adopt_published(entity)
             .map_err(|_| Block::Graph)?;
         if ActorTaskSlot::IN_RETAIL_TICK_ORDER

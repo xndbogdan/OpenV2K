@@ -1757,6 +1757,14 @@ impl SpecializedActorTaskScheduler {
             }
             SpecializedActorTaskOwner::NativeType40(owner) => owner.entity_id() == entity_id,
             SpecializedActorTaskOwner::SharedFish(owner) => owner.entity_id() == entity_id,
+            SpecializedActorTaskOwner::Intro2Type10(owner) => owner.entity_id() == entity_id,
+            SpecializedActorTaskOwner::Intro2Type57(owner) => owner.entity_id() == entity_id,
+            SpecializedActorTaskOwner::Intro2FlyerScheduler(owner) => {
+                owner.entity_id() == entity_id
+            }
+            SpecializedActorTaskOwner::Intro2Type13SearchAttack(owner) => {
+                owner.entity_id() == entity_id
+            }
             _ => false,
         }) else {
             return false;
@@ -1789,6 +1797,50 @@ impl SpecializedActorTaskScheduler {
             .ok_or("the body is gone")?
             .entity_type;
         let owner = match entity_type {
+            5 | 10 | 29 | 55 | 80 | 81 | 126 => {
+                let owner = crate::intro2_type10::release_possessed(
+                    manager,
+                    entity_id,
+                    retail_tick,
+                    world_fx,
+                )
+                .map_err(|block| format!("{block:?}"))?;
+                self.register_intro2_type10(owner);
+                return Ok(());
+            }
+            57 => {
+                let owner = crate::intro2_type57::release_possessed(manager, entity_id, world_fx)
+                    .map_err(|block| format!("{block:?}"))?;
+                self.register_intro2_type57(owner);
+                return Ok(());
+            }
+            13 => {
+                crate::intro2_type13_live::impact::release_possessed(manager, entity_id, world_fx)
+                    .map_err(|block| format!("{block:?}"))?;
+                let owner = Intro2Type13WorldOwner::adopt_entity(manager, entity_id)
+                    .map_err(|block| format!("{block:?}"))?;
+                self.register_intro2_type13_search_attack(owner);
+                return Ok(());
+            }
+            14 | 15 | 39 | 41 | 87 | 108 => {
+                let metadata = manager
+                    .type_runtime_metadata(entity_type)
+                    .cloned()
+                    .ok_or("flyer metadata")?;
+                let entity = manager.entity_mut(entity_id).ok_or("the body is gone")?;
+                crate::intro2_flyers_live::reselect_flyer(
+                    entity,
+                    &metadata,
+                    retail_tick,
+                    &mut || u32::from(world_fx.next_shared_retail_random_u16()),
+                )
+                .map_err(|block| format!("{block:?}"))?;
+                let owner =
+                    crate::intro2_flyers_live::Intro2FlyerSchedulerOwner::adopt_published(entity)
+                        .map_err(|block| format!("{block:?}"))?;
+                self.register_intro2_flyer(owner);
+                return Ok(());
+            }
             16 | 128 => {
                 crate::intro2_type16::behavior::reselect(
                     manager,

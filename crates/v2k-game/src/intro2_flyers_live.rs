@@ -2045,6 +2045,6 @@ pub use mover::{
 };
 pub(crate) use type41::{
     finished_dying_authenticates as type41_finished_dying_authenticates,
-    publish_standard_death as publish_type41_standard_death,
+    publish_dying as publish_type41_dying, publish_standard_death as publish_type41_standard_death,
 };
 pub use world::Intro2FlyerWorldBlock;

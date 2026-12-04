@@ -16,7 +16,8 @@
 //! type's `+C0` flags for the common tail; its `+20` hook is null and its
 //! `+1C` hook is `FUN_00447C90`. A type whose flags hold `0x400` (26, 28)
 //! still crushes what it touches (`FUN_0040D920` -> `FUN_0040D9B0`).
-//! Swimmers (Sub-F) fly instead; see `possessed_swimmer_visit`.
+//! Swimmers (Sub-F) and flyers (Sub-G) fly instead; see
+//! `possessed_flight_visit`.
 
 use super::*;
 use crate::common_mover::environment::{
@@ -30,18 +31,23 @@ use crate::common_mover::type9_attitude::{
 };
 use crate::common_mover::{apply_sub_b_lateral_raw, SubAPropulsionRuntime};
 use crate::damage::velocity_delta_impact_raw;
+use crate::entity_view_detail::FULL_DETAIL_STATE_BIT;
+use crate::gkl_common_mover::component_outputs::{advance_sub_k, advance_sub_l};
 use crate::hover::{apply_horizontal_velocity_raw, q31_mul, steering_step_raw, HoverPhysicsConfig};
 use crate::intro2_common_mover::Intro2KlComponents;
 use crate::intro2_native_ballistic_aim::{NativeBallisticAimError, PossessedFire};
 use crate::native_entity_weapons::launch::emitter_basis_q31;
+use crate::player::{fly_manual_pitch_delta_raw, FuelWarningCadence};
 use crate::resource_cache::ResourceCache;
 use crate::static_contact::{
     apply_contact_response_raw, scan_deepest_static_contact, static_contact_subject_eligible,
     StaticContactQuery,
 };
+use crate::sub_g_runtime::{plan_type13_sub_g_frame, Type13SubGFrameRequest};
 use crate::sub_h_external_frame::completion_sound_pitch_16_16;
 use crate::weapon_inventory::{Ammunition, WeaponInventory};
-use v2k_formats::collision::SubFSwimmingDescriptor;
+use crate::world_fx::FUEL_EXHAUSTED_SOUND_ID;
+use v2k_formats::collision::SubDSteeringDescriptor;
 
 /// `FUN_00444CF0`'s Sub-D rate numerator.
 const PLAYER_CONTROL_STEERING_NUMERATOR: i32 = 0x34;
@@ -50,8 +56,19 @@ const PLAYER_CONTROL_STEERING_NUMERATOR: i32 = 0x34;
 pub struct PossessedBodyFrame<'a> {
     /// The reader's turn channel (`+280`).
     pub turn_channel: i16,
-    /// The reader's throttle channel (`+288`): only its sign drives.
+    /// The reader's throttle channel (`+288`): a ground body takes its sign,
+    /// a flyer's lift its size.
     pub throttle_q16: i32,
+    /// The reader's pitch channel (`+282`) with its powered trim; a flyer's
+    /// Sub-G takes it.
+    pub pitch_channel: i16,
+    /// The craft's tank (controller `+88`), which a flyer's flight burns.
+    pub fuel_raw: &'a mut i32,
+    pub fuel_warning: &'a mut FuelWarningCadence,
+    /// What the flight's fuel asks the session to say.
+    pub fuel_cue: &'a mut Option<PossessedFuelCue>,
+    /// Set when a shot asks for `FUN_004147A0`'s event 9.
+    pub firing_hint: &'a mut bool,
     pub elapsed_micros: u32,
     pub terrain: &'a TerrainGrid,
     pub terrain_objects: &'a v2k_formats::anim_frames::TerrainObjectTable,
@@ -64,6 +81,15 @@ pub struct PossessedBodyFrame<'a> {
     /// The controller's weapon list: an armed body fires with slot 0.
     pub weapons: &'a mut WeaponInventory,
     pub world_fx: &'a mut WorldFx,
+}
+
+/// `FUN_00445310`'s fuel messages for a possessed flyer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PossessedFuelCue {
+    /// Message `0xE0` and its sound, under 10000.
+    Low,
+    /// Message `0x0B`: the tank was empty and the body hovers again.
+    Empty,
 }
 
 /// A value the possessed body's visit needs that the port does not hold.
@@ -86,6 +112,8 @@ pub enum PossessedBodyBlock {
     StaticScan,
     /// The swim step (`FUN_004236D0`) stopped.
     Swim,
+    /// The flight's Sub-G step (`FUN_0041A690`) stopped.
+    Flight,
 }
 
 /// A static-model contact the visit responded to, for its hook and
@@ -127,8 +155,11 @@ impl EntityManager {
             .type_runtime_metadata(entity_type)
             .cloned()
             .ok_or(PossessedBodyBlock::Components)?;
-        if let RetailRuntimeValue::Known(Some(sub_f)) = metadata.sub_f_swimming_descriptor {
-            return self.possessed_swimmer_visit(id, sub_f, &metadata, frame);
+        if matches!(
+            metadata.sub_c_lift_descriptor,
+            RetailRuntimeValue::Known(None)
+        ) {
+            return self.possessed_flight_visit(id, &metadata, frame);
         }
         let (
             RetailRuntimeValue::Known(Some(sub_a)),
@@ -306,6 +337,7 @@ impl EntityManager {
             &metadata,
             frame.weapons,
             frame.world_fx,
+            frame.firing_hint,
             FireVisit {
                 fire_micros: frame.fire_micros,
                 elapsed_micros: elapsed,
@@ -435,27 +467,30 @@ impl EntityManager {
         possessed_static_contact(entity, frame, effective_flags & 0x400 != 0)
     }
 
-    /// A swimmer (Sub-F, no Sub-C or Sub-I). Its first visit is the hover
-    /// integrator, which finds no lift and asks for the TAB hook
-    /// (`FUN_00447970`): the flight style replaces the Hovering one and the
-    /// swim step does not run. Every later visit is the flight integrator
-    /// (`FUN_00445310`), where Sub-D turns heading and roll, nothing drives
-    /// and Player Control then steps Sub-K and Sub-F.
-    fn possessed_swimmer_visit(
+    /// A body without Sub-C: a swimmer (Sub-F) or a flyer (Sub-G). Its first
+    /// visit is the hover integrator, which finds no lift and asks for the
+    /// TAB hook (`FUN_00447970`): the flight style replaces the Hovering one
+    /// and Player Control returns. Every later visit is the flight integrator
+    /// (`FUN_00445310`), where Sub-D turns heading and roll. A flyer's Sub-G
+    /// lifts while the craft's tank holds fuel; with an empty tank it asks
+    /// for the Hovering style again. A swimmer burns nothing and nothing
+    /// drives it until Player Control steps Sub-K and Sub-F.
+    fn possessed_flight_visit(
         &mut self,
         id: u32,
-        sub_f: SubFSwimmingDescriptor,
         metadata: &EntityTypeRuntimeMetadata,
-        frame: PossessedBodyFrame<'_>,
+        mut frame: PossessedBodyFrame<'_>,
     ) -> Result<Option<PossessedStaticContact>, PossessedBodyBlock> {
         let elapsed = frame.elapsed_micros.min(RETAIL_FRAME_DELTA_MAX_US);
         let (
             RetailRuntimeValue::Known(sub_b),
             RetailRuntimeValue::Known(Some(sub_d)),
+            RetailRuntimeValue::Known(sub_f),
             RetailRuntimeValue::Known(gkl),
         ) = (
             metadata.sub_b_lateral_descriptor,
             metadata.sub_d_steering_descriptor,
+            metadata.sub_f_swimming_descriptor,
             metadata.common_mover_gkl_payloads,
         )
         else {
@@ -501,23 +536,46 @@ impl EntityManager {
         let heading = heading_before.wrapping_sub(step);
         let position_raw = entity.position_raw();
         let mut velocity_raw = entity.velocity_raw();
-        let fish = entity
-            .shared_fish_runtime
-            .as_mut()
-            .ok_or(PossessedBodyBlock::Components)?;
-        fish.sub_d_runtime.yaw_rate_raw = i32::from(frame.turn_channel)
-            * PLAYER_CONTROL_STEERING_NUMERATOR
+        let runtime = sub_d_runtime(entity).ok_or(PossessedBodyBlock::Components)?;
+        runtime.yaw_rate_raw = i32::from(frame.turn_channel) * PLAYER_CONTROL_STEERING_NUMERATOR
             / sub_d.steering_divisor_raw;
-        fish.sub_d_runtime.last_yaw_step_raw = step;
+        runtime.last_yaw_step_raw = step;
+        // The flight integrator couples every yaw step into the roll.
         if flying {
-            // The flight integrator couples every yaw step into the roll.
             roll = roll.wrapping_sub(step);
         } else if let Some(sub_b) = sub_b {
             apply_sub_b_lateral_raw(sub_b, previous.lateral, &mut velocity_raw, elapsed);
         }
-        let fire_angles = [heading, pitch, roll];
+
+        // A flyer's lift, or the dry tank's way back to the Hovering style.
+        let mut dry = false;
+        if flying && sub_f.is_none() {
+            if *frame.fuel_raw > 0 {
+                possessed_lift(
+                    entity,
+                    &mut frame,
+                    FlightLift {
+                        descriptor: gkl.sub_g.ok_or(PossessedBodyBlock::Components)?,
+                        sub_d,
+                        basis: previous,
+                        elapsed_micros: elapsed,
+                        active_model_extent_raw,
+                        velocity_raw: &mut velocity_raw,
+                        pitch_raw: &mut pitch,
+                        roll_raw: &mut roll,
+                    },
+                )?;
+            } else {
+                dry = true;
+                frame
+                    .world_fx
+                    .queue_fixed_positional_sound_raw(FUEL_EXHAUSTED_SOUND_ID, position_raw);
+                *frame.fuel_cue = Some(PossessedFuelCue::Empty);
+            }
+        }
         if !flying {
             // The Hovering style's attitude, from the turned pose.
+            let fire_angles = [heading, pitch, roll];
             let attitude = plan_type9_terrain_attitude_raw(Type9TerrainAttitudeInput {
                 terrain: frame.terrain,
                 position_raw,
@@ -534,22 +592,47 @@ impl EntityManager {
                 effective_elapsed_micros: elapsed,
             });
             [pitch, roll] = [attitude.pitch_raw, attitude.roll_raw];
+            possessed_fire(
+                entity,
+                metadata,
+                frame.weapons,
+                frame.world_fx,
+                frame.firing_hint,
+                FireVisit {
+                    fire_micros: frame.fire_micros,
+                    elapsed_micros: elapsed,
+                    angles: fire_angles,
+                    position_raw,
+                },
+            )?;
+        } else {
+            possessed_fire(
+                entity,
+                metadata,
+                frame.weapons,
+                frame.world_fx,
+                frame.firing_hint,
+                FireVisit {
+                    fire_micros: frame.fire_micros,
+                    elapsed_micros: elapsed,
+                    angles: [heading, pitch, roll],
+                    position_raw,
+                },
+            )?;
         }
-        possessed_fire(
-            entity,
-            metadata,
-            frame.weapons,
-            frame.world_fx,
-            FireVisit {
-                fire_micros: frame.fire_micros,
-                elapsed_micros: elapsed,
-                angles: fire_angles,
-                position_raw,
-            },
-        )?;
 
         let mut position_raw = position_raw;
-        if flying {
+        if !flying || dry {
+            // The style hook; Player Control returns before K, L and F.
+            entity.current_behavior_context = RetailRuntimeValue::Known(Some(
+                if flying {
+                    context.player_control_hovering()
+                } else {
+                    context.player_control_flying()
+                }
+                .ok_or(PossessedBodyBlock::Components)?,
+            ));
+        } else if let Some(sub_f) = sub_f {
             let fish = entity
                 .shared_fish_runtime
                 .as_mut()
@@ -559,7 +642,7 @@ impl EntityManager {
             if let Some(words) = gkl.sub_k {
                 fish.sub_k_smoothed_raw += (step - fish.sub_k_smoothed_raw) >> 2;
                 let [a, b] = words.map(usize::from);
-                let output = crate::gkl_common_mover::component_outputs::advance_sub_k(
+                let output = advance_sub_k(
                     [fish.variables[a] as i16, fish.variables[b] as i16],
                     fish.sub_k_smoothed_raw,
                     velocity_raw[1],
@@ -591,11 +674,23 @@ impl EntityManager {
             velocity_raw = body.velocity_raw;
             [pitch, roll] = [body.pitch_raw, body.roll_raw];
         } else {
-            entity.current_behavior_context = RetailRuntimeValue::Known(Some(
-                context
-                    .player_control_flying()
-                    .ok_or(PossessedBodyBlock::Components)?,
-            ));
+            let FlightParts { sub_k, sub_l } =
+                flight_parts(entity).ok_or(PossessedBodyBlock::Components)?;
+            let step = i32::from(step);
+            let sub_k = sub_k.filter(|_| gkl.sub_k.is_some());
+            let sub_k = sub_k.map(|(smoothed, output)| {
+                *smoothed += (step - *smoothed) >> 2;
+                (*smoothed, output)
+            });
+            if let (Some((target, exact, output)), Some(descriptor)) = (sub_l, gkl.sub_l) {
+                *exact = step;
+                target[1] = position_raw[1];
+                *output =
+                    advance_sub_l(*output, *exact, position_raw, *target, previous, descriptor);
+            }
+            if let Some((smoothed, output)) = sub_k {
+                *output = advance_sub_k(*output, smoothed, velocity_raw[1]);
+            }
         }
         self.finish_possessed_visit(
             id,
@@ -610,6 +705,168 @@ impl EntityManager {
                 carries: false,
             },
         )
+    }
+}
+
+/// What [`possessed_lift`] reads and turns.
+struct FlightLift<'a> {
+    descriptor: [u8; 104],
+    sub_d: SubDSteeringDescriptor,
+    basis: Type9BodyBasis,
+    elapsed_micros: u32,
+    active_model_extent_raw: u16,
+    velocity_raw: &'a mut [i16; 3],
+    pitch_raw: &'a mut i16,
+    roll_raw: &'a mut i16,
+}
+
+/// `FUN_00445310` with fuel: the assist near the surface and the throttle's
+/// lift burn the craft's tank (`FUN_00445A40`), join the Sub-G rate beside
+/// the manual pitch step, and `FUN_0041A690` flies the body.
+fn possessed_lift(
+    entity: &mut Entity,
+    frame: &mut PossessedBodyFrame<'_>,
+    FlightLift {
+        mut descriptor,
+        sub_d,
+        basis,
+        elapsed_micros,
+        active_model_extent_raw,
+        velocity_raw,
+        pitch_raw,
+        roll_raw,
+    }: FlightLift<'_>,
+) -> Result<(), PossessedBodyBlock> {
+    // Bound Sub-G only: every possessable flyer binds its wing word.
+    if descriptor[0x24] == 0 {
+        return Err(PossessedBodyBlock::Components);
+    }
+    // FUN_00401BB0's write to the flyers' shared +1C.
+    if let Some(limit) = entity
+        .intro2_flyer_frame_owner
+        .as_ref()
+        .and_then(|flyer| flyer.sub_g_target_limit_raw)
+    {
+        descriptor[0x1c..0x20].copy_from_slice(&limit.to_le_bytes());
+    }
+    let RetailRuntimeValue::Known(Some(mut sub_g)) = entity.sub_g_06070_runtime else {
+        return Err(PossessedBodyBlock::Components);
+    };
+    let position_raw = entity.position_raw();
+    let sea = frame
+        .terrain
+        .water_enabled()
+        .then(|| f32::from(frame.terrain.sea_level_raw()));
+    let surface_raw = vtol_ride_surface_probes_raw(
+        frame.terrain,
+        position_raw,
+        sea,
+        frame.water_enabled,
+        frame.retail_tick,
+    )[0];
+    let clearance_raw =
+        i32::from(position_raw[1]) - i32::from(active_model_extent_raw >> 1) - surface_raw;
+    let lift =
+        crate::vtol::altitude_assist_raw(clearance_raw, i32::from(velocity_raw[1]), basis.up[1])
+            + ((frame.throttle_q16.wrapping_mul(19)) >> 16);
+    let burn = crate::vtol::fuel_burn_raw(lift, elapsed_micros);
+    *frame.fuel_raw = frame.fuel_raw.saturating_sub(burn.max(0)).max(0);
+    let rate_min_raw = i32::from_le_bytes(descriptor[0x10..0x14].try_into().expect("four bytes"));
+    sub_g.apply_possessed_flight_words(
+        rate_min_raw.wrapping_add(lift),
+        fly_manual_pitch_delta_raw(
+            elapsed_micros,
+            frame.pitch_channel,
+            sub_d.steering_divisor_raw,
+        ),
+    );
+    let outcome = plan_type13_sub_g_frame(Type13SubGFrameRequest {
+        descriptor: &descriptor,
+        runtime: sub_g,
+        reverse_write: None,
+        position_raw,
+        velocity_raw: *velocity_raw,
+        pitch_raw: *pitch_raw,
+        roll_raw: *roll_raw as u16,
+        retained_body_basis: basis,
+        active_model_extent_raw,
+        self_mass_raw: entity.mass_raw,
+        attached_cargo_mass: 0,
+        capability_flags: entity.capability_flags,
+        height_policy: crate::vtol::VtolHeightPolicy::RetailAttenuation,
+        terrain: frame.terrain,
+        waves_enabled: frame.water_enabled,
+        retail_tick: frame.retail_tick,
+        elapsed_micros,
+    })
+    .map_err(|_| PossessedBodyBlock::Flight)?;
+    entity.sub_g_06070_runtime = RetailRuntimeValue::Known(Some(outcome.runtime));
+    // The flyers' model reads Sub-G's wing word from their owner.
+    if let (Some(flyer), RetailRuntimeValue::Known(outputs)) = (
+        &mut entity.intro2_flyer_frame_owner,
+        outcome.runtime.animation_outputs_raw(),
+    ) {
+        flyer.wing_var1 = i32::from(outputs[0]);
+    }
+    *velocity_raw = outcome.velocity_raw;
+    *pitch_raw = outcome.pitch_raw;
+    *roll_raw = outcome.roll_raw as i16;
+    if let Some(sound) = outcome.sound {
+        frame.world_fx.queue_networked_positional_sound_raw_at_rate(
+            sound.sound_id,
+            sound.position_raw,
+            sound.rate_q16,
+        );
+    }
+    if frame
+        .fuel_warning
+        .poll_powered(*frame.fuel_raw, frame.retail_tick as i32)
+    {
+        *frame.fuel_cue = Some(PossessedFuelCue::Low);
+    }
+    Ok(())
+}
+
+/// A flyer's Sub-K (smoothed turn, model words) and Sub-L (target, exact
+/// drive, model words), where its native owner keeps them.
+pub(crate) struct FlightParts<'a> {
+    pub sub_k: Option<(&'a mut i32, &'a mut [i16; 2])>,
+    pub sub_l: Option<(&'a mut [i16; 3], &'a mut i32, &'a mut [i16; 2])>,
+}
+
+pub(crate) fn flight_parts(entity: &mut Entity) -> Option<FlightParts<'_>> {
+    macro_rules! degkl {
+        ($runtime:expr) => {{
+            let runtime = $runtime;
+            FlightParts {
+                sub_k: Some((
+                    &mut runtime.sub_k_smoothed_raw,
+                    &mut runtime.sub_k_output_raw,
+                )),
+                sub_l: Some((
+                    &mut runtime.sub_l_target_raw,
+                    &mut runtime.sub_l_exact_raw,
+                    &mut runtime.sub_l_output_raw,
+                )),
+            }
+        }};
+    }
+    match entity.entity_type {
+        5 | 10 | 29 | 55 | 80 | 81 | 126 => {
+            entity.intro2_type10_runtime.as_mut().map(|r| degkl!(r))
+        }
+        57 => entity.intro2_type57_runtime.as_mut().map(|r| degkl!(r)),
+        13 => entity
+            .intro2_type13_common_mover_runtime
+            .as_mut()
+            .map(|r| degkl!(r)),
+        _ => entity
+            .intro2_flyer_frame_owner
+            .as_mut()
+            .map(|flyer| FlightParts {
+                sub_k: Some((&mut flyer.sub_k_smoothed_raw, &mut flyer.sub_k_output_raw)),
+                sub_l: None,
+            }),
     }
 }
 
@@ -639,6 +896,7 @@ fn possessed_fire(
     metadata: &EntityTypeRuntimeMetadata,
     weapons: &mut WeaponInventory,
     world_fx: &mut WorldFx,
+    firing_hint: &mut bool,
     FireVisit {
         fire_micros,
         elapsed_micros,
@@ -679,11 +937,30 @@ fn possessed_fire(
         2 | 32 | 38 | 119 | 129 => crate::native_type38::aim::fire_possessed_type38_family,
         12 | 127 => crate::native_type12::aim::fire_possessed_type12_family,
         30 | 33 => crate::native_type30::aim::fire_possessed_type30_family,
+        5 | 10 | 29 | 55 | 80 | 81 | 126 => crate::intro2_type10::aim::fire_possessed_type10_family,
+        13 => crate::intro2_type13_aim::fire_possessed_type13,
+        15 | 39 | 87 | 108 => crate::intro2_flyer_aim::fire_possessed_flyer,
+        57 => crate::intro2_type57::aim::fire_possessed_type57,
         _ => return Err(PossessedBodyBlock::Weapon),
     };
     let (shots, sound) =
         emitter(entity, Some(metadata), fire).map_err(|_| PossessedBodyBlock::Weapon)?;
     weapons.store_infinite_budget(0, shots);
+    // FUN_004147A0: a capability-8 body drawn in full detail pulses its Sub-G
+    // wings on a shot (FUN_0041B9D0) and asks for event 9.
+    if shots != 0
+        && entity.capability_flags & 8 != 0
+        && entity
+            .collision
+            .state_flags_at_0x08
+            .masked(FULL_DETAIL_STATE_BIT)
+            != RetailRuntimeValue::Known(0)
+    {
+        if let RetailRuntimeValue::Known(Some(sub_g)) = &mut entity.sub_g_06070_runtime {
+            sub_g.apply_collision_pulse_1b9d0();
+        }
+        *firing_hint = true;
+    }
     if let Some(sound) = sound {
         world_fx.queue_networked_positional_sound_raw(sound, position_raw);
     }
@@ -708,6 +985,22 @@ fn fire_possessed_gunner(
 /// The body's own Sub-D runtime, where its native owner keeps it.
 fn sub_d_runtime(entity: &mut Entity) -> Option<&mut Type9SubDRuntime> {
     match entity.entity_type {
+        5 | 10 | 29 | 55 | 80 | 81 | 126 => entity
+            .intro2_type10_runtime
+            .as_mut()
+            .map(|runtime| &mut runtime.sub_d_runtime),
+        57 => entity
+            .intro2_type57_runtime
+            .as_mut()
+            .map(|runtime| &mut runtime.sub_d_runtime),
+        13 => entity
+            .intro2_type13_common_mover_runtime
+            .as_mut()
+            .map(|runtime| &mut runtime.sub_d_runtime),
+        14 | 15 | 39 | 41 | 87 | 108 => entity
+            .intro2_flyer_frame_owner
+            .as_mut()
+            .map(|runtime| &mut runtime.sub_d_runtime),
         16 | 128 => entity
             .intro2_type16_runtime
             .as_mut()
@@ -1016,6 +1309,10 @@ impl EntityManager {
             return false;
         };
         entity.current_behavior_context = RetailRuntimeValue::Known(Some(context));
+        // FUN_00446530 turns a Sub-G's terrain attitude off, for good.
+        if let RetailRuntimeValue::Known(Some(sub_g)) = &mut entity.sub_g_06070_runtime {
+            sub_g.turn_terrain_attitude_off();
+        }
         for slot in [
             crate::actor_task_owner::ActorTaskSlot::Tertiary,
             crate::actor_task_owner::ActorTaskSlot::Secondary,

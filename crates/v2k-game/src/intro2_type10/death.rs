@@ -175,6 +175,17 @@ pub fn publish_intro2_type10_standard_death(
     id: u32,
     world_fx: &mut WorldFx,
 ) -> Result<Option<Intro2Type10TumbleOwner>, Intro2Type10DeathBlock> {
+    publish_tumble(manager, id, world_fx, false)
+}
+
+/// `released`: a possessed body's `FUN_00446D70` reinstall, whose `10C10`
+/// prefix already ran under Player Control, so only `AC60`'s alternate is left.
+pub(crate) fn publish_tumble(
+    manager: &mut EntityManager,
+    id: u32,
+    world_fx: &mut WorldFx,
+    released: bool,
+) -> Result<Option<Intro2Type10TumbleOwner>, Intro2Type10DeathBlock> {
     use Intro2Type10DeathBlock as Block;
     let entity = manager
         .iter_all()
@@ -183,7 +194,8 @@ pub fn publish_intro2_type10_standard_death(
     if !intro2_type10_allocation_authenticates(entity) {
         return Err(Block::Allocation);
     }
-    if bits(entity, REMOTE_OWNED_STATE_BIT | DYING_STATE_BIT)? != 0 {
+    let dying = if released { 0 } else { DYING_STATE_BIT };
+    if bits(entity, REMOTE_OWNED_STATE_BIT | dying)? != 0 {
         return Ok(None);
     }
     let profile = super::type10_profile(entity).ok_or(Block::Allocation)?;
@@ -202,20 +214,22 @@ pub fn publish_intro2_type10_standard_death(
     };
     // Exact +2C is null for these living/failed Search styles, and both
     // alternate styles. An arbitrary null-looking foreign style is not admitted.
-    if !matches!(
-        context.active_style().style_address(),
-        0x4c7a50
-            | 0x4c7a98
-            | 0x4c7ae0
-            | 0x4c7bb8
-            | 0x4c7c00
-            | 0x4c74f8
-            | 0x4c7c48
-            | 0x4c7c90
-            | 0x4c7cd8
-            | 0x4c7618
-            | 0x4c7660
-    ) {
+    if !released
+        && !matches!(
+            context.active_style().style_address(),
+            0x4c7a50
+                | 0x4c7a98
+                | 0x4c7ae0
+                | 0x4c7bb8
+                | 0x4c7c00
+                | 0x4c74f8
+                | 0x4c7c48
+                | 0x4c7c90
+                | 0x4c7cd8
+                | 0x4c7618
+                | 0x4c7660
+        )
+    {
         return Err(Block::Runtime("unaudited death style"));
     }
     let program = audited_behavior_program(11).ok_or(Block::Metadata)?;

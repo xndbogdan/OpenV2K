@@ -1252,6 +1252,11 @@ struct PossessionFrame<'a> {
     weapons: &'a mut WeaponInventory,
     elapsed_micros: u32,
     retail_tick: u32,
+    /// The craft's tank and its warning clock, which a possessed flyer's
+    /// flight uses.
+    fuel_raw: &'a mut i32,
+    fuel_warning: &'a mut FuelWarningCadence,
+    self_righting: u8,
     /// The player a possessed death's explosion reaches.
     player_hull: &'a mut PlayerHull,
     extra_lives: u8,
@@ -1317,7 +1322,7 @@ fn take_over_possession_target(
 /// (`FUN_00409460`) and its end (`FUN_00409420`). A body gone without that
 /// death leaves the controller bodiless, which the frame's end turns into the
 /// player's death (`FUN_0044FFA0` -> `FUN_00450980`).
-fn advance_possession(frame: PossessionFrame<'_>) {
+fn advance_possession(frame: PossessionFrame<'_>) -> Option<v2k_game::entity::PossessedFuelCue> {
     let PossessionFrame {
         em,
         tasks,
@@ -1339,7 +1344,12 @@ fn advance_possession(frame: PossessionFrame<'_>) {
         retail_tick,
         player_hull,
         extra_lives,
+        fuel_raw,
+        fuel_warning,
+        self_righting,
     } = frame;
+    let mut fuel_cue = None;
+    let mut firing_hint = false;
     // A death inside a damage call since the last visit released the body.
     let mut released = tasks.possession_released.take();
     if let Some(custody) = tasks.possession {
@@ -1399,25 +1409,33 @@ fn advance_possession(frame: PossessionFrame<'_>) {
                 .and_then(|level| level.raw_u32(0x84))
                 .unwrap_or(0)
                 != 0;
-            let turn_channel =
-                em.iter_all()
-                    .find(|entity| entity.id == state.body)
-                    .map_or(0, |body| {
-                        let [heading, pitch, _] = body.rotation_heading_pitch_roll_raw();
-                        let flying = matches!(
-                            body.current_behavior_context,
-                            RetailRuntimeValue::Known(Some(context))
-                                if context.active_style().style_address()
-                                    == v2k_game::terrain_contact::PLAYER_CONTROL_VTOL_STYLE_ADDRESS
-                        );
-                        channels.body_turn_raw(heading, pitch, flying)
-                    });
+            let (turn_channel, pitch_channel) = em
+                .iter_all()
+                .find(|entity| entity.id == state.body)
+                .map_or((0, 0), |body| {
+                    let [heading, pitch, _] = body.rotation_heading_pitch_roll_raw();
+                    let flying = matches!(
+                        body.current_behavior_context,
+                        RetailRuntimeValue::Known(Some(context))
+                            if context.active_style().style_address()
+                                == v2k_game::terrain_contact::PLAYER_CONTROL_VTOL_STYLE_ADDRESS
+                    );
+                    (
+                        channels.body_turn_raw(heading, pitch, flying),
+                        channels.body_pitch_raw(heading, pitch, self_righting),
+                    )
+                });
             let visit = match (cache.level_terrain(), cache.terrain_objects()) {
                 (Some(terrain), Some(terrain_objects)) => em.possessed_body_player_control(
                     state.body,
                     v2k_game::entity::PossessedBodyFrame {
                         turn_channel,
                         throttle_q16: channels.throttle_q16,
+                        pitch_channel,
+                        fuel_raw,
+                        fuel_warning,
+                        fuel_cue: &mut fuel_cue,
+                        firing_hint: &mut firing_hint,
                         elapsed_micros,
                         terrain,
                         terrain_objects,
@@ -1431,6 +1449,9 @@ fn advance_possession(frame: PossessionFrame<'_>) {
                 ),
                 _ => Err(v2k_game::entity::PossessedBodyBlock::Components),
             };
+            if firing_hint {
+                notifications.queue_infected_firing_hint(retail_tick as i32);
+            }
             match visit {
                 Ok(None) => {}
                 Ok(Some(contact)) => {
@@ -1515,6 +1536,7 @@ fn advance_possession(frame: PossessionFrame<'_>) {
         tasks.possession.map_or(0, |custody| custody.state.body),
         std::sync::atomic::Ordering::Relaxed,
     );
+    fuel_cue
 }
 
 /// `FUN_004097A0`: the MindBall's two rings of model 243.
@@ -9712,7 +9734,7 @@ fn run_game(
                         || specialized_actor_tasks.possession_released.is_some()
                         || mind_ball.is_some()
                     {
-                        advance_possession(PossessionFrame {
+                        let fuel_cue = advance_possession(PossessionFrame {
                             em,
                             tasks: &mut specialized_actor_tasks,
                             cache: &mut session.cache,
@@ -9742,7 +9764,25 @@ fn run_game(
                             retail_tick,
                             player_hull: &mut player_hull,
                             extra_lives: player_campaign_progress.extra_lives(),
+                            fuel_raw: &mut player_craft.fuel_raw,
+                            fuel_warning: &mut fuel_warning_cadence,
+                            self_righting: config.self_righting,
                         });
+                        match fuel_cue {
+                            Some(v2k_game::entity::PossessedFuelCue::Low) => {
+                                gameplay_notifications.queue_fuel_low(retail_tick as i32);
+                                GlobalSoundRuntime::new(
+                                    &session.cache,
+                                    &mut world_fx,
+                                    sound_manager.as_mut(),
+                                )
+                                .play_global_sound(FUEL_LOW_SOUND_ID);
+                            }
+                            Some(v2k_game::entity::PossessedFuelCue::Empty) => {
+                                gameplay_notifications.queue_fuel_empty(retail_tick as i32);
+                            }
+                            None => {}
+                        }
                     }
                     if controlled_player_callback_active
                         && hull_warning_cadence
@@ -11638,15 +11678,40 @@ fn run_game(
                         retail_tick,
                         actor_tasks: &mut specialized_actor_tasks,
                     };
-                    if contact_frame
+                    if let Some(custody) = contact_frame
                         .actor_tasks
                         .possession
-                        .is_some_and(|custody| custody.state.body == id)
+                        .filter(|custody| custody.state.body == id)
                     {
-                        // A possessed body has no terrain or water contact (its state
-                        // lacks 0x10000) and its static response ran in its Player
-                        // Control visit; its type's own phases must not see Player
+                        // A possessed flyer or swimmer keeps its terrain and water
+                        // contact; the static response ran in its Player Control
+                        // visit, and its type's own phases must not see Player
                         // Control's style. Its pairs take FUN_00447D70.
+                        match v2k_game::possession::live::resolve_surface_contact(
+                            &mut contact_frame,
+                            custody,
+                            v2k_game::native_actor_capture::pair::PlayingPlayerContact {
+                                craft: Some(&player_craft),
+                                hull: &mut player_hull,
+                                extra_lives: RetailRuntimeValue::Known(
+                                    player_campaign_progress.extra_lives(),
+                                ),
+                            },
+                        ) {
+                            Ok(None) => {}
+                            Ok(released) => {
+                                contact_frame.actor_tasks.possession = None;
+                                contact_frame.actor_tasks.possession_released = released;
+                                continue;
+                            }
+                            Err(block) => {
+                                if possession_stops_reported.insert("possessed surface contact") {
+                                    eprintln!(
+                                        "Possession: the possessed body's surface contact stopped: {block:?}"
+                                    );
+                                }
+                            }
+                        }
                         let pairs = v2k_game::intro2_type17::pair::resolve_type17_active_contacts_with_playing(
                             &mut contact_frame,
                             id,

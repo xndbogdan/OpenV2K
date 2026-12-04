@@ -415,6 +415,20 @@ impl BehaviorContextRuntime {
         )
     }
 
+    /// `FUN_004479F0`: the flight style's way back to the Hovering style, on
+    /// the same context.
+    pub fn player_control_hovering(self) -> Option<Self> {
+        let program = behavior_program(24)?;
+        Self::named_audited(
+            program,
+            program.initial_style_table_index_raw,
+            self.choice_list_source,
+            self.target_handle_at_0x08,
+            self.auxiliary_word_at_0x0c,
+            program.initial_style,
+        )
+    }
+
     /// `FUN_0040ABE0` with a request's list: as
     /// [`Self::from_fresh_weighted_selection`], with that list as the source.
     pub(crate) fn from_fresh_weighted_selection_from(

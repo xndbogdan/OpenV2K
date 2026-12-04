@@ -141,6 +141,11 @@ fn replay(
         let frame = PossessedBodyFrame {
             turn_channel: channels[0] as i16,
             throttle_q16: channels[1],
+            pitch_channel: 0,
+            fuel_raw: &mut 0,
+            fuel_warning: &mut Default::default(),
+            fuel_cue: &mut None,
+            firing_hint: &mut false,
             elapsed_micros: 20_000,
             terrain: session.cache.terrain().unwrap(),
             terrain_objects: session.cache.terrain_objects().unwrap(),

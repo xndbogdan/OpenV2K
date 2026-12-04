@@ -489,6 +489,22 @@ fn reselect(
     .map_err(Intro2Type57Block::Constructor)
 }
 
+/// `FUN_0040AC60` on a released possessed body: its own behavior again.
+pub(crate) fn release_possessed(
+    manager: &mut EntityManager,
+    id: u32,
+    world_fx: &mut WorldFx,
+) -> Result<Intro2Type57Owner, Intro2Type57Block> {
+    let metadata = manager
+        .iter_all()
+        .find(|entity| entity.id == id)
+        .and_then(|entity| manager.type_runtime_metadata(entity.entity_type))
+        .cloned()
+        .ok_or(Intro2Type57Block::Allocation)?;
+    reselect(manager, id, &metadata, world_fx)?;
+    Intro2Type57Owner::adopt(manager, id)
+}
+
 pub(super) fn commit_motion(entity: &mut Entity, dt: u32) -> Result<(), Intro2Type57Block> {
     let state = bits(entity, COMMON_MASTER_MOTION_REQUIRED_STATE_MASK)?;
     let motion = plan_common_master_motion(entity.position_raw(), entity.velocity_raw(), state, dt);

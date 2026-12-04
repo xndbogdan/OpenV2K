@@ -9,18 +9,27 @@ use crate::class49_terminal::{
 };
 use crate::damage::{DamageDeliveryRecord, DamagePacket};
 use crate::entity::{EntityManager, PossessedStaticContact};
-use crate::entity_collision_state::{RetailRuntimeValue, DYING_STATE_BIT};
+use crate::entity_collision_state::{
+    active_model_slot_from_state_flags, RetailRuntimeValue, DYING_STATE_BIT,
+};
+use crate::flying_surface_contact::resolve_null_hook_flying_surface;
 use crate::gameplay_notifications::GameplayNotifications;
+use crate::intro2_contacts::Intro2ContactFrame;
 use crate::intro2_radial::Intro2RadialTerminalCall;
 use crate::live_actor_checked_damage::{
     apply_live_actor_checked_damage_with_split, LethalSplitRequest, LiveActorDamageEntry,
     LiveActorDamageFeedback, LiveActorDamageRequest, LiveActorDeathEntry, LiveActorDeathResult,
 };
+use crate::native_actor_capture::pair::PlayingPlayerContact;
 use crate::player_hull::PlayerHull;
 use crate::resource_cache::ResourceCache;
 use crate::specialized_actor_task_production::SpecializedActorTaskScheduler;
 use crate::static_damage::{StaticCraterOutcome, StaticDamageOutcome, StaticDamageScheduler};
+use crate::terrain_contact::PLAYER_CONTROL_TERRAIN_DAMAGE_DELIVERY;
+use crate::whole_body_surface::nearest_cell_material_code;
+use crate::world_fx::TerrainCollisionContext;
 use crate::world_fx::WorldFx;
+use std::cell::RefCell;
 
 /// `FUN_00447C90`'s strength scale: the settings word `+40` it reads, as the
 /// craft's own static hook.
@@ -141,8 +150,17 @@ fn release_with(
                     | NativeExplosionSourceProfile::Type71Gunner
                     // 19 and 20 take class1, 117 class63.
                     | NativeExplosionSourceProfile::ExplodingFish(_)
+                    // 80, 81 and 126 take class63; 13, 14 and 39 class1.
+                    | NativeExplosionSourceProfile::Type10Carrier(_)
+                    | NativeExplosionSourceProfile::Intro2Type13
+                    | NativeExplosionSourceProfile::ExplodingFlyer(_)
             )
         });
+    let entity_type = world
+        .entities
+        .iter_all()
+        .find(|entity| entity.id == body)
+        .map(|entity| entity.entity_type);
     let swimmer = world.entities.iter_all().any(|entity| {
         entity.id == body && crate::shared_fish::is_hostile_swimmer(entity.entity_type)
     });
@@ -177,6 +195,15 @@ fn release_with(
             }
             None => Some("dying alternate: an explosion outside a death".to_owned()),
         }
+    } else if dying
+        && matches!(
+            entity_type,
+            Some(5 | 10 | 29 | 55 | 57 | 15 | 87 | 108 | 41)
+        )
+    {
+        publish_flyer_alternate(world, body, entity_type.unwrap_or_default())
+            .err()
+            .map(|block| format!("dying alternate: {block}"))
     } else if dying && swimmer {
         // 21, 25 and 37 flip over and die (class12) under their fish owner.
         crate::shared_fish::publish_possessed_shark_alternate(world.entities, body, world.world_fx)
@@ -294,6 +321,63 @@ fn release_with(
     }
 }
 
+/// A released flyer's dying alternate under its own owner: class11's tumble
+/// (5, 10, 29, 55, 57), class2's quiet end (15, 87, 108) or class12 (41).
+fn publish_flyer_alternate(
+    world: &mut PossessionWorld<'_>,
+    body: u32,
+    entity_type: u32,
+) -> Result<(), String> {
+    match entity_type {
+        57 => {
+            let owner = crate::intro2_type57::death::publish_tumble(
+                world.entities,
+                body,
+                world.world_fx,
+                true,
+            )
+            .map_err(|block| format!("{block:?}"))?
+            .ok_or("remote body")?;
+            world.tasks.register_intro2_type57_tumble(owner);
+        }
+        41 => {
+            let owner = crate::intro2_flyers_live::publish_type41_dying(
+                world.entities,
+                body,
+                world.world_fx,
+                true,
+            )?
+            .publication
+            .ok_or("no class12 owner")?;
+            world.tasks.register_intro2_flyer(owner);
+        }
+        15 | 87 | 108 => {
+            let allocation =
+                crate::native_flying_surface_contact::publish_native_flyer_quiet_death(
+                    world.entities,
+                    body,
+                    world.world_fx,
+                    true,
+                )
+                .map_err(|block| format!("{block:?}"))?
+                .ok_or("remote body")?;
+            world.tasks.retire_native_flyer_quiet_death(allocation);
+        }
+        _ => {
+            let owner = crate::intro2_type10::death::publish_tumble(
+                world.entities,
+                body,
+                world.world_fx,
+                true,
+            )
+            .map_err(|block| format!("{block:?}"))?
+            .ok_or("remote body")?;
+            world.tasks.register_intro2_type10_tumble(owner);
+        }
+    }
+    Ok(())
+}
+
 /// Why a possessed body's static contact or death stopped.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PossessedContactBlock {
@@ -304,6 +388,151 @@ pub enum PossessedContactBlock {
     Death(&'static str),
     /// The hold has a row that is not a captor's own.
     Cargo,
+}
+
+/// `FUN_00411AD0`'s solid and water phases for a possessed body that keeps
+/// state `0x10000` (the flyers and swimmers; walkers lack it). Both Player
+/// Control styles hold `FUN_00448280` at `+10` (force feedback and the
+/// selector-7 ground's damage) and nothing at `+14`.
+///
+/// `Ok(None)` also for a body 11AD0 skips. A death releases the body: the
+/// release is returned for the session's MindBall.
+pub fn resolve_surface_contact(
+    frame: &mut Intro2ContactFrame<'_>,
+    custody: PossessionCustody,
+    player: PlayingPlayerContact<'_>,
+) -> Result<Option<Released>, PossessedContactBlock> {
+    let id = custody.state.body;
+    let entity = frame
+        .entities
+        .iter_all()
+        .find(|entity| entity.id == id && entity.active)
+        .ok_or(PossessedContactBlock::Death("allocation"))?;
+    let RetailRuntimeValue::Known(state) = entity.collision.state_flags_at_0x08.masked(u32::MAX)
+    else {
+        return Err(PossessedContactBlock::Death("state"));
+    };
+    if state & 0x1_8000 != 0x1_8000
+        || state & 0x8800_1000 != 0
+        || entity.collision.subject_scan_gate_at_0x70 != RetailRuntimeValue::Known(0)
+    {
+        return Ok(None);
+    }
+    let entity_type = entity.entity_type as usize;
+    let model_id = entity
+        .model_in_slot(active_model_slot_from_state_flags(state))
+        .ok_or(PossessedContactBlock::Death("model"))?;
+    if frame
+        .resources
+        .global_model(model_id)
+        .is_none_or(|model| model.collision_radius_raw == 0)
+    {
+        return Ok(None);
+    }
+    let record = frame
+        .resources
+        .global_entity_type(entity_type)
+        .ok_or(PossessedContactBlock::Death("type record"))?;
+    let sound = |at| u16::from_le_bytes([record.raw_header[at], record.raw_header[at + 1]]);
+    let (solid_sound, water_sound) = (sound(0x86), sound(0x88));
+    // A death inside either damage call.
+    let released = RefCell::new(None);
+    let outcome = resolve_null_hook_flying_surface::<PossessedContactBlock, ()>(
+        frame,
+        id,
+        model_id,
+        solid_sound,
+        water_sound,
+        Some(player),
+        &mut false,
+        |death| {
+            let Class49WorldContext::Playing {
+                scheduler,
+                player_hull,
+                extra_lives,
+                active_terminal_calls,
+            } = death.world
+            else {
+                return Err(PossessedContactBlock::Death("Playing world"));
+            };
+            *released.borrow_mut() = Some(die(
+                &mut PossessionWorld {
+                    entities: death.entities,
+                    tasks: scheduler,
+                    world_fx: death.world_fx,
+                    retail_tick: death.retail_tick,
+                },
+                death.resources,
+                death.notifications,
+                custody,
+                PossessionBlast {
+                    static_damage: death.static_damage,
+                    player: Some((player_hull, extra_lives)),
+                    active_terminal_calls,
+                },
+            )?);
+            Ok(LiveActorDeathResult {
+                returned_nonzero: true,
+                publication: None,
+            })
+        },
+        |_, _| {},
+        |_, _, _, _| Ok(()),
+        |frame, id, normal_q12, player, _| {
+            let player = player.ok_or(PossessedContactBlock::Death("Playing world"))?;
+            let entity = frame
+                .entities
+                .iter_all()
+                .find(|entity| entity.id == id)
+                .ok_or(PossessedContactBlock::Death("allocation"))?;
+            let position = entity.position_raw();
+            let (_, haptic) = crate::player_contact_style::player_contact_haptic(
+                normal_q12,
+                entity.velocity_raw(),
+                HAPTIC_SCALE_RAW,
+            );
+            if let Some(haptic) = haptic {
+                crate::pad_vibration::submit(haptic.strength_raw);
+            }
+            let context = TerrainCollisionContext::from_current_level_cache(frame.resources)
+                .ok_or(PossessedContactBlock::Death("terrain"))?;
+            let material = nearest_cell_material_code(context.terrain, position[0], position[2]);
+            // A body already released by an earlier hit is no longer the
+            // controller's (FUN_00443AF0).
+            if context.ground_response_selectors[usize::from(material)] != 7
+                || released.borrow().is_some()
+            {
+                return Ok(());
+            }
+            let (death, _) = checked_damage(
+                &mut PossessionWorld {
+                    entities: &mut *frame.entities,
+                    tasks: &mut *frame.actor_tasks,
+                    world_fx: &mut *frame.world_fx,
+                    retail_tick: frame.retail_tick,
+                },
+                &mut *frame.resources,
+                &mut *frame.notifications,
+                PLAYER_CONTROL_TERRAIN_DAMAGE_DELIVERY,
+                custody,
+                PossessionBlast {
+                    static_damage: &mut *frame.static_damage,
+                    player: Some((player.hull, player.extra_lives)),
+                    active_terminal_calls: Vec::new(),
+                },
+            )?;
+            if death.is_some() {
+                *released.borrow_mut() = death;
+            }
+            Ok(())
+        },
+    );
+    match outcome {
+        Err(reason) => Err(PossessedContactBlock::Damage(format!(
+            "surface contact: {reason:?}"
+        ))),
+        Ok(_) => Ok(released.into_inner()),
+    }
 }
 
 /// The static contact's tail in `FUN_00412CF0`'s order: the style's `+1C`
@@ -477,10 +706,12 @@ pub fn die(
     let RetailRuntimeValue::Known(death_sound) = metadata.death_sound_id else {
         return Err(PossessedContactBlock::Death("death sound"));
     };
-    if entity.collision.constructor_sound_attachment_id_at_0x8c != RetailRuntimeValue::Known(None) {
+    if entity.collision.constructor_sound_attachment_id_at_0x8c == RetailRuntimeValue::Unresolved {
         return Err(PossessedContactBlock::Death("sound attachment"));
     }
     let entity = world.entities.entity_mut(body).expect("found above");
+    // 10C10 first stops the body's attached sound (15, 87 and 108 hold 11).
+    entity.collision.constructor_sound_attachment_id_at_0x8c = RetailRuntimeValue::Known(None);
     entity.collision.health_raw = RetailRuntimeValue::Known(0);
     entity
         .collision
@@ -539,7 +770,6 @@ pub fn hit_by_particle(
     blast: PossessionBlast<'_>,
 ) -> Result<Option<Released>, PossessedContactBlock> {
     use crate::damage::EntityHitEntry;
-    use crate::entity_collision_state::active_model_slot_from_state_flags;
     use crate::impact_reaction::{
         apply_impact_reaction, ImpactReactionBody, IMPACT_REACTION_ENABLED_STATE_BIT,
         IMPACT_REACTION_NETWORKED_STATE_BIT, IMPACT_REACTION_SUPPRESSED_STATE_BIT,

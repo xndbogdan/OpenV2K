@@ -742,3 +742,50 @@ fn state_bits_static(entity: &Entity, mask: u32) -> Result<u32, Intro2Type13Stat
         _ => Err(Intro2Type13StaticBlock::Runtime("state bits")),
     }
 }
+
+/// `FUN_0040AC60` on a released possessed Type13: `FUN_0040C690`'s path from
+/// the behavior it held before the takeover.
+pub(crate) fn release_possessed(
+    manager: &mut EntityManager,
+    id: u32,
+    world_fx: &mut WorldFx,
+) -> Result<(), &'static str> {
+    let metadata = manager
+        .type_runtime_metadata(super::TYPE13_ENTITY_TYPE)
+        .cloned()
+        .ok_or("metadata")?;
+    let entity = manager.entity_mut(id).ok_or("the body is gone")?;
+    let RetailRuntimeValue::Known(Some(context)) = entity.current_behavior_context else {
+        return Err("current style");
+    };
+    let predecessor = match context.active_style().style_address() {
+        0x004C_7A50 => Type13C690Predecessor::Class7Acquiring,
+        0x004C_7A98 => Type13C690Predecessor::Class7Pursuing,
+        0x004C_7930 => Type13C690Predecessor::Class5Aimless,
+        _ => return Err("unrecognized predecessor style for C690"),
+    };
+    let plan = plan_type13_variant0_c690(
+        Type13Variant0C690Request {
+            entity_type: entity.entity_type,
+            predecessor,
+            current_behavior_context: entity.current_behavior_context,
+            state_flags_raw: entity
+                .collision
+                .state_flags_at_0x08
+                .masked(TYPE13_C690_SUPPRESS_STATE_BIT | TYPE13_C690_DYING_STATE_BIT),
+            metadata: &metadata,
+        },
+        || u32::from(world_fx.next_shared_retail_random_u16()),
+    )
+    .map_err(|_| "C690 plan")?;
+    match plan {
+        Type13C690Reselection::SuppressedByEntityState => Ok(()),
+        Type13C690Reselection::Applied(planned) => {
+            publish_type13_reselected_initial_behavior(entity, &metadata, planned, || {
+                u32::from(world_fx.next_shared_retail_random_u16())
+            })
+            .map(drop)
+            .map_err(|_| "C690 publication")
+        }
+    }
+}

@@ -67,7 +67,7 @@ pub(crate) fn publish_native_flying_standard_death(
         57 => crate::intro2_type57::publish_intro2_type57_standard_death(manager, id, world_fx)
             .map(|owner| owner.map(NativeFlyingSurfaceDeathPublication::Type57))
             .map_err(NativeFlyingSurfaceDeathBlock::Type57)?,
-        15 | 87 | 108 => publish_native_flyer_quiet_death(manager, id, world_fx)?
+        15 | 87 | 108 => publish_native_flyer_quiet_death(manager, id, world_fx, false)?
             .map(NativeFlyingSurfaceDeathPublication::QuietDeath),
         // Type41's alternate class12 keeps the flyer owner ticking its fall.
         41 => crate::intro2_flyers_live::publish_type41_standard_death(manager, id, world_fx)
@@ -142,10 +142,13 @@ pub(crate) fn register_native_flying_death(
 
 /// Native15/87 authors alternate 2, not a falling corpse task. 10C10 stops
 /// sound11 before DB80/AC60 enters the zero-policy C470 terminal initializer.
-fn publish_native_flyer_quiet_death(
+/// `released`: a possessed body's `FUN_00446D70` reinstall, whose `10C10`
+/// prefix already ran under Player Control, so only `AC60`'s alternate is left.
+pub(crate) fn publish_native_flyer_quiet_death(
     manager: &mut crate::entity::EntityManager,
     id: u32,
     world_fx: &mut crate::world_fx::WorldFx,
+    released: bool,
 ) -> Result<Option<crate::main_base_abort::MainBaseAbortActorLease>, NativeFlyingSurfaceDeathBlock>
 {
     use NativeFlyingSurfaceDeathBlock as Block;
@@ -156,15 +159,18 @@ fn publish_native_flyer_quiet_death(
     if !crate::intro2_flyers_live::flyer_manager_identity_authenticates(manager, id) {
         return Err(Block::Runtime("quiet death native flyer allocation"));
     }
-    let flags = match entity.collision.state_flags_at_0x08.masked(0x8000_4000) {
+    let blocked = if released { 0x8000_0000 } else { 0x8000_4000 };
+    let flags = match entity.collision.state_flags_at_0x08.masked(blocked) {
         RetailRuntimeValue::Known(flags) => flags,
         _ => return Err(Block::Runtime("quiet death state")),
     };
     if flags != 0 {
         return Ok(None);
     }
-    crate::intro2_flyers_live::Intro2FlyerSchedulerOwner::adopt_published(entity)
-        .map_err(|_| Block::Runtime("quiet death native graph"))?;
+    if !released {
+        crate::intro2_flyers_live::Intro2FlyerSchedulerOwner::adopt_published(entity)
+            .map_err(|_| Block::Runtime("quiet death native graph"))?;
+    }
     let metadata = manager
         .type_runtime_metadata(entity.entity_type)
         .ok_or(Block::Runtime("quiet death metadata"))?;
@@ -180,7 +186,7 @@ fn publish_native_flyer_quiet_death(
         || metadata.model_slots.map(usize::from).map(Some) != entity.model_slots
         || metadata.constructor_sound_attachment_id != RetailRuntimeValue::Known(Some(11))
         || entity.collision.constructor_sound_attachment_id_at_0x8c
-            != RetailRuntimeValue::Known(Some(11))
+            != RetailRuntimeValue::Known((!released).then_some(11))
     {
         return Err(Block::Runtime("quiet death authored profile"));
     }
@@ -190,8 +196,9 @@ fn publish_native_flyer_quiet_death(
     let RetailRuntimeValue::Known(Some(context)) = entity.current_behavior_context else {
         return Err(Block::Runtime("quiet death context"));
     };
-    if context.active_style().death_callback_policy()
-        != crate::entity_behavior::DeathCallbackPolicy::None
+    if !released
+        && context.active_style().death_callback_policy()
+            != crate::entity_behavior::DeathCallbackPolicy::None
     {
         return Err(Block::Runtime("quiet death hook"));
     }
@@ -212,7 +219,7 @@ fn publish_native_flyer_quiet_death(
         .collision
         .state_flags_at_0x08
         .overwrite(0x4000, 0x4000);
-    if let Some(sound) = death_sound {
+    if let Some(sound) = death_sound.filter(|_| !released) {
         world_fx.queue_networked_positional_sound_raw(sound, entity.position_raw());
     }
     entity.collision.constructor_sound_attachment_id_at_0x8c = RetailRuntimeValue::Known(None);
@@ -467,7 +474,7 @@ fn resolve(
                 _ => Ok(()),
             }
         },
-        |frame, id, committed| {
+        |frame, id, _, _, committed| {
             let style = frame
                 .entities
                 .iter_all()

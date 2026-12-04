@@ -72,6 +72,38 @@ fn manager_profile(manager: &EntityManager, entity_id: u32) -> Option<Type10Prof
         .and_then(type10_profile)
 }
 
+/// [`shared::fire_possessed`] through the body's own row.
+pub(crate) fn fire_possessed_type10_family(
+    entity: &mut Entity,
+    metadata: Option<&EntityTypeRuntimeMetadata>,
+    fire: shared::PossessedFire,
+) -> Result<(usize, Option<u16>), Intro2Type10AimError> {
+    match type10_profile(entity) {
+        Some(Type10Profile::Type10) => {
+            shared::fire_possessed::<Type10AimProfile>(entity, metadata, fire)
+        }
+        Some(Type10Profile::Type5) => {
+            shared::fire_possessed::<Type5AimProfile>(entity, metadata, fire)
+        }
+        Some(Type10Profile::Type80) => {
+            shared::fire_possessed::<Type80AimProfile>(entity, metadata, fire)
+        }
+        Some(Type10Profile::Type126) => {
+            shared::fire_possessed::<Type126AimProfile>(entity, metadata, fire)
+        }
+        Some(Type10Profile::Type55) => {
+            shared::fire_possessed::<Type55AimProfile>(entity, metadata, fire)
+        }
+        Some(Type10Profile::Type81) => {
+            shared::fire_possessed::<Type81AimProfile>(entity, metadata, fire)
+        }
+        Some(Type10Profile::Type29) => {
+            shared::fire_possessed::<Type29AimProfile>(entity, metadata, fire)
+        }
+        None => Err(Intro2Type10AimError::GraphMismatch),
+    }
+}
+
 pub fn ensure_intro2_type10_aim_runtime(
     entity: &mut Entity,
     metadata: Option<&EntityTypeRuntimeMetadata>,

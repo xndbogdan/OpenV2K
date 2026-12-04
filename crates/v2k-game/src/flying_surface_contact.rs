@@ -80,7 +80,13 @@ pub(crate) fn resolve_null_hook_flying_surface<E, D: Copy>(
         Option<PlayingPlayerContact<'_>>,
         &mut bool,
     ) -> Result<(), E>,
-    mut solid_style_callback: impl FnMut(&mut Intro2ContactFrame<'_>, u32, &mut bool) -> Result<(), E>,
+    mut solid_style_callback: impl FnMut(
+        &mut Intro2ContactFrame<'_>,
+        u32,
+        [i16; 3],
+        Option<PlayingPlayerContact<'_>>,
+        &mut bool,
+    ) -> Result<(), E>,
 ) -> Result<FlyingSurfaceContactOutcome<E, D>, FlyingSurfaceContactBlock<E, D>> {
     use FlyingSurfaceContactBlock as Block;
     let model = frame
@@ -111,7 +117,15 @@ pub(crate) fn resolve_null_hook_flying_surface<E, D: Copy>(
     let mut collision_damage_raw = 0;
     if let Some(hit) = hit {
         // D7F0 runs the style's +10 before 141D0's response.
-        solid_style_callback(frame, id, committed).map_err(Block::SurfaceCallback)?;
+        let normal_q12 = hit.normal.map(|n| (n * 4096.0).round() as i16);
+        solid_style_callback(
+            frame,
+            id,
+            normal_q12,
+            playing.as_mut().map(PlayingPlayerContact::reborrow),
+            committed,
+        )
+        .map_err(Block::SurfaceCallback)?;
         let context = TerrainCollisionContext::from_current_level_cache(frame.resources)
             .ok_or(Block::Runtime("terrain contact environment"))?;
         let entity = frame
@@ -128,7 +142,7 @@ pub(crate) fn resolve_null_hook_flying_surface<E, D: Copy>(
             entity.velocity_raw(),
             entity.mass_raw,
             TerrainModelContact {
-                normal_q12: hit.normal.map(|n| (n * 4096.0).round() as i16),
+                normal_q12,
                 penetration_raw: hit.penetration_raw as i32,
             },
         );

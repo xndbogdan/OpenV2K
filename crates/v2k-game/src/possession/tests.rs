@@ -155,6 +155,8 @@ fn replay_lab(
     let mut late = std::collections::HashSet::new();
     // `N units`: how far a capture's shot origins may sit from retail's.
     let mut near = 8;
+    // A flyer's `P` (pitch), `U` (the tank) and `G` (Sub-G record) lines.
+    let mut flights: Vec<Flight> = Vec::new();
     // A swimmer's `E` (frame time) and `F` (swim record) lines.
     let mut swim: Vec<(u32, Option<Vec<i32>>)> = Vec::new();
     for line in capture.lines().filter(|line| !line.starts_with('#')) {
@@ -174,12 +176,25 @@ fn replay_lab(
                 .collision
                 .state_flags_at_0x08
                 .overwrite(mask, state & mask);
+        } else if words[0] == "D" {
+            flights.last_mut().expect("a visit before its state").state =
+                Some(u32::from_str_radix(words[1], 16).unwrap());
+        } else if words[0] == "P" {
+            flights.last_mut().expect("a visit before its pitch").pitch = words[1].parse().unwrap();
+        } else if words[0] == "U" {
+            flights.last_mut().expect("a visit before its tank").fuel =
+                Some(words[1].parse().unwrap());
+        } else if words[0] == "G" {
+            flights.last_mut().expect("a visit before its record").sub_g =
+                Some(self::words(words[1]));
         } else if words[0] == "F" {
             swim.last_mut().expect("a visit before its swim").1 = Some(self::words(words[1]));
         } else if words[..] == ["H", "shot"] {
             // Retail's damage moved the body before the shot was born.
             late.insert(shots.len() - 1);
-        } else if words[0] == "H" {
+        } else if words[0] == "H" || words[0] == "NARROW" {
+            // NARROW: retail's sloped-ground penetration is a unit deeper
+            // than the port's narrowphase finds.
             hit.insert(shots.len() - 1);
         } else if words[0] == "K" || words[0] == "L" {
             let row = posed.last_mut().expect("a visit before its words");
@@ -203,6 +218,7 @@ fn replay_lab(
         } else {
             windy.push((None, None));
             swim.push((20_000, None));
+            flights.push(Flight::default());
             rows.push(words);
             shots.push(Vec::new());
             posed.push([None, None]);
@@ -211,6 +227,8 @@ fn replay_lab(
     let mut weapons = crate::weapon_inventory::WeaponInventory::new();
     let mut fx = crate::world_fx::WorldFx::new();
     let mut mismatches = Vec::new();
+    let mut fuel = 0;
+    let first_flight = flights.iter().position(|flight| flight.sub_g.is_some());
     for (pass, pair) in rows.windows(2).enumerate() {
         let (row, next) = (&pair[0], &pair[1]);
         let angles = triple(row[2]);
@@ -233,9 +251,33 @@ fn replay_lab(
                 direction,
                 100,
             )));
+        fuel = flights[pass].fuel.unwrap_or(fuel);
+        if let Some(state) = flights[pass].state {
+            let mask = 0x0600_0000;
+            manager
+                .entity_mut(id)
+                .unwrap()
+                .collision
+                .state_flags_at_0x08
+                .overwrite(mask, state & mask);
+        }
+        if first_flight == Some(pass) {
+            seed_flight(
+                manager,
+                id,
+                channels[0] as i16,
+                &flights[pass],
+                &posed[pass],
+            );
+        }
         let frame = PossessedBodyFrame {
             turn_channel: channels[0] as i16,
             throttle_q16: channels[1],
+            pitch_channel: flights[pass].pitch,
+            fuel_raw: &mut fuel,
+            fuel_warning: &mut Default::default(),
+            fuel_cue: &mut None,
+            firing_hint: &mut false,
             elapsed_micros: swim[pass].0,
             terrain: cache.level_terrain().unwrap(),
             terrain_objects: cache.terrain_objects().unwrap(),
@@ -256,6 +298,8 @@ fn replay_lab(
         }
         let outcome = manager.possessed_body_player_control(id, frame);
         assert!(outcome.is_ok(), "pass {pass}: {outcome:?}");
+        // Retail launches the queued shots after the pass's contacts.
+        contact_pass(manager, cache, &mut fx, id, start_tick + pass as u32);
         let before = fx.particle_count();
         let beams_before: std::collections::HashSet<u32> =
             manager.iter_all().map(|entity| entity.id).collect();
@@ -323,7 +367,17 @@ fn replay_lab(
             });
             (k, l)
         };
-        if posed[pass].iter().any(Option::is_some) {
+        // The tank as the next flight visit reads it.
+        if let Some(want) = flights[pass + 1].fuel {
+            if flights[pass].fuel.is_some() && fuel != want && !hit.contains(&pass) {
+                mismatches.push(format!("pass {pass}: fuel {fuel} want {want}"));
+            }
+        }
+        if first_flight.is_some() {
+            if let Some(mismatch) = check_flight(manager, id, pass, &flights, &posed) {
+                mismatches.push(mismatch);
+            }
+        } else if posed[pass].iter().any(Option::is_some) {
             let want = bank(&posed[pass], &posed[pass + 1]);
             let kl = crate::entity::kl_components(manager.entity_mut(id).unwrap())
                 .expect("the capture's K or L");
@@ -365,6 +419,43 @@ fn replay_lab(
         }
     }
     mismatches
+}
+
+/// The possessed body's terrain and water phases of the pass's 11A80 walk.
+fn contact_pass(
+    manager: &mut crate::entity::EntityManager,
+    cache: &mut crate::resource_cache::ResourceCache,
+    world_fx: &mut crate::world_fx::WorldFx,
+    id: u32,
+    retail_tick: u32,
+) {
+    let previous_context = match manager.entity_mut(id).unwrap().current_behavior_context {
+        crate::entity_collision_state::RetailRuntimeValue::Known(Some(context)) => context,
+        other => panic!("behavior context {other:?}"),
+    };
+    let mut tasks = Default::default();
+    let released = crate::possession::live::resolve_surface_contact(
+        &mut crate::intro2_contacts::Intro2ContactFrame {
+            entities: manager,
+            resources: cache,
+            world_fx,
+            static_damage: &mut Default::default(),
+            notifications: &mut Default::default(),
+            retail_tick,
+            actor_tasks: &mut tasks,
+        },
+        PossessionCustody {
+            state: Possession::take_over(10, id),
+            native_owner: true,
+            previous_context,
+        },
+        crate::native_actor_capture::pair::PlayingPlayerContact {
+            craft: None,
+            hull: &mut Default::default(),
+            extra_lives: crate::entity_collision_state::RetailRuntimeValue::Known(2),
+        },
+    );
+    assert_eq!(released, Ok(None), "surface contact");
 }
 
 /// The retail lab's possessed Type17, from the takeover on, with the throttle
@@ -451,6 +542,117 @@ fn level_water(session: &crate::session::GameSession) -> bool {
         .and_then(|level| level.raw_u32(0x84))
         .unwrap_or(0)
         != 0
+}
+
+#[derive(Default)]
+struct Flight {
+    /// The state word whenever its detail bits change.
+    state: Option<u32>,
+    pitch: i16,
+    fuel: Option<i32>,
+    sub_g: Option<Vec<i32>>,
+}
+
+/// A replayed flyer takes the words its AI had left before the takeover: the
+/// Sub-G record, and Sub-K's and Sub-L's before the first flight visit's own
+/// easing.
+fn seed_flight(
+    manager: &mut crate::entity::EntityManager,
+    id: u32,
+    channel: i16,
+    first: &Flight,
+    posed: &[Option<Vec<i32>>; 2],
+) {
+    use crate::entity_collision_state::RetailRuntimeValue;
+    let entity_type = manager.entity_mut(id).unwrap().entity_type;
+    let RetailRuntimeValue::Known(Some(sub_d)) = manager
+        .type_runtime_metadata(entity_type)
+        .unwrap()
+        .sub_d_steering_descriptor
+    else {
+        panic!("flyer Sub-D");
+    };
+    let entity = manager.entity_mut(id).unwrap();
+    let RetailRuntimeValue::Known(Some(sub_g)) = &mut entity.sub_g_06070_runtime else {
+        panic!("flyer Sub-G");
+    };
+    sub_g.set_retail_record(first.sub_g.as_ref().unwrap());
+    let parts = crate::entity::flight_parts(entity).expect("flyer K/L");
+    let step = i32::from(crate::hover::steering_step_raw(
+        channel,
+        20_000,
+        sub_d.steering_divisor_raw,
+    ));
+    if let (Some(k), Some((smoothed, output))) = (&posed[0], parts.sub_k) {
+        *output = [k[0] as i16, k[1] as i16];
+        *smoothed = (k[2] - 4096..k[2] + 4096)
+            .find(|word| word + ((step - word) >> 2) == k[2])
+            .expect("a smoothed word");
+    }
+    if let (Some(l), Some((target, _, output))) = (&posed[1], parts.sub_l) {
+        *output = [l[0] as i16, l[1] as i16];
+        *target = [l[2] as i16, l[3] as i16, l[4] as i16];
+    }
+}
+
+/// After visit `pass`: Sub-G's lasting words and the K/L bank words as the
+/// next flight visit enters them, the rest as this one did.
+fn check_flight(
+    manager: &mut crate::entity::EntityManager,
+    id: u32,
+    pass: usize,
+    flights: &[Flight],
+    posed: &[[Option<Vec<i32>>; 2]],
+) -> Option<String> {
+    use crate::entity_collision_state::RetailRuntimeValue;
+    let (Some(this), Some(next)) = (&flights[pass].sub_g, &flights[pass + 1].sub_g) else {
+        return None;
+    };
+    let entity = manager.entity_mut(id).unwrap();
+    let RetailRuntimeValue::Known(Some(sub_g)) = entity.sub_g_06070_runtime else {
+        panic!("flyer Sub-G");
+    };
+    let mut want = vec![next[2], next[3]];
+    want.extend_from_slice(&next[4..10]);
+    want.push(next[11]);
+    want.extend_from_slice(&next[12..18]);
+    let got = sub_g.retail_record();
+    let pitch_step = sub_g.angle_raw_at_0x1e();
+    if got != want || pitch_step != RetailRuntimeValue::Known(this[1] as i16) {
+        return Some(format!(
+            "pass {pass}: Sub-G {got:?} {pitch_step:?} want {want:?} {}",
+            this[1]
+        ));
+    }
+    let parts = crate::entity::flight_parts(entity).expect("flyer K/L");
+    if let (Some(k), Some(after), Some((smoothed, output))) =
+        (&posed[pass][0], &posed[pass + 1][0], parts.sub_k)
+    {
+        let got = [i32::from(output[0]), i32::from(output[1]), *smoothed];
+        if got != [after[0], after[1], k[2]] {
+            return Some(format!(
+                "pass {pass}: K {got:?} want {:?}",
+                [after[0], after[1], k[2]]
+            ));
+        }
+    }
+    if let (Some(l), Some(after), Some((target, exact, output))) =
+        (&posed[pass][1], &posed[pass + 1][1], parts.sub_l)
+    {
+        let got = [
+            i32::from(output[0]),
+            i32::from(output[1]),
+            i32::from(target[0]),
+            i32::from(target[1]),
+            i32::from(target[2]),
+            *exact,
+        ];
+        let want = [after[0], after[1], l[2], l[3], l[4], l[5]];
+        if got != want {
+            return Some(format!("pass {pass}: L {got:?} want {want:?}"));
+        }
+    }
+    None
 }
 
 /// A replayed swimmer takes retail's record, which its own task had run
@@ -570,15 +772,50 @@ fn check_swim(
     (got != want).then(|| format!("pass {pass}: swim {got:?} want {want:?}"))
 }
 
+/// A body no level places (10, 57 and 87 here), born by the world's Hive as
+/// retail's is.
+fn hive_born(
+    session: &crate::session::GameSession,
+    manager: &mut crate::entity::EntityManager,
+    world_fx: &mut crate::world_fx::WorldFx,
+    entity_type: u32,
+) -> crate::entity::NativeHiveNewborn {
+    let hive = manager
+        .iter_all()
+        .find(|entity| entity.entity_type == 67)
+        .expect("the world's Hive");
+    let request = crate::hive_birth::HiveBirthRequest {
+        entity_type,
+        position_raw: hive.position_raw(),
+        objective: false,
+        source_id: hive.id,
+    };
+    manager
+        .append_native_hive_child(
+            request,
+            crate::entity::NativeHiveChildConstructionContext {
+                resources: crate::entity::EntityConstructionResources::new(
+                    session.cache.terrain(),
+                    session.cache.terrain_objects(),
+                ),
+                retail_tick: 0,
+                waves_enabled: level_water(session),
+            },
+            world_fx,
+        )
+        .expect("the birth")
+}
+
 /// The first retail-built body of `entity_type` in world `level`, flown as
 /// the lab flew it: the visits that part from retail's.
 fn flown_world(level: u32, entity_type: u32, capture: &str, start_tick: u32) -> Vec<String> {
-    let (mut session, mut manager, _) = crate::native_type28::tests::fixture(level);
-    let id = manager
+    let (mut session, mut manager, mut fx) = crate::native_type28::tests::fixture(level);
+    let placed = manager
         .iter_all()
         .find(|entity| entity.entity_type == entity_type)
-        .expect("a body of the type")
-        .id;
+        .map(|entity| entity.id);
+    let id = placed
+        .unwrap_or_else(|| hive_born(&session, &mut manager, &mut fx, entity_type).entity_id());
     let water_enabled = level_water(&session);
     replay_lab(
         &mut manager,
@@ -623,6 +860,48 @@ fn possessed_swimmers_swim_and_fire_like_the_retail_lab() {
     run!(22, 25, 825);
     run!(22, 37, 826);
     run!(23, 117, 875);
+}
+
+/// Each flyer the port possesses: the hover first visit, then the flight style
+/// with its lift, fuel, Sub-G, K/L and the armed ones' shots.
+#[v2k_test_support::retail_test]
+fn possessed_flyers_fly_and_fire_like_the_retail_lab() {
+    let mut failed = Vec::new();
+    for (level, entity_type, capture, start_tick) in [
+        (42, 5, include_str!("world42_possessed_type5.txt"), 48),
+        (42, 5, include_str!("world42_possessed_type5_dry.txt"), 48),
+        (24, 13, include_str!("world24_possessed_type13.txt"), 48),
+        (24, 29, include_str!("world24_possessed_type29.txt"), 48),
+        (20, 14, include_str!("world20_possessed_type14.txt"), 48),
+        (20, 15, include_str!("world20_possessed_type15.txt"), 48),
+        (22, 41, include_str!("world22_possessed_type41.txt"), 49),
+        (42, 108, include_str!("world42_possessed_type108.txt"), 48),
+        (19, 55, include_str!("world19_possessed_type55.txt"), 49),
+        (25, 126, include_str!("world25_possessed_type126.txt"), 49),
+        (31, 39, include_str!("world31_possessed_type39.txt"), 49),
+        (38, 81, include_str!("world38_possessed_type81.txt"), 49),
+        (39, 80, include_str!("world39_possessed_type80.txt"), 49),
+        (20, 57, include_str!("world20_possessed_type57.txt"), 178),
+        (20, 87, include_str!("world20_possessed_type87.txt"), 1609),
+        (39, 10, include_str!("world39_possessed_type10.txt"), 1608),
+    ] {
+        let mismatches = flown_world(level, entity_type, capture, start_tick);
+        if !mismatches.is_empty() {
+            failed.push(format!(
+                "Type{entity_type}: {} mismatches, first {:#?}",
+                mismatches.len(),
+                &mismatches[..mismatches.len().min(8)]
+            ));
+        }
+    }
+    assert!(
+        failed.is_empty(),
+        "{}",
+        failed.join(
+            "
+"
+        )
+    );
 }
 
 /// Each armed body the port possesses, flown with the fire key, thrust and
@@ -829,16 +1108,36 @@ fn possessed_bodies_fly_release_and_die_under_their_own_owners() {
         (22, 25, Family::SharedFish),
         (22, 37, Family::SharedFish),
         (23, 117, Family::SharedFish),
+        (42, 5, Family::Intro2Type10),
+        (24, 29, Family::Intro2Type10),
+        (19, 55, Family::Intro2Type10),
+        (25, 126, Family::Intro2Type10),
+        (38, 81, Family::Intro2Type10),
+        (39, 80, Family::Intro2Type10),
+        (24, 13, Family::Intro2Type13SearchAttack),
+        (20, 14, Family::Intro2FlyerScheduler),
+        (20, 15, Family::Intro2FlyerScheduler),
+        (31, 39, Family::Intro2FlyerScheduler),
+        (22, 41, Family::Intro2FlyerScheduler),
+        (42, 108, Family::Intro2FlyerScheduler),
+        (20, 57, Family::Intro2Type57),
+        (20, 87, Family::Intro2FlyerScheduler),
+        (39, 10, Family::Intro2Type10),
     ] {
         let (mut session, mut manager, mut fx) = fixture(level);
         let mut tasks = adopt_world(&mut manager);
         let mut static_damage = StaticDamageScheduler::new();
         let mut notifications = GameplayNotifications::new();
-        let body = manager
+        let placed = manager
             .iter_all()
             .find(|entity| entity.entity_type == entity_type)
-            .unwrap()
-            .id;
+            .map(|entity| entity.id);
+        let body = placed.unwrap_or_else(|| {
+            let newborn = hive_born(&session, &mut manager, &mut fx, entity_type);
+            let id = newborn.entity_id();
+            tasks.register_native_newborn(newborn);
+            id
+        });
         assert_eq!(tasks.family_for(body), Some(family));
         let custody = possess(&mut manager, &mut tasks, body);
         assert_eq!(tasks.family_for(body), None);
@@ -859,6 +1158,11 @@ fn possessed_bodies_fly_release_and_die_under_their_own_owners() {
                     PossessedBodyFrame {
                         turn_channel: if t % 100 < 50 { 2303 } else { 0 },
                         throttle_q16: 65536,
+                        pitch_channel: 0,
+                        fuel_raw: &mut 200_000,
+                        fuel_warning: &mut Default::default(),
+                        fuel_cue: &mut None,
+                        firing_hint: &mut false,
                         elapsed_micros: 20_000,
                         terrain: session.cache.level_terrain().unwrap(),
                         terrain_objects: session.cache.terrain_objects().unwrap(),
@@ -997,9 +1301,36 @@ fn possessed_bodies_fly_release_and_die_under_their_own_owners() {
                 );
                 assert!(pass.block.is_none(), "world{level} {t}: {:?}", pass.block);
             }
+        } else if entity_type == 57 {
+            assert_eq!(tasks.family_for(body), Some(Family::Intro2Type57Tumble));
+        } else if matches!(entity_type, 5 | 10 | 29 | 55) {
+            // Class11's tumble out of the sky.
+            assert_eq!(tasks.family_for(body), Some(Family::Intro2Type10Tumble));
+        } else if matches!(entity_type, 15 | 87 | 108) {
+            // Class2's quiet end.
+            assert_eq!(tasks.family_for(body), None);
+        } else if entity_type == 41 {
+            // Class12, under the flyer owner.
+            assert_eq!(tasks.family_for(body), Some(Family::Intro2FlyerScheduler));
         } else if matches!(
             entity_type,
-            2 | 12 | 19 | 20 | 32 | 38 | 71 | 117 | 119 | 127 | 128 | 129
+            2 | 12
+                | 13
+                | 14
+                | 19
+                | 20
+                | 32
+                | 38
+                | 39
+                | 71
+                | 80
+                | 81
+                | 117
+                | 119
+                | 126
+                | 127
+                | 128
+                | 129
         ) {
             // The class1/class63 alternate has run its explosion.
             assert_eq!(tasks.family_for(body), None);
@@ -1345,6 +1676,11 @@ fn a_possessed_captor_carries_its_captured_body_and_drops_it() {
     );
     let frame = PossessedBodyFrame {
         turn_channel: 0,
+        pitch_channel: 0,
+        fuel_raw: &mut 0,
+        fuel_warning: &mut Default::default(),
+        fuel_cue: &mut None,
+        firing_hint: &mut false,
         throttle_q16: 0,
         elapsed_micros: 20_000,
         terrain: f.session.cache.level_terrain().unwrap(),

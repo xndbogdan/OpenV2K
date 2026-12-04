@@ -338,6 +338,17 @@ pub(crate) fn publish_standard_death(
     id: u32,
     world_fx: &mut WorldFx,
 ) -> Result<LiveActorDeathResult<Intro2FlyerSchedulerOwner>, &'static str> {
+    publish_dying(manager, id, world_fx, false)
+}
+
+/// `released`: a possessed body's `FUN_00446D70` reinstall, whose `10C10`
+/// prefix already ran under Player Control, so only `AC60`'s alternate is left.
+pub(crate) fn publish_dying(
+    manager: &mut EntityManager,
+    id: u32,
+    world_fx: &mut WorldFx,
+    released: bool,
+) -> Result<LiveActorDeathResult<Intro2FlyerSchedulerOwner>, &'static str> {
     let entity = manager
         .iter_all()
         .find(|entity| entity.id == id)
@@ -358,7 +369,7 @@ pub(crate) fn publish_standard_death(
             publication: None,
         });
     }
-    if flags & DYING_STATE_BIT != 0 {
+    if flags & DYING_STATE_BIT != 0 && !released {
         return Ok(LiveActorDeathResult {
             returned_nonzero: true,
             publication: None,
@@ -391,10 +402,12 @@ pub(crate) fn publish_standard_death(
         return Err("class12 context");
     };
     // Styles 4C7930/79C0/7E88/7618/7660 hold null +2C death hooks.
-    if !matches!(
-        context.active_style().style_address(),
-        0x4c7930 | 0x4c79c0 | 0x4c7e88 | 0x4c7618 | 0x4c7660
-    ) {
+    if !released
+        && !matches!(
+            context.active_style().style_address(),
+            0x4c7930 | 0x4c79c0 | 0x4c7e88 | 0x4c7618 | 0x4c7660
+        )
+    {
         return Err("class12 death hook");
     }
     let RetailRuntimeValue::Known(Some(mut sub_g)) = entity.sub_g_06070_runtime else {
@@ -426,7 +439,7 @@ pub(crate) fn publish_standard_death(
         .collision
         .state_flags_at_0x08
         .overwrite(DYING_STATE_BIT, DYING_STATE_BIT);
-    if let Some(sound) = death_sound {
+    if let Some(sound) = death_sound.filter(|_| !released) {
         world_fx.emit_fixed_positional_sound_raw(sound, position);
     }
     entity.current_behavior_context = RetailRuntimeValue::Known(Some(selected));

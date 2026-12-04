@@ -150,6 +150,17 @@ pub fn publish_intro2_type57_standard_death(
     id: u32,
     world_fx: &mut WorldFx,
 ) -> Result<Option<Intro2Type57TumbleOwner>, Intro2Type57DeathBlock> {
+    publish_tumble(manager, id, world_fx, false)
+}
+
+/// `released`: a possessed body's `FUN_00446D70` reinstall, whose `10C10`
+/// prefix already ran under Player Control, so only `AC60`'s alternate is left.
+pub(crate) fn publish_tumble(
+    manager: &mut EntityManager,
+    id: u32,
+    world_fx: &mut WorldFx,
+    released: bool,
+) -> Result<Option<Intro2Type57TumbleOwner>, Intro2Type57DeathBlock> {
     use Intro2Type57DeathBlock as Block;
     let entity = manager
         .iter_all()
@@ -158,7 +169,8 @@ pub fn publish_intro2_type57_standard_death(
     if !intro2_type57_allocation_authenticates(entity) {
         return Err(Block::Allocation);
     }
-    if bits(entity, REMOTE_OWNED_STATE_BIT | DYING_STATE_BIT)? != 0 {
+    let dying = if released { 0 } else { DYING_STATE_BIT };
+    if bits(entity, REMOTE_OWNED_STATE_BIT | dying)? != 0 {
         return Ok(None);
     }
     let metadata = manager.type_runtime_metadata(57).ok_or(Block::Metadata)?;
@@ -169,10 +181,12 @@ pub fn publish_intro2_type57_standard_death(
     let RetailRuntimeValue::Known(Some(context)) = entity.current_behavior_context else {
         return Err(Block::Graph);
     };
-    if !matches!(
-        context.active_style().style_address(),
-        0x4c7a50 | 0x4c7a98 | 0x4c7ae0 | 0x4c74f8
-    ) {
+    if !released
+        && !matches!(
+            context.active_style().style_address(),
+            0x4c7a50 | 0x4c7a98 | 0x4c7ae0 | 0x4c74f8
+        )
+    {
         return Err(Block::Runtime("unaudited death style"));
     }
     let program = audited_behavior_program(11).ok_or(Block::Metadata)?;

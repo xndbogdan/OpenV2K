@@ -36,6 +36,7 @@ pub use death::{
     tick_intro2_type10_tumble, Intro2Type10TumbleFrame, Intro2Type10TumbleOutcome,
     Intro2Type10TumbleOwner,
 };
+pub(crate) use live::release_possessed;
 pub use live::{
     tick_intro2_type10, Intro2Type10Block, Intro2Type10Frame, Intro2Type10Outcome,
     Intro2Type10Owner, Intro2Type10Tick,

@@ -27,10 +27,12 @@ const MIND_BALL_PHASE_US: i32 = 500_000;
 const MIND_BALL_RETURN_BASE_US: i32 = 250_000;
 
 /// The types whose Player Control the port runs: A/B/C/D[E][H][J][K][L]
-/// bodies on the ground, and the swimmers [B]D[E]F[K] in the flight style.
-pub const PLAYER_CONTROL_TYPES: [u32; 33] = [
-    2, 12, 16, 17, 18, 19, 20, 21, 25, 26, 28, 30, 31, 32, 33, 37, 38, 40, 47, 53, 58, 71, 73, 76,
-    77, 94, 109, 117, 119, 122, 127, 128, 129,
+/// bodies on the ground, the swimmers [B]D[E]F[K] and the flyers
+/// [B]D[E]G[K][L] in the flight style.
+pub const PLAYER_CONTROL_TYPES: [u32; 48] = [
+    2, 5, 10, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 25, 26, 28, 29, 30, 31, 32, 33, 37, 38, 39,
+    40, 41, 47, 53, 55, 57, 58, 71, 73, 76, 77, 80, 81, 87, 94, 108, 109, 117, 119, 122, 126, 127,
+    128, 129,
 ];
 
 /// Whether `entity` is a [`PLAYER_CONTROL_TYPES`] body its native owner
@@ -61,6 +63,13 @@ pub fn native_allocation_authenticates(entity: &crate::entity::Entity) -> bool {
             .is_some_and(|receipt| receipt.entity_authenticates(entity))
         // 2, 32, 38, 119 and 129; the family's turrets pass no type list.
         || crate::native_type38::allocation_authenticates(entity)
+        // The flyers: 5, 10, 29, 55, 80, 81 and 126, then 57, 13 and the
+        // flyer owner's 14, 15, 39, 41, 87 and 108.
+        || crate::intro2_type10::intro2_type10_allocation_authenticates(entity)
+        || crate::intro2_type57::intro2_type57_allocation_authenticates(entity)
+        || entity.entity_type == 13 && entity.intro2_type13_common_mover_runtime.is_some()
+        || matches!(entity.entity_type, 14 | 15 | 39 | 41 | 87 | 108)
+            && crate::intro2_flyers_live::flyer_identity_authenticates(entity)
         // The lockable swimmers.
         || matches!(entity.entity_type, 19 | 20 | 21 | 25 | 37 | 117)
             && entity

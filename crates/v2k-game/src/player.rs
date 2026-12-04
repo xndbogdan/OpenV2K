@@ -112,7 +112,12 @@ pub struct FuelWarningCadence {
 impl FuelWarningCadence {
     /// Consume the exact post-burn VTOL warning condition.
     pub fn poll(&mut self, frame: VehicleFrameForces, fuel_raw: i32, tick: i32) -> bool {
-        if !frame.vtol_started_with_fuel() || fuel_raw >= FUEL_LOW_WARNING_BELOW_RAW {
+        frame.vtol_started_with_fuel() && self.poll_powered(fuel_raw, tick)
+    }
+
+    /// [`Self::poll`] for a flight visit that started with fuel.
+    pub(crate) fn poll_powered(&mut self, fuel_raw: i32, tick: i32) -> bool {
+        if fuel_raw >= FUEL_LOW_WARNING_BELOW_RAW {
             return false;
         }
 
@@ -513,6 +518,18 @@ impl MotionChannels {
             SteeringStyle::Ground
         };
         self.reader_words(heading_raw, body_pitch_raw, style).turn
+    }
+
+    /// A possessed flyer's pitch word, with the reader's powered trim.
+    pub fn body_pitch_raw(&self, heading_raw: i16, body_pitch_raw: i16, self_righting: u8) -> i16 {
+        vtol_effective_pitch_raw(
+            self.reader_words(heading_raw, body_pitch_raw, SteeringStyle::Flying)
+                .pitch,
+            body_pitch_raw,
+            self.positive_thrust_limit,
+            self.fine_pitch_active,
+            self_righting,
+        )
     }
 
     fn throttle_normalized(self) -> f32 {
@@ -1300,7 +1317,11 @@ fn angle_word_to_rad(angle: i16) -> f32 {
 
 /// `FUN_00445310`'s independently recovered manual body-pitch contribution.
 /// The authored type-46 Sub-D dword is 28 in every difficulty overlay.
-fn fly_manual_pitch_delta_raw(elapsed_micros: u32, pitch_raw: i16, divisor_raw: i32) -> i16 {
+pub(crate) fn fly_manual_pitch_delta_raw(
+    elapsed_micros: u32,
+    pitch_raw: i16,
+    divisor_raw: i32,
+) -> i16 {
     debug_assert!(divisor_raw > 0);
     if divisor_raw <= 0 {
         return 0;

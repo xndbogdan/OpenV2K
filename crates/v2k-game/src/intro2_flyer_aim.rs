@@ -28,6 +28,7 @@ use crate::generic_projectile_emitter::{
     GenericEmitterSpeedField, GenericEmitterTransactionId, GENERIC_PROJECTILE_AUXILIARY_METHOD,
 };
 use crate::intro2_flyers_live::intro2_flyer_pursuing_graph_authenticates;
+use crate::intro2_native_ballistic_aim::{direct_fire, NativeBallisticAimError, PossessedFire};
 use crate::ordinary_type47_shot_math::{
     drain_intro2_flyer_transient_request, evaluate_type47_aim_error,
     evaluate_type47_forward_half_space, resolve_ballistic_target_launch, Type47ShotMathError,
@@ -380,6 +381,35 @@ pub enum Intro2FlyerShotDrainError {
 pub struct Intro2FlyerShotDrainOutcome {
     pub consumed_requests: usize,
     pub materialized_particle_classes: Vec<u8>,
+}
+
+/// [`crate::intro2_native_ballistic_aim::fire_possessed`] on a flyer's FIFO.
+pub(crate) fn fire_possessed_flyer(
+    entity: &mut Entity,
+    metadata: Option<&EntityTypeRuntimeMetadata>,
+    fire: PossessedFire,
+) -> Result<(usize, Option<u16>), NativeBallisticAimError> {
+    ensure_intro2_flyer_aim_runtime(entity, metadata)
+        .map_err(|_| NativeBallisticAimError::DescriptorMismatch)?;
+    let id = entity.id;
+    let runtime = entity
+        .intro2_flyer_aim_runtime
+        .as_mut()
+        .ok_or(NativeBallisticAimError::RuntimeUnavailable)?;
+    let method = runtime.method();
+    let speed = runtime
+        .launch_speed()
+        .ok_or(NativeBallisticAimError::DescriptorMismatch)?;
+    let sound = runtime.sound();
+    let shots = direct_fire(
+        &mut runtime.emitter_runtime,
+        id,
+        method,
+        speed,
+        fire,
+        |request| runtime.transient_shots.push(request),
+    );
+    Ok((shots, (shots != 0 && sound != 0).then_some(sound)))
 }
 
 pub fn ensure_intro2_flyer_aim_runtime(
@@ -1234,6 +1264,7 @@ fn is_exact_runtime_shape(runtime: &Intro2FlyerAimRuntime) -> bool {
                 },
                 ..base
             })
+            .keeping_direct_fire_of(runtime.emitter_runtime)
 }
 
 fn is_exact_transient_request(

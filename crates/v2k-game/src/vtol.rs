@@ -355,7 +355,11 @@ pub(crate) fn apply_vtol_force_raw(
 }
 
 /// Strict `[-299, 999]` terrain-relative lift window from `FUN_00445310`.
-fn altitude_assist_raw(clearance_raw: i32, velocity_y_raw: i32, body_up_y_q31: i32) -> i32 {
+pub(crate) fn altitude_assist_raw(
+    clearance_raw: i32,
+    velocity_y_raw: i32,
+    body_up_y_q31: i32,
+) -> i32 {
     if body_up_y_q31 <= 0 || !(-299..=999).contains(&clearance_raw) {
         return 0;
     }
@@ -366,7 +370,7 @@ fn altitude_assist_raw(clearance_raw: i32, velocity_y_raw: i32, body_up_y_q31: i
 
 /// `FUN_00445A40`'s positive Q31 product. Its input is the absolute total lift
 /// multiplied by 16, and it runs before the near-surface correction.
-fn fuel_burn_raw(total_lift_raw: i32, elapsed_micros: u32) -> i32 {
+pub(crate) fn fuel_burn_raw(total_lift_raw: i32, elapsed_micros: u32) -> i32 {
     let lift_q4 = total_lift_raw.wrapping_mul(0x10).wrapping_abs();
     let time_q11 = elapsed_micros.wrapping_shl(11);
     ((i64::from(lift_q4) * i64::from(time_q11)) >> 31) as i32

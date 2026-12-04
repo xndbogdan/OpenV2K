@@ -1406,32 +1406,20 @@ fn retained_aim_basis(entity: &Entity) -> Result<Type9BodyBasis, NativeBallistic
 fn native_emitter_shape<P: NativeBallisticProfile>(entity: &Entity) -> bool {
     P::emitter(entity).is_some_and(|emitter| {
         let emitter = *emitter;
-        // A possessed fire leaves direct mode and its counters for good
-        // (only FUN_00424F10 clears the mode, and only on the craft).
-        let (direct_mode, remaining_time_raw, manual_step_raw, remaining_bursts_raw) =
-            if emitter.direct_mode == 1 {
-                (
-                    1,
-                    emitter.remaining_time_raw,
-                    emitter.manual_step_raw,
-                    emitter.remaining_bursts_raw,
-                )
-            } else {
-                (0, 0, 0, 0)
-            };
         emitter
             == GenericEmitterRuntime {
                 joint_bindings: P::ID.joint_bindings(),
                 projectile_method: P::ID.method(),
                 emitter_selector: 0,
                 sound_id: u32::from(P::ID.sound()),
-                direct_mode,
-                remaining_time_raw,
-                manual_step_raw,
-                remaining_bursts_raw,
+                direct_mode: 0,
+                remaining_time_raw: 0,
+                manual_step_raw: 0,
+                remaining_bursts_raw: 0,
                 cadence_raw: emitter.cadence_raw,
                 basis_adjustment_identity: None,
             }
+            .keeping_direct_fire_of(emitter)
     })
 }
 

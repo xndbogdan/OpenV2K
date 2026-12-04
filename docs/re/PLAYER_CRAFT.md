@@ -1815,18 +1815,60 @@ weighted choice and its owner back. Types 19 and 20 die by class 1 and Type117
 by class 63; Types 21, 25 and 37 take their class-12 flip under the fish
 owner.
 
+**Flyers (Types 5, 10, 13, 14, 15, 29, 39, 41, 55, 57, 80, 81, 87, 108 and
+126).** A flyer has Sub-D and Sub-G and no Sub-C. Its first possessed visit is
+the hover integrator (`FUN_00444CF0`), which switches to the flight style as a
+swimmer's does. Every later visit is `FUN_00445310`: Sub-D turns heading and
+roll together; with fuel left the lift is the altitude assist plus the
+throttle's share, the craft's fuel burns (`FUN_00445A40`), Sub-G takes the lift
+in `+34` and runs (`FUN_0041A690`), and the low-fuel warning follows; dry,
+sound `0x31` and the fuel-empty message send the body back to the hover style.
+The fire tail follows (`FUN_00444F60`). Every Player Control install sets
+Sub-G byte `+0x42`, which turns its terrain attitude off and which no release
+clears. A shot appended by a body with capability bit 3 and state bit
+`0x04000000` sets Sub-G `+30` to `0x3000`, a wing pulse (`FUN_004147A0`, which
+also raises hint event 9 for an infected body); the port applies it to
+possessed fire only, not to the flyers' own aim tasks. The lift samples the
+water at the level clock (`DAT_004FED60`).
+
+A flyer keeps state bit `0x10000`, as a swimmer does, so a possessed one has
+terrain and water contact: `FUN_00411AD0` runs the type's contact response and
+the Player Control style's `+10` hook `FUN_00448280`, whose lava response
+delivers the 15000 packet on channel 3. Retail runs terrain, water, then
+static models; the port runs the static response inside the visit, before
+them, and queues no player feedback for a terrain collision's damage.
+
+The retail lab flew Types 5 and 108 in world 42, 13 and 29 in world 24, 14,
+15, 57 and 87 in world 20, 41 in world 22, 55 in world 19, 126 in world 25, 39
+in world 31, 81 in world 38 and 80 and 10 in world 39, each with fire, thrust,
+both turns and TAB, and Type5 also with no fuel. Retail-backed tests match
+every compared visit's position, velocity, angles, Sub-G, Sub-K and Sub-L
+words and shots (about 470 visits each; Types 14 and 41 are unarmed). Not
+compared: visits that retail's later damage or a pair moves. A queued shot
+leaves after the pass's contacts (`FUN_00414870` reads the shooter's velocity
+at launch), so a flyer sliding on the ground fires with the velocity the
+contact left.
+
+The release gives each its own behavior and native owner back. A lethal hit
+gives Types 5, 10, 29 and 55 their class-11 tumble, as Type57 its own; Types
+80, 81 and 126 the class-63 radial death; Types 13, 14 and 39 their class-1
+death; Type41 its class-12 death; and Types 15, 87 and 108 the class-2 quiet
+death. These deaths are run by port tests, not captured in the retail lab.
+Types 11 and 44 are held: no level places one, the port has no Hive birth for
+them, and the lab saw none born.
+
 Held, each with one logged stop a run:
 
-- A target other than a Type2, 12, 16, 17, 18, 19, 20, 21, 25, 26, 28, 30, 31,
-  32, 33, 37, 38, 40, 47, 53, 58, 71, 73, 76, 77, 94, 109, 117, 119, 122, 127,
-  128 or 129 in custody, empty-handed
-  or holding its captured body; the lock ends there as before. Every lockable type (capability bit 3) whose body can lose state
+- A target other than a Type2, 5, 10, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21,
+  25, 26, 28, 29, 30, 31, 32, 33, 37, 38, 39, 40, 41, 47, 53, 55, 57, 58, 71,
+  73, 76, 77, 80, 81, 87, 94, 108, 109, 117, 119, 122, 126, 127, 128 or 129 in
+  custody, empty-handed or holding its captured body; the lock ends there as
+  before. Every lockable type (capability bit 3) whose body can lose state
   bit `0x8000000` is a target in retail: types 2, 5, 10-21, 25, 26, 28-33,
   37-41, 43, 44, 47, 53, 55-58, 71, 73, 76, 77, 80, 81, 87, 94, 105, 108,
-  109, 117, 119, 122 and 126-129. Each needs Player Control on its own components
-  (Sub-E fire for the armed types not listed, Sub-I steps, and the TAB style's switch to the VTOL styles
-  for a flyer with neither Sub-C nor Sub-I, `+20D`) and its own behavior's
-  reinstall at the release.
+  109, 117, 119, 122 and 126-129. Each needs Player Control on its own
+  components (Sub-E fire for the armed types not listed, Sub-I steps) and its
+  own behavior's reinstall at the release.
 - The craft's pairs while a body is possessed. Passive Player's
   `FUN_00447D70` (capability bit 0) fails `FUN_00443AF0`, the controller's
   `+68` being the body, and returns `0x4C20C0` (code `0x8802`, not `0xA300`)

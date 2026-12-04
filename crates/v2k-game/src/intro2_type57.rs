@@ -25,6 +25,7 @@ pub use death::{
 pub use impact::{
     apply_intro2_type57_particle_hit, Intro2Type57ImpactBlock, Intro2Type57ImpactOutcome,
 };
+pub(crate) use live::release_possessed;
 pub use live::{
     tick_intro2_type57, Intro2Type57Block, Intro2Type57Frame, Intro2Type57Outcome,
     Intro2Type57Owner, Intro2Type57Tick,
