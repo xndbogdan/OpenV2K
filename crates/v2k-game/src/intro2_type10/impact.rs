@@ -87,6 +87,38 @@ fn callback_policy(style: ActiveBehaviorStyle, entry: HitEntry) -> Option<Impact
     }
 }
 
+/// The style hook on a peer's copy (`FUN_0040DAC0`/`DA00`/`DA60`): C690
+/// chooses the copy's behavior again with shared draws. The copy runs no
+/// task, so nothing is registered. `Ok(false)`: the type is not this family.
+pub(crate) fn run_peer_copy_hook(
+    entity: &mut Entity,
+    metadata: &crate::entity_collision_state::EntityTypeRuntimeMetadata,
+    hit_entry: crate::damage::EntityHitEntry,
+    retail_tick: u32,
+    next_random: &mut impl FnMut() -> u32,
+) -> Result<bool, String> {
+    if super::type10_profile(entity).is_none() {
+        return Ok(false);
+    }
+    let RetailRuntimeValue::Known(Some(context)) = entity.current_behavior_context else {
+        return Err("the copy's style".into());
+    };
+    let entry = match hit_entry {
+        crate::damage::EntityHitEntry::Cured => HitEntry::Cured,
+        crate::damage::EntityHitEntry::Infected => HitEntry::Infected,
+        _ => HitEntry::Primary,
+    };
+    match callback_policy(context.active_style(), entry).ok_or("unaudited style hit slot")? {
+        ImpactCallbackPolicy::None => {}
+        ImpactCallbackPolicy::ReselectBehavior => {
+            super::native::reselect_acquiring(entity, metadata, retail_tick, next_random)
+                .map_err(|reason| format!("C690 on the copy: {reason:?}"))?;
+        }
+        other => return Err(format!("the copy's hit callback {other:?}")),
+    }
+    Ok(true)
+}
+
 /// Playing lends class63 rows BAF0's mutable static world and its player.
 /// The shared hit frame lends neither, so it holds their lethal hit.
 pub(crate) struct Type10AutoPilotWorld<'a> {

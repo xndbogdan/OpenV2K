@@ -1197,6 +1197,47 @@ fn a_hit_on_a_peers_power_up_holds_nothing() {
     );
 }
 
+/// A Type71 gunner's and a Type126 carrier's style slots are `FUN_0040C690`:
+/// a hit on either copy chooses its behavior again with shared draws, before
+/// the jolt, and holds nothing.
+#[v2k_test_support::retail_test]
+fn a_hit_on_a_peers_gunner_or_carrier_reselects_its_behavior() {
+    let mut fx = WorldFx::new();
+    let (session, mut manager) = client_arena_one(&mut fx);
+    for entity_type in [71, 126] {
+        let birth = peer_copy(&session, &mut manager, &mut fx, entity_type);
+        let PeerBirth::Native(id) = birth else {
+            panic!("Type{entity_type}: {birth:?}");
+        };
+        let mut before = fx.fork_for_main_base_abort_transaction();
+        let outcome = crate::peer_copy_impact::apply_peer_copy_particle_hit(
+            &mut manager,
+            &session.cache,
+            &mut fx,
+            7,
+            crate::world_fx::ParticleEntityImpact {
+                source_particle_class: 2,
+                impact_position_argument_va: 0,
+                target_entity_id: id,
+                position_world: [0x50 as f32, 6.0, 0x50 as f32],
+                velocity_raw: [0x4000, 0, 0],
+                damage: None,
+                no_packet: true,
+            },
+        );
+        assert!(
+            matches!(&outcome, crate::peer_copy_impact::PeerCopyImpactOutcome::Applied { held, .. } if held.is_empty()),
+            "Type{entity_type}: {outcome:?}"
+        );
+        assert_ne!(
+            fx.fork_for_main_base_abort_transaction()
+                .next_shared_retail_random_u16(),
+            before.next_shared_retail_random_u16(),
+            "Type{entity_type}: C690's draws"
+        );
+    }
+}
+
 /// A player's rocket, missile, mine, grenade or depth charge arrives as an
 /// ordinary record: `FUN_00438080` runs the weapon's own constructor, with
 /// the same draws as a local birth, and a hit on the copy has no style hook
