@@ -27,10 +27,10 @@ const MIND_BALL_PHASE_US: i32 = 500_000;
 const MIND_BALL_RETURN_BASE_US: i32 = 250_000;
 
 /// The types whose Player Control the port runs: A/B/C/D[E][H][J][K][L]
-/// bodies with no swimming (Sub-F) or flight styles.
-pub const PLAYER_CONTROL_TYPES: [u32; 27] = [
-    2, 12, 16, 17, 18, 26, 28, 30, 31, 32, 33, 38, 40, 47, 53, 58, 71, 73, 76, 77, 94, 109, 119,
-    122, 127, 128, 129,
+/// bodies on the ground, and the swimmers [B]D[E]F[K] in the flight style.
+pub const PLAYER_CONTROL_TYPES: [u32; 33] = [
+    2, 12, 16, 17, 18, 19, 20, 21, 25, 26, 28, 30, 31, 32, 33, 37, 38, 40, 47, 53, 58, 71, 73, 76,
+    77, 94, 109, 117, 119, 122, 127, 128, 129,
 ];
 
 /// Whether `entity` is a [`PLAYER_CONTROL_TYPES`] body its native owner
@@ -61,6 +61,12 @@ pub fn native_allocation_authenticates(entity: &crate::entity::Entity) -> bool {
             .is_some_and(|receipt| receipt.entity_authenticates(entity))
         // 2, 32, 38, 119 and 129; the family's turrets pass no type list.
         || crate::native_type38::allocation_authenticates(entity)
+        // The lockable swimmers.
+        || matches!(entity.entity_type, 19 | 20 | 21 | 25 | 37 | 117)
+            && entity
+                .shared_fish_runtime
+                .as_ref()
+                .is_some_and(|fish| fish.entity_type == entity.entity_type)
 }
 
 /// The controller words a takeover changes: `+68` the controlled body, `+6C`

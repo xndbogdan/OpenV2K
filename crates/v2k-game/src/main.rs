@@ -1403,7 +1403,13 @@ fn advance_possession(frame: PossessionFrame<'_>) {
                     .find(|entity| entity.id == state.body)
                     .map_or(0, |body| {
                         let [heading, pitch, _] = body.rotation_heading_pitch_roll_raw();
-                        channels.hover_turn_raw(heading, pitch)
+                        let flying = matches!(
+                            body.current_behavior_context,
+                            RetailRuntimeValue::Known(Some(context))
+                                if context.active_style().style_address()
+                                    == v2k_game::terrain_contact::PLAYER_CONTROL_VTOL_STYLE_ADDRESS
+                        );
+                        channels.body_turn_raw(heading, pitch, flying)
                     });
             let visit = match (cache.level_terrain(), cache.terrain_objects()) {
                 (Some(terrain), Some(terrain_objects)) => em.possessed_body_player_control(

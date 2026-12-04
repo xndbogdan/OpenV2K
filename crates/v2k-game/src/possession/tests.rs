@@ -155,10 +155,27 @@ fn replay_lab(
     let mut late = std::collections::HashSet::new();
     // `N units`: how far a capture's shot origins may sit from retail's.
     let mut near = 8;
+    // A swimmer's `E` (frame time) and `F` (swim record) lines.
+    let mut swim: Vec<(u32, Option<Vec<i32>>)> = Vec::new();
     for line in capture.lines().filter(|line| !line.starts_with('#')) {
         let words: Vec<&str> = line.split(' ').collect();
         if words[0] == "N" {
             near = words[1].parse().unwrap();
+        } else if words[0] == "E" {
+            swim.last_mut().expect("a visit before its time").0 = words[1].parse().unwrap();
+        } else if words[0] == "B" {
+            // Bits 0x06000000, which pick the first visit's attitude probes,
+            // as retail's AI left them.
+            let state = u32::from_str_radix(words[1], 16).unwrap();
+            let mask = 0x0600_0000;
+            manager
+                .entity_mut(id)
+                .unwrap()
+                .collision
+                .state_flags_at_0x08
+                .overwrite(mask, state & mask);
+        } else if words[0] == "F" {
+            swim.last_mut().expect("a visit before its swim").1 = Some(self::words(words[1]));
         } else if words[..] == ["H", "shot"] {
             // Retail's damage moved the body before the shot was born.
             late.insert(shots.len() - 1);
@@ -185,6 +202,7 @@ fn replay_lab(
             windy.last_mut().expect("a visit before its wind").1 = Some(triple(words[1]));
         } else {
             windy.push((None, None));
+            swim.push((20_000, None));
             rows.push(words);
             shots.push(Vec::new());
             posed.push([None, None]);
@@ -218,7 +236,7 @@ fn replay_lab(
         let frame = PossessedBodyFrame {
             turn_channel: channels[0] as i16,
             throttle_q16: channels[1],
-            elapsed_micros: 20_000,
+            elapsed_micros: swim[pass].0,
             terrain: cache.level_terrain().unwrap(),
             terrain_objects: cache.terrain_objects().unwrap(),
             model_pool: cache,
@@ -233,6 +251,9 @@ fn replay_lab(
         }
         // The draw restamps the muzzles every frame.
         manager.entity_mut(id).unwrap().emitter_muzzles = [None; 2];
+        if swim[1].1.is_some() {
+            seed_swim(manager, id, pass, channels[0] as i16, &swim[1].1);
+        }
         let outcome = manager.possessed_body_player_control(id, frame);
         assert!(outcome.is_ok(), "pass {pass}: {outcome:?}");
         let before = fx.particle_count();
@@ -313,6 +334,11 @@ fn replay_lab(
                     "pass {pass}: K/L {:?} want {want:?}",
                     kl.retail_words()
                 ));
+            }
+        }
+        if swim[1].1.is_some() {
+            if let Some(mismatch) = check_swim(manager, id, pass, &swim) {
+                mismatches.push(mismatch);
             }
         }
         let entity = manager.iter_all().find(|entity| entity.id == id).unwrap();
@@ -427,6 +453,123 @@ fn level_water(session: &crate::session::GameSession) -> bool {
         != 0
 }
 
+/// A replayed swimmer takes retail's record, which its own task had run
+/// before the takeover: the constants before the first visit, the running
+/// words before the first swim step. `F` is phase, bias, smoothed turn,
+/// forward and vertical acceleration, clearance, speed, reversal, follow,
+/// target, K's smoothed turn and the model words.
+fn seed_swim(
+    manager: &mut crate::entity::EntityManager,
+    id: u32,
+    pass: usize,
+    channel: i16,
+    first: &Option<Vec<i32>>,
+) {
+    let f = first.as_ref().expect("the first swim step's record");
+    let entity_type = manager.entity_mut(id).unwrap().entity_type;
+    let divisor = match manager
+        .type_runtime_metadata(entity_type)
+        .unwrap()
+        .sub_d_steering_descriptor
+    {
+        crate::entity_collision_state::RetailRuntimeValue::Known(Some(d)) => d.steering_divisor_raw,
+        other => panic!("swimmer Sub-D {other:?}"),
+    };
+    let fish = manager
+        .entity_mut(id)
+        .unwrap()
+        .shared_fish_runtime
+        .as_mut()
+        .expect("a swimmer");
+    if pass == 0 {
+        fish.sub_f.phase_bias_raw = f[1];
+        fish.sub_f.clearance_raw = f[5];
+        fish.sub_f.target_speed_raw = f[6];
+        fish.sub_f.reversal_raw = f[7] as u8;
+        fish.sub_f.follow_target_mode_raw = f[8] as u8;
+        fish.sub_f.target_position_raw = [f[9] as i16, f[10] as i16, f[11] as i16];
+    } else if pass == 1 {
+        fish.sub_f.phase_raw = f[0] as u32;
+        fish.sub_f.forward_acceleration_raw = f[3];
+        fish.sub_f.vertical_acceleration_raw = f[4];
+        for (word, want) in fish.variables[1..].iter_mut().zip(&f[13..]) {
+            *word = *want as u16;
+        }
+        // Any word the visit's own smoothing turns into retail's.
+        let step = i32::from(crate::hover::steering_step_raw(channel, 20_000, divisor));
+        let before = |after: i32, shift: u32| {
+            (after - 4096..after + 4096)
+                .find(|word| word + ((step - word) >> shift) == after)
+                .expect("a smoothed word")
+        };
+        fish.sub_f.smoothed_turn_raw = before(f[2], 4);
+        fish.sub_k_smoothed_raw = before(f[12], 2);
+    }
+}
+
+/// The swim record after visit `pass`: the smoothed words and Sub-K's as the
+/// visit's swim step entered them, the rest as the next one does.
+fn check_swim(
+    manager: &mut crate::entity::EntityManager,
+    id: u32,
+    pass: usize,
+    swim: &[(u32, Option<Vec<i32>>)],
+) -> Option<String> {
+    let (Some(this), Some(next)) = (&swim[pass].1, &swim[pass + 1].1) else {
+        return None;
+    };
+    let entity_type = manager.entity_mut(id).unwrap().entity_type;
+    let k_words: Vec<usize> = match manager
+        .type_runtime_metadata(entity_type)
+        .unwrap()
+        .common_mover_gkl_payloads
+    {
+        crate::entity_collision_state::RetailRuntimeValue::Known(gkl) => gkl
+            .sub_k
+            .map_or(Vec::new(), |words| words.map(usize::from).to_vec()),
+        other => panic!("swimmer Sub-K {other:?}"),
+    };
+    let fish = manager
+        .entity_mut(id)
+        .unwrap()
+        .shared_fish_runtime
+        .as_mut()
+        .expect("a swimmer");
+    // The first swim step's K words were read after its own K had run.
+    if pass == 1 {
+        for &word in &k_words {
+            fish.variables[word] = this[12 + word] as u16;
+        }
+    }
+    let mut got = vec![
+        fish.sub_f.phase_raw as i32,
+        fish.sub_f.forward_acceleration_raw,
+        fish.sub_f.vertical_acceleration_raw,
+        fish.sub_f.smoothed_turn_raw,
+        if k_words.is_empty() {
+            0
+        } else {
+            fish.sub_k_smoothed_raw
+        },
+    ];
+    let mut want = vec![
+        next[0],
+        next[3],
+        next[4],
+        this[2],
+        if k_words.is_empty() { 0 } else { this[12] },
+    ];
+    for word in 1..=this.len() - 13 {
+        got.push(i32::from(fish.variables[word]));
+        want.push(if k_words.contains(&word) {
+            this[12 + word]
+        } else {
+            next[12 + word]
+        });
+    }
+    (got != want).then(|| format!("pass {pass}: swim {got:?} want {want:?}"))
+}
+
 /// The first retail-built body of `entity_type` in world `level`, flown as
 /// the lab flew it: the visits that part from retail's.
 fn flown_world(level: u32, entity_type: u32, capture: &str, start_tick: u32) -> Vec<String> {
@@ -445,6 +588,41 @@ fn flown_world(level: u32, entity_type: u32, capture: &str, start_tick: u32) -> 
         start_tick,
         water_enabled,
     )
+}
+
+/// Each swimmer the port possesses, flown in the flight style after its first
+/// visit: the swim record, the pose and the armed ones' shots.
+#[v2k_test_support::retail_test]
+fn possessed_swimmers_swim_and_fire_like_the_retail_lab() {
+    macro_rules! run {
+        ($level:literal, $entity_type:literal, $start_tick:literal) => {{
+            let mismatches = flown_world(
+                $level,
+                $entity_type,
+                include_str!(concat!(
+                    "world",
+                    stringify!($level),
+                    "_possessed_type",
+                    stringify!($entity_type),
+                    ".txt"
+                )),
+                $start_tick,
+            );
+            assert!(
+                mismatches.is_empty(),
+                "Type{}: {} mismatches, first {:#?}",
+                $entity_type,
+                mismatches.len(),
+                &mismatches[..mismatches.len().min(8)]
+            );
+        }};
+    }
+    run!(22, 19, 826);
+    run!(22, 20, 825);
+    run!(22, 21, 826);
+    run!(22, 25, 825);
+    run!(22, 37, 826);
+    run!(23, 117, 875);
 }
 
 /// Each armed body the port possesses, flown with the fire key, thrust and
@@ -586,6 +764,7 @@ fn possess(
 ) -> PossessionCustody {
     let entity = manager.iter_all().find(|entity| entity.id == body).unwrap();
     assert!(native_allocation_authenticates(entity));
+    assert!(live::takeover_keeps_hold(manager, body));
     let crate::entity_collision_state::RetailRuntimeValue::Known(Some(previous_context)) =
         entity.current_behavior_context
     else {
@@ -605,7 +784,8 @@ fn possess(
 }
 
 /// Each body flown over its world with the pair walk, then released into its
-/// own owner, taken again and killed: class12, class1 or class63, the lethal
+/// own owner, taken again and killed: class12 (the swimmers' on their own
+/// owner), class1 or class63, the lethal
 /// split and quiet death of Types 73 and 109, or the class18 split of Types
 /// 31 and 40.
 #[v2k_test_support::retail_test]
@@ -643,6 +823,12 @@ fn possessed_bodies_fly_release_and_die_under_their_own_owners() {
         (46, 119, Family::NativeType38Family),
         (41, 129, Family::NativeType38Family),
         (47, 2, Family::NativeType38Family),
+        (22, 19, Family::SharedFish),
+        (22, 20, Family::SharedFish),
+        (22, 21, Family::SharedFish),
+        (22, 25, Family::SharedFish),
+        (22, 37, Family::SharedFish),
+        (23, 117, Family::SharedFish),
     ] {
         let (mut session, mut manager, mut fx) = fixture(level);
         let mut tasks = adopt_world(&mut manager);
@@ -796,7 +982,25 @@ fn possessed_bodies_fly_release_and_die_under_their_own_owners() {
             .expect("the death runs")
         });
         assert_eq!(released.behavior_stop, None, "world{level}");
-        if matches!(entity_type, 2 | 12 | 32 | 38 | 71 | 119 | 127 | 128 | 129) {
+        if matches!(entity_type, 21 | 25 | 37) {
+            // Class12's flip, still under the fish owner, which runs it.
+            assert_eq!(tasks.family_for(body), Some(Family::SharedFish));
+            for t in 5301..5400 {
+                let pass = tick(
+                    &mut tasks,
+                    &mut manager,
+                    &mut session,
+                    &mut fx,
+                    &mut static_damage,
+                    &mut notifications,
+                    t,
+                );
+                assert!(pass.block.is_none(), "world{level} {t}: {:?}", pass.block);
+            }
+        } else if matches!(
+            entity_type,
+            2 | 12 | 19 | 20 | 32 | 38 | 71 | 117 | 119 | 127 | 128 | 129
+        ) {
             // The class1/class63 alternate has run its explosion.
             assert_eq!(tasks.family_for(body), None);
             assert!(

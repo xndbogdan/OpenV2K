@@ -1756,6 +1756,7 @@ impl SpecializedActorTaskScheduler {
                 owner.entity_id() == entity_id
             }
             SpecializedActorTaskOwner::NativeType40(owner) => owner.entity_id() == entity_id,
+            SpecializedActorTaskOwner::SharedFish(owner) => owner.entity_id() == entity_id,
             _ => false,
         }) else {
             return false;
@@ -1840,6 +1841,24 @@ impl SpecializedActorTaskScheduler {
                 .map_err(|block| format!("{block:?}"))?;
                 crate::native_type40::Type40Owner::adopt(manager, entity_id)
                     .map(SpecializedActorTaskOwner::NativeType40)
+            }
+            19 | 20 | 21 | 25 | 37 | 117 => {
+                let metadata = manager
+                    .type_runtime_metadata(entity_type)
+                    .cloned()
+                    .ok_or("fish metadata")?;
+                crate::shared_fish_tasks::reselect_behavior(
+                    manager,
+                    entity_id,
+                    &metadata,
+                    retail_tick,
+                    &mut || u32::from(world_fx.next_shared_retail_random_u16()),
+                )
+                .map_err(|block| format!("{block:?}"))?;
+                let owner = crate::shared_fish::SharedFishOwner::adopt(manager, entity_id)
+                    .map_err(|block| format!("{block:?}"))?;
+                self.register_shared_fish(owner);
+                return Ok(());
             }
             47 | 71 => {
                 crate::type47_impact_live::release_possessed_gunner(manager, entity_id, world_fx)

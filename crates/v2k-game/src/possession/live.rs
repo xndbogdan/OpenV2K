@@ -139,8 +139,13 @@ fn release_with(
                     | NativeExplosionSourceProfile::Type12Family(_)
                     | NativeExplosionSourceProfile::Type16Carrier(_)
                     | NativeExplosionSourceProfile::Type71Gunner
+                    // 19 and 20 take class1, 117 class63.
+                    | NativeExplosionSourceProfile::ExplodingFish(_)
             )
         });
+    let swimmer = world.entities.iter_all().any(|entity| {
+        entity.id == body && crate::shared_fish::is_hostile_swimmer(entity.entity_type)
+    });
     let behavior_stop = if dying && explodes {
         match blast {
             Some((notifications, blast)) => {
@@ -172,6 +177,12 @@ fn release_with(
             }
             None => Some("dying alternate: an explosion outside a death".to_owned()),
         }
+    } else if dying && swimmer {
+        // 21, 25 and 37 flip over and die (class12) under their fish owner.
+        crate::shared_fish::publish_possessed_shark_alternate(world.entities, body, world.world_fx)
+            .map(|()| world.tasks.retire_shared_fish(world.entities, body))
+            .err()
+            .map(|block| format!("dying alternate: {block:?}"))
     } else if dying && alternate.0 == Some(18) {
         crate::native_type31::death::publish_split_dying_alternate(
             world.entities,

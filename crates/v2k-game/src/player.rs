@@ -501,11 +501,16 @@ impl MotionChannels {
         }
     }
 
-    /// The Hovering style's turn word for a body at `heading_raw` and
-    /// `body_pitch_raw` (Joystick Absolute steers toward a bearing from it).
-    pub fn hover_turn_raw(&self, heading_raw: i16, body_pitch_raw: i16) -> i16 {
-        self.reader_words(heading_raw, body_pitch_raw, SteeringStyle::Ground)
-            .turn
+    /// A possessed body's turn word at `heading_raw` and `body_pitch_raw`
+    /// (Joystick Absolute steers toward a bearing from it, by the controller's
+    /// style `+86`: a swimmer's flight style steers as a flyer).
+    pub fn body_turn_raw(&self, heading_raw: i16, body_pitch_raw: i16, flying: bool) -> i16 {
+        let style = if flying {
+            SteeringStyle::Flying
+        } else {
+            SteeringStyle::Ground
+        };
+        self.reader_words(heading_raw, body_pitch_raw, style).turn
     }
 
     fn throttle_normalized(self) -> f32 {

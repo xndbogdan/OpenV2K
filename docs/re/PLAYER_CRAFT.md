@@ -1791,16 +1791,41 @@ back. A lethal hit gives Types 26, 28 and 53 their class-12 death; a Type73
 keeps its `416820` damage modifier while possessed, so it splits first and
 then takes its class-2 quiet death (`FUN_0040C470`).
 
+**Swimmers (Types 19, 20, 21, 25, 37 and 117).** A swimmer has Sub-D and
+Sub-F, some also Sub-B, Sub-E or Sub-K, and neither Sub-C nor Sub-I. Its first
+possessed visit is the hover integrator, which turns it, runs Sub-B and any
+fire, finds no lift and asks for the TAB hook (`+20D`, `FUN_00447970`):
+`FUN_0040C6B0` installs Player Control's second style (`0x4CD988`) and the
+swim step does not run. Every later visit is `FUN_00445310`: Sub-D turns
+heading and roll together, Sub-F leaves nothing else to run (no lift, no
+Sub-B, no drive, so the throttle does nothing), and the fire tail follows.
+Player Control then eases Sub-F's turn word (`+= (step - word) >> 4`) and
+Sub-K's (`>> 2`) toward Sub-D's step, poses Sub-K and runs the swim step
+(`FUN_004236D0`), which propels and poses the body on its own record. The
+second style has no environment masks and clears `0x10010`, so the flight has
+no terrain attitude, and the reader's Absolute joystick steers as for a flyer
+(controller `+86`). Gravity stays off (`+C0` bit 2) and Types 20, 21, 25 and
+37 take the wind drag (bit 3). Types 19 and 117 fire method 20 (sound 70, and
+silent on 117), Type21 method 24; 20, 25 and 37 are unarmed. The takeover
+keeps the swim record the fish's own task had running. The retail lab flew
+each (world 22, Type117 in world 23) with fire, thrust and both turns, and a
+retail-backed test matches every visit's pose, velocity, angles, swim record
+and shots (about 470 visits each). The release gives the fish its own
+weighted choice and its owner back. Types 19 and 20 die by class 1 and Type117
+by class 63; Types 21, 25 and 37 take their class-12 flip under the fish
+owner.
+
 Held, each with one logged stop a run:
 
-- A target other than a Type2, 12, 16, 17, 18, 26, 28, 30, 31, 32, 33, 38, 40,
-  47, 53, 58, 71, 73, 76, 77, 94, 109, 119, 122, 127, 128 or 129 in custody, empty-handed
+- A target other than a Type2, 12, 16, 17, 18, 19, 20, 21, 25, 26, 28, 30, 31,
+  32, 33, 37, 38, 40, 47, 53, 58, 71, 73, 76, 77, 94, 109, 117, 119, 122, 127,
+  128 or 129 in custody, empty-handed
   or holding its captured body; the lock ends there as before. Every lockable type (capability bit 3) whose body can lose state
   bit `0x8000000` is a target in retail: types 2, 5, 10-21, 25, 26, 28-33,
   37-41, 43, 44, 47, 53, 55-58, 71, 73, 76, 77, 80, 81, 87, 94, 105, 108,
   109, 117, 119, 122 and 126-129. Each needs Player Control on its own components
-  (Sub-E fire for the armed types not listed, Sub-F/I steps, and the TAB style's switch to the VTOL styles
-  for a body with neither Sub-C nor Sub-I, `+20D`) and its own behavior's
+  (Sub-E fire for the armed types not listed, Sub-I steps, and the TAB style's switch to the VTOL styles
+  for a flyer with neither Sub-C nor Sub-I, `+20D`) and its own behavior's
   reinstall at the release.
 - The craft's pairs while a body is possessed. Passive Player's
   `FUN_00447D70` (capability bit 0) fails `FUN_00443AF0`, the controller's
@@ -1933,7 +1958,7 @@ A row's code is the power-up word: operation in the low byte, amount above.
 
 | Weapon | Row | Firing | Body and program | Port |
 | --- | --- | --- | --- | --- |
-| Possession Ray | `0x3E71B` | selector `0x1B`, infinite, 400 ms; row `{0, 1000, 0, 0}` | no body: `FUN_0044E770` starts the [lock](#mind-control) | ported for Types 2, 12, 16, 17, 18, 26, 28, 30, 31, 32, 33, 38, 40, 47, 53, 58, 71, 73, 76, 77, 94, 109, 119, 122, 127, 128 and 129; other targets held |
+| Possession Ray | `0x3E71B` | selector `0x1B`, infinite, 400 ms; row `{0, 1000, 0, 0}` | no body: `FUN_0044E770` starts the [lock](#mind-control) | ported for Types 2, 12, 16, 17, 18, 19, 20, 21, 25, 26, 28, 30, 31, 32, 33, 37, 38, 40, 47, 53, 58, 71, 73, 76, 77, 94, 109, 117, 119, 122, 127, 128 and 129; other targets held |
 | Guided Missiles | `0x3E711` | selector `0x11`, 999, 1 s, sound 79; row `{1, 1, 0, 45}` | Type45 (model 240), class 28 | ported |
 | Proximity Mines | `0xA09` (10) | selector 9, 1 s, sound 60; row `{0, 1000, 0, 48}`; `FUN_00424650` aims selectors 4 and 9 alike, so a mine is dropped as a depth charge is | Type48 (model 241), class 34, death class 49 | ported |
 | Virus Bomb, Antidote Bomb | `0x3E71C`, `0x3E71D` | selectors `0x1C`/`0x1D`, 400 ms; particles 77/78 at 2000 | no body; see below | ported |

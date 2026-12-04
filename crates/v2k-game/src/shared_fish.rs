@@ -22,6 +22,7 @@ mod surface;
 mod tests;
 #[cfg(test)]
 mod type21_tests;
+pub(crate) use dying::publish_possessed_shark_alternate;
 pub use live::{
     tick_shared_fish, SharedFishBlock, SharedFishFrame, SharedFishOutcome, SharedFishOwner,
     SharedFishTick,

@@ -85,6 +85,9 @@ pub(crate) enum NativeBallisticProfileId {
     Type29,
     /// The Type21 swimmer on the fish owner: method24 at table speed.
     Type21,
+    /// Types 19 and 117 on the fish owner, fired only when possessed.
+    Type19,
+    Type117,
     Type56,
     Type40,
     /// Types 31 and 109 on the Type31 owner, fired only when possessed.
@@ -118,6 +121,8 @@ impl NativeBallisticProfileId {
             | Self::Type58
             | Self::Type94
             | Self::Type30
+            | Self::Type19
+            | Self::Type117
             | Self::Type18 => 20,
             Self::Type57
             | Self::Type122
@@ -169,6 +174,8 @@ impl NativeBallisticProfileId {
             | Self::Type77
             | Self::Type29
             | Self::Type21
+            | Self::Type19
+            | Self::Type117
             | Self::Type35
             | Self::Type2 => 0,
         }
@@ -211,6 +218,8 @@ impl NativeBallisticProfileId {
             Self::Type109 => 64,
             Self::Type29 => 70,
             Self::Type21 => 40,
+            Self::Type19 => 70,
+            Self::Type117 => 0,
             Self::Type18 => 69,
             Self::Type76 | Self::Type77 => 70,
             Self::Type12 | Self::Type127 => 82,
@@ -247,6 +256,8 @@ impl NativeBallisticProfileId {
             Self::Type33 => 0x5459_5033_3353_5243,
             Self::Type29 => 0x5459_5032_3953_5243,
             Self::Type21 => 0x5459_5032_3153_5243,
+            Self::Type19 => 0x5459_5031_3953_5243,
+            Self::Type117 => 0x5459_3131_3753_5243,
             Self::Type18 => 0x5459_5031_3853_5243,
             Self::Type76 => 0x5459_5037_3653_5243,
             Self::Type12 => 0x5459_5031_3253_5243,
@@ -285,6 +296,8 @@ impl NativeBallisticProfileId {
             Self::Type33 => 0x5459_5033_3354_4754,
             Self::Type29 => 0x5459_5032_3954_4754,
             Self::Type21 => 0x5459_5032_3154_4754,
+            Self::Type19 => 0x5459_5031_3954_4754,
+            Self::Type117 => 0x5459_3131_3754_4754,
             Self::Type18 => 0x5459_5031_3854_4754,
             Self::Type76 => 0x5459_5037_3654_4754,
             Self::Type12 => 0x5459_5031_3254_4754,
@@ -319,6 +332,7 @@ impl NativeBallisticProfileId {
             Self::Type33 => (400_000, 256, 48, 12_000, 3072),
             Self::Type29 => (300_000, 200, 44, 8000, 3840),
             Self::Type21 => (1_200_000, 100, 38, 4000, 3072),
+            Self::Type19 | Self::Type117 => (100_000, 200, 0, 8000, 3072),
             Self::Type18 => (500_000, 100, 156, 30_000, 3072),
             Self::Type76 => (150_000, 256, 114, 8000, 5120),
             Self::Type12 | Self::Type127 => (200_000, 256, 56, 4000, 3072),
@@ -799,7 +813,9 @@ pub(crate) fn drain_native_shots<P: NativeBallisticProfile>(
             | NativeBallisticProfileId::Type127
             | NativeBallisticProfileId::Type33
             | NativeBallisticProfileId::Type29
-            | NativeBallisticProfileId::Type21 => world_fx
+            | NativeBallisticProfileId::Type21
+            | NativeBallisticProfileId::Type19
+            | NativeBallisticProfileId::Type117 => world_fx
                 .materialize_descriptor_particle_request(
                     DescriptorParticleRequest {
                         source_class: P::ID.particle_class(),
@@ -929,7 +945,9 @@ pub(crate) fn take_native_shot_solutions<P: NativeBallisticProfile>(
                     | NativeBallisticProfileId::Type127
                     | NativeBallisticProfileId::Type33
                     | NativeBallisticProfileId::Type29
-                    | NativeBallisticProfileId::Type21 => {
+                    | NativeBallisticProfileId::Type21
+                    | NativeBallisticProfileId::Type19
+                    | NativeBallisticProfileId::Type117 => {
                         drain_intro2_flyer_transient_request(request, origin, entity.velocity_raw())
                     }
                     // Method 16's row has a leading 0 too.
