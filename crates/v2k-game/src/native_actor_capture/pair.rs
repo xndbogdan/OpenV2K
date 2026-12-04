@@ -1191,6 +1191,7 @@ fn peer_behavior_hold(
         }
         PairContactCallbackPolicy::LifterDelivery => opposite.capability_flags & 0x400 == 0,
         PairContactCallbackPolicy::MainBaseConversion => opposite.capability_flags & 0x800 == 0,
+        PairContactCallbackPolicy::PowerUp => power_up_takes_nothing(opposite),
         PairContactCallbackPolicy::Hive => matches!(
             hive_pair_callback_branch(opposite.capability_flags),
             HivePairCallbackBranch::NoEffect
@@ -1439,7 +1440,13 @@ fn delivery_pair_owned_elsewhere(first: &Entity, second: &Entity) -> bool {
 fn power_up_cancels_response(entity: &Entity, opposite: &Entity) -> bool {
     matches!(entity.current_behavior_context, RetailRuntimeValue::Known(Some(context))
         if context.active_style().pair_contact_callback_policy() == PairContactCallbackPolicy::PowerUp)
-        && opposite.capability_flags & 1 == 0
+        && power_up_takes_nothing(opposite)
+}
+
+/// `425AF0` writes nothing and returns its A300 for a body without capability
+/// bit 0, and for a peer's craft: the pickup (`445A90`) fails `443AF0` there.
+fn power_up_takes_nothing(opposite: &Entity) -> bool {
+    opposite.capability_flags & 1 == 0 || opposite.is_network_remote()
 }
 
 /// The D780 branches of [`behavior`] the general visit admits: those that
@@ -1483,8 +1490,8 @@ fn general_behavior_hold(
                 HivePairCallbackBranch::Impact => false,
             }
         }
-        // 425AF0 returns its A300 for any non-player: a RET, then no 12760.
-        PairContactCallbackPolicy::PowerUp => opposite.capability_flags & 1 == 0,
+        // 425AF0's A300: a RET, then no 12760.
+        PairContactCallbackPolicy::PowerUp => power_up_takes_nothing(opposite),
         // 40CF00 (both Mobbing styles) hits only a capability-bit0 body.
         PairContactCallbackPolicy::UnknownAddress(0x0040_cf00) => {
             crate::intro2_type10::mobbing::is_type29(entity) && opposite.capability_flags & 1 == 0
@@ -1947,7 +1954,7 @@ fn behavior(
             Ok(NativeCaptorPairBehaviorResult::Null)
         }
         PairContactCallbackPolicy::PowerUp
-            if actor(frame.entities, opposite)?.capability_flags & 1 == 0 =>
+            if power_up_takes_nothing(actor(frame.entities, opposite)?) =>
         {
             Ok(NativeCaptorPairBehaviorResult::PowerUpUnsupportedRecipientA300)
         }

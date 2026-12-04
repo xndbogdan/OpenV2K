@@ -1038,6 +1038,25 @@ fn a_hit_on_a_dying_peers_craft_takes_class_25() {
         ),
         "{sends:?}"
     );
+    // Class 25's hit slots are null: a later hit only jolts and damages.
+    let expected = fx.fork_for_main_base_abort_transaction();
+    let outcome = crate::intro2_flyer_impact::apply_peer_craft_particle_hit(
+        &mut manager,
+        &session.cache,
+        &mut fx,
+        &mut notifications,
+        8,
+        impact,
+    );
+    assert!(
+        matches!(
+            outcome,
+            crate::intro2_flyer_impact::PeerCraftImpactOutcome::Applied { .. }
+        ),
+        "{outcome:?}"
+    );
+    assert_eq!(fx.next_shared_retail_random_u16(), advanced(expected, 3));
+    assert_eq!(fx.take_network_sends().len(), 2);
 }
 
 #[test]

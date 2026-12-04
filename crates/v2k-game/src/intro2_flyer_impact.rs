@@ -80,6 +80,7 @@ fn callback_policy(style: ActiveBehaviorStyle, entry: HitEntry) -> Option<Impact
         (0x004C_7F18, 0, 0, 0),                               // completed class12
         (0x004C_7420, 0, 0, 0),                               // completed quiet death
         (0x004C_7150, 0, 0, 0),                               // completed Class1 terminal
+        (0x004C_DAA8, 0, 0, 0),                               // class25 dying bounce
     ]
     .into_iter()
     .find(|(address, _, _, _)| *address == style.style_address())?;

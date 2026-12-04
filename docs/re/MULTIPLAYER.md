@@ -610,6 +610,8 @@ policies are null, so `FUN_0040EA10` writes no state) and runs
 craft. The port does all of this but keeps the copy's slot 0 empty, as it
 does the local player's, whose timer its host owns: `FUN_00412DA0` never
 visits a copy's tasks, so the timed object is never run.
+The Dying bounce style's hit slots (`+20..+28`) are null, so a later hit
+only jolts the copy and sends the damage.
 
 A peer's kind 6 names a cell whose static program starts here too. A
 retail sender never sends it for a kind whose program is null: both
@@ -622,7 +624,9 @@ Held, each with a logged stop ("Network: ... is held"):
 
 - a pair with a peer's body whose hook, contact task or damage modifier the
   port has not ported for a copy ("Active pair ... stopped before its visit"):
-  every hook but a null branch, `FUN_00447D70` and `FUN_0040CEF0`, a shark's
+  every hook but a null branch, `FUN_00447D70`, `FUN_0040CEF0` and
+  `FUN_00425AF0`'s refusal (a body without capability bit 0, or a peer's
+  craft, whose pickup fails `FUN_00443AF0`: no write, no push), a shark's
   bite hook, types 73, 109 and 110's modifier, and any pair of a possessed
   body or its craft with a peer's body;
 

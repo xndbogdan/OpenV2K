@@ -988,6 +988,61 @@ fn a_local_meteor_hurts_a_peers_craft_through_its_owner() {
     );
 }
 
+/// `425AF0` against a peer's craft: the pickup fails `443AF0` there, so the
+/// host's power-up stays, nothing is sent and neither body moves; a peer's
+/// meteor is no player and gets the same.
+#[v2k_test_support::retail_test]
+fn a_peers_body_cannot_take_this_machines_power_up() {
+    for kind in [51, 34] {
+        let mut fx = WorldFx::new();
+        let (mut session, mut entities) =
+            crate::entity::network_body::tests::client_arena(29, &mut fx);
+        let mut tasks = SpecializedActorTaskScheduler::default();
+        let copy = peer_body(&session, &mut entities, &mut fx, kind);
+        let power_up = entities
+            .append_network_power_up(
+                [0x5000, 0x600, 0x5000],
+                0x0C + 100 * 0x100,
+                session.cache.terrain().unwrap(),
+                4794,
+                &mut fx,
+            )
+            .unwrap();
+        let mut hull = player_hull(&session, &entities);
+        let pair = in_live_order(&entities, power_up, copy);
+        overlap(&mut entities, &session, pair);
+        let before = pair.map(|id| actor(&entities, id).unwrap().position_raw());
+        fx.set_network_sends(true);
+        let outcome = walk_playing(
+            &mut session,
+            &mut entities,
+            &mut fx,
+            &mut tasks,
+            &mut hull,
+            pair[0],
+        );
+        assert!(
+            outcome.general_stop_lines().is_empty(),
+            "{kind}: {outcome:?}"
+        );
+        let NativeCaptorPairOutcome::Resolved { visits } = &outcome else {
+            panic!("{kind}: {outcome:?}");
+        };
+        assert!(
+            visits
+                .iter()
+                .any(|visit| visit.candidate_id == pair[1] && visit.physical_suppressed),
+            "{kind}: {outcome:?}"
+        );
+        assert_eq!(
+            pair.map(|id| actor(&entities, id).unwrap().position_raw()),
+            before,
+            "{kind}"
+        );
+        assert!(fx.take_network_sends().is_empty(), "{kind}");
+    }
+}
+
 /// A peer's body of `kind`, built as a client builds it.
 fn peer_body(
     session: &crate::session::GameSession,
