@@ -786,8 +786,9 @@ impl EntityManager {
     /// when its slot's first byte is zero; a body attached elsewhere, gone,
     /// dying or with a zero state word loses its row, the rows after it
     /// taking its slot. Returns each kind 13's body and flags (1 for the
-    /// Sub-J's `+0C`, 2 for a slot drawn in place). Rows of this machine's
-    /// bodies are left as they are.
+    /// Sub-J's `+0C`, 2 for a slot drawn in place). A row of this machine's
+    /// body goes too once a peer carries it; `pose_player_cargo` retires the
+    /// gone, dying and state-zero ones.
     pub fn network_player_cargo_rows(&mut self) -> Vec<(u32, u32)> {
         let Some(player_id) = self.player_id else {
             return Vec::new();
@@ -819,7 +820,11 @@ impl EntityManager {
                 continue;
             };
             if entity.network_body.is_none() {
-                kept.push(child);
+                // shortcut: retail re-attaches a local row that names no
+                // parent; nothing here clears one still on this list.
+                if entity.attached_to.is_none_or(|parent| parent == player_id) {
+                    kept.push(child);
+                }
                 continue;
             }
             match entity.attached_to {

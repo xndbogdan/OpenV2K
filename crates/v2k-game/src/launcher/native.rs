@@ -101,6 +101,7 @@ const ID_FIX_SOLID_FOG: usize = 222;
 const ID_FIX_MUSIC_LOOP: usize = 223;
 const ID_FIX_MAP_COLOUR: usize = 224;
 const ID_FIX_WINDOW_MONITOR: usize = 225;
+const ID_FIX_NET_MESSAGES: usize = 226;
 const WORKER_TIMER: usize = 1;
 const HEADER_TIMER: usize = 2;
 
@@ -142,6 +143,7 @@ struct OptionControls {
     fix_music_loop: Handle,
     fix_map_colour: Handle,
     fix_window_monitor: Handle,
+    fix_net_messages: Handle,
     pad_pause: Handle,
     pad_notice: Handle,
     pad_prompts: Handle,
@@ -1554,7 +1556,7 @@ impl WindowState {
             560,
             12,
             536,
-            246,
+            270,
         );
         let fix_beam = self.checkbox(
             window,
@@ -1637,12 +1639,21 @@ impl WindowState {
             512,
             config.fixes.window_keeps_monitor,
         );
+        let fix_net_messages = self.checkbox(
+            window,
+            "A wrapped network messa&ge pushes later ones down",
+            ID_FIX_NET_MESSAGES,
+            572,
+            252,
+            512,
+            config.fixes.network_messages_push_down,
+        );
         // Beyond retail: off by default.
         self.group(
             window,
             " Cheats and extras (off is retail) ",
             560,
-            270,
+            294,
             536,
             54,
         );
@@ -1651,7 +1662,7 @@ impl WindowState {
             "Depth b&uffer (OpenGL)",
             ID_EXTRA_DEPTH,
             572,
-            294,
+            318,
             512,
             config.extras.depth_buffer,
         );
@@ -1729,6 +1740,7 @@ impl WindowState {
             fix_music_loop,
             fix_map_colour,
             fix_window_monitor,
+            fix_net_messages,
             pad_pause,
             pad_notice,
             pad_prompts,
@@ -1830,6 +1842,7 @@ impl WindowState {
         config.fixes.seamless_music_loop = checked(controls.fix_music_loop);
         config.fixes.smooth_map_colour = checked(controls.fix_map_colour);
         config.fixes.window_keeps_monitor = checked(controls.fix_window_monitor);
+        config.fixes.network_messages_push_down = checked(controls.fix_net_messages);
         config.fixes.pad_removal_pause = checked(controls.pad_pause);
         config.fixes.pad_notice = checked(controls.pad_notice);
         config.fixes.pad_prompts = checked(controls.pad_prompts);

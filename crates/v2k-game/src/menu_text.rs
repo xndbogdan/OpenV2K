@@ -73,6 +73,31 @@ impl MenuFont {
         g.or_else(|| self.glyphs.get(self.fallback).and_then(|f| f.as_ref()))
     }
 
+    /// `FUN_00470D00`'s word wrap into `width` pixels: a word moves down
+    /// once the pen after it, its last kern included, passes the edge. Every
+    /// space counts.
+    pub fn wrap(&self, text: &str, width: i32) -> Vec<String> {
+        let pen = |line: &str| -> i32 {
+            line.chars()
+                .filter_map(|c| self.glyph(c))
+                .map(|glyph| glyph.advance_raw + glyph.kern_raw)
+                .sum()
+        };
+        let mut lines = Vec::new();
+        let mut words = text.split(' ');
+        let mut line = words.next().unwrap_or_default().to_string();
+        for word in words {
+            let candidate = format!("{line} {word}");
+            if pen(&candidate) > width * self.pen_scale {
+                lines.push(std::mem::replace(&mut line, word.to_string()));
+            } else {
+                line = candidate;
+            }
+        }
+        lines.push(line);
+        lines
+    }
+
     /// Width of `text` in asset-space pixels.
     pub fn measure(&self, text: &str) -> f32 {
         self.measure_prefix(text, usize::MAX)
@@ -429,5 +454,41 @@ mod tests {
                 GLYPH_BAR_FILLED
             ]
         );
+    }
+}
+
+#[cfg(test)]
+mod wrap_tests {
+    use super::*;
+
+    /// Every character is 8 px of advance and 2 px of kern.
+    fn font() -> MenuFont {
+        let glyph = || Glyph {
+            rgba: Vec::new(),
+            width: 0,
+            height: 0,
+            advance: 8.0,
+            kern: 2.0,
+            advance_raw: 800,
+            kern_raw: 200,
+            xoff: 0.0,
+            yoff: 0.0,
+        };
+        MenuFont {
+            glyphs: (0..128).map(|_| Some(glyph())).collect(),
+            fallback: 0,
+            line_step: 10.0,
+            pen_scale: 100,
+        }
+    }
+
+    #[test]
+    fn a_word_wraps_once_the_pen_with_its_last_kern_passes_the_edge() {
+        // "ab cd" ends its pen at 50 px, though it draws only 48 px wide.
+        assert_eq!(font().wrap("ab cd", 50), ["ab cd"]);
+        assert_eq!(font().wrap("ab cd", 49), ["ab", "cd"]);
+        // The first word never moves; a doubled space's second one goes with
+        // the next line.
+        assert_eq!(font().wrap("abcdef  g", 30), ["abcdef", " g"]);
     }
 }

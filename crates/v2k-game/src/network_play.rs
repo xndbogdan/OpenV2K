@@ -833,6 +833,7 @@ pub fn draw_network_hud(
     net: &mut NetworkGame,
     retail_tick: u32,
     elapsed_micros: u32,
+    push_down: bool,
 ) {
     let (width, height) = renderer.viewport_size();
     let mapping = v2k_render::UiMapping::new(v2k_render::UiMappingRequest {
@@ -889,10 +890,15 @@ pub fn draw_network_hud(
         return;
     };
     let font = fonts.font(true);
-    let wrap = (canvas[0] - i32::from(x)) as f32;
+    let wrap = canvas[0] - i32::from(x);
     let mut baseline = f32::from(y);
-    for line in lines {
-        for wrapped in wrap_words(font, &line, wrap) {
+    for (row, line) in lines.into_iter().enumerate() {
+        // Retail keeps message `row` on its row, so the next one covers a
+        // wrapped message's tail; the port's fix pushes it down.
+        if !push_down {
+            baseline = f32::from(y) + row as f32 * step as f32;
+        }
+        for wrapped in font.wrap(&line, wrap) {
             crate::menu_text_submission::draw_menu_text(
                 renderer,
                 font,
@@ -906,28 +912,6 @@ pub fn draw_network_hud(
         }
         baseline += step as f32 - font.line_step;
     }
-}
-
-/// `FUN_00470AE0`'s wrap: at spaces, a whole word to the next line.
-fn wrap_words(font: &v2k_game::menu_text::MenuFont, text: &str, width: f32) -> Vec<String> {
-    let mut lines = Vec::new();
-    let mut line = String::new();
-    for word in text.split(' ').filter(|word| !word.is_empty()) {
-        let candidate = if line.is_empty() {
-            word.to_string()
-        } else {
-            format!("{line} {word}")
-        };
-        if !line.is_empty() && font.measure(&candidate) > width {
-            lines.push(std::mem::replace(&mut line, word.to_string()));
-        } else {
-            line = candidate;
-        }
-    }
-    if !line.is_empty() {
-        lines.push(line);
-    }
-    lines
 }
 
 /// `FUN_00421590` in a network game: a peer's craft wears its initials

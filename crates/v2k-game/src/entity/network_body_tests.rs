@@ -316,6 +316,28 @@ fn cargo_rows_compact_and_the_next_peer_body_takes_the_freed_slot() {
 }
 
 #[test]
+fn a_local_cargo_row_goes_once_a_peer_carries_the_body() {
+    let (mut em, player, peer) = cargo_manager();
+    let own = em.append_network_body(68, None, None).unwrap().id();
+    em.entity_mut(own).unwrap().network_body = None;
+    em.player_sub_j_runtime_mut().unwrap().append(own).unwrap();
+    em.entity_mut(own).unwrap().attached_to = Some(player);
+    assert!(em.network_player_cargo_rows().is_empty());
+    assert_eq!(
+        em.player_sub_j_runtime().unwrap().ordered_entity_ids(),
+        &[own]
+    );
+    // A peer's kind 13 gave it to the peer's body.
+    em.entity_mut(own).unwrap().attached_to = Some(peer);
+    assert!(em.network_player_cargo_rows().is_empty());
+    assert!(em
+        .player_sub_j_runtime()
+        .unwrap()
+        .ordered_entity_ids()
+        .is_empty());
+}
+
+#[test]
 fn dropping_a_peer_body_sends_it_to_its_owner_without_a_materialiser() {
     let (mut em, player, cargo) = cargo_manager();
     em.player_sub_j_runtime_mut()

@@ -158,6 +158,7 @@ struct Pending {
     fix_music_loop: bool,
     fix_map_colour: bool,
     fix_window_monitor: bool,
+    fix_net_messages: bool,
     pad_pause: bool,
     pad_notice: bool,
     pad_prompts: bool,
@@ -527,6 +528,7 @@ impl Launcher {
             fix_music_loop: config.fixes.seamless_music_loop,
             fix_map_colour: config.fixes.smooth_map_colour,
             fix_window_monitor: config.fixes.window_keeps_monitor,
+            fix_net_messages: config.fixes.network_messages_push_down,
             pad_pause: config.fixes.pad_removal_pause,
             pad_notice: config.fixes.pad_notice,
             pad_prompts: config.fixes.pad_prompts,
@@ -580,6 +582,7 @@ impl Launcher {
         config.fixes.seamless_music_loop = pending.fix_music_loop;
         config.fixes.smooth_map_colour = pending.fix_map_colour;
         config.fixes.window_keeps_monitor = pending.fix_window_monitor;
+        config.fixes.network_messages_push_down = pending.fix_net_messages;
         config.fixes.pad_removal_pause = pending.pad_pause;
         config.fixes.pad_notice = pending.pad_notice;
         config.fixes.pad_prompts = pending.pad_prompts;
@@ -827,6 +830,10 @@ impl Launcher {
                 ui.checkbox(
                     &mut p.fix_window_monitor,
                     "A window stays on its own monitor (retail: the main one)",
+                );
+                ui.checkbox(
+                    &mut p.fix_net_messages,
+                    "A wrapped network message pushes later ones down",
                 );
             });
             group(ui, |ui| {

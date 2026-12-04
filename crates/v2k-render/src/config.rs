@@ -333,6 +333,10 @@ pub struct PortFixes {
     /// inside the primary monitor's work area.
     #[serde(default = "default_true")]
     pub window_keeps_monitor: bool,
+    /// A network message that wraps pushes the later ones down. Retail
+    /// (`FUN_00438A20`) keeps each on its row, so the next covers its tail.
+    #[serde(default = "default_true")]
+    pub network_messages_push_down: bool,
 }
 
 impl Default for PortFixes {
@@ -350,6 +354,7 @@ impl Default for PortFixes {
             seamless_music_loop: true,
             smooth_map_colour: true,
             window_keeps_monitor: true,
+            network_messages_push_down: true,
         }
     }
 }

@@ -399,6 +399,10 @@ data; the callers it has not ported (`FUN_004024E0`, `FUN_00404D50`,
 `FUN_00422840`) play nothing here either. The Megablast deploy's cue 79
 (`FUN_00444400`) is sent with its rate.
 
+A message that wraps pushes the later ones down
+(`fixes.network_messages_push_down`); with the fix off each keeps its row as
+in retail.
+
 Above it the port keeps retail's messages: the slot table on channel 0, the
 stamped game messages on channel 1 with their 26 kinds and layouts, the
 inbound ring of 64, the 100 ms session tick, handles, sync records and their
