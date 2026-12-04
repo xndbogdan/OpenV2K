@@ -30,9 +30,6 @@ pub struct PossessionWorld<'a> {
     pub retail_tick: u32,
 }
 
-/// The release of a body that still carries is held (see [`release`]).
-pub const RELEASE_CARRYING_HELD: &str = "held: the released body still carries its captured body; its own behavior with a full hold (FUN_0040AC60) is not ported, so it stays without an owner";
-
 fn hold_empty(entities: &EntityManager, body: u32) -> bool {
     entities
         .iter_all()
@@ -67,7 +64,8 @@ pub struct Released {
 /// controller back (its install draws one selector word), the body its own
 /// (`FUN_0040AC60` with no source: a living body's weighted choice, back in
 /// its owner's custody; a dying one's alternate, `FUN_00425660`, without a
-/// word), then the MindBall is born at the body.
+/// word), then the MindBall is born at the body. The choice never looks at
+/// the hold: a body that still carries keeps its row.
 pub fn release(
     world: &mut PossessionWorld<'_>,
     resources: &ResourceCache,
@@ -86,19 +84,13 @@ pub fn release(
         entity.current_behavior_context = RetailRuntimeValue::Known(Some(previous_context));
     }
     world.world_fx.next_shared_retail_random_u16();
-    let carrying = !hold_empty(world.entities, body);
     let dying = world
         .entities
         .iter_all()
         .find(|entity| entity.id == body)
         .map(|entity| entity.collision.state_flags_at_0x08.masked(DYING_STATE_BIT))
         == Some(RetailRuntimeValue::Known(DYING_STATE_BIT));
-    let behavior_stop = if carrying {
-        // FUN_0040AC60 gives the body its own behavior with the captured body
-        // still in its hold; the port's captor owners take a hold only from
-        // their own Capture root.
-        Some(RELEASE_CARRYING_HELD.to_owned())
-    } else if dying && native_owner {
+    let behavior_stop = if dying && native_owner {
         match crate::intro2_common_dying::publish_intro2_common_dying_alternate(
             world.entities,
             body,

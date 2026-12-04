@@ -568,10 +568,10 @@ fn a_possessed_captor_carries_its_captured_body_and_drops_it() {
 
 /// The possessed captor's death (`FUN_00447280`) drops its hold
 /// (`FUN_00447590`) before the burst and the release, so the release finds
-/// an empty hold; a countdown's release with the body still carrying is
-/// held.
+/// an empty hold; a countdown's release keeps the captive in the hold, and
+/// the body takes its own behavior and carries it on.
 #[v2k_test_support::retail_test]
-fn a_possessed_captor_drops_its_captive_when_it_dies_and_holds_a_carrying_release() {
+fn a_possessed_captor_drops_its_captive_when_it_dies_and_keeps_it_when_released() {
     use crate::entity_collision_state::RetailRuntimeValue;
     for dies in [true, false] {
         let Some(mut f) = crate::intro2_type17::capture::tests::fixture() else {
@@ -609,22 +609,116 @@ fn a_possessed_captor_drops_its_captive_when_it_dies_and_holds_a_carrying_releas
             live::release(&mut world, &f.session.cache, custody)
         };
         assert!(released.mind_ball.is_ok());
+        assert_eq!(released.behavior_stop, None);
         let captive = f
             .manager
             .iter_all()
             .find(|entity| entity.id == child)
             .unwrap();
-        if dies {
-            assert_eq!(released.behavior_stop, None);
-            assert_eq!(captive.attached_to, None);
-        } else {
-            assert_eq!(
-                released.behavior_stop.as_deref(),
-                Some(live::RELEASE_CARRYING_HELD)
-            );
-            assert_eq!(captive.attached_to, Some(body));
+        assert_eq!(captive.attached_to, (!dies).then_some(body));
+        if !dies {
+            the_released_carrier_moves_dies_and_takes_its_captive(&mut f);
         }
     }
+}
+
+/// The released body's own owner walks it with the captive in its hold; killed,
+/// its corpse keeps the row (`FUN_00418640` poses it) until the sweep's
+/// `FUN_00443D10` releases and destroys the captive with it.
+fn the_released_carrier_moves_dies_and_takes_its_captive(
+    f: &mut crate::intro2_type17::capture::tests::Fixture,
+) {
+    use crate::specialized_actor_task_production::{
+        SpecializedActorTaskProductionFrame, SpecializedActorTaskWorld,
+    };
+    let (body, child) = (f.parent, f.child);
+    let at = |f: &crate::intro2_type17::capture::tests::Fixture, id| {
+        f.manager
+            .iter_all()
+            .find(|entity| entity.id == id)
+            .map(|entity| entity.position_raw())
+    };
+    let mut static_damage = crate::static_damage::StaticDamageScheduler::default();
+    let mut tick = |f: &mut crate::intro2_type17::capture::tests::Fixture, frame: u32| {
+        let pass = f.scheduler.tick(
+            &mut f.manager,
+            SpecializedActorTaskProductionFrame {
+                world: SpecializedActorTaskWorld::Cinematic,
+                hive_components: None,
+                notification_phase:
+                    crate::gameplay_notifications::GameplayNotificationPhase::NonGameplay,
+                resources: &mut f.session.cache,
+                world_fx: &mut f.fx,
+                static_damage: &mut static_damage,
+                elapsed_micros: 20_000,
+                global_elapsed_micros: 20_000,
+                retail_tick: 302 + frame,
+                main_base_abort_active: false,
+            },
+            &mut f.notifications,
+        );
+        assert_eq!(pass.block, None);
+    };
+    let start = at(f, body);
+    for frame in 0..100 {
+        tick(f, frame);
+    }
+    assert_ne!(at(f, body), start);
+    let near = |f: &crate::intro2_type17::capture::tests::Fixture| {
+        let (body, child) = (at(f, body).unwrap(), at(f, child).unwrap());
+        (0..3).all(|axis| (i32::from(body[axis]) - i32::from(child[axis])).abs() < 300)
+    };
+    assert!(near(f));
+
+    let owner = crate::native_actor_capture::publish_native_captor_standard_death(
+        &mut f.manager,
+        body,
+        &mut crate::native_actor_capture::CaptureContext {
+            resources: Some(&f.session.cache),
+            tasks: &mut f.scheduler,
+            world_fx: &mut f.fx,
+            notifications: &mut f.notifications,
+            retail_tick: 402,
+            result_screen: crate::main_base_type9_abort::MainBaseType9ResultScreenState::NotShown,
+            hive_dying: Default::default(),
+        },
+    )
+    .expect("the death runs")
+    .expect("class12");
+    f.scheduler.register_intro2_common_dying(owner);
+    let mut frame = 100;
+    while !f
+        .manager
+        .pending_actor_deferred_destroy_ids()
+        .contains(&body)
+    {
+        tick(f, frame);
+        // The pose is from the origin before the tick's integration, and the
+        // corpse's falling speed moves only its own y past it.
+        let (a, b) = (at(f, body).unwrap(), at(f, child).unwrap());
+        assert!(
+            [0, 2].iter().all(|&i| a[i].abs_diff(b[i]) < 300),
+            "frame {frame} {a:?} {b:?}"
+        );
+        frame += 1;
+        assert!(frame < 2_000, "the corpse ends");
+    }
+    crate::native_actor_capture::release_swept_captor_rows(
+        &mut f.manager,
+        &mut crate::native_actor_capture::CaptureContext {
+            resources: Some(&f.session.cache),
+            tasks: &mut f.scheduler,
+            world_fx: &mut f.fx,
+            notifications: &mut f.notifications,
+            retail_tick: 302 + frame,
+            result_screen: crate::main_base_type9_abort::MainBaseType9ResultScreenState::NotShown,
+            hive_dying: Default::default(),
+        },
+    )
+    .unwrap();
+    f.manager.cleanup_pending_actor_deferred_destroys();
+    assert_eq!(at(f, body), None);
+    assert_eq!(at(f, child), None);
 }
 
 /// The possessed body's pairs take Player Control's `FUN_00447D70` on a body

@@ -477,6 +477,30 @@ pub(crate) fn drop_possessed_captured_child(
     Ok(child)
 }
 
+/// `FUN_00414990`'s component free of a swept captor (`FUN_0040A620` ->
+/// `FUN_004183D0`): `FUN_00418590` gives every row left its second callback,
+/// `FUN_00443D10`, so the carried body is released and destroyed with it.
+/// Run before the sweep.
+pub fn release_swept_captor_rows(
+    manager: &mut EntityManager,
+    context: &mut CaptureContext<'_>,
+) -> Result<(), CaptureBlock> {
+    let swept: Vec<u32> = manager
+        .pending_actor_deferred_destroy_ids()
+        .iter()
+        .copied()
+        .filter(|&id| {
+            held_child(manager, id).ok().flatten().is_some_and(|child| {
+                actor(manager, child).is_ok_and(|child| child.attached_to == Some(id))
+            })
+        })
+        .collect();
+    for id in swept {
+        pop_child(manager, id, true, context)?;
+    }
+    Ok(())
+}
+
 fn pop_child(
     manager: &mut EntityManager,
     id: u32,

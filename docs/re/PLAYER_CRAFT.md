@@ -1615,9 +1615,8 @@ TAB, the cargo keys, Passive Player's smoke, the Hive's swallow and the shots
 and blasts that reach the possessed body, its pairs with bodies other
 than the craft, and the craft's pairs with bodies other than weapons,
 sharks and `0xC00` carriers, are ported for a Type17, empty-handed or carrying the body it
-captured; other targets, the body's own pickups, the craft's pairs with
-weapons, sharks and `0xC00` carriers, and the
-release of a body that still carries are held.** Selector `0x1B` fires on its 400 ms cadence with no sound
+captured; other targets and the craft's pairs with
+weapons, sharks and `0xC00` carriers are held.** Selector `0x1B` fires on its 400 ms cadence with no sound
 (`FUN_00424650` skips a zero sound) and the A/B gun phase of any weapon; each
 launch, drained at the craft's draw, starts the lock. The lock's advance,
 search, hold test and reticle run as retail's: the retail lab's Level 1 lock
@@ -1739,6 +1738,15 @@ lab's 140 visits is matched pass for pass, position and record. Its draw is
 `FUN_004097A0`'s eight rings of model 243. The session follows it until its
 end, then the craft.
 
+A body that still carries at the release keeps its row: `FUN_0040AC60` is the
+plain weighted choice and never looks at the hold, and `FUN_00418640` poses
+the row in every component pass of the carrier, whatever its style. Only
+Capture People's variants 2-5 drop on death (`FUN_0040D040`); any other style
+keeps the row through dying, so the corpse still holds the captive, and the
+sweep's component free (`FUN_0040A620` to `FUN_004183D0`) runs the row's
+second callback, `FUN_00443D10`: the captive is released and destroyed with
+it. A retail-backed test runs this on world 14's captor.
+
 A dying Hive's mouth releases a possessed body that falls into it
 (`FUN_00448760`) and swallows any other body: see
 [the Hive's mouth](HIVE_WRECK.md#the-mouth-walk).
@@ -1754,14 +1762,6 @@ Held, each with one logged stop a run:
   elevation, Sub-F/I/K/L steps, and the TAB style's switch to the VTOL styles
   for a body with neither Sub-C nor Sub-I, `+20D`) and its own behavior's
   reinstall at the release.
-- The release of a body that still carries (the countdown or TAB; at 20 ms
-  steps the drop key never drops, below): `FUN_00446D70`'s `FUN_0040AC60`
-  gives the captor its own behavior with a full hold, which the port's captor
-  owners do not take (they take a hold only from their own Capture root, and
-  a Capture People pursuit with a full hold fails `FUN_00418410`'s test
-  rather than capturing). The release itself runs (the craft's controller and
-  the MindBall); the body keeps its captured body and stays without an owner,
-  with a logged stop.
 - The craft's pairs while a body is possessed. Passive Player's
   `FUN_00447D70` (capability bit 0) fails `FUN_00443AF0`, the controller's
   `+68` being the body, and returns `0x4C20C0` (code `0x8802`, not `0xA300`)

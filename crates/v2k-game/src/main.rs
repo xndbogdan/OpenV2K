@@ -10693,6 +10693,20 @@ fn run_game(
                         log!("Materialiser child {entity_id}: release blocked: {reason}");
                     }
                 }
+                if let Err(block) = v2k_game::native_actor_capture::release_swept_captor_rows(
+                    em,
+                    &mut v2k_game::native_actor_capture::CaptureContext {
+                        resources: Some(&session.cache),
+                        tasks: &mut specialized_actor_tasks,
+                        world_fx: &mut world_fx,
+                        notifications: &mut gameplay_notifications,
+                        retail_tick,
+                        result_screen: v2k_game::main_base_type9_abort::MainBaseType9ResultScreenState::NotShown,
+                        hive_dying: Default::default(),
+                    },
+                ) {
+                    eprintln!("Swept captor's carried body: release blocked: {}", block.reason);
+                }
                 for entity_id in em.cleanup_pending_actor_deferred_destroys() {
                     log!("Actor entity {entity_id}: deferred sweep complete");
                 }
