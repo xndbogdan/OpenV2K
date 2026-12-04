@@ -211,6 +211,9 @@ pub enum DrawKind {
     NetworkText { string_id: u32 },
     /// FUN_004510C0 / FUN_00452020 — player-status / results rows.
     StatusText { string_id: u32 },
+    /// A "Mission Briefing" / "World Summary" row (`FUN_00452020`); `row` is
+    /// its place on the screen, not a string id.
+    BriefingLine { row: u32 },
     /// FUN_00450EF0 — the progress map save menu's Save Game row:
     /// "label: name rank" from the live session, blank without one.
     SessionSaveRow { string_id: u32 },
@@ -417,7 +420,8 @@ fn classify_draw(it: &RawItem) -> DrawKind {
         0x43BB20 => DrawKind::ColumnText { string_id: sid },
         0x43CF30 => DrawKind::DynamicText,
         0x43CEF0 => DrawKind::NetworkText { string_id: sid },
-        0x4510C0 | 0x452020 => DrawKind::StatusText { string_id: sid },
+        0x4510C0 => DrawKind::StatusText { string_id: sid },
+        0x452020 => DrawKind::BriefingLine { row: sid },
         0x450EF0 => DrawKind::SessionSaveRow { string_id: sid },
         0x450E80 => DrawKind::CheatSkipWorld { string_id: sid },
         addr => DrawKind::Unknown {

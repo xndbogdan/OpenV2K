@@ -25,6 +25,7 @@ use crate::save::{
     NativeSaveRestore, SaveManager, SaveSlotStatus, SavedPlayerState, NUM_SAVE_SLOTS, NUM_SLOTS,
     SETTINGS_SLOT,
 };
+use crate::world_complete_results::{WorldCompleteStats, WORLD_SAVED_TIME_TEXT_ID};
 
 // ── Top-level game state ──
 
@@ -642,6 +643,116 @@ fn session_save_row() -> Option<(String, i32)> {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .clone()
+}
+
+/// What the single-player pause menu's "Player Status" and "Mission Briefing"
+/// rows read from the paused world (`FUN_004510C0`, `FUN_00452020`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PauseStatus {
+    pub extra_lives: u8,
+    pub trophies: u8,
+    pub worlds_visited: u32,
+    pub worlds_rescued: u32,
+    pub hull_raw: i32,
+    pub shield_raw: i32,
+    pub fuel_raw: i32,
+    pub megablasts: u8,
+    /// The "World Summary" counts, once the world is saved (`+0x2BC`).
+    pub summary: Option<WorldCompleteStats>,
+    pub retail_tick: i32,
+}
+
+static PAUSE_STATUS: std::sync::Mutex<Option<PauseStatus>> = std::sync::Mutex::new(None);
+
+/// Set on entering the pause menu, before its screens are built.
+pub fn set_pause_status(status: Option<PauseStatus>) {
+    *PAUSE_STATUS.lock().unwrap_or_else(|e| e.into_inner()) = status;
+}
+
+fn pause_status() -> Option<PauseStatus> {
+    *PAUSE_STATUS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// "Mission Briefing" and, once the world is saved, "World Summary".
+const MISSION_BRIEFING_STRING: u32 = 0x60;
+const WORLD_SUMMARY_STRING: u32 = 0x61;
+
+/// `FUN_004510C0`'s value beside one "Player Status" label.
+fn status_value<'a>(
+    label_id: u32,
+    status: &PauseStatus,
+    strings: impl FnMut(usize) -> Option<&'a str>,
+) -> Option<String> {
+    let percent = |part: i32, whole: i64| format!("{}%", i64::from(part) * 100 / whole);
+    Some(match label_id {
+        110 => (u32::from(status.extra_lives) + 1).to_string(),
+        // FUN_00456EF0: the saved worlds plus the trophies collected.
+        111 => crate::world_complete_results::rank_name_from_strings(
+            strings,
+            status.worlds_rescued as i32 + i32::from(status.trophies),
+        ),
+        112 => status.trophies.to_string(),
+        113 => status.megablasts.to_string(),
+        114 => percent(status.shield_raw, 100_000),
+        115 => percent(status.fuel_raw, 200_000),
+        116 => percent(40_000 - status.hull_raw, 40_000),
+        117 => status.worlds_visited.to_string(),
+        118 => status.worlds_rescued.to_string(),
+        _ => return None,
+    })
+}
+
+/// `FUN_00452020`: the text of briefing row `row`, or `None` where retail hides
+/// the row. Before the world is saved the rows are the level's own strings;
+/// afterwards they are the results strings from `0xBD`, with their numbers.
+fn briefing_row<'a>(
+    row: usize,
+    status: &PauseStatus,
+    mut level_string: impl FnMut(usize) -> Option<&'a str>,
+    mut global_string: impl FnMut(usize) -> Option<&'a str>,
+) -> Option<String> {
+    let mut raw = None;
+    for index in 0..=row {
+        let text = match status.summary {
+            Some(_) => global_string(WORLD_SAVED_TIME_TEXT_ID + index),
+            None => level_string(index),
+        }?;
+        if text.starts_with('#') {
+            return None;
+        }
+        raw = Some(text);
+    }
+    let trimmed = raw?.trim_start_matches([' ', '\t']);
+    let (tag, body) = trimmed
+        .strip_prefix('<')
+        .and_then(|rest| rest.split_once('>'))
+        .unwrap_or(("", trimmed));
+    let Some(stats) = status.summary else {
+        return Some(body.to_owned());
+    };
+    // The tag's last field is the formatter command.
+    let command = tag.rsplit(',').next().and_then(|f| f.trim().parse().ok());
+    let rank =
+        crate::world_complete_results::rank_name_from_strings(global_string, stats.rank_score);
+    Some(crate::world_complete_results::fun_00452270_apply(
+        command.unwrap_or(0),
+        body,
+        stats,
+        &rank,
+        status.retail_tick,
+    ))
+}
+
+fn briefing_line(item: &crate::menu_data::ItemDef, ctx: &MenuCtx) -> Option<String> {
+    let DrawKind::BriefingLine { row } = item.draw else {
+        return None;
+    };
+    briefing_row(
+        row as usize,
+        &pause_status()?,
+        |index| ctx.cache.level()?.strings.get(index).map(String::as_str),
+        |id| ctx.cache.global_string(id),
+    )
 }
 
 // ── View-building context ──
@@ -2120,7 +2231,10 @@ fn build_screen_view_with_selected(
     let mut backdrop_model = None;
 
     for (idx, item) in screen.items.iter().enumerate() {
-        if !item.visible(mask) {
+        if !item.visible(mask)
+            || (matches!(item.draw, DrawKind::BriefingLine { .. })
+                && briefing_line(item, ctx).is_none())
+        {
             continue;
         }
         // Decorative props on list screens are the screen's 3D backdrop,
@@ -2216,6 +2330,13 @@ fn item_label(item: &crate::menu_data::ItemDef, ctx: &MenuCtx) -> String {
     // Plain string rows such as the Host row (`FUN_0043D0A0`) stay Unknown.
     let resolved = match item.draw {
         DrawKind::PortText { text } => Some(text.to_string()),
+        DrawKind::BriefingLine { .. } => Some(briefing_line(item, ctx).unwrap_or_default()),
+        // FUN_004567B0 retitles the pause row once the world is saved.
+        DrawKind::Text {
+            string_id: MISSION_BRIEFING_STRING,
+        } if pause_status().is_some_and(|status| status.summary.is_some()) => {
+            ctx.string(WORLD_SUMMARY_STRING as usize)
+        }
         DrawKind::Text { string_id }
         | DrawKind::ColumnText { string_id }
         | DrawKind::SaveSlotText { string_id }
@@ -2272,6 +2393,11 @@ fn item_value(
     engine: &MenuEngine,
     ctx: &MenuCtx,
 ) -> Option<String> {
+    if let DrawKind::StatusText { string_id } = item.draw {
+        return status_value(string_id, &pause_status()?, |id| {
+            ctx.cache.global_string(id)
+        });
+    }
     let setting = match item.select {
         SelectAction::Spinner { setting, .. } => setting,
         SelectAction::Toggle { setting } => setting,
@@ -4584,5 +4710,48 @@ mod tests {
         assert_eq!(config.size(), (1280, 720));
         apply_setting_to_config(&mut config, SettingId::FullScreen, 0, &modes);
         assert_eq!(config.size(), (1280, 720));
+    }
+}
+
+#[cfg(test)]
+mod pause_status_tests {
+    use super::*;
+
+    #[test]
+    fn pause_screens_show_retails_values_and_hide_rows_past_the_end_marker() {
+        let level = [
+            "\t<*,3000,2,30,*>Entering",
+            "< 4000, 7000>Save.",
+            "#",
+            "after",
+        ];
+        let results = |id: usize| match id {
+            0xbd => Some("<*,10000,*,15,30,85,30,2>You rescued %d natives."),
+            0xbe => Some("#"),
+            _ => None,
+        };
+        let mut status = PauseStatus {
+            extra_lives: 2,
+            hull_raw: 30_000,
+            fuel_raw: 100_000,
+            ..PauseStatus::default()
+        };
+        let row = |status: &PauseStatus, row| {
+            briefing_row(row, status, |i| level.get(i).copied(), results)
+        };
+        assert_eq!(row(&status, 0).as_deref(), Some("Entering"));
+        assert_eq!(row(&status, 1).as_deref(), Some("Save."));
+        assert_eq!(row(&status, 3), None);
+        status.summary = Some(WorldCompleteStats {
+            natives_rescued: 3,
+            ..WorldCompleteStats::default()
+        });
+        assert_eq!(row(&status, 0).as_deref(), Some("You rescued 3 natives."));
+        assert_eq!(row(&status, 1), None);
+
+        let value = |id| status_value(id, &status, |_| None);
+        assert_eq!(value(110).as_deref(), Some("3"));
+        assert_eq!(value(116).as_deref(), Some("25%"));
+        assert_eq!(value(115).as_deref(), Some("50%"));
     }
 }

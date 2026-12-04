@@ -227,7 +227,8 @@ use v2k_game::weapon_inventory::{
 };
 use v2k_game::world_complete_results::{
     fun_0042dd10_selector3_rescued, landscape_virus_percent, session_music_should_play,
-    Fun0042e210CapabilityCensus, WorldCompleteResultsRuntime, WorldCompleteTally,
+    Fun0042e210CapabilityCensus, WorldCompleteResultsRuntime, WorldCompleteStats,
+    WorldCompleteTally,
 };
 use v2k_game::world_fx::{
     particle_uses_fun_0043f780_entity_hit, EntityCollisionModel, ParticleCollisionCacheRefresh,
@@ -441,17 +442,25 @@ fn record_world_complete_after_hive_death(
         }
     }
     tally.recense_fun_0042dd10(em.fun_0042e210_capability_census());
+    results.record_hive_completion(world_complete_stats(*tally, progress, terrain));
+}
+
+/// The saved-world counts the results screen and the "World Summary" show.
+fn world_complete_stats(
+    tally: WorldCompleteTally,
+    progress: &PlayerCampaignProgress,
+    terrain: Option<&v2k_formats::terrain::TerrainGrid>,
+) -> WorldCompleteStats {
     let slot = progress.current_control_slot();
-    results.record_hive_completion(
-        tally.snapshot_stats(
-            landscape_virus_percent(terrain.map(infected_cell_count).unwrap_or(0)),
-            slot.and_then(|slot| progress.control_slot_time_trophy_claimed(slot))
-                .unwrap_or(false),
-            slot.and_then(|slot| progress.control_slot_claimed(slot))
-                .unwrap_or(false),
-            campaign_saved_world_count(progress),
-        ),
-    );
+    tally.snapshot_stats(
+        landscape_virus_percent(terrain.map(infected_cell_count).unwrap_or(0)),
+        slot.and_then(|slot| progress.control_slot_time_trophy_claimed(slot))
+            .unwrap_or(false),
+        slot.and_then(|slot| progress.control_slot_claimed(slot))
+            .unwrap_or(false),
+        // FUN_00456EF0: the saved worlds plus the trophies collected.
+        campaign_saved_world_count(progress) + i32::from(progress.trophy_count()),
+    )
 }
 
 /// Shared `FUN_00440950` burst then `FUN_004566E0` static-then-dynamic radial.
@@ -8328,6 +8337,43 @@ fn run_game(
                             saves: Some(&save_manager),
                             display_modes: &display_modes,
                         };
+                        let visited = (0..RETAIL_CONTROL_SLOT_COUNT)
+                            .filter(|&slot| {
+                                player_campaign_progress
+                                    .control_slot_bits(slot)
+                                    .is_some_and(|bits| bits & 4 != 0)
+                            })
+                            .count();
+                        let summary = entity_manager
+                            .as_ref()
+                            .filter(|_| world_complete_tally.ticks_0x2bc != 0)
+                            .map(|entities| {
+                                let mut tally = world_complete_tally;
+                                tally.recense_fun_0042dd10(
+                                    entities.fun_0042e210_capability_census(),
+                                );
+                                world_complete_stats(
+                                    tally,
+                                    &player_campaign_progress,
+                                    session.cache.level_terrain(),
+                                )
+                            });
+                        v2k_game::game_state::set_pause_status(Some(
+                            v2k_game::game_state::PauseStatus {
+                                extra_lives: player_campaign_progress.extra_lives(),
+                                trophies: player_campaign_progress.trophy_count(),
+                                worlds_visited: visited as u32,
+                                worlds_rescued: campaign_saved_world_count(
+                                    &player_campaign_progress,
+                                ) as u32,
+                                hull_raw: player_hull.health_raw,
+                                shield_raw: player_hull.pre_health_damage_buffer_raw,
+                                fuel_raw: player_craft.fuel_raw,
+                                megablasts: player_capabilities.megablasts(),
+                                summary,
+                                retail_tick: retail_tick as i32,
+                            },
+                        ));
                         // A pause keeps tracking the keyboard, so a key held
                         // through it resumes active; losing focus does not.
                         if kind == GameplayInterruption::Suspend {
