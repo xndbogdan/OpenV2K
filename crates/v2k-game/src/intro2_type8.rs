@@ -59,6 +59,7 @@ pub struct Intro2Type8Runtime {
 }
 
 impl Intro2Type8Runtime {
+    #[cfg(test)]
     pub(crate) const fn is_native_construction(self) -> bool {
         matches!(self.origin, Type8ConstructionOrigin::Native)
     }
