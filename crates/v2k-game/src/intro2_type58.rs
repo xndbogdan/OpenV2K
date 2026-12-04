@@ -1,7 +1,7 @@
 //! Shared Type58 construction, current task graph, and component custody.
 
 pub mod aim;
-mod behavior;
+pub(crate) mod behavior;
 mod construction;
 pub mod contact;
 pub mod impact;

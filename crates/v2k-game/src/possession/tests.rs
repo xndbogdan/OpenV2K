@@ -140,9 +140,13 @@ fn replay_lab(
     let mut rows: Vec<Vec<&str>> = Vec::new();
     // Each visit's `S` lines.
     let mut shots: Vec<Vec<[[i16; 3]; 2]>> = Vec::new();
+    // Visits whose successor retail's later damage moved (`H` lines).
+    let mut hit = std::collections::HashSet::new();
     for line in capture.lines().filter(|line| !line.starts_with('#')) {
         let words: Vec<&str> = line.split(' ').collect();
-        if words[0] == "S" {
+        if words[0] == "H" {
+            hit.insert(shots.len() - 1);
+        } else if words[0] == "S" {
             let visit = shots.last_mut().expect("a visit before its shot");
             visit.push([triple(words[1]), triple(words[2])]);
         } else {
@@ -233,7 +237,7 @@ fn replay_lab(
             entity.rotation_heading_pitch_roll_raw(),
         ];
         let want = [triple(next[0]), triple(next[1]), triple(next[2])];
-        if got != want && matches!(outcome, Ok(None)) {
+        if got != want && matches!(outcome, Ok(None)) && !hit.contains(&pass) {
             mismatches.push(format!(
                 "pass {pass}: {outcome:?} got {got:?} want {want:?}"
             ));
@@ -348,13 +352,34 @@ fn flown_world(level: u32, entity_type: u32, capture: &str, start_tick: u32) -> 
     )
 }
 
-/// World 18's Type16 and world 16's Type18 under Player Control, firing.
+/// Each armed body the port possesses, flown with the fire key, thrust and
+/// both turns.
 #[v2k_test_support::retail_test]
-fn a_possessed_type16_and_type18_fly_and_fire_like_the_retail_lab() {
-    let type16 = flown_world(18, 16, include_str!("world18_possessed_type16.txt"), 976);
-    assert_eq!(type16, Vec::<String>::new());
-    let type18 = flown_world(16, 18, include_str!("world16_possessed_type18.txt"), 994);
-    assert_eq!(type18, Vec::<String>::new());
+fn possessed_armed_bodies_fly_and_fire_like_the_retail_lab() {
+    macro_rules! run {
+        ($level:literal, $entity_type:literal, $start_tick:literal) => {
+            let mismatches = flown_world(
+                $level,
+                $entity_type,
+                include_str!(concat!(
+                    "world",
+                    $level,
+                    "_possessed_type",
+                    $entity_type,
+                    ".txt"
+                )),
+                $start_tick,
+            );
+            assert_eq!(mismatches, Vec::<String>::new(), "Type{}", $entity_type);
+        };
+    }
+    run!(18, 16, 976);
+    run!(16, 18, 994);
+    run!(14, 58, 1017);
+    run!(26, 76, 906);
+    run!(26, 77, 906);
+    run!(24, 94, 917);
+    run!(24, 122, 917);
 }
 
 /// World 21's Type28 under Player Control: coasting, the throttle, both
@@ -451,6 +476,11 @@ fn possessed_bodies_fly_release_and_die_under_their_own_owners() {
     for (level, entity_type, family) in [
         (18, 16, Family::Intro2Type16),
         (16, 18, Family::NativeType18),
+        (14, 58, Family::Intro2Type58),
+        (26, 76, Family::NativeType76Family),
+        (26, 77, Family::NativeType76Family),
+        (24, 94, Family::Intro2Type94),
+        (24, 122, Family::NativeType122),
         (21, 28, Family::NativeType28),
         (14, 53, Family::Intro2Type53),
         (18, 26, Family::Intro2Type26),

@@ -60,6 +60,13 @@ pub fn ensure_native_type122_aim_runtime(
 ) -> Result<(), Type122AimError> {
     shared::ensure_native_aim_runtime::<Type122Profile>(entity, metadata)
 }
+pub(crate) fn fire_possessed_type122(
+    entity: &mut Entity,
+    metadata: Option<&EntityTypeRuntimeMetadata>,
+    fire: shared::PossessedFire,
+) -> Result<(usize, Option<u16>), Type122AimError> {
+    shared::fire_possessed::<Type122Profile>(entity, metadata, fire)
+}
 pub fn tick_type122_aim(
     dispatch_mode: CommonMoverDispatchMode,
     manager: &mut EntityManager,

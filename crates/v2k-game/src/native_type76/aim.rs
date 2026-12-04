@@ -91,6 +91,19 @@ pub fn ensure_type76_family_aim_runtime(
     }
 }
 
+pub(crate) fn fire_possessed_type76_family(
+    entity: &mut Entity,
+    metadata: Option<&EntityTypeRuntimeMetadata>,
+    fire: shared::PossessedFire,
+) -> Result<(usize, Option<u16>), Type76AimError> {
+    match type76_row(entity) {
+        Some(Type76Row::Type77) => {
+            shared::fire_possessed::<Type77AimProfile>(entity, metadata, fire)
+        }
+        _ => shared::fire_possessed::<Type76AimProfile>(entity, metadata, fire),
+    }
+}
+
 pub fn tick_type76_family_aim(
     dispatch_mode: CommonMoverDispatchMode,
     manager: &mut EntityManager,

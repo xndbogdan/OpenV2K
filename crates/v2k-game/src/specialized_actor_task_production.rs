@@ -1745,6 +1745,10 @@ impl SpecializedActorTaskScheduler {
             SpecializedActorTaskOwner::NativeType31Family(owner) => owner.entity_id() == entity_id,
             SpecializedActorTaskOwner::Intro2Type16(owner) => owner.entity_id() == entity_id,
             SpecializedActorTaskOwner::NativeType18(owner) => owner.entity_id() == entity_id,
+            SpecializedActorTaskOwner::Intro2Type58(owner) => owner.entity_id() == entity_id,
+            SpecializedActorTaskOwner::NativeType76Family(owner) => owner.entity_id() == entity_id,
+            SpecializedActorTaskOwner::Intro2Type94(owner) => owner.entity_id() == entity_id,
+            SpecializedActorTaskOwner::NativeType122(owner) => owner.entity_id() == entity_id,
             _ => false,
         }) else {
             return false;
@@ -1803,6 +1807,72 @@ impl SpecializedActorTaskScheduler {
                 .map_err(|block| format!("{block:?}"))?;
                 crate::native_type18::Type18Owner::adopt(manager, entity_id)
                     .map(SpecializedActorTaskOwner::NativeType18)
+            }
+            58 => {
+                crate::intro2_type58::behavior::reselect(
+                    manager,
+                    entity_id,
+                    resources,
+                    world_fx,
+                    crate::intro2_type58::behavior::ReselectionEntry::DirectCallback,
+                )
+                .map_err(|block| format!("{block:?}"))?;
+                let owner = crate::intro2_type58::Intro2Type58Owner::adopt(manager, entity_id)
+                    .map_err(|block| format!("{block:?}"))?;
+                self.register_intro2_type58(owner);
+                return Ok(());
+            }
+            94 => {
+                crate::intro2_type94::behavior::reselect(
+                    manager,
+                    entity_id,
+                    world_fx,
+                    crate::intro2_type94::behavior::ReselectionEntry::DirectCallback,
+                )
+                .map_err(|block| format!("{block:?}"))?;
+                let owner = crate::intro2_type94::Intro2Type94Owner::adopt(manager, entity_id)
+                    .map_err(|block| format!("{block:?}"))?;
+                self.register_intro2_type94(owner);
+                return Ok(());
+            }
+            76 => {
+                reselect::<crate::native_type76::profile::Type76Profile>(
+                    manager,
+                    entity_id,
+                    retail_tick,
+                    world_fx,
+                    Some(resources),
+                    ReselectionEntry::Impact,
+                )
+                .map_err(|block| format!("{block:?}"))?;
+                crate::native_type76::Type76FamilyOwner::adopt(manager, entity_id)
+                    .map(SpecializedActorTaskOwner::NativeType76Family)
+            }
+            77 => {
+                reselect::<crate::native_type76::profile::Type77Profile>(
+                    manager,
+                    entity_id,
+                    retail_tick,
+                    world_fx,
+                    Some(resources),
+                    ReselectionEntry::Impact,
+                )
+                .map_err(|block| format!("{block:?}"))?;
+                crate::native_type76::Type76FamilyOwner::adopt(manager, entity_id)
+                    .map(SpecializedActorTaskOwner::NativeType76Family)
+            }
+            122 => {
+                reselect::<crate::native_type122::profile::Type122Profile>(
+                    manager,
+                    entity_id,
+                    retail_tick,
+                    world_fx,
+                    Some(resources),
+                    ReselectionEntry::Impact,
+                )
+                .map_err(|block| format!("{block:?}"))?;
+                crate::native_type122::Type122Owner::adopt(manager, entity_id)
+                    .map(SpecializedActorTaskOwner::NativeType122)
             }
             17 => {
                 crate::intro2_type17::behavior::reselect(

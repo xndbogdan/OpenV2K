@@ -9,7 +9,7 @@
 //! turns it by `turn * 0x34 / 64` (`FUN_00420360`), Sub-C holds it over the
 //! ground (`FUN_0041F1C0`), Sub-B removes sideways speed (`FUN_0041EB50`) and
 //! Sub-A drives it while the throttle is held (`FUN_0041E9E0`, direction from
-//! the throttle's sign). A body with Sub-E (16, 18) then fires the
+//! the throttle's sign). A body with Sub-E (16, 18, 58, ...) then fires the
 //! controller's slot 0 (`FUN_00444FA0`). It has no Sub-O, Sub-F, Sub-K or
 //! Sub-L, so the mode controller and the later dampers do nothing, and any
 //! Sub-H steps (`FUN_0041D0A0`). The style's environment mask `0x10010` joins the
@@ -312,21 +312,17 @@ impl EntityManager {
                         .forward
                         .map(|axis| q31_mul(axis, i32::MAX)),
                 };
-                let (shots, sound) = match entity_type {
-                    16 => crate::intro2_type16::aim::fire_possessed_type16(
-                        entity,
-                        Some(&metadata),
-                        fire,
-                    )
-                    .map_err(|_| PossessedBodyBlock::Weapon)?,
-                    18 => crate::native_type18::aim::fire_possessed_type18(
-                        entity,
-                        Some(&metadata),
-                        fire,
-                    )
-                    .map_err(|_| PossessedBodyBlock::Weapon)?,
+                let emitter = match entity_type {
+                    16 => crate::intro2_type16::aim::fire_possessed_type16,
+                    18 => crate::native_type18::aim::fire_possessed_type18,
+                    58 => crate::intro2_type58::aim::fire_possessed_type58,
+                    76 | 77 => crate::native_type76::aim::fire_possessed_type76_family,
+                    94 => crate::intro2_type94::aim::fire_possessed_type94,
+                    122 => crate::native_type122::aim::fire_possessed_type122,
                     _ => return Err(PossessedBodyBlock::Weapon),
                 };
+                let (shots, sound) = emitter(entity, Some(&metadata), fire)
+                    .map_err(|_| PossessedBodyBlock::Weapon)?;
                 frame.weapons.store_infinite_budget(0, shots);
                 if let Some(sound) = sound {
                     frame
@@ -427,6 +423,22 @@ fn sub_d_runtime(entity: &mut Entity) -> Option<&mut Type9SubDRuntime> {
         26 => entity.intro2_type26_sub_d_runtime.as_mut(),
         28 => entity
             .native_type28_runtime
+            .as_mut()
+            .map(|runtime| &mut runtime.sub_d_runtime),
+        58 => entity
+            .intro2_type58_runtime
+            .as_mut()
+            .map(|runtime| &mut runtime.sub_d_runtime),
+        76 | 77 => entity
+            .native_type76_runtime
+            .as_mut()
+            .map(|runtime| &mut runtime.sub_d_runtime),
+        94 => entity
+            .intro2_type94_runtime
+            .as_mut()
+            .map(|runtime| &mut runtime.sub_d_runtime),
+        122 => entity
+            .native_type122_runtime
             .as_mut()
             .map(|runtime| &mut runtime.sub_d_runtime),
         53 => entity

@@ -1,7 +1,7 @@
 //! Native Intro2 Type94 construction, current task graph, and component custody.
 
 pub mod aim;
-mod behavior;
+pub(crate) mod behavior;
 
 pub mod impact;
 mod live;

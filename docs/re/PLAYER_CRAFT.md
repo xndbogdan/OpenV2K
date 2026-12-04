@@ -1619,8 +1619,8 @@ target `+3C`, locked time `+40`, reticle size `+44` and angle `+48`.
 TAB, the cargo keys, Passive Player's smoke, the Hive's swallow and the shots
 and blasts that reach the possessed body, its pairs with bodies other
 than the craft, and the craft's pairs with bodies other than weapons,
-sharks and `0xC00` carriers, are ported for Types 16, 17, 18, 26, 28, 53
-and 73, empty-handed or carrying the body they captured; other targets and the craft's
+sharks and `0xC00` carriers, are ported for Types 16, 17, 18, 26, 28, 53,
+58, 73, 76, 77, 94 and 122, empty-handed or carrying the body they captured; other targets and the craft's
 pairs with weapons, sharks and `0xC00` carriers are held.** Selector `0x1B` fires on its 400 ms cadence with no sound
 (`FUN_00424650` skips a zero sound) and the A/B gun phase of any weapon; each
 launch, drained at the craft's draw, starts the lock. The lock's advance,
@@ -1690,10 +1690,12 @@ The drain launches them like its own shots. The slot reads back 888 less the
 visit's shots. Nothing clears direct mode at the release (`FUN_00424F10`'s
 clearing call is the takeover's, on the craft), so by the code a released body
 never fires again: its Aim task reaches `FUN_00424650` with no held time. The
-retail lab flew world 18's Type16 and world 16's Type18 with the fire key,
-thrust and both turns: a retail-backed test matches each one's 327 visits and
-the velocity of all 17 shots exactly. Their spawn points are within 8 raw units: retail stamps a drawn
-body's muzzle through the camera view.
+retail lab flew Types 16 (world 18), 18 (16), 58 (14), 76 and 77 (26), 94 and
+122 (24) with the fire key, thrust and both turns. A retail-backed test matches
+327 visits of each and the velocity of all 17 shots of each exactly (but for
+one visit each of Types 94 and 122, after which retail's later damage moved the
+body). Their spawn points are within 8 raw units: retail stamps a drawn body's
+muzzle through the camera view.
 
 The possessed body's pairs take Player Control's pair hook, `FUN_00447D70`
 (every Player Control style's `+18`). A Type17 lacks capability bit 0, so
@@ -1790,7 +1792,8 @@ then takes its class-2 quiet death (`FUN_0040C470`).
 
 Held, each with one logged stop a run:
 
-- A target other than a Type16, 17, 18, 26, 28, 53 or 73 in custody, empty-handed
+- A target other than a Type16, 17, 18, 26, 28, 53, 58, 73, 76, 77, 94 or
+  122 in custody, empty-handed
   or holding its captured body; the lock ends there as before. Every lockable type (capability bit 3) whose body can lose state
   bit `0x8000000` is a target in retail: types 2, 5, 10-21, 25, 26, 28-33,
   37-41, 43, 44, 47, 53, 55-58, 71, 73, 76, 77, 80, 81, 87, 94, 105, 108,
@@ -1876,7 +1879,7 @@ A row's code is the power-up word: operation in the low byte, amount above.
 
 | Weapon | Row | Firing | Body and program | Port |
 | --- | --- | --- | --- | --- |
-| Possession Ray | `0x3E71B` | selector `0x1B`, infinite, 400 ms; row `{0, 1000, 0, 0}` | no body: `FUN_0044E770` starts the [lock](#mind-control) | ported for Types 16, 17, 18, 26, 28, 53 and 73; other targets held |
+| Possession Ray | `0x3E71B` | selector `0x1B`, infinite, 400 ms; row `{0, 1000, 0, 0}` | no body: `FUN_0044E770` starts the [lock](#mind-control) | ported for Types 16, 17, 18, 26, 28, 53, 58, 73, 76, 77, 94 and 122; other targets held |
 | Guided Missiles | `0x3E711` | selector `0x11`, 999, 1 s, sound 79; row `{1, 1, 0, 45}` | Type45 (model 240), class 28 | ported |
 | Proximity Mines | `0xA09` (10) | selector 9, 1 s, sound 60; row `{0, 1000, 0, 48}`; `FUN_00424650` aims selectors 4 and 9 alike, so a mine is dropped as a depth charge is | Type48 (model 241), class 34, death class 49 | ported |
 | Virus Bomb, Antidote Bomb | `0x3E71C`, `0x3E71D` | selectors `0x1C`/`0x1D`, 400 ms; particles 77/78 at 2000 | no body; see below | ported |
