@@ -133,6 +133,8 @@ fn draw_buffered(
     .with_view(ModelTreeView {
         position: [0.0; 3],
         forward: [0.0, 0.0, 1.0],
+        right: [1.0, 0.0, 0.0],
+        up: [0.0, 1.0, 0.0],
     })
     .with_actor_emitter_presentation(ActorEmitterModelPresentation {
         emitter: ActorEmitterExternalFramePresentation {
@@ -367,6 +369,8 @@ fn native_player4_generated_shadow_sources_retain_the_complete_ground_footprint(
             .with_view(ModelTreeView {
                 position: viewport.origin_raw.map(|v| v as f32 / 256.0),
                 forward: viewport.axes_q31[2].map(|v| v as f32 / i32::MAX as f32),
+                right: [1.0, 0.0, 0.0],
+                up: [0.0, 1.0, 0.0],
             })
             .with_actor_emitter_presentation(ActorEmitterModelPresentation {
                 emitter: ActorEmitterExternalFramePresentation {

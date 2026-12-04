@@ -11,18 +11,36 @@ use super::ModelTreePainterComposition;
 pub struct ModelTreeView {
     pub position: [f32; 3],
     pub forward: [f32; 3],
+    /// World directions of screen right and screen up.
+    pub right: [f32; 3],
+    pub up: [f32; 3],
 }
 
 impl From<&Camera> for ModelTreeView {
     fn from(camera: &Camera) -> Self {
+        let view = camera.view_matrix();
         Self {
             position: camera.position,
             forward: camera.forward(),
+            right: [view[0], view[4], view[8]],
+            up: [view[1], view[5], view[9]],
         }
     }
 }
 
 impl ModelTreeView {
+    /// Screen right, up and into-screen in a node's raw-local frame: retail's
+    /// identity VIEW basis (0x0F), as `ModelVertexResolver::view_axes_raw`.
+    pub(super) fn axes_raw(self, orientation: [[f32; 3]; 3]) -> [[f64; 3]; 3] {
+        [self.right, self.up, self.forward].map(|axis| {
+            std::array::from_fn(|local| {
+                (0..3)
+                    .map(|world| f64::from(orientation[world][local] * axis[world]))
+                    .sum()
+            })
+        })
+    }
+
     /// `464E60` rejects the entire node at equality, before `46D580` and
     /// command execution. A header-0x20 parent bypasses its own test only;
     /// each child receives its own header, radius and transformed origin.
@@ -129,6 +147,10 @@ mod tests {
         let view = ModelTreeView {
             position: [0.0; 3],
             forward: [0.0, 0.0, -1.0],
+
+            right: [1.0, 0.0, 0.0],
+
+            up: [0.0, 1.0, 0.0],
         };
         let scale = 100.0 / 256.0;
         assert!(view.admits_model(0, 256, [0.0, 0.0, -22.0 + 1.0 / 256.0], scale, Some(21.0)));
@@ -176,6 +198,10 @@ mod tests {
         let view = ModelTreeView {
             position: [10.0, 20.0, 30.0],
             forward: [0.0, 0.0, -1.0],
+
+            right: [1.0, 0.0, 0.0],
+
+            up: [0.0, 1.0, 0.0],
         };
         let origin = [11.0, 22.0, 34.0];
         for (orientation, expected) in [
@@ -198,6 +224,32 @@ mod tests {
                     local_origin_from_camera_raw: expected,
                 }
             );
+        }
+    }
+
+    #[test]
+    fn view_axes_put_a_raw_offset_back_on_the_screen_axes() {
+        let view = ModelTreeView {
+            position: [0.0; 3],
+            forward: [0.0, 0.0, -1.0],
+
+            right: [1.0, 0.0, 0.0],
+
+            up: [0.0, 1.0, 0.0],
+        };
+        // A node yawed a quarter turn: its local +X points along world -Z.
+        let node = [[0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]];
+        for (axis, world) in
+            view.axes_raw(node)
+                .into_iter()
+                .zip([view.right, view.up, view.forward])
+        {
+            let back: [f32; 3] = std::array::from_fn(|row| {
+                (0..3)
+                    .map(|local| node[row][local] * axis[local] as f32)
+                    .sum()
+            });
+            assert_eq!(back, world);
         }
     }
 }

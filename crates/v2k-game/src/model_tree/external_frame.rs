@@ -586,6 +586,8 @@ mod tests {
         let view = ModelTreeView {
             position: [0.0, 0.0, -1.0],
             forward: [0.0, 0.0, 1.0],
+            right: [1.0, 0.0, 0.0],
+            up: [0.0, 1.0, 0.0],
         };
         let draw = |runtime: &mut SubHRuntimeState, retail_tick| {
             let mut external_frame = ModelTreeExternalFrame::SubH(SubHPresentation {
@@ -685,6 +687,8 @@ mod tests {
         let view = ModelTreeView {
             position: [0.0, 0.0, -1.0],
             forward: [0.0, 0.0, 1.0],
+            right: [1.0, 0.0, 0.0],
+            up: [0.0, 1.0, 0.0],
         };
         assert_eq!(
             requested_selectors(&ModelNodeGeometry::from_static(&model), transform(), view),
@@ -718,6 +722,8 @@ mod tests {
         let view = ModelTreeView {
             position: [0.0; 3],
             forward: [0.0, 0.0, 1.0],
+            right: [1.0, 0.0, 0.0],
+            up: [0.0, 1.0, 0.0],
         };
         assert_eq!(
             requested_selectors(&ModelNodeGeometry::from_static(&model), transform(), view),
@@ -748,6 +754,8 @@ mod tests {
             let view = ModelTreeView {
                 position: [0.0, 0.0, camera_z],
                 forward: [0.0, 0.0, -camera_z],
+                right: [1.0, 0.0, 0.0],
+                up: [0.0, 1.0, 0.0],
             };
             let transform = transform();
             let materialized = model.materialize_with_context(ModelMaterializationContext {
@@ -814,6 +822,8 @@ mod tests {
                 Some(ModelTreeView {
                     position: [9.0, 2.0, 3.0],
                     forward: [0.0, 0.0, 1.0],
+                    right: [1.0, 0.0, 0.0],
+                    up: [0.0, 1.0, 0.0],
                 }),
                 None
             ),
@@ -825,6 +835,8 @@ mod tests {
             Some(ModelTreeView {
                 position: [9.0, 2.0, 5.0],
                 forward: [0.0, 0.0, -1.0],
+                right: [1.0, 0.0, 0.0],
+                up: [0.0, 1.0, 0.0],
             }),
             None,
         );
@@ -883,6 +895,8 @@ mod tests {
         let view = Some(ModelTreeView {
             position: [0.0; 3],
             forward: [0.0, 0.0, 1.0],
+            right: [1.0, 0.0, 0.0],
+            up: [0.0, 1.0, 0.0],
         });
         assert_eq!(
             frame.resolve(

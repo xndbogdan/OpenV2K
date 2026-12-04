@@ -707,23 +707,27 @@ undefined opcodes reach `FUN_00466150`, an endless loop.
 80 commands in 20 shipped models (5,366 Section-8 streams across all Overlay
 tiers plus `PRELOAD.DAT`, walked with the canonical dispatch including both
 sides of every conditional branch; zero unknown-opcode or truncation stops).
-Every use is the pair `0x0F, 0x10` — mount reset to identity, then restore
-of the node's saved basis: `player3`, `man2`, `lev1sci2`, `rockman2`,
-`lev2sci2`, `caveman2`, `lev3sci2`, `eskimo2`, `ressci2`, `vulc2`, `diver2`
-at stream offset 1, and `grock`/`grock2`/`grock3`, `boulder`/`boulder2`/
-`boulder3`, `lavarock`/`lavarock2`/`lavarock3` mid-stream after an
-`0xFFFF`-terminated slot list. Read from retail (`FUN_00467010`):
-the `0x10` handler copies the composed basis (`ctx+0xC4`, the target of
-every mount op: `0x0F` reset, `0x1C` rotation, `0x3C`/`0x5C` composition)
-to the current mount (`ctx+0x18`) and its global copy at `0x004FEEA0`,
-and clears `+0x3C`. The port's `v2k-formats::models` skips `0x10`, which is
-exact on shipped data precisely because every `0x10` immediately follows
-an `0x0F`: the composed basis is Q1.31 identity there, so the publish is a
-fixed point. `model_mount_policy::every_restore_follows_a_reset` asserts
-that precondition (and a live `0x10` count) over the full corpus; if any
-stream ever uses `0x10` elsewhere, implement the real restore. The port
-holds no global copy (the collision projector block at that address is set
-up by its own walk).
+Every use is the pair `0x0F, 0x10`: `player3`, `man2`, `lev1sci2`,
+`rockman2`, `lev2sci2`, `caveman2`, `lev3sci2`, `eskimo2`, `ressci2`,
+`vulc2`, `diver2` at stream offset 1, and `grock`/`grock2`/`grock3`,
+`boulder`/`boulder2`/`boulder3`, `lavarock`/`lavarock2`/`lavarock3`
+mid-stream after an `0xFFFF`-terminated slot list.
+
+`0x0F` sets the mount (`ctx+0xC4`) to identity **in VIEW space**.
+`FUN_00467010` copies it to the node basis (`ctx+0x18`, the block the
+vertex handlers read) and the global at `0x004FEEA0`, and clears `+0x3C`.
+So every plain slot first evaluated afterwards is camera-aligned: the sprite
+people and `player3` are screen-parallel cards, and the rock shadows' four
+ground points follow the camera. Slots already evaluated keep their points;
+the node's culling and light keep the basis of node setup. A code-6 `0x0E`
+after `0x0F` (the factory and lifter `meter` and `factpole`) copies the same
+view identity, so those children face the camera too.
+
+The port does the same in `v2k-formats::models`: the draw's vertex owner
+supplies the camera axes for the float geometry, and the integer path uses a
+Q31 identity. `model_mount_policy::every_restore_follows_a_reset` asserts
+that only faces and branches follow a shipped `0x10`; the port does not carry
+the published basis into later mounts or the global copy.
 
 **Variable ops** `[dst][a][b]` decode both operands with `FUN_00470840` and
 store a 16-bit result in register `dst`:

@@ -954,6 +954,8 @@ struct RawStream {
     billboards: Vec<(u16, u16, u16, u16, bool)>, // slot, id, size, angle, textured
     instances: Vec<RawInstance>,
     painter_program: Vec<ModelPainterOp>,
+    /// 0x10: the first face it governs and the published mount.
+    publish: Option<(usize, [[f64; 3]; 3])>,
 }
 
 struct RawEdge {
@@ -1095,6 +1097,7 @@ fn interpret(
         billboards: Vec::new(),
         instances: Vec::new(),
         painter_program: Vec::new(),
+        publish: None,
     };
     let mut variables = context.vars.clone();
     let linked = context.linked;
@@ -1459,21 +1462,24 @@ fn interpret(
                 out.painter_program.push(ModelPainterOp::EndGroup);
                 pc += 1;
             }
-            // Mount publish (FUN_00467010): retail copies the composed basis
-            // (ctx+0xC4, the target of every mount op) to the current mount
-            // (ctx+0x18) and its global copy at 0x004FEEA0, and clears +0x3C.
-            // Every shipped 0x10 immediately follows an 0x0F mount reset
-            // (guarded by model_mount_policy::every_restore_follows_a_reset
-            // over the full corpus), so the composed basis is Q1.31 identity
-            // here and the publish is a fixed point: skipping it keeps the
-            // exact mount state. The port holds no global copy (the collision
-            // projector block at that address is set up by its own walk).
-            0x10 => pc += 1,
-            // Mount reset (FUN_00466fc0): restore the current mount frame to
-            // Q1.31 identity. The Level-1 `lifter` uses this between its
-            // animated arm/weight children and the world-upright `factpole`.
+            // Mount publish (FUN_00467010): the composed basis (ctx+0xC4)
+            // becomes the node basis (ctx+0x18) for slots not yet evaluated.
+            // Every shipped one follows 0x0F, so those parts face the camera.
+            // Culling and light keep the basis of node setup.
+            // shortcut: later 0x5C / 0x0E parent codes still permute the body
+            // basis; no shipped stream has one (model_mount_policy).
+            0x10 => {
+                if let Some(basis) = mount {
+                    out.publish = Some((out.tris.len(), basis));
+                    painter_cache.published = Some(basis);
+                }
+                pc += 1;
+            }
+            // Mount reset (FUN_00466fc0): the mount becomes Q1.31 identity in
+            // VIEW space, so it follows the camera, not the node.
             0x0F => {
-                mount = Some(IDENTITY3);
+                out.has_view_commands = true;
+                mount = Some(vertex_resolver.map_or(IDENTITY3, |owner| owner.view_axes_raw()));
                 native_mount = Some(vec![ModelNativeMountCommand::Identity]);
                 pc += 1;
             }
@@ -1831,7 +1837,12 @@ fn resolve_stream(
     let mut face_shading = Vec::new();
     let shadow_tris: Vec<[u16; 3]> = Vec::new();
     let mut triangle_prefix = vec![0];
-    for face in &raw.tris {
+    for (face_index, face) in raw.tris.iter().enumerate() {
+        if let Some((first, axes)) = raw.publish {
+            if face_index == first {
+                resolver.published = Some(axes);
+            }
+        }
         if !resolver.live_face_admitted(face.normal, normal_pool) {
             triangle_prefix.push(tris.len());
             continue;
@@ -5484,6 +5495,46 @@ mod tests {
         assert!((m[1][0] - 1.0).abs() < 1.0e-12);
         assert!(m[1][1].abs() < 1.0e-12);
         assert_eq!(raw.instances[0].registers[0], 0x4000);
+    }
+
+    #[test]
+    fn publish_turns_later_slots_to_the_camera_and_keeps_cached_ones() {
+        struct Camera;
+        impl ModelVertexResolver for Camera {
+            fn resolve_vertex_raw(
+                &self,
+                _: ModelVertexKind,
+                source: ResolvedModelSlot,
+            ) -> Option<ResolvedModelSlot> {
+                Some(source)
+            }
+            fn view_axes_raw(&self) -> [[f64; 3]; 3] {
+                [[0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]]
+            }
+        }
+        // A face, then 0F 10, then a face sharing slot 0.
+        let model = ModelEntry {
+            records: vec![[0, 8, 0, 0], [0, 0, 8, 0], [0, 0, 0, 8], [0, 8, 8, 0]],
+            cmd_words: vec![0x03, 0, 0, 0, 2, 4, 0x0F, 0x10, 0x03, 0, 0, 0, 6, 1, 0],
+            ..ModelEntry::default()
+        };
+        let vars = AnimVars::default();
+        let drawn = model.materialize_with_context(ModelMaterializationContext {
+            vertex_resolver: Some(&Camera),
+            ..ModelMaterializationContext::intrinsic(&vars, None)
+        });
+        assert_eq!(
+            drawn.vertices,
+            [
+                [8.0, 0.0, 0.0],
+                [0.0, 8.0, 0.0],
+                [0.0, 0.0, 8.0],
+                [0.0, 8.0, 8.0],
+                // Mirror slot 1: view -X.
+                [0.0, 0.0, -8.0],
+            ]
+        );
+        assert!(drawn.has_view_commands);
     }
 
     #[test]

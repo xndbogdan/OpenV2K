@@ -1,14 +1,12 @@
 //! Mount-restore opcode policy over every shipped Section-8 model stream.
 //!
-//! Retail `FUN_00467010` (opcode `0x10`) publishes the composed mount basis
-//! as the current mount. The port skips the publish because every shipped
-//! `0x10` immediately follows an `0x0F` mount reset, so the composed basis is
-//! Q1.31 identity and the publish is a fixed point
-//! (see `FORMAT_DOCUMENTATION.md` and the `0x10` arm in `models.rs`).
-//! This test machine-checks that precondition over the full corpus: all
-//! tiers' Overlay OVLs plus `PRELOAD.DAT`'s embedded OVLs. If any stream
-//! ever uses `0x10` anywhere else, the skip is no longer exact and the
-//! test fails until a real restore is implemented.
+//! Retail `FUN_00467010` (opcode `0x10`) makes the composed mount basis the
+//! node basis. The port applies it to the faces that follow (see
+//! `FORMAT_DOCUMENTATION.md` and the `0x10` arm in `models.rs`), which is
+//! enough because every shipped `0x10` follows an `0x0F` mount reset and is
+//! followed only by faces and branches. This test machine-checks that over
+//! the full corpus: all tiers' Overlay OVLs plus `PRELOAD.DAT`'s embedded
+//! OVLs.
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -40,11 +38,11 @@ fn fixed_len(op: u16) -> Option<usize> {
 /// Walk one stream with the canonical dispatch (both sides of every
 /// conditional branch). Returns (0x10 command positions, command starts,
 /// unknown-opcode stops, truncated stops).
-fn walk(words: &[u16]) -> (Vec<usize>, BTreeSet<usize>, u64, u64) {
+fn walk(words: &[u16], entry: usize) -> (Vec<usize>, BTreeSet<usize>, u64, u64) {
     let mut restores = Vec::new();
     let mut starts = BTreeSet::new();
     let (mut unknown, mut truncated) = (0u64, 0u64);
-    let mut pending = vec![0usize];
+    let mut pending = vec![entry];
     while let Some(pc) = pending.pop() {
         if pc >= words.len() || !starts.insert(pc) {
             continue;
@@ -145,7 +143,7 @@ fn every_restore_follows_a_reset() {
                 continue;
             }
             streams += 1;
-            let (hits, starts, u, t) = walk(&entry.cmd_words);
+            let (hits, starts, u, t) = walk(&entry.cmd_words, 0);
             unknown += u;
             truncated += t;
             for pc in hits {
@@ -157,6 +155,18 @@ fn every_restore_follows_a_reset() {
                     violations.push(format!(
                         "entry {i} ({}) 0x10 at word {pc} not preceded by 0x0F",
                         entry.name.as_deref().unwrap_or("?")
+                    ));
+                }
+                let later = walk(&entry.cmd_words, pc + 1).1;
+                if let Some(&at) = later.iter().find(|&&at| {
+                    let op = entry.cmd_words.get(at).copied().unwrap_or(0);
+                    !matches!(op, 0x00 | 0x0B | 0x0C | 0x2B | 0x2C | 0x38)
+                        && !matches!(op & 0x0F, 0x03 | 0x04 | 0x07 | 0x08)
+                }) {
+                    violations.push(format!(
+                        "entry {i} ({}) op {:#x} after 0x10",
+                        entry.name.as_deref().unwrap_or("?"),
+                        entry.cmd_words[at]
                     ));
                 }
             }
@@ -176,7 +186,7 @@ fn every_restore_follows_a_reset() {
     );
     assert!(
         violations.is_empty(),
-        "{} restore(s) outside 0F/10 (of {restores} in {streams} streams): {:?}",
+        "{} violation(s) (of {restores} restores in {streams} streams): {:?}",
         violations.len(),
         violations.iter().take(8).collect::<Vec<_>>()
     );

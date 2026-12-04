@@ -305,11 +305,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         let (camera, _) = world_camera(&session.cache, eye, focus);
         let draw_pos = camera_relative(&camera, entity.position);
         let orientation =
-            if model_is_camera_facing_actor(session.cache.global_model(model).unwrap()) {
-                camera_facing_entity_orientation(camera.position, draw_pos, camera.left_handed)
-            } else {
-                non_player_entity_orientation(entity.heading, entity.physical_body_basis_q31())
-            };
+            non_player_entity_orientation(entity.heading, entity.physical_body_basis_q31());
         begin_world(&mut renderer, &session.cache, &camera);
         let mut buffer = ModelTreeSubmissionBuffer::default();
         ModelTreeRenderer::new_world(

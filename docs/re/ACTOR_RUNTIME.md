@@ -358,8 +358,8 @@ sprites 1357/1358. Special state takes precedence and selects death sprites
 1360–1363 at 38–41. Model-only selectors 36/37 contain another authored
 help pair but are not reached by this four-phase controller. Callback binding,
 all frame branches, and body-basis directions are checked against the canonical
-tier-1 assets in `peasant_animation_frames.rs`. The renderer keeps its existing
-[camera-facing local-X policy](RENDER_PIPELINE.md#named-presentation-adapters).
+tier-1 assets in `peasant_animation_frames.rs`. The figure faces the camera by its
+own model stream ([opcode `0x10`](FORMAT_DOCUMENTATION.md)).
 
 The attention cue owns destructor `FUN_00402AC0`, which calls `FUN_00420830`:
 clear the Sub-I linked handle, phase and forced-stop byte, while preserving

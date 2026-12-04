@@ -153,10 +153,8 @@ until then:
 - `Camera::view_matrix` / `Camera::right`
 - `glFrontFace` in the GL backend
 - free-fly mouse yaw
-- cylindrical camera-facing people (`man2`, `lev1sci2`, …): `Ry(atan2)`
-  alone puts implicit sprite U on screen-left and 8-dir walk cycles moonwalk
-  once heading matches motion. Reflect local +X at that submission when
-  `left_handed` is set.
+- the camera axes handed to model op `0x0F`/`0x10` (screen right comes from
+  the reflected view matrix, so sprite people keep U on screen-right)
 
 ### Authored world projection
 
@@ -332,7 +330,6 @@ do not invent a second copy.
 | **View-X** | `FUN_0040F3A0` `right = up × forward`; authored +X is screen-right | `Camera.left_handed` negates view X and sets `glFrontFace` CW. Menu cameras stay right-handed. | World/cinematic left-right mirror; chase detach remirrors | Flip overlay bytes, reverse parsed UVs, 180° heading/Sub-I patch |
 | **World lens** | System-2 focal lengths/centre and session 16.16 zoom | `WorldProjection` applies selected-tier lens to the logical viewport | World appears too distant; resize restores generic FOV | Fit a chase offset to unmatched screenshots |
 | **Menu local-X** | Frontend model +X opposite the world basis | `MENU_MODEL_LOCAL_X_BASIS` at the two menu hierarchy roots | Save reads `200V`; Exit arrow on the wrong jamb; Klaus wing masks leave the joints | Reverse every quad's U |
-| **Camera-facing local-X** | Cylindrical people; implicit sprite U tracks screen-right | Reflect local +X at that submission when `left_handed` | 8-dir cycles moonwalk once heading matches motion | Flip sprite UVs in the parser |
 | **Dual vertex space** | Software near-table is already screen pixels + 8.8 depth | Inside a model draw: **raw-local**. Helpers (project, edge-quad select): **world**. `0x02`/`0x22` fill: **pixel ortho** (`Vertex3f(sx,sy,ortho_fill_z)`). Convert at every boundary. | Legs vanish (`projected ≈ 0`) or smear across the frame; headless fixtures still pass | Feed locals to a world projector; unproject fill pixels back into view space |
 | **Torus draw image** | i16 overflow is the wrap | Owned native type-14 raw words use `viewport_origin_dword + (short)(endpoint_word - viewport_origin_word)` on all three axes before Q31 projection. Free/intrinsic compatibility retains `draw_origin + (short)(endpoint - actor_origin) / 256`; neither path uses absolute `i16/256` or a full i32 difference. Level-1 newants spawn at `+0x9A = 0x7F00` (world Z 127), so a +4 world foot wraps the stored word. | Hip-to-foot `0x02` lines span one world period (sky slivers, moving shadow, missing body) once heading rotates a foot across the signed-8.8 seam | Mix wrapped `[0,256)` with the unwrapped draw image in one primitive |
 | **Sub-H / draw basis** | Type-14 callbacks run in the same object basis the body uses. `FUN_0046ECF0` then **bypasses** the model transform and projects that world point. | Selector world points feed the edge gate directly. Do not invert type-14 into raw-local and back through `O` for `0x02`/`0x22`. Newant authors six type-13 `0x22` ribbons whose source slots are type-14 primary feet; resolve that callback before terrain projection. The visible legs are twelve type-14 `0x22` plus fourteen `0x02`. | Type-13 blobs on the ground with no insect (newant); spider legs still work because their 40 edges are type-14 | Invert type-14 through the body matrix to "fix" one insect |
@@ -1994,7 +1991,7 @@ references therefore remain projection dependencies. Type 5 is an ordinary
 closed. Formats retain this intrinsic distinction without selecting a scene.
 Billboard-only nodes preserve their resolved anchors rather than replacing
 them with the plain-point fallback. Extra projector source vertices do not
-change named muzzle tips, diagnostic bounds or camera-facing classification:
+change named muzzle tips or diagnostic bounds:
 those consumers measure submitted primitive references, retaining all points
 only for nodes without primitives.
 

@@ -214,6 +214,8 @@ impl TransformWalk<'_> {
             view: Some(ModelTreeView {
                 position: [0.0; 3],
                 forward: [0.0, 0.0, 1.0],
+                right: [1.0, 0.0, 0.0],
+                up: [0.0, 1.0, 0.0],
             }),
             native_view,
             native_edges_required: false,

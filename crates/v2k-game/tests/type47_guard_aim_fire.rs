@@ -609,10 +609,6 @@ fn spawn_11_walk_keeps_insect_scale_sub_h_spans() {
         .cache
         .global_model(v2k_game::ordinary_type47_live::FRESH_LEVEL1_ORDINARY_TYPE47_MODEL_ID)
         .expect("newant model 302");
-    assert!(
-        !v2k_game::model_tree::model_is_camera_facing_actor(model),
-        "newant body is a 3D mesh with Sub-H ribbons, not a cylindrical person"
-    );
     let descriptor = session
         .cache
         .global_entity_type(47)

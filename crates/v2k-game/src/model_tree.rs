@@ -172,6 +172,7 @@ impl<'a> ModelJitterOwner<'a> {
 /// and tf3's process words.
 struct FrontendModelVertexResolver<'a> {
     jitter: ModelJitterOwner<'a>,
+    view: Option<ModelTreeView>,
 }
 
 impl ModelVertexResolver for FrontendModelVertexResolver<'_> {
@@ -183,13 +184,29 @@ impl ModelVertexResolver for FrontendModelVertexResolver<'_> {
         Some(ResolvedModelSlot::clear(source.position_raw))
     }
 
+    fn view_axes_raw(&self) -> [[f64; 3]; 3] {
+        node_view_axes_raw(self.view, self.jitter.transform.orientation)
+    }
+
     fn owns_process_random(&self) -> bool {
-        true
+        self.jitter.random.is_some()
     }
 
     fn resolve_jitter_raw(&self, jitter: ModelVertexJitter) -> Option<ResolvedModelSlot> {
+        // A resolver installed for the camera alone keeps the source point.
+        if self.jitter.random.is_none() {
+            return Some(ResolvedModelSlot::clear(jitter.source.position_raw));
+        }
         self.jitter.resolve(jitter)
     }
+}
+
+/// Without a camera the node's own axes stand.
+fn node_view_axes_raw(view: Option<ModelTreeView>, orientation: [[f32; 3]; 3]) -> [[f64; 3]; 3] {
+    view.map_or(
+        [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        |view| view.axes_raw(orientation),
+    )
 }
 
 /// World tf12/tf13 callbacks resolve inside the slot dependency graph.
@@ -339,6 +356,25 @@ impl ModelVertexResolver for WorldModelVertexResolver<'_> {
         }
     }
 
+    /// After 0x10 the node basis is Q31 identity with the identity word clear.
+    fn resolve_published_view_point(&self, slot: u16, vars: &AnimVars) -> Option<[i32; 3]> {
+        if let Some((frame, _)) = self.native_context.as_ref() {
+            let &[kind, a, b, c] = self.model.records.get(usize::from(slot >> 1))?;
+            if matches!(kind, 0 | 4) {
+                return Some(
+                    frame
+                        .view_aligned()
+                        .plain_slot_view_raw(slot, kind, [a, b, c]),
+                );
+            }
+        }
+        self.resolve_native_view_point(slot, vars)
+    }
+
+    fn view_axes_raw(&self) -> [[f64; 3]; 3] {
+        node_view_axes_raw(self.view, self.transform.orientation)
+    }
+
     fn resolve_native_spatial_point(
         &self,
         generator: ModelNativeSpatialGenerator,
@@ -474,60 +510,6 @@ impl ModelSceneLight {
         tint: [1.0; 3],
         emissive: [0.0; 3],
     };
-}
-
-/// Whether a Section-8 model is one of the engine's camera-facing flat actors.
-///
-/// These actors are authored as one textured XY quad plus type-13 footprint
-/// supports rather than as Section-8 billboard commands. Keep the policy
-/// structural so world, cinematic, and HUD cargo presentations agree without
-/// naming `man2`, `lev1sci2`, or any other particular resource.
-pub fn model_is_camera_facing_actor(model: &ModelEntry) -> bool {
-    let is_footprint = |triangle: &&[u16; 3]| {
-        triangle
-            .iter()
-            .all(|&index| model.vertex_type_flags[index as usize] == 13)
-    };
-    let body_face_count = model
-        .triangles
-        .iter()
-        .filter(|face| !is_footprint(face))
-        .count();
-    let body_materials_are_textured = model
-        .triangles
-        .iter()
-        .enumerate()
-        .filter(|(_, face)| !is_footprint(face))
-        .all(|(index, _)| {
-            model
-                .face_materials
-                .get(index)
-                .is_some_and(|material| *material & 0x8000 != 0)
-        });
-    let vertex_indices = ModelNodeGeometry::from_static(model).submitted_vertex_indices();
-    if body_face_count != 2
-        || !model.billboards.is_empty()
-        || !model.instances.is_empty()
-        || model.face_materials.len() != model.triangles.len()
-        || !body_materials_are_textured
-        || vertex_indices
-            .iter()
-            .filter(|&&index| model.vertex_type_flags.get(index) == Some(&13))
-            .count()
-            < 2
-    {
-        return false;
-    }
-    let extent = |axis: usize| {
-        let (min, max) = vertex_indices
-            .iter()
-            .map(|&index| &model.vertices[index])
-            .fold((f64::INFINITY, f64::NEG_INFINITY), |(min, max), vertex| {
-                (min.min(vertex[axis]), max.max(vertex[axis]))
-            });
-        max - min
-    };
-    extent(0) > 1.0 && extent(1) > 1.0 && extent(2).abs() < 1.0e-6
 }
 
 /// Per-child orientation hook for special live animation layered over an
@@ -1827,8 +1809,13 @@ impl<'a> ModelTreeRenderer<'a> {
                 jitter: jitter(),
                 fixed_world_point_raw,
             });
-        let frontend_vertex = (world_vertex.is_none() && self.process_random.is_some())
-            .then(|| FrontendModelVertexResolver { jitter: jitter() });
+        let view = self.view_policy.view();
+        let frontend_vertex = (world_vertex.is_none()
+            && (self.process_random.is_some() || (view.is_some() && model.has_view_commands)))
+            .then(|| FrontendModelVertexResolver {
+                jitter: jitter(),
+                view,
+            });
         let context = ModelMaterializationContext {
             vars,
             linked,
@@ -2709,6 +2696,8 @@ mod tests {
         let view = ModelTreeView {
             position: [0.0; 3],
             forward: [0.0, 0.0, -1.0],
+            right: [1.0, 0.0, 0.0],
+            up: [0.0, 1.0, 0.0],
         };
         for (root_flags, child_flags, child_z, expected) in [
             (0, 0x20, 1024, 0),  // Near child cannot bypass a rejected parent.
@@ -2812,6 +2801,8 @@ mod tests {
                 .with_view(ModelTreeView {
                     position: [0.0; 3],
                     forward: [0.0, 0.0, -1.0],
+                    right: [1.0, 0.0, 0.0],
+                    up: [0.0, 1.0, 0.0],
                 })
                 .with_sub_h_presentation(SubHPresentation {
                     runtime: &mut runtime,
@@ -2996,6 +2987,8 @@ mod tests {
                                 ModelTreeView {
                                     position: [0.0; 3],
                                     forward: [0.0, 0.0, -1.0],
+                                    right: [1.0, 0.0, 0.0],
+                                    up: [0.0, 1.0, 0.0],
                                 },
                                 ModelTreePainterComposition::Isolated,
                             )
@@ -3317,28 +3310,6 @@ mod tests {
     }
 
     #[test]
-    fn hidden_midpoint_sources_do_not_turn_flat_actors_into_volume_models() {
-        let model = model_entry(
-            0,
-            "flat-midpoint-actor",
-            vec![
-                [0, -100, 0, 0],
-                [0, 100, 0, 0],
-                [0, 100, 200, 0],
-                [1, 0, 8, 10],
-                [0, -100, 200, -1000],
-                [0, -100, 200, 1000],
-                [13, 0, 0, 0],
-                [13, 2, 0, 0],
-                [13, 4, 0, 0],
-            ],
-            vec![0x84, 1, 0, 0, 2, 4, 6, 0x03, 1, 0, 12, 14, 16, 0],
-        );
-        assert!(model.vertices.iter().any(|vertex| vertex[2] != 0.0));
-        assert!(model_is_camera_facing_actor(&model));
-    }
-
-    #[test]
     fn geometry_measurement_keeps_edge_billboard_and_point_cloud_vertices() {
         let records = vec![[0, -100, 0, 0], [0, 100, 0, 0], [0, 0, 100, 0]];
         for words in [vec![0x02, 1, 0, 2, 0x68, 4, 1, 3, 0, 0], vec![0]] {
@@ -3493,6 +3464,8 @@ mod tests {
                     let view = ModelTreeView {
                         position: [0.0, 0.0, camera_z],
                         forward: [0.0, 0.0, -1.0],
+                        right: [1.0, 0.0, 0.0],
+                        up: [0.0, 1.0, 0.0],
                     };
                     let mut tree = ModelTreeRenderer::new(
                         &mut renderer,
@@ -3666,6 +3639,8 @@ mod tests {
             ModelTreeView {
                 position: [0.0; 3],
                 forward: [0.0, 0.0, -1.0],
+                right: [1.0, 0.0, 0.0],
+                up: [0.0, 1.0, 0.0],
             },
             ModelTreePainterComposition::Isolated,
         )
@@ -3731,6 +3706,8 @@ mod tests {
                             ModelTreeView {
                                 position: [0.0; 3],
                                 forward: [0.0, 0.0, -1.0],
+                                right: [1.0, 0.0, 0.0],
+                                up: [0.0, 1.0, 0.0],
                             },
                             ModelTreePainterComposition::Isolated,
                         );
@@ -3807,6 +3784,8 @@ mod tests {
                     ModelTreeView {
                         position: [0.0; 3],
                         forward: [0.0, 0.0, -1.0],
+                        right: [1.0, 0.0, 0.0],
+                        up: [0.0, 1.0, 0.0],
                     },
                     ModelTreePainterComposition::OpaqueSceneGroup,
                 )
@@ -4212,6 +4191,8 @@ mod tests {
             .with_view(ModelTreeView {
                 position: [0.0; 3],
                 forward: [0.0, 0.0, -1.0],
+                right: [1.0, 0.0, 0.0],
+                up: [0.0, 1.0, 0.0],
             })
             .with_sub_m_presentation(SubMPresentation::new(
                 descriptor,
@@ -4249,6 +4230,8 @@ mod tests {
             .with_view(ModelTreeView {
                 position: [0.0; 3],
                 forward: [0.0, 0.0, -1.0],
+                right: [1.0, 0.0, 0.0],
+                up: [0.0, 1.0, 0.0],
             })
             .with_sub_m_presentation(SubMPresentation::new(
                 descriptor,
@@ -4426,6 +4409,8 @@ mod tests {
             .with_view(ModelTreeView {
                 position: [position[0], position[1] + 4.0, position[2] + 8.0],
                 forward: [0.0, 0.0, -1.0],
+                right: [1.0, 0.0, 0.0],
+                up: [0.0, 1.0, 0.0],
             })
             .with_sub_m_presentation(presentation)
             .draw_linked(model_id, orientation, position, 8, None, &vars);
@@ -4544,6 +4529,8 @@ mod tests {
                 .with_view(ModelTreeView {
                     position: [0.0; 3],
                     forward: [0.0, 0.0, -1.0],
+                    right: [1.0, 0.0, 0.0],
+                    up: [0.0, 1.0, 0.0],
                 })
                 .with_sub_h_presentation(SubHPresentation {
                     runtime: &mut runtime,
@@ -4706,6 +4693,8 @@ mod tests {
                 .with_view(ModelTreeView {
                     position: [142.0, 590.0 / 256.0, 30834.0 / 256.0],
                     forward: [0.0, 0.0, 1.0],
+                    right: [1.0, 0.0, 0.0],
+                    up: [0.0, 1.0, 0.0],
                 })
                 .with_native_external_frame(
                     ExternalFrameMode::WorldPoint([position[0], 0.0, position[2]]),
@@ -4805,6 +4794,8 @@ mod tests {
                 .with_view(ModelTreeView {
                     position: viewport.origin_raw.map(|value| value as f32 / 256.0),
                     forward: [0.0, 0.0, -1.0],
+                    right: [1.0, 0.0, 0.0],
+                    up: [0.0, 1.0, 0.0],
                 })
                 .with_native_external_frame(
                     ExternalFrameMode::WorldPoint(instance.external_frame_world_point()),
@@ -4895,6 +4886,8 @@ mod tests {
         let view = ModelTreeView {
             position: viewport.origin_raw.map(|value| value as f32 / 256.0),
             forward: viewport.axes_q31[2].map(|value| -(value as f32 / 2147483648.0)),
+            right: [1.0, 0.0, 0.0],
+            up: [0.0, 1.0, 0.0],
         };
         let mut vars = AnimVars::default();
         vars.dynamic[0] = 952;
@@ -5123,6 +5116,8 @@ mod tests {
                 ModelTreeView {
                     position: [0.0, 4.0, 8.0],
                     forward: [0.0, 0.0, -1.0],
+                    right: [1.0, 0.0, 0.0],
+                    up: [0.0, 1.0, 0.0],
                 },
                 ModelTreePainterComposition::Isolated,
             )
@@ -5228,6 +5223,8 @@ mod tests {
                 ModelTreeView {
                     position: [0.0; 3],
                     forward: [0.0, 0.0, 1.0],
+                    right: [1.0, 0.0, 0.0],
+                    up: [0.0, 1.0, 0.0],
                 },
                 ModelTreePainterComposition::Isolated,
             )
@@ -5332,6 +5329,8 @@ mod tests {
                     ModelTreeView {
                         position: [0.0; 3],
                         forward: [0.0, 0.0, -1.0],
+                        right: [1.0, 0.0, 0.0],
+                        up: [0.0, 1.0, 0.0],
                     },
                     ModelTreePainterComposition::Isolated,
                 )
@@ -5463,6 +5462,8 @@ mod tests {
         let divergent_view = ModelTreeView {
             position: [-5000.0; 3],
             forward: [0.0, 0.0, 1.0],
+            right: [1.0, 0.0, 0.0],
+            up: [0.0, 1.0, 0.0],
         };
         assert!(!divergent_view.admits_model(
             model.flags,
@@ -5736,6 +5737,8 @@ mod tests {
                 ModelTreeView {
                     position: [0.0; 3],
                     forward: [0.0, 0.0, 1.0],
+                    right: [1.0, 0.0, 0.0],
+                    up: [0.0, 1.0, 0.0],
                 },
                 ModelTreePainterComposition::Isolated,
             )
@@ -5851,6 +5854,8 @@ mod tests {
         let view = ModelTreeView {
             position: [-5000.0; 3],
             forward: [0.0, 0.0, 1.0],
+            right: [1.0, 0.0, 0.0],
+            up: [0.0, 1.0, 0.0],
         };
         let colors = ModelMaterialCache::new();
         for (name, authority, owns_raw, owns_frame, owns_view, requested, expected) in [
@@ -6057,6 +6062,8 @@ mod tests {
         .with_view(ModelTreeView {
             position: [-5000.0; 3],
             forward: [0.0, 0.0, 1.0],
+            right: [1.0, 0.0, 0.0],
+            up: [0.0, 1.0, 0.0],
         })
         .with_sub_h_presentation(SubHPresentation {
             runtime: &mut runtime,

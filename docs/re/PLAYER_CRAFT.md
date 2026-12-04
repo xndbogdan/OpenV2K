@@ -620,8 +620,8 @@ uses raw depth 4000. Rigid 3D cargo uses
 `DAT_004DB1A8` accumulator advances by
 `(min(dt,125000)*20000)>>20`. The C loop supplies that common matrix for every
 occupied entry, but user-verified retail presentation disproves the earlier
-inference that planar people visibly spin: structurally camera-facing actors
-remain upright and face-on while retaining callback `0x42A520`'s four-phase
+inference that planar people visibly spin: their stream's `0x0F`, `0x10` keeps
+them face-on while retaining callback `0x42A520`'s four-phase
 walk/mirror animation. The marker/model row is submitted before the selected
 weapon and orb layers. The port implements this full empty/occupied presentation
 and the separate one-unlocked/five-authored capacity state.

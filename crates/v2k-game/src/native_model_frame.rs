@@ -135,6 +135,15 @@ impl NativeModelFrame {
         }
     }
 
+    /// The node basis after 0x0F, 0x10: VIEW identity (`FUN_00467010`).
+    pub(crate) fn view_aligned(&self) -> Self {
+        Self {
+            axes_view_q31: [[i32::MAX, 0, 0], [0, i32::MAX, 0], [0, 0, i32::MAX]],
+            identity: false,
+            ..self.clone()
+        }
+    }
+
     /// `FUN_00466160`: the context's VIEW-space light in this node's model
     /// axes, each component a sum of separately shifted Q31 products. An
     /// identity frame copies the light.

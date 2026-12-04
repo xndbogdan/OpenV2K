@@ -124,8 +124,8 @@ use v2k_game::menu_billboard::{MenuBillboardLayout, MenuBillboardPose, MenuBillb
 use v2k_game::menu_data::{self, SettingId};
 use v2k_game::menu_engine::MenuInput;
 use v2k_game::model_tree::{
-    model_is_camera_facing_actor, ModelSceneLight as MenuSceneLight, ModelTreeChildTransform,
-    ModelTreePainterComposition, ModelTreeRenderer, ModelTreeRootLinkPolicy, ModelTreeView,
+    ModelSceneLight as MenuSceneLight, ModelTreeChildTransform, ModelTreePainterComposition,
+    ModelTreeRenderer, ModelTreeRootLinkPolicy, ModelTreeView,
 };
 use v2k_game::native_entity_weapons::{
     launch::{
@@ -14118,15 +14118,8 @@ fn draw_gameplay_world(
                 break 'draw_actor;
             }
             let pixels_only = walk == ModelWalk::PixelsOnly;
-            let orientation = cache
-                .global_model(model_id)
-                .filter(|model| model_is_camera_facing_actor(model))
-                .map(|_| {
-                    camera_facing_entity_orientation(camera.position, draw_pos, camera.left_handed)
-                })
-                .unwrap_or_else(|| {
-                    non_player_entity_orientation(entity.heading, entity.physical_body_basis_q31())
-                });
+            let orientation =
+                non_player_entity_orientation(entity.heading, entity.physical_body_basis_q31());
             let entity_anim_vars = entity.presentation_anim_vars(retail_tick);
             let descriptor = cache
                 .global_entity_type(entity.entity_type as usize)
@@ -14239,13 +14232,7 @@ fn draw_gameplay_world(
             .with_shade_shift(shade_shift);
             // A plain body keeps 4138F0's integer frame for its VIEW points.
             // Sub-H/M presentations below install their own frame owners.
-            if !cache
-                .global_model(model_id)
-                .is_some_and(|model| model_is_camera_facing_actor(model))
-            {
-                tree =
-                    tree.with_native_external_frame(ExternalFrameMode::Raw, native_context.clone());
-            }
+            tree = tree.with_native_external_frame(ExternalFrameMode::Raw, native_context.clone());
             if let (true, Some((frame, viewport)), Some(root_model)) = (
                 queen_selectors,
                 native_context.clone(),
@@ -14787,17 +14774,7 @@ fn render_opening_cinematic(
                 break 'draw_actor;
             }
             let pixels_only = walk == ModelWalk::PixelsOnly;
-            let orientation = cache
-                .global_model(model_id)
-                .filter(|model| model_is_camera_facing_actor(model))
-                .map(|_| {
-                    camera_facing_entity_orientation(
-                        camera.position,
-                        draw_position,
-                        camera.left_handed,
-                    )
-                })
-                .unwrap_or(body_orientation);
+            let orientation = body_orientation;
             let descriptor = cache
                 .global_entity_type(entity.entity_type as usize)
                 .and_then(|record| record.sub_h_external_frame_descriptor());
@@ -14903,11 +14880,7 @@ fn render_opening_cinematic(
             ));
             // A plain body at its physical pose keeps 4138F0's integer frame
             // for its VIEW points; a cinematic pose proxy is not that frame.
-            if live_actor_pose
-                && !cache
-                    .global_model(model_id)
-                    .is_some_and(|model| model_is_camera_facing_actor(model))
-            {
+            if live_actor_pose {
                 tree =
                     tree.with_native_external_frame(ExternalFrameMode::Raw, native_context.clone());
             }
@@ -16702,9 +16675,6 @@ fn draw_gameplay_hud(
         renderer.draw_material_sprite(&scaled, width, height, x, y, marker.blend);
 
         if let Some(global_model_id) = cargo.global_model_id {
-            let Some(model) = cache.global_model(global_model_id) else {
-                continue;
-            };
             let animation_vars = cargo.animation_vars();
             draw_gameplay_hud_model(
                 renderer,
@@ -16712,7 +16682,7 @@ fn draw_gameplay_hud(
                 colors,
                 global_model_id,
                 cargo.model_position,
-                cargo.orientation_for_model(model),
+                cargo.orientation(),
                 cargo.depth_raw(),
                 GameplayHudModelMaterialization::Linked(&animation_vars),
                 GameplayHudModelView::selected_canvas(ui_request),
@@ -19168,33 +19138,6 @@ fn non_player_entity_orientation(
     }
 }
 
-/// Cylindrical billboard basis for a flat actor whose authored face normal is
-/// local +Z. Pitch is intentionally ignored so the villager remains upright.
-///
-/// Live-world cameras reflect view X so authored +X stays screen-right.
-/// `Ry(atan2)` alone then puts implicit sprite U (local +X) on screen-left,
-/// which moonwalks 8-direction cycles. Reflect local X at this submission
-/// when that view is active. Do not flip parsed UVs.
-fn camera_facing_entity_orientation(
-    camera_position: [f32; 3],
-    entity_position: [f32; 3],
-    left_handed: bool,
-) -> [[f32; 3]; 3] {
-    let to_camera_x = camera_position[0] - entity_position[0];
-    let to_camera_z = camera_position[2] - entity_position[2];
-    let yaw = if to_camera_x.abs() + to_camera_z.abs() > 1.0e-6 {
-        to_camera_x.atan2(to_camera_z)
-    } else {
-        0.0
-    };
-    let facing = orientation_from_ypr(yaw, 0.0, 0.0);
-    if left_handed {
-        mat3_mul(facing, [[-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])
-    } else {
-        facing
-    }
-}
-
 /// Rotate `v` by the row-major 3×3 `m` (`world = M · v`).
 #[cfg(test)]
 fn mat3_apply(m: [[f32; 3]; 3], v: [f32; 3]) -> [f32; 3] {
@@ -19949,6 +19892,8 @@ fn draw_menu_backdrop(
         ModelTreeView {
             position: [0.0; 3],
             forward: [0.0, 0.0, -1.0],
+            right: [1.0, 0.0, 0.0],
+            up: [0.0, 1.0, 0.0],
         },
         match frame.presentation {
             // Model 1's outer 0x15 group encloses ALL Klaus, including his
@@ -22986,42 +22931,6 @@ mod menu_visual_tests {
         assert_eq!(
             non_player_entity_orientation(heading, RetailRuntimeValue::Unresolved),
             non_player_model_orientation(heading)
-        );
-    }
-
-    #[test]
-    fn flat_entity_billboard_faces_camera_and_stays_upright() {
-        let camera = [8.0, 9.0, -2.0];
-        let entity = [2.0, 1.0, 3.0];
-        let orientation = camera_facing_entity_orientation(camera, entity, false);
-        let normal = mat3_apply(orientation, [0.0, 0.0, 1.0]);
-        let expected = [camera[0] - entity[0], 0.0, camera[2] - entity[2]];
-        let length = (expected[0] * expected[0] + expected[2] * expected[2]).sqrt();
-
-        assert!((normal[0] - expected[0] / length).abs() < 1.0e-6);
-        assert!(normal[1].abs() < 1.0e-6);
-        assert!((normal[2] - expected[2] / length).abs() < 1.0e-6);
-        assert_eq!(mat3_apply(orientation, [0.0, 1.0, 0.0]), [0.0, 1.0, 0.0]);
-    }
-
-    #[test]
-    fn left_handed_flat_actor_puts_sprite_u_on_screen_right() {
-        let camera = [0.0, 0.0, -8.0];
-        let entity = [0.0, 0.0, 0.0];
-        let orientation = camera_facing_entity_orientation(camera, entity, true);
-        let local_x = mat3_apply(orientation, [1.0, 0.0, 0.0]);
-        assert!(
-            local_x[0] > 0.999,
-            "left-handed world +X is screen-right; sprite U is local +X"
-        );
-        assert!(local_x[1].abs() < 1.0e-6);
-        assert!(local_x[2].abs() < 1.0e-6);
-
-        let uncorrected = camera_facing_entity_orientation(camera, entity, false);
-        let flipped = mat3_apply(uncorrected, [1.0, 0.0, 0.0]);
-        assert!(
-            flipped[0] < -0.999,
-            "Ry(atan2) alone puts sprite U on screen-left under this view"
         );
     }
 

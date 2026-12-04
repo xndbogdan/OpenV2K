@@ -104,6 +104,8 @@ fn draw_corpus(cache: &ResourceCache, request: CorpusDraw<'_>) -> RecordingRende
                     .origin_raw
                     .map(|value| value as f32 / 256.0),
                 forward: [0.0, 0.0, 1.0],
+                right: [1.0, 0.0, 0.0],
+                up: [0.0, 1.0, 0.0],
             });
     if request.model_id == 41 {
         assert!(
@@ -515,6 +517,8 @@ fn retail_spatial_generators_receive_native_view_for_both_parities_and_current_p
                 view: Some(ModelTreeView {
                     position: viewport.origin_raw.map(|value| value as f32 / 256.0),
                     forward: [0.0, 0.0, 1.0],
+                    right: [1.0, 0.0, 0.0],
+                    up: [0.0, 1.0, 0.0],
                 }),
                 native_view: Some(frame.view_selection()),
                 native_context: Some((frame, viewport)),

@@ -926,8 +926,8 @@ Retail installs model callback `0x42A520` for those occupied slots. Callback
 index 0 returns the low 16 bits of the 50-Hz clock and index 1 returns
 `(tick / 6) & 3`. Flat `man2` cargo consumes that second channel as its
 four-phase walk/mirror cycle. User-verified retail comparison supersedes the
-former universal-spin inference: structurally planar actors remain upright and
-camera-facing in the cargo HUD, while rigid models retain the common angle and
+former universal-spin inference: sprite people face the camera in the cargo HUD
+(their stream runs `0x0F`, `0x10`), while rigid models retain the common angle and
 simply ignore the animation channels.
 
 Strings: "Your cargo bay is full", "There is only limited space in your cargo hold"

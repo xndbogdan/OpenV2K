@@ -1238,16 +1238,11 @@ Last observation pass: 2026-09-07 (first-world lighting/lens and peasant animati
     This does **not** invent or alter tree trunks: `bigtree1` has no type-14
     vertices. Its authored type-13 body/crown composition now follows the
     recovered world-surface policy above and still needs visual acceptance.
-  - Implemented 2026-07-14, visual recapture required: flat Section-8 entity
-    actors are cylindrically camera-facing. `man2` and `lev1sci2` are not 3-D
-    characters or Section-8 billboard commands: each is one textured XY quad
-    (two triangles) plus type-13 footprint vertices. The renderer now detects
-    that structural actor family at entity submission and replaces authored
-    heading with an upright camera-facing basis. Left-handed world cameras
-    also reflect local +X at that submission so implicit sprite U tracks
-    screen-right; parsed UVs stay authored. Do not treat `Camera.left_handed`
-    as a flipped map or compensate with a heading/UV rewrite; see
-    [RENDER_PIPELINE.md](RENDER_PIPELINE.md#port-live-world-camera-adapter).
+  - Flat Section-8 entity actors face the camera. `man2` and `lev1sci2` are not
+    3-D characters or Section-8 billboard commands: each is textured quads in
+    the XY plane plus type-13 footprint vertices, drawn after `0x0F`, `0x10`,
+    so they lie parallel to the screen
+    ([opcode `0x10`](FORMAT_DOCUMENTATION.md)).
     Flat world props such as fences retain their authored orientation.
   - Do not replace these with generic 3D meshes or fixed crossed planes merely
     because that looks less obviously like a billboard; the camera-following

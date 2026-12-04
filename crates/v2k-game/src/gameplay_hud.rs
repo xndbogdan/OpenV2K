@@ -18,14 +18,10 @@ pub use time_trophy::{
     GameplayHudTimeTrophyFrame, GameplayHudTimeTrophyLayout, TIME_TROPHY_HUD_MODEL_ID,
 };
 
-use v2k_formats::{
-    fixed_math::retail_sine_q15,
-    models::{AnimVars, ModelEntry},
-};
+use v2k_formats::{fixed_math::retail_sine_q15, models::AnimVars};
 use v2k_render::WorldSpriteBlend;
 
 use crate::hover::RETAIL_FRAME_DELTA_MAX_US;
-use crate::model_tree::model_is_camera_facing_actor;
 use crate::player::FUEL_FULL_RAW;
 use crate::player_hull::{smooth_visible_hull_health_raw, PLAYER_TYPE_46_HULL_PROFILE};
 use crate::resource_cache::ResourceCache;
@@ -493,24 +489,11 @@ impl GameplayHudCargoFrame {
         retail_orientation(self.spin_raw, 0, 0)
     }
 
-    /// Cargo orientation after applying the model's presentation policy.
-    ///
-    /// Rigid 3D cargo uses the recovered shared angle. Flat actors consume the
-    /// same linked walk callback but remain face-on in the HUD, matching their
-    /// camera-facing render semantics rather than visibly yawing edge-on.
-    pub fn orientation_for_model(self, model: &ModelEntry) -> [[f32; 3]; 3] {
-        if model_is_camera_facing_actor(model) {
-            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
-        } else {
-            self.orientation()
-        }
-    }
-
     /// Materialize this slot through the retail cargo callback installed at
     /// `0x42977D`. The same callback is used for every attached entity; flat
     /// people select their authored walk frames while ordinary 3D cargo simply
-    /// ignores these dynamic inputs. Flat-actor facing is an independent
-    /// presentation policy applied by [`Self::orientation_for_model`].
+    /// ignores these dynamic inputs. Flat actors face the camera by their own
+    /// model stream (0x0F, 0x10).
     pub fn animation_vars(self) -> AnimVars {
         self.animation.anim_vars()
     }
