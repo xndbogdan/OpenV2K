@@ -1166,6 +1166,37 @@ fn a_peers_meteor_is_built_by_the_meteor_constructor() {
     ));
 }
 
+/// The Power Up style's hit slots are null: a hit on a peer's power-up
+/// holds nothing.
+#[v2k_test_support::retail_test]
+fn a_hit_on_a_peers_power_up_holds_nothing() {
+    let mut fx = WorldFx::new();
+    let (session, mut manager) = client_arena_one(&mut fx);
+    let birth = peer_copy(&session, &mut manager, &mut fx, 61);
+    let PeerBirth::Native(id) = birth else {
+        panic!("{birth:?}");
+    };
+    let outcome = crate::peer_copy_impact::apply_peer_copy_particle_hit(
+        &mut manager,
+        &session.cache,
+        &mut fx,
+        7,
+        crate::world_fx::ParticleEntityImpact {
+            source_particle_class: 2,
+            impact_position_argument_va: 0,
+            target_entity_id: id,
+            position_world: [0x50 as f32, 6.0, 0x50 as f32],
+            velocity_raw: [0x4000, 0, 0],
+            damage: None,
+            no_packet: true,
+        },
+    );
+    assert!(
+        matches!(&outcome, crate::peer_copy_impact::PeerCopyImpactOutcome::Applied { held, .. } if held.is_empty()),
+        "{outcome:?}"
+    );
+}
+
 /// A player's rocket, missile, mine, grenade or depth charge arrives as an
 /// ordinary record: `FUN_00438080` runs the weapon's own constructor, with
 /// the same draws as a local birth, and a hit on the copy has no style hook

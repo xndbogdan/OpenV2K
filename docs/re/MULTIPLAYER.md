@@ -635,8 +635,8 @@ Held, each with a logged stop ("Network: ... is held"):
   damage skip them instead of stopping on unknown words ("a peer's TypeN
   copy (its constructor is not ported)"); neither idle runs of the six arenas
   nor firing every weapon in arena 1 sends such a type;
-- the type's hit hook on a hit to a peer's copy other than a native
-  flyer's ("a hit on a peer's TypeN copy's hit hook (a separate port per
+- the type's hit hook on a hit to a peer's copy other than a weapon body,
+  a power-up (their styles' hit slots are null) or a native flyer's ("a hit on a peer's TypeN copy's hit hook (a separate port per
   class)"); a native flyer's copy (types 14, 15, 39, 41, 87 and 108, whose
   styles' hit hooks are `FUN_0040C690` or null; 14 and 41 choose no class 7)
   takes the hit as a peer's craft does;

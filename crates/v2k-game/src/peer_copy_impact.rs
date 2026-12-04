@@ -15,8 +15,9 @@
 //! checked damage (`FUN_00415040`, whose filtered amount goes to the owner
 //! as kind 9), and `FUN_00410EB0`'s suffix.
 //!
-//! A weapon body's styles have null `+20`/`+24`/`+28` hit hooks
-//! (`FUN_0040DAC0`), so a hit on its copy holds nothing.
+//! A weapon body's styles and the Power Up's (`4C96C0`) have null
+//! `+20`/`+24`/`+28` hit hooks (`FUN_0040DAC0`), so a hit on such a copy
+//! holds nothing.
 
 use crate::entity_collision_state::{
     active_model_slot_from_state_flags, RetailRuntimeValue, CHECKED_DAMAGE_ENABLED_STATE_BIT,
@@ -71,10 +72,13 @@ pub fn apply_peer_copy_particle_hit(
         return PeerCopyImpactOutcome::NotApplicable;
     };
     let mut committed = false;
-    let weapon = manager
-        .iter_all()
-        .any(|entity| entity.id == id && entity.native_entity_weapon_runtime.is_some());
-    let mut held = if weapon {
+    let null_hooks = manager.iter_all().any(|entity| {
+        entity.id == id
+            && (entity.native_entity_weapon_runtime.is_some()
+                || matches!(entity.current_behavior_context, RetailRuntimeValue::Known(Some(context))
+                    if context.active_style().style_address() == 0x004c_96c0))
+    });
+    let mut held = if null_hooks {
         Vec::new()
     } else {
         vec![format!(
