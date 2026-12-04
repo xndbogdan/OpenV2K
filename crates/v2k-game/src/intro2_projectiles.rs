@@ -158,6 +158,28 @@ pub fn drain_intro2_projectile_source(
     ))
 }
 
+impl crate::entity::Entity {
+    /// `FUN_004147A0`'s tail after each append: a capability-8 body drawn in
+    /// full detail pulses any Sub-G wings (`FUN_0041B9D0`) and asks for
+    /// event 9.
+    pub(crate) fn shot_appended_4147a0(&mut self, world_fx: &mut WorldFx) {
+        use crate::entity_collision_state::RetailRuntimeValue::Known;
+        let full_detail = matches!(
+            self.collision
+                .state_flags_at_0x08
+                .masked(crate::entity_view_detail::FULL_DETAIL_STATE_BIT),
+            Known(bits) if bits != 0
+        );
+        if self.capability_flags & 8 == 0 || !full_detail {
+            return;
+        }
+        if let Known(Some(sub_g)) = &mut self.sub_g_06070_runtime {
+            sub_g.apply_collision_pulse_1b9d0();
+        }
+        world_fx.request_firing_hint();
+    }
+}
+
 /// Every queued shot's append payload, whichever family queued it.
 fn queued_requests(
     entity: &crate::entity::Entity,

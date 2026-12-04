@@ -2405,6 +2405,7 @@ pub struct WorldFx {
     /// A `FUN_00456750` flash requested where the frame's sequence owner is
     /// out of reach; the frame loop starts it before its next presentation.
     full_frame_flash_requested: bool,
+    firing_hint_requested: bool,
     /// `DAT_004DE85C`, the player damage modifier's low-hull cue latch.
     damage_modifier_hull_cue: crate::player_hull::DamageModifierHullCue,
     /// Non-positional global cues (`FUN_004958C0`) submitted from owners
@@ -2531,6 +2532,7 @@ impl WorldFx {
             wind_trail_stop_reported: self.wind_trail_stop_reported,
             terrain_ripples: self.terrain_ripples.clone(),
             full_frame_flash_requested: self.full_frame_flash_requested,
+            firing_hint_requested: self.firing_hint_requested,
             damage_modifier_hull_cue: self.damage_modifier_hull_cue,
             centered_sounds: self.centered_sounds.clone(),
         }
@@ -4885,6 +4887,7 @@ impl WorldFx {
         // FUN_00437470 frees the ripples with the world.
         self.terrain_ripples.clear();
         self.full_frame_flash_requested = false;
+        self.firing_hint_requested = false;
     }
 
     /// `FUN_00437390`'s deferred branch: append one ripple record.
@@ -4953,6 +4956,15 @@ impl WorldFx {
 
     pub fn take_full_frame_flash_request(&mut self) -> bool {
         std::mem::take(&mut self.full_frame_flash_requested)
+    }
+
+    /// `FUN_004147A0`'s event 9, which the session's notifications take.
+    pub(crate) fn request_firing_hint(&mut self) {
+        self.firing_hint_requested = true;
+    }
+
+    pub fn take_firing_hint_request(&mut self) -> bool {
+        std::mem::take(&mut self.firing_hint_requested)
     }
 
     /// Enqueue one full-gain, fixed-rate positional sound at signed-word

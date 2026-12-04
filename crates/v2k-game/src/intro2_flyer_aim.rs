@@ -1046,6 +1046,7 @@ fn handle_flyer_generic_action(
                 .ok_or(Intro2FlyerAimError::RuntimeUnavailable)?
                 .transient_shots
                 .push(request);
+            entity.shot_appended_4147a0(world_fx);
             Ok(GenericEmitterResume::AppendReturned {
                 phase,
                 result_raw: 0,

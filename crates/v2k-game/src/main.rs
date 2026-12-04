@@ -1349,7 +1349,6 @@ fn advance_possession(frame: PossessionFrame<'_>) -> Option<v2k_game::entity::Po
         self_righting,
     } = frame;
     let mut fuel_cue = None;
-    let mut firing_hint = false;
     // A death inside a damage call since the last visit released the body.
     let mut released = tasks.possession_released.take();
     // The scheduler runs before the body's visit: it adds the time the body
@@ -1467,7 +1466,6 @@ fn advance_possession(frame: PossessionFrame<'_>) -> Option<v2k_game::entity::Po
                         fuel_raw,
                         fuel_warning,
                         fuel_cue: &mut fuel_cue,
-                        firing_hint: &mut firing_hint,
                         elapsed_micros,
                         terrain,
                         terrain_objects,
@@ -1481,9 +1479,6 @@ fn advance_possession(frame: PossessionFrame<'_>) -> Option<v2k_game::entity::Po
                 ),
                 _ => Err(v2k_game::entity::PossessedBodyBlock::Components),
             };
-            if firing_hint {
-                notifications.queue_infected_firing_hint(retail_tick as i32);
-            }
             match visit {
                 Ok(None) => {}
                 Ok(Some(contact)) => {
@@ -8504,6 +8499,9 @@ fn run_game(
                     None => {}
                 }
 
+                if world_fx.take_firing_hint_request() {
+                    gameplay_notifications.queue_infected_firing_hint(retail_tick as i32);
+                }
                 // A flash requested inside the last frame's simulation.
                 if world_fx.take_full_frame_flash_request() {
                     main_base_level_abort.outer_frame_sequence.request();

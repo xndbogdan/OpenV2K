@@ -35,7 +35,6 @@ use crate::damage::velocity_delta_impact_raw;
 use crate::entity_scheduler::{
     commit_common_scheduler_prefix, plan_common_scheduler_prefix, CommonSchedulerPrefixFlow,
 };
-use crate::entity_view_detail::FULL_DETAIL_STATE_BIT;
 use crate::gkl_common_mover::component_outputs::{advance_sub_k, advance_sub_l};
 use crate::hover::{apply_horizontal_velocity_raw, q31_mul, steering_step_raw, HoverPhysicsConfig};
 use crate::intro2_common_mover::Intro2KlComponents;
@@ -71,8 +70,6 @@ pub struct PossessedBodyFrame<'a> {
     pub fuel_warning: &'a mut FuelWarningCadence,
     /// What the flight's fuel asks the session to say.
     pub fuel_cue: &'a mut Option<PossessedFuelCue>,
-    /// Set when a shot asks for `FUN_004147A0`'s event 9.
-    pub firing_hint: &'a mut bool,
     pub elapsed_micros: u32,
     pub terrain: &'a TerrainGrid,
     pub terrain_objects: &'a v2k_formats::anim_frames::TerrainObjectTable,
@@ -371,7 +368,6 @@ impl EntityManager {
             &metadata,
             frame.weapons,
             frame.world_fx,
-            frame.firing_hint,
             FireVisit {
                 fire_micros: frame.fire_micros,
                 elapsed_micros: elapsed,
@@ -652,7 +648,6 @@ impl EntityManager {
                 metadata,
                 frame.weapons,
                 frame.world_fx,
-                frame.firing_hint,
                 FireVisit {
                     fire_micros: frame.fire_micros,
                     elapsed_micros: elapsed,
@@ -666,7 +661,6 @@ impl EntityManager {
                 metadata,
                 frame.weapons,
                 frame.world_fx,
-                frame.firing_hint,
                 FireVisit {
                     fire_micros: frame.fire_micros,
                     elapsed_micros: elapsed,
@@ -951,7 +945,6 @@ fn possessed_fire(
     metadata: &EntityTypeRuntimeMetadata,
     weapons: &mut WeaponInventory,
     world_fx: &mut WorldFx,
-    firing_hint: &mut bool,
     FireVisit {
         fire_micros,
         elapsed_micros,
@@ -1002,20 +995,8 @@ fn possessed_fire(
     let (shots, sound) =
         emitter(entity, Some(metadata), fire).map_err(|_| PossessedBodyBlock::Weapon)?;
     weapons.store_infinite_budget(0, shots);
-    // FUN_004147A0: a capability-8 body drawn in full detail pulses its Sub-G
-    // wings on a shot (FUN_0041B9D0) and asks for event 9.
-    if shots != 0
-        && entity.capability_flags & 8 != 0
-        && entity
-            .collision
-            .state_flags_at_0x08
-            .masked(FULL_DETAIL_STATE_BIT)
-            != RetailRuntimeValue::Known(0)
-    {
-        if let RetailRuntimeValue::Known(Some(sub_g)) = &mut entity.sub_g_06070_runtime {
-            sub_g.apply_collision_pulse_1b9d0();
-        }
-        *firing_hint = true;
+    if shots != 0 {
+        entity.shot_appended_4147a0(world_fx);
     }
     if let Some(sound) = sound {
         world_fx.queue_networked_positional_sound_raw(sound, position_raw);

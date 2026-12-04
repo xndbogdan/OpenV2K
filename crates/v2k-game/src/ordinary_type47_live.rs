@@ -1198,6 +1198,7 @@ fn handle_type47_generic_action(
                     request,
                     draw_origin_raw: None,
                 });
+            entity.shot_appended_4147a0(world_fx);
             Ok(GenericEmitterResume::AppendReturned {
                 phase,
                 result_raw: 0,

@@ -1827,8 +1827,10 @@ The fire tail follows (`FUN_00444F60`). Every Player Control install sets
 Sub-G byte `+0x42`, which turns its terrain attitude off and which no release
 clears. A shot appended by a body with capability bit 3 and state bit
 `0x04000000` sets Sub-G `+30` to `0x3000`, a wing pulse (`FUN_004147A0`, which
-also raises hint event 9 for an infected body); the port applies it to
-possessed fire only, not to the flyers' own aim tasks. The lift samples the
+also raises hint event 9 for an infected body). Every infected unit's own
+fire goes through the same append, so the AI flyers that bind `+30` to a model
+word (Types 5, 10, 13, 29, 55, 57, 80, 81 and 126) pulse as they shoot, and
+any infected unit drawn in full detail raises the hint. The lift samples the
 water at the level clock (`DAT_004FED60`).
 
 A flyer keeps state bit `0x10000`, as a swimmer does, so a possessed one has
