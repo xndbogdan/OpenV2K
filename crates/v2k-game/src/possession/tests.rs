@@ -458,6 +458,32 @@ fn contact_pass(
     assert_eq!(released, Ok(None), "surface contact");
 }
 
+/// The lab's first possessed visits ran 40 to 120 ms: the body keeps
+/// `FUN_00412DA0`'s saved-up time, capped at 125 ms with the rest carried.
+#[v2k_test_support::retail_test]
+fn possessed_visit_takes_the_time_the_body_saved_up() {
+    let (_, mut manager, _) = crate::native_type28::tests::fixture(21);
+    let id = manager
+        .iter_all()
+        .find(|entity| entity.entity_type == 28)
+        .unwrap()
+        .id;
+    let entity = manager.entity_mut(id).unwrap();
+    entity
+        .collision
+        .state_flags_at_0x08
+        .overwrite(0x0600_0000, 0x0600_0000);
+    entity.collision.callback_scheduler_accumulator_us_at_0x6c =
+        crate::entity_collision_state::RetailRuntimeValue::Known(120_000);
+    let mut fx = crate::world_fx::WorldFx::new();
+    for want in [125_000, 35_000, 20_000] {
+        assert_eq!(
+            manager.possessed_body_visit_micros(id, 20_000, &mut fx),
+            Ok(Some(want))
+        );
+    }
+}
+
 /// The retail lab's possessed Type17, from the takeover on, with the throttle
 /// held for a second and then the left turn: each Player Control visit from
 /// retail's entry state lands on retail's next entry.

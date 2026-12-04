@@ -1352,7 +1352,39 @@ fn advance_possession(frame: PossessionFrame<'_>) -> Option<v2k_game::entity::Po
     let mut firing_hint = false;
     // A death inside a damage call since the last visit released the body.
     let mut released = tasks.possession_released.take();
-    if let Some(custody) = tasks.possession {
+    // The scheduler runs before the body's visit: it adds the time the body
+    // saved up off screen, or leaves it out of this tick.
+    let mut visit_micros = elapsed_micros;
+    let visited = tasks.possession.filter(|custody| {
+        let body = custody.state.body;
+        if !em
+            .iter_all()
+            .any(|entity| entity.id == body && entity.active)
+        {
+            return true;
+        }
+        match em.possessed_body_visit_micros(body, elapsed_micros, world_fx) {
+            Ok(Some(micros)) => {
+                visit_micros = micros;
+                true
+            }
+            Ok(None) => false,
+            Err(block) => {
+                if stops.insert("possessed scheduler") {
+                    eprintln!("Possession: the possessed body's scheduler stopped: {block:?}");
+                }
+                false
+            }
+        }
+    });
+    // The reader's TAB reaches the controller whether or not the body is visited.
+    if visited.is_none() && tab_pressed {
+        if let Some(custody) = tasks.possession.as_mut() {
+            custody.state.end_on_next_visit();
+        }
+    }
+    if let Some(custody) = visited {
+        let elapsed_micros = visit_micros;
         let mut state = custody.state;
         let body_live = em
             .iter_all()

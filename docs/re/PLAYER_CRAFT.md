@@ -1985,6 +1985,14 @@ Two things retail does not allow, so nothing is held for them:
   The port matches: it keeps the body's own state word. Those hooks reach
   only a possessed body whose own state word holds `0x10000`.
 
+The possessed body's visit is scheduled as any body's (`FUN_00412DA0`): the
+time it saved up while off screen is added, capped at 125 ms with the rest
+carried, and a body still off screen can be left out of a tick. The drawn
+frame publishes its detail bits like every live body's (`FUN_00411720`), so a
+body on screen runs each frame's own time. The lab's takeovers called
+`FUN_004480E0` on bodies out of view, and their first visits ran 40 to
+120 ms.
+
 The port runs the possessed body in the craft's phase of the frame, after
 the actor pass, as it runs the craft; retail visits it at its own place in
 the live list. In the lab, the release came 3000 passes after the takeover

@@ -4921,6 +4921,16 @@ impl SpecializedActorTaskScheduler {
         context: RetailViewDetailContext,
     ) {
         let requested = std::mem::take(&mut self.requested_detail);
+        // A possessed body has no owner below; retail publishes every live one.
+        if let Some(entity) = self
+            .possession
+            .and_then(|custody| manager.entity_mut(custody.state.body))
+        {
+            context.requesting(requested.contains(&entity.id)).publish(
+                entity.position_raw(),
+                &mut entity.collision.state_flags_at_0x08,
+            );
+        }
         for owner in &mut self.owners {
             if owner.is_native_contact_prefix() {
                 continue;

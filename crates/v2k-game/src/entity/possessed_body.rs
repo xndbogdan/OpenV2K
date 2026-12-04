@@ -31,6 +31,9 @@ use crate::common_mover::type9_attitude::{
 };
 use crate::common_mover::{apply_sub_b_lateral_raw, SubAPropulsionRuntime};
 use crate::damage::velocity_delta_impact_raw;
+use crate::entity_scheduler::{
+    commit_common_scheduler_prefix, plan_common_scheduler_prefix, CommonSchedulerPrefixFlow,
+};
 use crate::entity_view_detail::FULL_DETAIL_STATE_BIT;
 use crate::gkl_common_mover::component_outputs::{advance_sub_k, advance_sub_l};
 use crate::hover::{apply_horizontal_velocity_raw, q31_mul, steering_step_raw, HoverPhysicsConfig};
@@ -131,6 +134,36 @@ pub struct PossessedStaticContact {
 }
 
 impl EntityManager {
+    /// `FUN_00412DA0`'s prefix for the possessed body, which no owner of its
+    /// own runs: the visit's time, with what the body had saved up, or `None`
+    /// when retail leaves an off-screen body out of this tick.
+    pub fn possessed_body_visit_micros(
+        &mut self,
+        id: u32,
+        elapsed_micros: u32,
+        world_fx: &mut WorldFx,
+    ) -> Result<Option<u32>, PossessedBodyBlock> {
+        let entity = self
+            .entities
+            .iter_mut()
+            .find(|entity| entity.id == id && entity.active)
+            .ok_or(PossessedBodyBlock::BodyUnavailable)?;
+        let RetailRuntimeValue::Known(prefix) =
+            plan_common_scheduler_prefix(&entity.collision, elapsed_micros, &mut || {
+                u32::from(world_fx.next_shared_retail_random_u16())
+            })
+        else {
+            return Err(PossessedBodyBlock::StateFlags);
+        };
+        commit_common_scheduler_prefix(&mut entity.collision, prefix);
+        Ok(match prefix.flow {
+            CommonSchedulerPrefixFlow::Continue {
+                callback_elapsed_us,
+            } => Some(callback_elapsed_us),
+            CommonSchedulerPrefixFlow::WaitingAtCallbackGate => None,
+        })
+    }
+
     /// One possessed body's Player Control visit and its common tail.
     /// A static-model contact gets retail's physical response (`FUN_00411760`
     /// through `FUN_0040D920`); its hook and damage deliveries are returned
