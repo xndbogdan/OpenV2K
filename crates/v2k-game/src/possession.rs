@@ -26,9 +26,9 @@ const MIND_BALL_RING_INSTANCES: usize = 4;
 const MIND_BALL_PHASE_US: i32 = 500_000;
 const MIND_BALL_RETURN_BASE_US: i32 = 250_000;
 
-/// The types whose Player Control the port runs: A/B/C/D[H][J] bodies with
-/// no weapon (Sub-E), swimming (Sub-F) or flight styles.
-pub const PLAYER_CONTROL_TYPES: [u32; 5] = [17, 26, 28, 53, 73];
+/// The types whose Player Control the port runs: A/B/C/D[E][H][J] bodies
+/// with no swimming (Sub-F) or flight styles.
+pub const PLAYER_CONTROL_TYPES: [u32; 7] = [16, 17, 18, 26, 28, 53, 73];
 
 /// Whether `entity` is a [`PLAYER_CONTROL_TYPES`] body its native owner
 /// built, which then takes it back at the release.
@@ -39,6 +39,10 @@ pub fn native_allocation_authenticates(entity: &crate::entity::Entity) -> bool {
         || crate::native_type31::allocation_authenticates(entity)
         || crate::native_type28::allocation_authenticates(entity)
         || crate::intro2_type53::intro2_type53_allocation_authenticates(entity)
+        // Type128 rows share the Type16 owner but are not possessable here.
+        || (entity.entity_type == 16
+            && crate::intro2_type16::intro2_type16_allocation_authenticates(entity))
+        || crate::native_type18::allocation_authenticates(entity)
 }
 
 /// The controller words a takeover changes: `+68` the controlled body, `+6C`

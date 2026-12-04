@@ -1619,8 +1619,8 @@ target `+3C`, locked time `+40`, reticle size `+44` and angle `+48`.
 TAB, the cargo keys, Passive Player's smoke, the Hive's swallow and the shots
 and blasts that reach the possessed body, its pairs with bodies other
 than the craft, and the craft's pairs with bodies other than weapons,
-sharks and `0xC00` carriers, are ported for Types 17, 26, 28, 53 and 73,
-empty-handed or carrying the body they captured; other targets and the craft's
+sharks and `0xC00` carriers, are ported for Types 16, 17, 18, 26, 28, 53
+and 73, empty-handed or carrying the body they captured; other targets and the craft's
 pairs with weapons, sharks and `0xC00` carriers are held.** Selector `0x1B` fires on its 400 ms cadence with no sound
 (`FUN_00424650` skips a zero sound) and the A/B gun phase of any weapon; each
 launch, drained at the craft's draw, starts the lock. The lock's advance,
@@ -1675,8 +1675,25 @@ The reader's keys act through the controller on the possessed body: C and D
 set the `+20E` countdown, which then runs on the body's Player Control visit
 (a collect does nothing for a body without capability bit 0; a drop pops the
 body's hold, `FUN_00446D30`), E turns the body's hold (`FUN_004442E0`), the
-weapon keys need its Sub-E (a Type17 has none), and TAB releases the body on
-the following visit (`FUN_004442B0`).
+weapon keys need a callback word in its Sub-E (`FUN_00444180`; no armed type
+binds one, so they do nothing), and TAB releases the body on the following
+visit (`FUN_004442B0`).
+
+**A possessed armed body fires.** `FUN_00446640` puts its Sub-E in direct mode
+(`FUN_00424F10`) and `FUN_00444CF0` ends in `FUN_00444FA0`, after Sub-A: the
+controller's slot 0 (the infinite default gun, whatever the craft had
+selected) gives the repeat interval and the 888-shot budget, the reader's
+held-fire time accumulates, and `FUN_00424650` queues one shot of the body's
+own method per interval along its forward axis, with its own Sub-E sound. The
+armed types bind no barrel or gun joint words, so the aim does not elevate.
+The drain launches them like its own shots. The slot reads back 888 less the
+visit's shots. Nothing clears direct mode at the release (`FUN_00424F10`'s
+clearing call is the takeover's, on the craft), so by the code a released body
+never fires again: its Aim task reaches `FUN_00424650` with no held time. The
+retail lab flew world 18's Type16 and world 16's Type18 with the fire key,
+thrust and both turns: a retail-backed test matches each one's 327 visits and
+the velocity of all 17 shots exactly. Their spawn points are within 8 raw units: retail stamps a drawn
+body's muzzle through the camera view.
 
 The possessed body's pairs take Player Control's pair hook, `FUN_00447D70`
 (every Player Control style's `+18`). A Type17 lacks capability bit 0, so
@@ -1773,13 +1790,12 @@ then takes its class-2 quiet death (`FUN_0040C470`).
 
 Held, each with one logged stop a run:
 
-- A target other than a Type17, 26, 28, 53 or 73 in custody, empty-handed
+- A target other than a Type16, 17, 18, 26, 28, 53 or 73 in custody, empty-handed
   or holding its captured body; the lock ends there as before. Every lockable type (capability bit 3) whose body can lose state
   bit `0x8000000` is a target in retail: types 2, 5, 10-21, 25, 26, 28-33,
   37-41, 43, 44, 47, 53, 55-58, 71, 73, 76, 77, 80, 81, 87, 94, 105, 108,
   109, 117, 119, 122 and 126-129. Each needs Player Control on its own components
-  (`FUN_00446640`'s Sub-E fire through `FUN_00424E70`, `FUN_00444CF0`'s Sub-E
-  elevation, Sub-F/I/K/L steps, and the TAB style's switch to the VTOL styles
+  (Sub-E fire for the armed types not listed, Sub-F/I/K/L steps, and the TAB style's switch to the VTOL styles
   for a body with neither Sub-C nor Sub-I, `+20D`) and its own behavior's
   reinstall at the release.
 - The craft's pairs while a body is possessed. Passive Player's
@@ -1860,7 +1876,7 @@ A row's code is the power-up word: operation in the low byte, amount above.
 
 | Weapon | Row | Firing | Body and program | Port |
 | --- | --- | --- | --- | --- |
-| Possession Ray | `0x3E71B` | selector `0x1B`, infinite, 400 ms; row `{0, 1000, 0, 0}` | no body: `FUN_0044E770` starts the [lock](#mind-control) | ported for Types 17, 26, 28, 53 and 73; other targets held |
+| Possession Ray | `0x3E71B` | selector `0x1B`, infinite, 400 ms; row `{0, 1000, 0, 0}` | no body: `FUN_0044E770` starts the [lock](#mind-control) | ported for Types 16, 17, 18, 26, 28, 53 and 73; other targets held |
 | Guided Missiles | `0x3E711` | selector `0x11`, 999, 1 s, sound 79; row `{1, 1, 0, 45}` | Type45 (model 240), class 28 | ported |
 | Proximity Mines | `0xA09` (10) | selector 9, 1 s, sound 60; row `{0, 1000, 0, 48}`; `FUN_00424650` aims selectors 4 and 9 alike, so a mine is dropped as a depth charge is | Type48 (model 241), class 34, death class 49 | ported |
 | Virus Bomb, Antidote Bomb | `0x3E71C`, `0x3E71D` | selectors `0x1C`/`0x1D`, 400 ms; particles 77/78 at 2000 | no body; see below | ported |

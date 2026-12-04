@@ -137,11 +137,21 @@ fn replay_lab(
     use crate::entity::PossessedBodyFrame;
     use crate::entity_collision_state::RetailRuntimeValue;
 
-    let rows: Vec<Vec<&str>> = capture
-        .lines()
-        .filter(|line| !line.starts_with('#'))
-        .map(|line| line.split(' ').collect())
-        .collect();
+    let mut rows: Vec<Vec<&str>> = Vec::new();
+    // Each visit's `S` lines.
+    let mut shots: Vec<Vec<[[i16; 3]; 2]>> = Vec::new();
+    for line in capture.lines().filter(|line| !line.starts_with('#')) {
+        let words: Vec<&str> = line.split(' ').collect();
+        if words[0] == "S" {
+            let visit = shots.last_mut().expect("a visit before its shot");
+            visit.push([triple(words[1]), triple(words[2])]);
+        } else {
+            rows.push(words);
+            shots.push(Vec::new());
+        }
+    }
+    let mut weapons = crate::weapon_inventory::WeaponInventory::new();
+    let mut fx = crate::world_fx::WorldFx::new();
     let mut mismatches = Vec::new();
     for (pass, pair) in rows.windows(2).enumerate() {
         let (row, next) = (&pair[0], &pair[1]);
@@ -169,9 +179,53 @@ fn replay_lab(
             model_pool: cache,
             water_enabled,
             retail_tick: start_tick + pass as u32,
+            fire_micros: row.get(5).map_or(0, |fire| fire.parse().unwrap()),
+            weapons: &mut weapons,
+            world_fx: &mut fx,
         };
+        // The draw restamps the muzzles every frame.
+        manager.entity_mut(id).unwrap().emitter_muzzles = [None; 2];
         let outcome = manager.possessed_body_player_control(id, frame);
         assert!(outcome.is_ok(), "pass {pass}: {outcome:?}");
+        let before = fx.particle_count();
+        let drained = crate::intro2_projectiles::drain_intro2_projectile_source(
+            manager,
+            &mut fx,
+            cache,
+            crate::world_fx::ParticleEnvironment::Dry,
+            start_tick + pass as u32,
+            id,
+        );
+        assert!(
+            drained.as_ref().is_none_or(Result::is_ok),
+            "pass {pass}: {drained:?}"
+        );
+        // World units back to retail's words (position/256, velocity 2^28 a
+        // second of microseconds).
+        let born: Vec<[[i16; 3]; 2]> = fx.test_particles_in_virgin_birth_order()[before..]
+            .iter()
+            .map(|particle| {
+                [
+                    // The torus's far half is retail's negative words.
+                    particle
+                        .position
+                        .map(|axis| (axis * 256.0).round() as i32 as i16),
+                    particle
+                        .velocity
+                        .map(|axis| (axis * 268.435_46).round() as i16),
+                ]
+            })
+            .collect();
+        // Velocities are retail's words. A drawn actor's muzzle is retail's
+        // camera-view stamp, which the transform pass used here lands within
+        // a few units of (docs/re/GAME_MECHANICS.md, shot origins).
+        let matches_retail = |(born, want): (&[[i16; 3]; 2], &[[i16; 3]; 2])| {
+            born[1] == want[1]
+                && (0..3).all(|axis| born[0][axis].wrapping_sub(want[0][axis]).unsigned_abs() <= 8)
+        };
+        if born.len() != shots[pass].len() || !born.iter().zip(&shots[pass]).all(matches_retail) {
+            mismatches.push(format!("pass {pass}: born {born:?} want {:?}", shots[pass]));
+        }
         let entity = manager.iter_all().find(|entity| entity.id == id).unwrap();
         let got = [
             entity.position_raw(),
@@ -294,6 +348,15 @@ fn flown_world(level: u32, entity_type: u32, capture: &str, start_tick: u32) -> 
     )
 }
 
+/// World 18's Type16 and world 16's Type18 under Player Control, firing.
+#[v2k_test_support::retail_test]
+fn a_possessed_type16_and_type18_fly_and_fire_like_the_retail_lab() {
+    let type16 = flown_world(18, 16, include_str!("world18_possessed_type16.txt"), 976);
+    assert_eq!(type16, Vec::<String>::new());
+    let type18 = flown_world(16, 18, include_str!("world16_possessed_type18.txt"), 994);
+    assert_eq!(type18, Vec::<String>::new());
+}
+
 /// World 21's Type28 under Player Control: coasting, the throttle, both
 /// turns and the throttle with a turn, to the TAB release.
 #[v2k_test_support::retail_test]
@@ -386,6 +449,8 @@ fn possessed_bodies_fly_release_and_die_under_their_own_owners() {
     use crate::static_damage::StaticDamageScheduler;
 
     for (level, entity_type, family) in [
+        (18, 16, Family::Intro2Type16),
+        (16, 18, Family::NativeType18),
         (21, 28, Family::NativeType28),
         (14, 53, Family::Intro2Type53),
         (18, 26, Family::Intro2Type26),
@@ -426,6 +491,10 @@ fn possessed_bodies_fly_release_and_die_under_their_own_owners() {
                         model_pool: &session.cache,
                         water_enabled: false,
                         retail_tick: t,
+                        // The armed bodies fire for part of the flight.
+                        fire_micros: if t % 80 < 40 { 20_000 } else { 0 },
+                        weapons: &mut crate::weapon_inventory::WeaponInventory::new(),
+                        world_fx: &mut fx,
                     },
                 )
                 .unwrap_or_else(|block| panic!("world{level} {t}: {block:?}"));
@@ -837,6 +906,9 @@ fn a_possessed_captor_carries_its_captured_body_and_drops_it() {
         model_pool: &f.session.cache,
         water_enabled: false,
         retail_tick: 301,
+        fire_micros: 0,
+        weapons: &mut crate::weapon_inventory::WeaponInventory::new(),
+        world_fx: &mut crate::world_fx::WorldFx::new(),
     };
     f.manager
         .possessed_body_player_control(body, frame)

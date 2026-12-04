@@ -1743,6 +1743,8 @@ impl SpecializedActorTaskScheduler {
             SpecializedActorTaskOwner::NativeType28(owner) => owner.entity_id() == entity_id,
             SpecializedActorTaskOwner::Intro2Type26(owner) => owner.entity_id() == entity_id,
             SpecializedActorTaskOwner::NativeType31Family(owner) => owner.entity_id() == entity_id,
+            SpecializedActorTaskOwner::Intro2Type16(owner) => owner.entity_id() == entity_id,
+            SpecializedActorTaskOwner::NativeType18(owner) => owner.entity_id() == entity_id,
             _ => false,
         }) else {
             return false;
@@ -1775,6 +1777,33 @@ impl SpecializedActorTaskScheduler {
             .ok_or("the body is gone")?
             .entity_type;
         let owner = match entity_type {
+            16 => {
+                crate::intro2_type16::behavior::reselect(
+                    manager,
+                    entity_id,
+                    retail_tick,
+                    world_fx,
+                    crate::intro2_type16::behavior::ReselectionEntry::Impact,
+                )
+                .map_err(|block| format!("{block:?}"))?;
+                let owner = crate::intro2_type16::Intro2Type16Owner::adopt(manager, entity_id)
+                    .map_err(|block| format!("{block:?}"))?;
+                self.register_intro2_type16(owner);
+                return Ok(());
+            }
+            18 => {
+                reselect::<crate::native_type18::profile::Type18Profile>(
+                    manager,
+                    entity_id,
+                    retail_tick,
+                    world_fx,
+                    Some(resources),
+                    ReselectionEntry::Impact,
+                )
+                .map_err(|block| format!("{block:?}"))?;
+                crate::native_type18::Type18Owner::adopt(manager, entity_id)
+                    .map(SpecializedActorTaskOwner::NativeType18)
+            }
             17 => {
                 crate::intro2_type17::behavior::reselect(
                     manager,

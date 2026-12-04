@@ -4,14 +4,15 @@
 //! The takeover (`FUN_004480E0`) gives the target Type46's behavior source,
 //! whose Hovering style (`0x4CD940`) installs Player Control with movement
 //! style 0. Its update reads the controls and runs the hover integrator
-//! (`FUN_00444CF0`) over the target's own components. For the A/B/C/D[H][J]
+//! (`FUN_00444CF0`) over the target's own components. For the A/B/C/D[E][H][J]
 //! bodies the port runs (`PLAYER_CONTROL_TYPES`), Sub-D
 //! turns it by `turn * 0x34 / 64` (`FUN_00420360`), Sub-C holds it over the
 //! ground (`FUN_0041F1C0`), Sub-B removes sideways speed (`FUN_0041EB50`) and
 //! Sub-A drives it while the throttle is held (`FUN_0041E9E0`, direction from
-//! the throttle's sign); it has no Sub-O, Sub-E, Sub-F, Sub-K or Sub-L, so the
-//! mode controller, weapon and the later dampers do nothing, and any Sub-H
-//! steps (`FUN_0041D0A0`). The style's environment mask `0x10010` joins the
+//! the throttle's sign). A body with Sub-E (16, 18) then fires the
+//! controller's slot 0 (`FUN_00444FA0`). It has no Sub-O, Sub-F, Sub-K or
+//! Sub-L, so the mode controller and the later dampers do nothing, and any
+//! Sub-H steps (`FUN_0041D0A0`). The style's environment mask `0x10010` joins the
 //! type's `+C0` flags for the common tail; its `+20` hook is null and its
 //! `+1C` hook is `FUN_00447C90`. A type whose flags hold `0x400` (26, 28)
 //! still crushes what it touches (`FUN_0040D920` -> `FUN_0040D9B0`).
@@ -27,18 +28,20 @@ use crate::common_mover::type9_attitude::{
 };
 use crate::common_mover::SubAPropulsionRuntime;
 use crate::damage::velocity_delta_impact_raw;
-use crate::hover::{apply_horizontal_velocity_raw, steering_step_raw, HoverPhysicsConfig};
+use crate::hover::{apply_horizontal_velocity_raw, q31_mul, steering_step_raw, HoverPhysicsConfig};
+use crate::intro2_native_ballistic_aim::PossessedFire;
+use crate::native_entity_weapons::launch::emitter_basis_q31;
 use crate::resource_cache::ResourceCache;
 use crate::static_contact::{
     apply_contact_response_raw, scan_deepest_static_contact, static_contact_subject_eligible,
     StaticContactQuery,
 };
+use crate::weapon_inventory::{Ammunition, WeaponInventory};
 
 /// `FUN_00444CF0`'s Sub-D rate numerator.
 const PLAYER_CONTROL_STEERING_NUMERATOR: i32 = 0x34;
 
 /// Player Control's inputs for one possessed body's visit.
-#[derive(Clone, Copy)]
 pub struct PossessedBodyFrame<'a> {
     /// The reader's turn channel (`+280`).
     pub turn_channel: i16,
@@ -51,6 +54,11 @@ pub struct PossessedBodyFrame<'a> {
     /// Section-13 `+84`: the wave clock moves the sea.
     pub water_enabled: bool,
     pub retail_tick: u32,
+    /// The reader's held-fire time this frame (`FUN_00444FA0`).
+    pub fire_micros: u32,
+    /// The controller's weapon list: an armed body fires with slot 0.
+    pub weapons: &'a mut WeaponInventory,
+    pub world_fx: &'a mut WorldFx,
 }
 
 /// A value the possessed body's visit needs that the port does not hold.
@@ -63,6 +71,8 @@ pub enum PossessedBodyBlock {
     BodyBasis,
     StateFlags,
     SubARuntime,
+    /// The body's Sub-E or the controller's slot 0 is not one the port fires.
+    Weapon,
     /// The body's hold is not a native captor's captured row, or its
     /// carried pose (`FUN_00418640`) stopped.
     Cargo,
@@ -282,6 +292,51 @@ impl EntityManager {
         );
         entity.sub_a_propulsion_runtime = RetailRuntimeValue::Known(Some(propulsion));
 
+        // FUN_00444FA0 after Sub-A: the turned yaw, the position the lift left.
+        // The possessable types bind no barrel or gun joints, so the shot runs
+        // along the body's forward axis and nothing elevates (FUN_00444CF0).
+        match metadata.projectile_emitter_descriptor {
+            RetailRuntimeValue::Known(None) => {}
+            RetailRuntimeValue::Known(Some(_)) => {
+                let slot = frame.weapons.slot(0).ok_or(PossessedBodyBlock::Weapon)?;
+                // A finite slot 0 would advance through a null pointer.
+                if slot.ammunition() != Ammunition::Infinite {
+                    return Err(PossessedBodyBlock::Weapon);
+                }
+                let fire = PossessedFire {
+                    fire_micros: frame.fire_micros,
+                    elapsed_micros: elapsed,
+                    interval_micros: slot.cadence_micros() as u32,
+                    budget: 0x378,
+                    direction_raw: emitter_basis_q31([heading, pitch_before, roll_before])
+                        .forward
+                        .map(|axis| q31_mul(axis, i32::MAX)),
+                };
+                let (shots, sound) = match entity_type {
+                    16 => crate::intro2_type16::aim::fire_possessed_type16(
+                        entity,
+                        Some(&metadata),
+                        fire,
+                    )
+                    .map_err(|_| PossessedBodyBlock::Weapon)?,
+                    18 => crate::native_type18::aim::fire_possessed_type18(
+                        entity,
+                        Some(&metadata),
+                        fire,
+                    )
+                    .map_err(|_| PossessedBodyBlock::Weapon)?,
+                    _ => return Err(PossessedBodyBlock::Weapon),
+                };
+                frame.weapons.store_infinite_budget(0, shots);
+                if let Some(sound) = sound {
+                    frame
+                        .world_fx
+                        .queue_networked_positional_sound_raw(sound, position_raw);
+                }
+            }
+            RetailRuntimeValue::Unresolved => return Err(PossessedBodyBlock::Weapon),
+        }
+
         // Player Control's Sub-H step after the integrator, for a body with H.
         if let Some(sub_h) = &sub_h {
             let RetailRuntimeValue::Known(Some(runtime)) = &mut entity.sub_h_external_frame_runtime
@@ -352,7 +407,7 @@ impl EntityManager {
             .expect("found above");
         commit_known_common_master_motion(entity, elapsed);
 
-        let contact = possessed_static_contact(entity, frame, effective_flags & 0x400 != 0)?;
+        let contact = possessed_static_contact(entity, &frame, effective_flags & 0x400 != 0)?;
         Ok(contact)
     }
 }
@@ -360,7 +415,15 @@ impl EntityManager {
 /// The body's own Sub-D runtime, where its native owner keeps it.
 fn sub_d_runtime(entity: &mut Entity) -> Option<&mut Type9SubDRuntime> {
     match entity.entity_type {
+        16 => entity
+            .intro2_type16_runtime
+            .as_mut()
+            .map(|runtime| &mut runtime.sub_d_runtime),
         17 => entity.type17_sub_d_runtime.as_mut(),
+        18 => entity
+            .native_type18_runtime
+            .as_mut()
+            .map(|runtime| &mut runtime.sub_d_runtime),
         26 => entity.intro2_type26_sub_d_runtime.as_mut(),
         28 => entity
             .native_type28_runtime
@@ -384,7 +447,7 @@ fn sub_d_runtime(entity: &mut Entity) -> Option<&mut Type9SubDRuntime> {
 /// left to the caller.
 fn possessed_static_contact(
     entity: &mut Entity,
-    frame: PossessedBodyFrame<'_>,
+    frame: &PossessedBodyFrame<'_>,
     crush: bool,
 ) -> Result<Option<PossessedStaticContact>, PossessedBodyBlock> {
     let model = entity

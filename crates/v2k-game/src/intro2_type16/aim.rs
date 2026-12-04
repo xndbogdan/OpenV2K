@@ -79,6 +79,14 @@ pub fn ensure_intro2_type16_aim_runtime(
         _ => shared::ensure_native_aim_runtime::<Type16AimProfile>(entity, metadata),
     }
 }
+/// Possessed fire for the Type16 row only.
+pub(crate) fn fire_possessed_type16(
+    entity: &mut Entity,
+    metadata: Option<&EntityTypeRuntimeMetadata>,
+    fire: shared::PossessedFire,
+) -> Result<(usize, Option<u16>), Intro2Type16AimError> {
+    shared::fire_possessed::<Type16AimProfile>(entity, metadata, fire)
+}
 pub fn tick_intro2_type16_aim(
     dispatch_mode: CommonMoverDispatchMode,
     manager: &mut EntityManager,

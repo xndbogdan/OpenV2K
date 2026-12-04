@@ -1173,7 +1173,8 @@ fn apply_gameplay_input_edges(
         // The reader's callbacks act through the controller on the possessed
         // body: C and D set the +20E countdown (FUN_004440A0, FUN_00444070),
         // the hold key turns that body's Sub-J (FUN_004442E0), and the weapon
-        // keys need its Sub-E (FUN_00444180), which a Type17 lacks.
+        // keys need a callback word in the body's Sub-E (FUN_00444180), which
+        // no possessable type has.
         if edges.collect {
             entities.queue_beam(BeamCommand::Collect);
         }
@@ -1245,6 +1246,9 @@ struct PossessionFrame<'a> {
     /// (`FUN_004442B0`), so the next visit releases the body.
     tab_pressed: bool,
     beam_expiry: v2k_game::entity::BeamExpiry,
+    /// The reader's held-fire time, for an armed body.
+    fire_micros: u32,
+    weapons: &'a mut WeaponInventory,
     elapsed_micros: u32,
     retail_tick: u32,
 }
@@ -1325,6 +1329,8 @@ fn advance_possession(frame: PossessionFrame<'_>) {
         craft_live,
         tab_pressed,
         beam_expiry,
+        fire_micros,
+        weapons,
         elapsed_micros,
         retail_tick,
     } = frame;
@@ -1406,6 +1412,9 @@ fn advance_possession(frame: PossessionFrame<'_>) {
                         model_pool: cache,
                         water_enabled,
                         retail_tick,
+                        fire_micros,
+                        weapons,
+                        world_fx,
                     },
                 ),
                 _ => Err(v2k_game::entity::PossessedBodyBlock::Components),
@@ -9698,6 +9707,17 @@ fn run_game(
                             craft_live: !player_hull.dying,
                             tab_pressed: std::mem::take(&mut possession_tab_pressed),
                             beam_expiry,
+                            // The reader's fire word, zero in the resume lockout.
+                            fire_micros: match craft_frame.on_time_us(keyboard_fire_held) {
+                                _ if player_hull.dying || pause_fire_lockout_micros != 0 => 0,
+                                0 if joystick.is_some_and(JoystickSample::fire)
+                                    || mouse_buttons_down.contains(&MouseButton::Right) =>
+                                {
+                                    elapsed_micros
+                                }
+                                held => held,
+                            },
+                            weapons: &mut weapon_inventory,
                             elapsed_micros,
                             retail_tick,
                         });

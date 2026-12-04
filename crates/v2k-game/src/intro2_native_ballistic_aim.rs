@@ -461,6 +461,17 @@ pub struct NativeBallisticShotDrainOutcome {
     pub materialized_particle_classes: Vec<u8>,
 }
 
+/// One possessed fire visit's words: the reader's held-fire time, the frame,
+/// slot 0's repeat interval and budget, and the body's forward axis.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PossessedFire {
+    pub fire_micros: u32,
+    pub elapsed_micros: u32,
+    pub interval_micros: u32,
+    pub budget: i32,
+    pub direction_raw: [i32; 3],
+}
+
 pub(crate) fn ensure_native_aim_runtime<P: NativeBallisticProfile>(
     entity: &mut Entity,
     metadata: Option<&EntityTypeRuntimeMetadata>,
@@ -1352,20 +1363,103 @@ fn retained_aim_basis(entity: &Entity) -> Result<Type9BodyBasis, NativeBallistic
 fn native_emitter_shape<P: NativeBallisticProfile>(entity: &Entity) -> bool {
     P::emitter(entity).is_some_and(|emitter| {
         let emitter = *emitter;
+        // A possessed fire leaves direct mode and its counters for good
+        // (only FUN_00424F10 clears the mode, and only on the craft).
+        let (direct_mode, remaining_time_raw, manual_step_raw, remaining_bursts_raw) =
+            if emitter.direct_mode == 1 {
+                (
+                    1,
+                    emitter.remaining_time_raw,
+                    emitter.manual_step_raw,
+                    emitter.remaining_bursts_raw,
+                )
+            } else {
+                (0, 0, 0, 0)
+            };
         emitter
             == GenericEmitterRuntime {
                 joint_bindings: P::ID.joint_bindings(),
                 projectile_method: P::ID.method(),
                 emitter_selector: 0,
                 sound_id: u32::from(P::ID.sound()),
-                direct_mode: 0,
-                remaining_time_raw: 0,
-                manual_step_raw: 0,
-                remaining_bursts_raw: 0,
+                direct_mode,
+                remaining_time_raw,
+                manual_step_raw,
+                remaining_bursts_raw,
                 cadence_raw: emitter.cadence_raw,
                 basis_adjustment_identity: None,
             }
     })
+}
+
+/// A possessed body's fire: `FUN_00444FA0`'s writes on its Sub-E runtime,
+/// then `FUN_00424650` in direct mode into the FIFO `FUN_00411400` drains.
+/// Returns the shots taken from the budget and the sound to play for them.
+pub(crate) fn fire_possessed<P: NativeBallisticProfile>(
+    entity: &mut Entity,
+    metadata: Option<&EntityTypeRuntimeMetadata>,
+    PossessedFire {
+        fire_micros,
+        elapsed_micros,
+        interval_micros,
+        budget,
+        direction_raw,
+    }: PossessedFire,
+) -> Result<(usize, Option<u16>), NativeBallisticAimError> {
+    // No possessable type sends the E +17 auxiliary command.
+    if P::ID.auxiliary() {
+        return Err(NativeBallisticAimError::DescriptorMismatch);
+    }
+    ensure_native_aim_runtime::<P>(entity, metadata)?;
+    let id = entity.id;
+    let mut emitter = *P::emitter(entity).ok_or(NativeBallisticAimError::RuntimeUnavailable)?;
+    let elapsed = elapsed_micros as i32;
+    emitter.direct_mode = 1;
+    emitter.remaining_time_raw = if fire_micros == 0 {
+        0
+    } else {
+        emitter
+            .remaining_time_raw
+            .wrapping_add(fire_micros.min(elapsed_micros) as i32)
+    };
+    emitter.manual_step_raw = interval_micros as i32;
+    emitter.remaining_bursts_raw = budget;
+    emitter.cadence_raw = if emitter.cadence_raw > 0 {
+        emitter.cadence_raw.wrapping_sub(elapsed)
+    } else {
+        elapsed.wrapping_neg()
+    };
+    let queue = P::queue_slot_mut(entity)
+        .as_mut()
+        .ok_or(NativeBallisticAimError::RuntimeUnavailable)?;
+    let mut shots = 0;
+    let mut time_offset_raw = 0_i32;
+    while emitter.remaining_time_raw > 0 && emitter.remaining_bursts_raw > 0 {
+        let request = GenericEmitterAppendRequest {
+            source_handle: id,
+            owner_handle: id,
+            projectile_method: P::ID.method(),
+            emitter_selector: 0,
+            direction_raw,
+            time_offset_raw,
+            speed_field: GenericEmitterSpeedField::Explicit(P::ID.launch_speed()),
+            auxiliary: false,
+        };
+        queue.transient_shots.push(request);
+        // Direct mode sends rows 10, 22 and 26 twice.
+        if matches!(request.projectile_method, 10 | 22 | 26) {
+            queue.transient_shots.push(request);
+        }
+        emitter.remaining_time_raw = emitter
+            .remaining_time_raw
+            .wrapping_sub(emitter.manual_step_raw);
+        emitter.remaining_bursts_raw -= 1;
+        time_offset_raw = time_offset_raw.wrapping_add(emitter.manual_step_raw);
+        shots += 1;
+    }
+    *P::emitter_mut(entity).ok_or(NativeBallisticAimError::RuntimeUnavailable)? = emitter;
+    let sound = P::ID.sound();
+    Ok((shots, (shots != 0 && sound != 0).then_some(sound)))
 }
 
 fn is_exact_transient_request<P: NativeBallisticProfile>(
