@@ -73,7 +73,7 @@ impl MenuFont {
         g.or_else(|| self.glyphs.get(self.fallback).and_then(|f| f.as_ref()))
     }
 
-    /// `FUN_00470D00`'s word wrap into `width` pixels: a word moves down
+    /// `FUN_00470AE0`'s word wrap (`FUN_00470D00`) into `width` pixels: a word moves down
     /// once the pen after it, its last kern included, passes the edge. Every
     /// space counts.
     pub fn wrap(&self, text: &str, width: i32) -> Vec<String> {

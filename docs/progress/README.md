@@ -12,7 +12,7 @@ and RE notes cite by address (for example `FUN_0042D030`).
 | Game functions in retail `V2000.EXE` | 2,403 | |
 | Marked not needed (excluded below) | 645 | |
 | Validated against retail (not skipped) | 1,478 | |
-| **Referenced by port code** | **1,756** | **99.9%** |
+| **Referenced by port code** | **1,757** | **99.9%** |
 | Referenced by code or RE notes | 1,758 | 100.0% |
 | Library functions (CRT, DirectX stubs; not counted) | 408 | |
 
@@ -46,7 +46,6 @@ Where the code's references are thinnest:
 | Note | Not referenced by code | Of them, its neighbours | Referenced |
 |---|---:|---:|---:|
 | [Direct3d table](../re/DIRECT3D_TABLE.md) | 1 | 0 | 33 |
-| [Multiplayer](../re/MULTIPLAYER.md) | 1 | 0 | 148 |
 
 ## Omitted
 

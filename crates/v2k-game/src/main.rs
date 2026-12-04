@@ -6394,14 +6394,12 @@ fn run_game(
                 );
                 // FUN_00451710 stands the class-1 proxy above and behind
                 // the player and starts the eye on it; the load's own frame
-                // already runs FUN_004530D0's first visit. Network play and
-                // worlds without a player (FUN_00450390) start at once.
+                // already runs FUN_004530D0's first visit. Worlds without a
+                // player (FUN_00450390) start at once, and so does network
+                // play, whose proxy stands on the player itself.
                 world_start_glide = None;
                 glide_first_play_proxy = None;
-                if matches!(state, GameState::Playing)
-                    && network_game.is_none()
-                    && closing_scene.is_none()
-                {
+                if matches!(state, GameState::Playing) && closing_scene.is_none() {
                     let player_raw = entity_manager
                         .as_ref()
                         .and_then(|manager| manager.player())
@@ -6409,20 +6407,37 @@ fn run_game(
                     if let (Some(player_raw), Some(level)) =
                         (player_raw, session.cache.level_desc())
                     {
-                        let mut glide = v2k_game::world_start_glide::WorldStartGlide::new(
-                            player_raw,
-                            level.terrain_draw_depth,
-                            level.world_style,
-                        );
-                        start_eye_after_load(&mut camera, &mut glide.camera, config.active_camera);
-                        if glide.visit(player_raw, elapsed_micros)
-                            == v2k_game::world_start_glide::GlideVisit::Stepped
-                        {
-                            world_start_glide = Some(glide);
+                        if network_game.is_some() {
+                            // 451710's network branch: the eye starts level
+                            // on the proxy; +2A8 already names the player.
+                            let mut proxy = IntroCameraController::at_rest(
+                                player_raw,
+                                level.world_style,
+                                Default::default(),
+                            );
+                            start_eye_after_load(&mut camera, &mut proxy, config.active_camera);
+                            class1_proxy = proxy.clone();
+                            chase_camera = proxy.into_chase();
                         } else {
-                            glide_first_play_proxy = Some(glide.camera.position_raw());
-                            class1_proxy = glide.camera.clone();
-                            chase_camera = glide.into_chase();
+                            let mut glide = v2k_game::world_start_glide::WorldStartGlide::new(
+                                player_raw,
+                                level.terrain_draw_depth,
+                                level.world_style,
+                            );
+                            start_eye_after_load(
+                                &mut camera,
+                                &mut glide.camera,
+                                config.active_camera,
+                            );
+                            if glide.visit(player_raw, elapsed_micros)
+                                == v2k_game::world_start_glide::GlideVisit::Stepped
+                            {
+                                world_start_glide = Some(glide);
+                            } else {
+                                glide_first_play_proxy = Some(glide.camera.position_raw());
+                                class1_proxy = glide.camera.clone();
+                                chase_camera = glide.into_chase();
+                            }
                         }
                     }
                 }
