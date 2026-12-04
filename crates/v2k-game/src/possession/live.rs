@@ -154,6 +154,7 @@ fn release_with(
                     | NativeExplosionSourceProfile::Type10Carrier(_)
                     | NativeExplosionSourceProfile::Intro2Type13
                     | NativeExplosionSourceProfile::ExplodingFlyer(_)
+                    | NativeExplosionSourceProfile::Type43
             )
         });
     let entity_type = world

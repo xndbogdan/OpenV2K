@@ -1756,6 +1756,7 @@ impl SpecializedActorTaskScheduler {
                 owner.entity_id() == entity_id
             }
             SpecializedActorTaskOwner::NativeType40(owner) => owner.entity_id() == entity_id,
+            SpecializedActorTaskOwner::NativeType43(owner) => owner.entity_id() == entity_id,
             SpecializedActorTaskOwner::SharedFish(owner) => owner.entity_id() == entity_id,
             SpecializedActorTaskOwner::Intro2Type10(owner) => owner.entity_id() == entity_id,
             SpecializedActorTaskOwner::Intro2Type57(owner) => owner.entity_id() == entity_id,
@@ -1910,6 +1911,19 @@ impl SpecializedActorTaskScheduler {
                 let owner = crate::shared_fish::SharedFishOwner::adopt(manager, entity_id)
                     .map_err(|block| format!("{block:?}"))?;
                 self.register_shared_fish(owner);
+                return Ok(());
+            }
+            43 => {
+                let metadata = manager
+                    .type_runtime_metadata(entity_type)
+                    .cloned()
+                    .ok_or("Type43 metadata")?;
+                crate::native_type43::reselect(manager, entity_id, &metadata, world_fx)
+                    .map_err(|block| format!("{block:?}"))?;
+                let owner = crate::native_type43::Type43Owner::adopt(manager, entity_id)
+                    .map_err(|block| format!("{block:?}"))?;
+                self.owners
+                    .push(SpecializedActorTaskOwner::NativeType43(owner));
                 return Ok(());
             }
             47 | 71 => {

@@ -29,6 +29,7 @@ use crate::common_mover::sub_f::{apply_sub_f_swimming_raw, SubFSwimmingBody, Sub
 use crate::common_mover::type9_attitude::{
     plan_type9_terrain_attitude_raw, Type9TerrainAttitudeInput,
 };
+use crate::common_mover::type9_tail::{apply_type9_ground_snap_raw, MASTER_GROUNDED_STATE_BIT};
 use crate::common_mover::{apply_sub_b_lateral_raw, SubAPropulsionRuntime};
 use crate::damage::velocity_delta_impact_raw;
 use crate::entity_scheduler::{
@@ -428,7 +429,7 @@ impl EntityManager {
         id: u32,
         frame: &PossessedBodyFrame<'_>,
         PossessedTail {
-            position_raw,
+            mut position_raw,
             mut velocity_raw,
             mut angles,
             effective_flags,
@@ -483,6 +484,20 @@ impl EntityManager {
             }
         }
         entity.set_rotation_heading_pitch_roll_raw(angles);
+        // FUN_0040DF70 (Type43): onto the ground under it, no vertical speed.
+        if effective_flags & 0x02 != 0 {
+            let mut grounded = 0;
+            apply_type9_ground_snap_raw(
+                &mut position_raw,
+                &mut velocity_raw,
+                &mut grounded,
+                frame.terrain,
+            );
+            entity
+                .collision
+                .state_flags_at_0x08
+                .overwrite(MASTER_GROUNDED_STATE_BIT, grounded);
+        }
         entity.set_motion_raw(position_raw, velocity_raw);
         if carries {
             // 413135: Sub-J (FUN_00418640) after the type callback, from the
@@ -500,7 +515,7 @@ impl EntityManager {
         possessed_static_contact(entity, frame, effective_flags & 0x400 != 0)
     }
 
-    /// A body without Sub-C: a swimmer (Sub-F) or a flyer (Sub-G). Its first
+    /// A body without Sub-C: a swimmer (Sub-F), a flyer (Sub-G) or Type43. Its first
     /// visit is the hover integrator, which finds no lift and asks for the
     /// TAB hook (`FUN_00447970`): the flight style replaces the Hovering one
     /// and Player Control returns. Every later visit is the flight integrator
@@ -517,7 +532,7 @@ impl EntityManager {
         let elapsed = frame.elapsed_micros.min(RETAIL_FRAME_DELTA_MAX_US);
         let (
             RetailRuntimeValue::Known(sub_b),
-            RetailRuntimeValue::Known(Some(sub_d)),
+            RetailRuntimeValue::Known(sub_d),
             RetailRuntimeValue::Known(sub_f),
             RetailRuntimeValue::Known(gkl),
         ) = (
@@ -565,14 +580,20 @@ impl EntityManager {
             .ok_or(PossessedBodyBlock::ActiveModel)?;
 
         let [heading_before, mut pitch, mut roll] = entity.rotation_heading_pitch_roll_raw();
-        let step = steering_step_raw(frame.turn_channel, elapsed, sub_d.steering_divisor_raw);
+        // Type43 has no Sub-D and never turns.
+        let step = sub_d.map_or(0, |sub_d| {
+            steering_step_raw(frame.turn_channel, elapsed, sub_d.steering_divisor_raw)
+        });
         let heading = heading_before.wrapping_sub(step);
         let position_raw = entity.position_raw();
         let mut velocity_raw = entity.velocity_raw();
-        let runtime = sub_d_runtime(entity).ok_or(PossessedBodyBlock::Components)?;
-        runtime.yaw_rate_raw = i32::from(frame.turn_channel) * PLAYER_CONTROL_STEERING_NUMERATOR
-            / sub_d.steering_divisor_raw;
-        runtime.last_yaw_step_raw = step;
+        if let Some(sub_d) = sub_d {
+            let runtime = sub_d_runtime(entity).ok_or(PossessedBodyBlock::Components)?;
+            runtime.yaw_rate_raw = i32::from(frame.turn_channel)
+                * PLAYER_CONTROL_STEERING_NUMERATOR
+                / sub_d.steering_divisor_raw;
+            runtime.last_yaw_step_raw = step;
+        }
         // The flight integrator couples every yaw step into the roll.
         if flying {
             roll = roll.wrapping_sub(step);
@@ -580,16 +601,17 @@ impl EntityManager {
             apply_sub_b_lateral_raw(sub_b, previous.lateral, &mut velocity_raw, elapsed);
         }
 
-        // A flyer's lift, or the dry tank's way back to the Hovering style.
+        // A flyer's lift, or the way back to the Hovering style that the dry
+        // tank takes, and with any fuel a body with neither Sub-F nor Sub-G.
         let mut dry = false;
         if flying && sub_f.is_none() {
-            if *frame.fuel_raw > 0 {
+            if let Some(descriptor) = gkl.sub_g.filter(|_| *frame.fuel_raw > 0) {
                 possessed_lift(
                     entity,
                     &mut frame,
                     FlightLift {
-                        descriptor: gkl.sub_g.ok_or(PossessedBodyBlock::Components)?,
-                        sub_d,
+                        descriptor,
+                        sub_d: sub_d.ok_or(PossessedBodyBlock::Components)?,
                         basis: previous,
                         elapsed_micros: elapsed,
                         active_model_extent_raw,
@@ -974,6 +996,7 @@ fn possessed_fire(
         13 => crate::intro2_type13_aim::fire_possessed_type13,
         15 | 39 | 87 | 108 => crate::intro2_flyer_aim::fire_possessed_flyer,
         57 => crate::intro2_type57::aim::fire_possessed_type57,
+        43 => crate::native_type43::aim::fire_possessed_type43,
         _ => return Err(PossessedBodyBlock::Weapon),
     };
     let (shots, sound) =

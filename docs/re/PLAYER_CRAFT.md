@@ -1857,18 +1857,24 @@ death. These deaths are run by port tests, not captured in the retail lab.
 Types 11 and 44 are held: no level places one, the port has no Hive birth for
 them, and the lab saw none born.
 
+**Type43.** It has Sub-E alone, so neither style holds it: the hover visit
+finds no lift and asks for the flight style, and the flight visit, with no
+Sub-G or Sub-F, takes the dry tank's path whatever the fuel (sound `0x31`, the
+fuel-empty message and the way back). The two alternate for as long as it is
+possessed, firing in both. It never turns, and `FUN_0040DF70` keeps it on the
+ground. The retail lab flew one in world 42 and a retail-backed test matches
+its 470 visits and 50 shots. The release gives it its class-7 search back; a
+lethal hit explodes it (class 1), run by a port test only.
+
 Held, each with one logged stop a run:
 
-- A target other than a Type2, 5, 10, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21,
-  25, 26, 28, 29, 30, 31, 32, 33, 37, 38, 39, 40, 41, 47, 53, 55, 57, 58, 71,
-  73, 76, 77, 80, 81, 87, 94, 108, 109, 117, 119, 122, 126, 127, 128 or 129 in
-  custody, empty-handed or holding its captured body; the lock ends there as
-  before. Every lockable type (capability bit 3) whose body can lose state
-  bit `0x8000000` is a target in retail: types 2, 5, 10-21, 25, 26, 28-33,
-  37-41, 43, 44, 47, 53, 55-58, 71, 73, 76, 77, 80, 81, 87, 94, 105, 108,
-  109, 117, 119, 122 and 126-129. Each needs Player Control on its own
-  components (Sub-E fire for the armed types not listed, Sub-I steps) and its
-  own behavior's reinstall at the release.
+- A Type11, 44, 56 or 105 in custody, and any of the types above holding
+  something else than its captured body; the lock ends there as before. Every
+  lockable type (capability bit 3) whose body can lose state bit `0x8000000`
+  is a target in retail: types 2, 5, 10-21, 25, 26, 28-33, 37-41, 43, 44, 47,
+  53, 55-58, 71, 73, 76, 77, 80, 81, 87, 94, 105, 108, 109, 117, 119, 122 and
+  126-129. No level places a Type56 (Type40 splits into them) or a Type105
+  (Type31's split).
 - The craft's pairs while a body is possessed. Passive Player's
   `FUN_00447D70` (capability bit 0) fails `FUN_00443AF0`, the controller's
   `+68` being the body, and returns `0x4C20C0` (code `0x8802`, not `0xA300`)

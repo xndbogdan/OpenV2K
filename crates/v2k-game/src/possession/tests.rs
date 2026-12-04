@@ -910,6 +910,7 @@ fn possessed_flyers_fly_and_fire_like_the_retail_lab() {
         (20, 57, include_str!("world20_possessed_type57.txt"), 178),
         (20, 87, include_str!("world20_possessed_type87.txt"), 1609),
         (39, 10, include_str!("world39_possessed_type10.txt"), 1608),
+        (42, 43, include_str!("world42_possessed_type43.txt"), 48),
     ] {
         let mismatches = flown_world(level, entity_type, capture, start_tick);
         if !mismatches.is_empty() {
@@ -1149,6 +1150,7 @@ fn possessed_bodies_fly_release_and_die_under_their_own_owners() {
         (20, 57, Family::Intro2Type57),
         (20, 87, Family::Intro2FlyerScheduler),
         (39, 10, Family::Intro2Type10),
+        (42, 43, Family::NativeType43),
     ] {
         let (mut session, mut manager, mut fx) = fixture(level);
         let mut tasks = adopt_world(&mut manager);
@@ -1348,6 +1350,7 @@ fn possessed_bodies_fly_release_and_die_under_their_own_owners() {
                 | 32
                 | 38
                 | 39
+                | 43
                 | 71
                 | 80
                 | 81
