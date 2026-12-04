@@ -370,3 +370,30 @@ fn the_inbound_ring_holds_63_messages() {
     }
     assert_eq!((ring.len(), ring.back()), (63, Some(&vec![62])));
 }
+
+/// D10: `FUN_00439C90` takes its line's word inside `if (winner == 0)`, so a
+/// death after the match is won draws nothing.
+#[test]
+fn a_death_after_the_win_draws_no_word() {
+    let mut pair = Pair::new();
+    pair.run_until(|p| p.host.scoring.known[2] && p.guest.scoring.known[1]);
+    let lethal = || {
+        vec![crate::entity::network_body::PlayerHitReport {
+            lethal: true,
+            attacker_type: 0,
+            attacker_slot: None,
+        }]
+    };
+    let mut draws = 0;
+    pair.guest.report_player_hits(lethal(), &mut || {
+        draws += 1;
+        0
+    });
+    assert_eq!(draws, 1);
+    pair.guest.scoring.winner = 2;
+    pair.guest.report_player_hits(lethal(), &mut || {
+        draws += 1;
+        0
+    });
+    assert_eq!(draws, 1);
+}

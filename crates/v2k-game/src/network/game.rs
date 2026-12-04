@@ -1118,7 +1118,13 @@ impl NetworkGame {
                 } else {
                     0
                 };
-                self.player_damaged(killer, true, random());
+                // FUN_00439C90 draws its line's word only while no one has won.
+                let word = if self.scoring.winner == 0 {
+                    random()
+                } else {
+                    0
+                };
+                self.player_damaged(killer, true, word);
             } else if hit.attacker_type == PLAYER_CRAFT_TYPE {
                 self.player_damaged(slot, false, 0);
             }
