@@ -7057,7 +7057,9 @@ fn run_game(
                         entities: em,
                         camera: &camera,
                         elapsed_micros,
-                        positional_masked: intro2_final_card || window_suspended,
+                        positional_masked: intro2_final_card
+                            || window_suspended
+                            || !config.sound_enabled,
                     },
                     &mut world_fx,
                     &mut sound_manager,
@@ -7195,7 +7197,9 @@ fn run_game(
                             .expect("retained Intro2 entity manager"),
                         camera: &camera,
                         elapsed_micros,
-                        positional_masked: intro2_final_card || window_suspended,
+                        positional_masked: intro2_final_card
+                            || window_suspended
+                            || !config.sound_enabled,
                     },
                     &mut world_fx,
                     &mut sound_manager,
@@ -7342,7 +7346,7 @@ fn run_game(
                         entities: em,
                         camera: &camera,
                         elapsed_micros,
-                        positional_masked: window_suspended,
+                        positional_masked: window_suspended || !config.sound_enabled,
                     },
                     &mut world_fx,
                     &mut sound_manager,
@@ -7598,7 +7602,7 @@ fn run_game(
                             entities: em,
                             camera: &camera,
                             elapsed_micros,
-                            positional_masked: window_suspended,
+                            positional_masked: window_suspended || !config.sound_enabled,
                         },
                         &mut world_fx,
                         &mut sound_manager,
@@ -13058,7 +13062,7 @@ fn run_game(
                             entities: em,
                             camera: &camera,
                             elapsed_micros,
-                            positional_masked: window_suspended,
+                            positional_masked: window_suspended || !config.sound_enabled,
                         },
                         &mut world_fx,
                         &mut sound_manager,
@@ -16172,7 +16176,8 @@ struct WorldAudioFrame<'a> {
     entities: &'a mut EntityManager,
     camera: &'a Camera,
     elapsed_micros: u32,
-    /// `DAT_004F716C` is nonzero: 4C970 skips positional mixing.
+    /// `DAT_004F716C` is nonzero: 4C970 skips positional mixing. Sound
+    /// Volume 0 sets it too (`FUN_0044F420(1, true)`, mute reason 1).
     positional_masked: bool,
 }
 
