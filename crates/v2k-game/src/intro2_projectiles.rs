@@ -33,6 +33,7 @@ pub enum Intro2ShotDrainError {
     Type56(crate::native_type56::aim::Type56ShotDrainError),
     Type30(crate::native_type30::aim::Type30ShotDrainError),
     Type40(crate::native_type40::aim::Type40ShotDrainError),
+    Type31(crate::native_type31::aim::Type31ShotDrainError),
     Type43(crate::native_type43::aim::Type43ShotDrainError),
     Type35(crate::native_type43::aim::Type35ShotDrainError),
     Type2(crate::native_type38::aim::Type2ShotDrainError),
@@ -80,6 +81,7 @@ enum EmitterFamily {
     Type56,
     Type30,
     Type40,
+    Type31,
     Type43,
     Type38Family,
     Type12Family,
@@ -184,6 +186,7 @@ fn queued_requests(
         &entity.native_type56_aim_runtime,
         &entity.native_type30_aim_runtime,
         &entity.native_type40_aim_runtime,
+        &entity.native_type31_aim_runtime,
         &entity.native_type43_aim_runtime,
         &entity.native_type38_aim_runtime,
         &entity.native_type12_aim_runtime,
@@ -420,6 +423,12 @@ fn emitter_family(entity: &crate::entity::Entity) -> Option<EmitterFamily> {
     {
         EmitterFamily::Type40
     } else if entity
+        .native_type31_aim_runtime
+        .as_ref()
+        .is_some_and(|runtime| runtime.queued_shot_count() > 0)
+    {
+        EmitterFamily::Type31
+    } else if entity
         .native_type43_aim_runtime
         .as_ref()
         .is_some_and(|runtime| runtime.queued_shot_count() > 0)
@@ -579,6 +588,15 @@ fn drain_emitter_family(
         )
         .map(|outcome| outcome.consumed_requests)
         .map_err(Intro2ShotDrainError::Type40),
+        EmitterFamily::Type31 => crate::native_type31::aim::drain_type31_shots(
+            entities,
+            world_fx,
+            id,
+            environment,
+            retail_tick,
+        )
+        .map(|outcome| outcome.consumed_requests)
+        .map_err(Intro2ShotDrainError::Type31),
         EmitterFamily::Type43
             if entities
                 .iter_all()

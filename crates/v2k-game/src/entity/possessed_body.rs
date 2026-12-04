@@ -313,6 +313,8 @@ impl EntityManager {
                         .map(|axis| q31_mul(axis, i32::MAX)),
                 };
                 let emitter = match entity_type {
+                    31 | 109 => crate::native_type31::aim::fire_possessed_type31_family,
+                    40 => crate::native_type40::aim::fire_possessed_type40,
                     47 | 71 => fire_possessed_gunner,
                     16 | 128 => crate::intro2_type16::aim::fire_possessed_type16,
                     18 => crate::native_type18::aim::fire_possessed_type18,
@@ -490,7 +492,11 @@ fn sub_d_runtime(entity: &mut Entity) -> Option<&mut Type9SubDRuntime> {
             .intro2_type53_runtime
             .as_mut()
             .map(|runtime| &mut runtime.sub_d_runtime),
-        73 => entity
+        40 => entity
+            .native_type40_runtime
+            .as_mut()
+            .map(|runtime| &mut runtime.sub_d_runtime),
+        31 | 73 | 109 => entity
             .native_type31_runtime
             .as_mut()
             .map(|runtime| &mut runtime.sub_d_runtime),

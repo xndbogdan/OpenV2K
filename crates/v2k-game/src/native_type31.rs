@@ -14,6 +14,7 @@
 //! instance damage modifier `FUN_00416820` splits a lethal hit into two
 //! newborns of the same type (see [`split`]).
 
+pub mod aim;
 pub(crate) mod construction;
 pub mod contact;
 pub mod death;

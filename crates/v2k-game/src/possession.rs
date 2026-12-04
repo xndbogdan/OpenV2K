@@ -28,9 +28,9 @@ const MIND_BALL_RETURN_BASE_US: i32 = 250_000;
 
 /// The types whose Player Control the port runs: A/B/C/D[E][H][J][K][L]
 /// bodies with no swimming (Sub-F) or flight styles.
-pub const PLAYER_CONTROL_TYPES: [u32; 24] = [
-    2, 12, 16, 17, 18, 26, 28, 30, 32, 33, 38, 47, 53, 58, 71, 73, 76, 77, 94, 119, 122, 127, 128,
-    129,
+pub const PLAYER_CONTROL_TYPES: [u32; 27] = [
+    2, 12, 16, 17, 18, 26, 28, 30, 31, 32, 33, 38, 40, 47, 53, 58, 71, 73, 76, 77, 94, 109, 119,
+    122, 127, 128, 129,
 ];
 
 /// Whether `entity` is a [`PLAYER_CONTROL_TYPES`] body its native owner
@@ -38,8 +38,9 @@ pub const PLAYER_CONTROL_TYPES: [u32; 24] = [
 pub fn native_allocation_authenticates(entity: &crate::entity::Entity) -> bool {
     crate::intro2_type17::intro2_type17_allocation_authenticates(entity)
         || crate::intro2_type26_defecate_virus::intro2_type26_allocation_authenticates(entity)
-        // Only Type73 of the family passes the takeover's type list.
+        // Types 31, 73 and 109; Type105 is not on the takeover's type list.
         || crate::native_type31::allocation_authenticates(entity)
+        || crate::native_type40::allocation_authenticates(entity)
         || crate::native_type28::allocation_authenticates(entity)
         || crate::intro2_type53::intro2_type53_allocation_authenticates(entity)
         // Both rows, 16 and 128.

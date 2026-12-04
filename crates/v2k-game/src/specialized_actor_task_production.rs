@@ -1755,6 +1755,7 @@ impl SpecializedActorTaskScheduler {
             SpecializedActorTaskOwner::Intro2Type47Scheduler(owner) => {
                 owner.entity_id() == entity_id
             }
+            SpecializedActorTaskOwner::NativeType40(owner) => owner.entity_id() == entity_id,
             _ => false,
         }) else {
             return false;
@@ -1800,6 +1801,45 @@ impl SpecializedActorTaskScheduler {
                     .map_err(|block| format!("{block:?}"))?;
                 self.register_intro2_type16(owner);
                 return Ok(());
+            }
+            31 => {
+                reselect::<crate::native_type31::profile::Type31Profile>(
+                    manager,
+                    entity_id,
+                    retail_tick,
+                    world_fx,
+                    Some(resources),
+                    ReselectionEntry::Impact,
+                )
+                .map_err(|block| format!("{block:?}"))?;
+                crate::native_type31::Type31FamilyOwner::adopt(manager, entity_id)
+                    .map(SpecializedActorTaskOwner::NativeType31Family)
+            }
+            109 => {
+                reselect::<crate::native_type31::profile::Type109Profile>(
+                    manager,
+                    entity_id,
+                    retail_tick,
+                    world_fx,
+                    Some(resources),
+                    ReselectionEntry::Impact,
+                )
+                .map_err(|block| format!("{block:?}"))?;
+                crate::native_type31::Type31FamilyOwner::adopt(manager, entity_id)
+                    .map(SpecializedActorTaskOwner::NativeType31Family)
+            }
+            40 => {
+                reselect::<crate::native_type40::profile::Type40Profile>(
+                    manager,
+                    entity_id,
+                    retail_tick,
+                    world_fx,
+                    Some(resources),
+                    ReselectionEntry::Impact,
+                )
+                .map_err(|block| format!("{block:?}"))?;
+                crate::native_type40::Type40Owner::adopt(manager, entity_id)
+                    .map(SpecializedActorTaskOwner::NativeType40)
             }
             47 | 71 => {
                 crate::type47_impact_live::release_possessed_gunner(manager, entity_id, world_fx)

@@ -478,6 +478,9 @@ fn possessed_armed_bodies_fly_and_fire_like_the_retail_lab() {
     run!(28, 128, 1073);
     run!(14, 47, 1116);
     run!(28, 71, 1073);
+    run!(17, 40, 1034);
+    run!(16, 31, 1044);
+    run!(26, 109, 1104);
 }
 
 /// The bodies with Sub-K or Sub-L: motion, every shot and the model words the
@@ -602,8 +605,9 @@ fn possess(
 }
 
 /// Each body flown over its world with the pair walk, then released into its
-/// own owner, taken again and killed: class12, or Type73's lethal split and
-/// quiet death.
+/// own owner, taken again and killed: class12, class1 or class63, the lethal
+/// split and quiet death of Types 73 and 109, or the class18 split of Types
+/// 31 and 40.
 #[v2k_test_support::retail_test]
 fn possessed_bodies_fly_release_and_die_under_their_own_owners() {
     use crate::entity::PossessedBodyFrame;
@@ -617,6 +621,9 @@ fn possessed_bodies_fly_release_and_die_under_their_own_owners() {
         (28, 128, Family::Intro2Type16),
         (14, 47, Family::Intro2Type47Scheduler),
         (28, 71, Family::Intro2Type47Scheduler),
+        (17, 40, Family::NativeType40),
+        (16, 31, Family::NativeType31Family),
+        (26, 109, Family::NativeType31Family),
         (16, 18, Family::NativeType18),
         (14, 58, Family::Intro2Type58),
         (26, 76, Family::NativeType76Family),
@@ -680,10 +687,10 @@ fn possessed_bodies_fly_release_and_die_under_their_own_owners() {
                 )
                 .unwrap_or_else(|block| panic!("world{level} {t}: {block:?}"));
             if let Some(contact) = contact {
-                // Types 16, 26, 28, 30, 32, 119 and 128 hold 0x400 in +C0.
+                // Types 16, 26, 28, 30, 31, 32, 109, 119 and 128 hold 0x400 in +C0.
                 assert_eq!(
                     contact.crush,
-                    matches!(entity_type, 16 | 26 | 28 | 30 | 32 | 119 | 128)
+                    matches!(entity_type, 16 | 26 | 28 | 30 | 31 | 32 | 109 | 119 | 128)
                 );
             }
             let pairs = crate::native_actor_capture::pair::resolve_native_captor_active_contacts(
@@ -735,10 +742,17 @@ fn possessed_bodies_fly_release_and_die_under_their_own_owners() {
         }
 
         let custody = possess(&mut manager, &mut tasks, body);
+        // 416820 births two of a 73 or 109; class18 splits a 31 into eight
+        // 105s and a 40 into eight 56s.
+        let child = match entity_type {
+            31 => 105,
+            40 => 56,
+            other => other,
+        };
         let split_bodies = |manager: &crate::entity::EntityManager| {
             manager
                 .iter_all()
-                .filter(|entity| entity.entity_type == 73)
+                .filter(|entity| entity.entity_type == child)
                 .count()
         };
         let before = split_bodies(&manager);
@@ -789,11 +803,19 @@ fn possessed_bodies_fly_release_and_die_under_their_own_owners() {
                 crate::class49_death::finished_terminal_hit_authenticates(&manager, body),
                 "world{level} Type{entity_type}"
             );
-        } else if entity_type == 73 {
+        } else if matches!(entity_type, 73 | 109) {
             // 416820's two births, then FUN_0040C470.
             assert_eq!(split_bodies(&manager), before + 2);
             assert_eq!(tasks.family_for(body), None);
             assert!(crate::native_type31::death::finished_terminal_authenticates(&manager, body));
+        } else if entity_type == 31 {
+            assert_eq!(split_bodies(&manager), before + 8);
+            assert_eq!(tasks.family_for(body), None);
+            assert!(crate::native_type31::death::finished_terminal_authenticates(&manager, body));
+        } else if entity_type == 40 {
+            assert_eq!(split_bodies(&manager), before + 8);
+            assert_eq!(tasks.family_for(body), None);
+            assert!(crate::native_type40::death::finished_terminal_authenticates(&manager, body));
         } else {
             assert_eq!(
                 tasks.family_for(body),

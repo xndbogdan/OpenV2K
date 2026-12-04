@@ -292,19 +292,68 @@ pub fn begin_type31_standard_death(
     if manager.type_runtime_metadata(31) != Some(&actual) {
         return Err(B::Metadata);
     }
-    let program = audited_behavior_program(18).ok_or(B::Metadata)?;
-    let terminal = context
-        .reselect_audited_type_default(
-            program,
-            program.initial_style_table_index_raw,
-            program.initial_style,
-        )
-        .ok_or(B::Graph)?;
+    let terminal = split_context(context)?;
     let e = manager.entity_mut(id).unwrap();
     e.collision.health_raw = RetailRuntimeValue::Known(0);
     e.collision
         .state_flags_at_0x08
         .overwrite(DYING_STATE_BIT, DYING_STATE_BIT);
+    install_split_terminal(manager, id, terminal, allocation, frame)
+}
+
+fn split_context(
+    context: BehaviorContextRuntime,
+) -> Result<BehaviorContextRuntime, Type31DeathBlock> {
+    use Type31DeathBlock as B;
+    let program = audited_behavior_program(18).ok_or(B::Metadata)?;
+    context
+        .reselect_audited_type_default(
+            program,
+            program.initial_style_table_index_raw,
+            program.initial_style,
+        )
+        .ok_or(B::Graph)
+}
+
+/// `FUN_0040AC60`'s alternate for a Type31 that is already dying: the release
+/// of a possessed one (`FUN_00446D70`), whose `C080` runs inline.
+pub(crate) fn publish_split_dying_alternate(
+    manager: &mut EntityManager,
+    id: u32,
+    frame: Type31Class18Frame<'_>,
+) -> Result<(), Type31DeathBlock> {
+    use Type31DeathBlock as B;
+    if !manager_allocation_authenticates(manager, id) {
+        return Err(B::Allocation);
+    }
+    let entity = manager
+        .iter_all()
+        .find(|entity| entity.id == id)
+        .ok_or(B::Allocation)?;
+    let runtime = entity.native_type31_runtime.ok_or(B::Allocation)?;
+    if runtime.row != Type31Row::Type31
+        || runtime.split_terminal.is_some()
+        || entity.collision.state_flags_at_0x08.masked(DYING_STATE_BIT)
+            != RetailRuntimeValue::Known(DYING_STATE_BIT)
+    {
+        return Err(B::Runtime("dying alternate entry"));
+    }
+    let RetailRuntimeValue::Known(Some(context)) = entity.current_behavior_context else {
+        return Err(B::Graph);
+    };
+    let terminal = split_context(context)?;
+    install_split_terminal(manager, id, terminal, runtime.allocation, frame).map(drop)
+}
+
+fn install_split_terminal(
+    manager: &mut EntityManager,
+    id: u32,
+    terminal: BehaviorContextRuntime,
+    allocation: MainBaseAbortActorLease,
+    frame: Type31Class18Frame<'_>,
+) -> Result<LiveActorDeathResult<NativeGroundTerminalPublication>, Type31DeathBlock> {
+    use Type31DeathBlock as B;
+    let e = manager.entity_mut(id).ok_or(B::Allocation)?;
     e.current_behavior_context = RetailRuntimeValue::Known(Some(terminal));
     e.native_type31_runtime.as_mut().unwrap().split_terminal = Some(Type31SplitTerminalState {
         context: terminal,

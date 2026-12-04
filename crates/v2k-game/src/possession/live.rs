@@ -116,11 +116,17 @@ fn release_with(
         .find(|entity| entity.id == body)
         .map(|entity| entity.collision.state_flags_at_0x08.masked(DYING_STATE_BIT))
         == Some(RetailRuntimeValue::Known(DYING_STATE_BIT));
-    let quiet = world
+    let alternate = world
         .entities
         .iter_all()
         .find(|entity| entity.id == body)
-        .is_some_and(|entity| crate::native_type31::type31_row(entity).is_some());
+        .map(|entity| {
+            (
+                crate::native_type31::type31_row(entity).map(|row| row.alternate_behavior_class()),
+                crate::native_type40::allocation_authenticates(entity),
+            )
+        })
+        .unwrap_or_default();
     let explodes = world
         .entities
         .iter_all()
@@ -166,7 +172,33 @@ fn release_with(
             }
             None => Some("dying alternate: an explosion outside a death".to_owned()),
         }
-    } else if dying && quiet {
+    } else if dying && alternate.0 == Some(18) {
+        crate::native_type31::death::publish_split_dying_alternate(
+            world.entities,
+            body,
+            crate::native_type31::death::Type31Class18Frame {
+                resources,
+                world_fx: world.world_fx,
+                retail_tick: world.retail_tick,
+                tasks: &mut *world.tasks,
+            },
+        )
+        .err()
+        .map(|block| format!("dying alternate: {block:?}"))
+    } else if dying && alternate.1 {
+        crate::native_type40::death::publish_split_dying_alternate(
+            world.entities,
+            body,
+            crate::native_type40::death::Type40Class18Frame {
+                resources,
+                world_fx: world.world_fx,
+                retail_tick: world.retail_tick,
+                tasks: &mut *world.tasks,
+            },
+        )
+        .err()
+        .map(|block| format!("dying alternate: {block:?}"))
+    } else if dying && alternate.0.is_some() {
         crate::native_type31::death::publish_quiet_dying_alternate(world.entities, body)
             .err()
             .map(|block| format!("dying alternate: {block:?}"))
