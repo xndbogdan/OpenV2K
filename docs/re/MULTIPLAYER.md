@@ -555,7 +555,10 @@ A particle's hit on any other peer's copy takes the same wrapper and the
 jolt: the stamp and the cue as above, then `FUN_00411030` draws three more,
 adds the deltas to the copy (which moves on by them) and sends them to the
 owner (kind 10), and `FUN_00415040`'s damage follows as kind 9. The type's
-hit hook is the type record's `+0x14` slot; class 7's is `FUN_0040C690`, and
+hit hook is the type record's `+0x14` slot (`FUN_0040DAC0`, `DA00` or
+`DA60`, which call the current style's slot). The Type10 family's (Type126
+among them) and the gunners' (Type71 among them) are `FUN_0040C690` or null,
+so the copy chooses its behavior again with shared draws, as class 7's does;
 every other class's is a separate port, so the port holds it, its draws
 skipped from the shared stream (below). A hit on a peer's type-9 copy jolted
 it by the very deltas the port sent its owner.
@@ -628,7 +631,14 @@ Held, each with a logged stop ("Network: ... is held"):
   `FUN_00425AF0`'s refusal (a body without capability bit 0, or a peer's
   craft, whose pickup fails `FUN_00443AF0`: no write, no push), a shark's
   bite hook, types 73, 109 and 110's modifier, and any pair of a possessed
-  body or its craft with a peer's body;
+  body or its craft with a peer's body. A capture (`FUN_0040C910`), the
+  Hive's swallow or impact (`FUN_004259F0`) and a shark's bite need a
+  person (capability `0xC00`), capability bit 13 or a shark on the other
+  side; the host births every creature and person, the bodies a player owns
+  (craft 5, weapons and dropped power-ups 64, drop proxy 0) carry none of
+  those bits, and no arena places or births a shark (their Hives birth
+  types 8, 14, 15, 39, 79, 87, 90, 91 and 116), so those never meet a
+  peer's body;
 
 - a peer's copy of a type the port does not build, or whose record carries
   no position: hollow copies carry the zeroed Sub-M, so searches and remote
@@ -636,8 +646,9 @@ Held, each with a logged stop ("Network: ... is held"):
   copy (its constructor is not ported)"); neither idle runs of the six arenas
   nor firing every weapon in arena 1 sends such a type;
 - the type's hit hook on a hit to a peer's copy other than a weapon body,
-  a power-up (their styles' hit slots are null) or a native flyer's ("a hit on a peer's TypeN copy's hit hook (a separate port per
-  class)"); a native flyer's copy (types 14, 15, 39, 41, 87 and 108, whose
+  a power-up (their styles' hit slots are null), the Type10 family's, a
+  gunner's or a native flyer's ("a hit on a peer's TypeN copy's hit hook (a
+  separate port per class)"); a native flyer's copy (types 14, 15, 39, 41, 87 and 108, whose
   styles' hit hooks are `FUN_0040C690` or null; 14 and 41 choose no class 7)
   takes the hit as a peer's craft does;
 - kinds 13 and 15 for an owned body of a type other than Type68, Type74
