@@ -159,6 +159,7 @@ struct Pending {
     fix_map_colour: bool,
     fix_window_monitor: bool,
     fix_net_messages: bool,
+    fix_explosion_light: bool,
     pad_pause: bool,
     pad_notice: bool,
     pad_prompts: bool,
@@ -529,6 +530,7 @@ impl Launcher {
             fix_map_colour: config.fixes.smooth_map_colour,
             fix_window_monitor: config.fixes.window_keeps_monitor,
             fix_net_messages: config.fixes.network_messages_push_down,
+            fix_explosion_light: config.fixes.explosion_ground_light,
             pad_pause: config.fixes.pad_removal_pause,
             pad_notice: config.fixes.pad_notice,
             pad_prompts: config.fixes.pad_prompts,
@@ -583,6 +585,7 @@ impl Launcher {
         config.fixes.smooth_map_colour = pending.fix_map_colour;
         config.fixes.window_keeps_monitor = pending.fix_window_monitor;
         config.fixes.network_messages_push_down = pending.fix_net_messages;
+        config.fixes.explosion_ground_light = pending.fix_explosion_light;
         config.fixes.pad_removal_pause = pending.pad_pause;
         config.fixes.pad_notice = pending.pad_notice;
         config.fixes.pad_prompts = pending.pad_prompts;
@@ -834,6 +837,10 @@ impl Launcher {
                 ui.checkbox(
                     &mut p.fix_net_messages,
                     "A wrapped network message pushes later ones down",
+                );
+                ui.checkbox(
+                    &mut p.fix_explosion_light,
+                    "Explosions light the ground (retail: never shows)",
                 );
             });
             group(ui, |ui| {

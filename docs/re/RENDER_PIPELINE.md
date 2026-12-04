@@ -1484,7 +1484,11 @@ clear, and share those owned survivors with later sprite submission. A
 second preparation would repeat copied D300/442240 samples and lifetime
 decisions. Final-card `world+28A` suppresses both ordinary actor and particle
 presentation through the native `53760/00453A60` guards. `FUN_00441420` and
-`FUN_00441610` provide the other signed saturated writers. Underwater
+`FUN_00441610` provide the other signed saturated writers. Retail calls
+`FUN_00441420` only through `FUN_00441200`, from the model effect walk
+`FUN_00419D90` and the static programs `FUN_004281A0`; both run in the world
+tick `FUN_0044FFA0`, before the frame's clear, so explosion light never shows.
+The port shows it (`fixes.explosion_ground_light`). Underwater
 darkness uses the Section 10 words at terrain context `+0x36/+0x38`,
 subtracting up to eight before the clamp. This is independent of the
 low-three-bit corner material code and disproves the port's former

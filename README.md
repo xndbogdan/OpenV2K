@@ -105,6 +105,8 @@ original behavior:
   `fixes.solid_blend` to false for that.
 - **OpenGL fogs distant plain faces once:** the original's Hardware renderer often fogs them a
   second time, in the colour of the last fogged texture. Set `fixes.solid_fog` to false for that.
+- **Explosions light the ground:** the original works out that light and clears it again before
+  drawing, so it never shows. Set `fixes.explosion_ground_light` to false for that.
 
 **Controllers.** On by default, in the launcher's Controls options:
 

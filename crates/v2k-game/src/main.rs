@@ -2964,6 +2964,7 @@ fn run_game(
     let mut terrain_frames: Option<v2k_render::TerrainFrames> = None;
     // Original scrolling 32×32 signed terrain-light field.
     let mut terrain_lights = v2k_render::TerrainLightWindow::default();
+    terrain_lights.hide_explosions(!port_fixes.explosion_ground_light);
     // Section 13 +0x54 master-palette background fill.
     let mut sky_background: Option<v2k_game::sky::SkyBackground> = None;
     let (render_w, render_h) = renderer.viewport_size();

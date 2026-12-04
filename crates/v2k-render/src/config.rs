@@ -337,6 +337,11 @@ pub struct PortFixes {
     /// (`FUN_00438A20`) keeps each on its row, so the next covers its tail.
     #[serde(default = "default_true")]
     pub network_messages_push_down: bool,
+    /// An explosion lights the ground around it. Retail writes that light
+    /// (`FUN_00441420`) in the world tick and clears it (`FUN_004383D0`)
+    /// before drawing, so it never shows.
+    #[serde(default = "default_true")]
+    pub explosion_ground_light: bool,
 }
 
 impl Default for PortFixes {
@@ -355,6 +360,7 @@ impl Default for PortFixes {
             smooth_map_colour: true,
             window_keeps_monitor: true,
             network_messages_push_down: true,
+            explosion_ground_light: true,
         }
     }
 }

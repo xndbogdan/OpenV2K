@@ -19,6 +19,8 @@ pub struct TerrainLightWindow {
     revision: u64,
     /// Session `+293` (`FUN_00456740`), consumed by the next presented frame.
     uniform_flash_pending: bool,
+    /// `PortFixes::explosion_ground_light` off: explosions write nothing.
+    explosions_hidden: bool,
 }
 
 impl Default for TerrainLightWindow {
@@ -29,6 +31,7 @@ impl Default for TerrainLightWindow {
             values: [0; LIGHT_WINDOW_LEN],
             revision: 0,
             uniform_flash_pending: false,
+            explosions_hidden: false,
         }
     }
 }
@@ -43,7 +46,15 @@ impl TerrainLightWindow {
             values,
             revision: 0,
             uniform_flash_pending: false,
+            explosions_hidden: false,
         }
+    }
+
+    /// Show no explosion light, as retail does: its only writer,
+    /// `FUN_00441420`, runs in the world tick, and `FUN_004383D0` clears the
+    /// window before the frame is drawn.
+    pub fn hide_explosions(&mut self, hidden: bool) {
+        self.explosions_hidden = hidden;
     }
 
     pub fn revision(&self) -> u64 {
@@ -203,7 +214,7 @@ impl TerrainLightWindow {
     /// softer +2 contribution to the point writer (`FUN_00441610`).
     pub fn add_explosion(&mut self, x_8_8: i32, z_8_8: i32, radius_8_8: i32) {
         let radius = (radius_8_8 + ((radius_8_8 >> 31) & 0xff)) >> 8;
-        if radius <= 0 {
+        if radius <= 0 || self.explosions_hidden {
             return;
         }
         let mut x_offset = 0;
@@ -352,6 +363,19 @@ mod uniform_flash_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn hidden_explosions_stay_hidden_across_frames() {
+        let mut lights = super::TerrainLightWindow::default();
+        lights.hide_explosions(true);
+        lights.begin_world_frame(0x1000, 0x1000);
+        let revision = lights.revision();
+        lights.add_explosion(0x1000, 0x1000, 0x800);
+        assert_eq!(lights.revision(), revision);
+        lights.hide_explosions(false);
+        lights.add_explosion(0x1000, 0x1000, 0x800);
+        assert_ne!(lights.revision(), revision);
+    }
+
     use super::*;
 
     #[test]

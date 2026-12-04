@@ -102,6 +102,7 @@ const ID_FIX_MUSIC_LOOP: usize = 223;
 const ID_FIX_MAP_COLOUR: usize = 224;
 const ID_FIX_WINDOW_MONITOR: usize = 225;
 const ID_FIX_NET_MESSAGES: usize = 226;
+const ID_FIX_EXPLOSION_LIGHT: usize = 227;
 const WORKER_TIMER: usize = 1;
 const HEADER_TIMER: usize = 2;
 
@@ -144,6 +145,7 @@ struct OptionControls {
     fix_map_colour: Handle,
     fix_window_monitor: Handle,
     fix_net_messages: Handle,
+    fix_explosion_light: Handle,
     pad_pause: Handle,
     pad_notice: Handle,
     pad_prompts: Handle,
@@ -1556,7 +1558,7 @@ impl WindowState {
             560,
             12,
             536,
-            270,
+            294,
         );
         let fix_beam = self.checkbox(
             window,
@@ -1648,12 +1650,21 @@ impl WindowState {
             512,
             config.fixes.network_messages_push_down,
         );
+        let fix_explosion_light = self.checkbox(
+            window,
+            "Ex&plosions light the ground (retail: never shows)",
+            ID_FIX_EXPLOSION_LIGHT,
+            572,
+            276,
+            512,
+            config.fixes.explosion_ground_light,
+        );
         // Beyond retail: off by default.
         self.group(
             window,
             " Cheats and extras (off is retail) ",
             560,
-            294,
+            318,
             536,
             54,
         );
@@ -1662,7 +1673,7 @@ impl WindowState {
             "Depth b&uffer (OpenGL)",
             ID_EXTRA_DEPTH,
             572,
-            318,
+            342,
             512,
             config.extras.depth_buffer,
         );
@@ -1741,6 +1752,7 @@ impl WindowState {
             fix_map_colour,
             fix_window_monitor,
             fix_net_messages,
+            fix_explosion_light,
             pad_pause,
             pad_notice,
             pad_prompts,
@@ -1843,6 +1855,7 @@ impl WindowState {
         config.fixes.smooth_map_colour = checked(controls.fix_map_colour);
         config.fixes.window_keeps_monitor = checked(controls.fix_window_monitor);
         config.fixes.network_messages_push_down = checked(controls.fix_net_messages);
+        config.fixes.explosion_ground_light = checked(controls.fix_explosion_light);
         config.fixes.pad_removal_pause = checked(controls.pad_pause);
         config.fixes.pad_notice = checked(controls.pad_notice);
         config.fixes.pad_prompts = checked(controls.pad_prompts);
