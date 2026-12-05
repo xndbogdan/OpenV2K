@@ -3,8 +3,8 @@
 //!
 //! With a spare craft the same, still-damaged world gets a new type-46
 //! entity at the level-entry arrival (session `+0x38`'s pose); lives drop by
-//! one. Nothing else is rebuilt: bodies killed stay gone, clocks and the
-//! shared random stream run on. With none the game returns to the frontend.
+//! one. Bodies killed stay gone, clocks and the shared random stream run
+//! on. With none the game returns to the frontend.
 //!
 //! `FUN_00451AF0` builds the body (`FUN_004438A0`) at the controller's
 //! stored pose: `FUN_00443440` copies the craft's pose into controller
@@ -18,9 +18,20 @@
 //! the surface there and lifts the body clear of the ground. What the
 //! constructor took from the stored cell stays: its terrain type's
 //! infected-model bit.
+//!
+//! `FUN_00451C00` runs whole, as at a world's load: the hold comes back
+//! from the controller's last packing (`FUN_00443260` packs only while a
+//! body exists, and the death has dropped the hold), a world-style-6 world
+//! builds and attaches a fresh ballast (Type 68) when the attached mass is
+//! under 200, and the owned-object list is empty (`FUN_00450980` clears
+//! session `+0x184`). The lab's world-22 respawn draws the ballast's one
+//! construction word.
 
 use crate::{
-    entity::{Entity, EntityManager},
+    entity::{
+        CampaignCargoControllerState, CampaignCargoRestoreContext, CampaignCargoRestoreError,
+        Entity, EntityManager,
+    },
     entity_collision_state::EntityTypeRuntimeMetadata,
     power_up_contact::PlayerCampaignProgress,
     world_fx::WorldFx,
@@ -28,14 +39,16 @@ use crate::{
 use v2k_formats::terrain::TerrainGrid;
 
 /// Why a death does not respawn the craft.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug)]
 pub enum RespawnRefused {
     /// The lives byte is 0 (`FUN_0044FFA0` goes to `FUN_0044FEB0`).
     NoSpareCraft,
     /// The type-46 Sub-A storage or descriptor is missing.
     Propulsion(&'static str),
-    /// No terrain or no body for `FUN_00451C00`'s surface step.
-    Arrival,
+    /// No network entry arrival could be drawn.
+    NoArrival,
+    /// `FUN_00451C00` stopped.
+    Arrival(CampaignCargoRestoreError),
 }
 
 /// A craft pose as the controller and the session keep it (`+0x74`
@@ -61,23 +74,29 @@ impl CraftPose {
 ///
 /// The dead craft's weapons, fuel and mode live in the session and are the
 /// caller's to keep; this owns the entity, the lives byte and world word
-/// bit 4 (`FUN_0042EEE0(world, 1)`).
-#[allow(clippy::too_many_arguments)]
+/// bit 4 (`FUN_0042EEE0(world, 1)`). `cargo` is the controller's last
+/// packing.
 pub fn respawn_player_at_entry(
     manager: &mut EntityManager,
     progress: &mut PlayerCampaignProgress,
     metadata: Option<&EntityTypeRuntimeMetadata>,
     stored: CraftPose,
     entry: CraftPose,
-    terrain: Option<&TerrainGrid>,
-    world_fx: &mut WorldFx,
-    retail_tick: u32,
+    cargo: CampaignCargoControllerState,
+    context: CampaignCargoRestoreContext<'_>,
 ) -> Result<(), RespawnRefused> {
     if !progress.spend_extra_life() {
         return Err(RespawnRefused::NoSpareCraft);
     }
-    rebuild_player_at_stored_pose(manager, metadata, stored, terrain, world_fx, retail_tick)?;
-    place_rebuilt_player_at_entry(manager, entry, terrain, retail_tick)?;
+    rebuild_player_at_stored_pose(
+        manager,
+        metadata,
+        stored,
+        context.resources.terrain,
+        context.world_fx,
+        context.retail_tick,
+    )?;
+    place_rebuilt_player_at_entry(manager, entry, cargo, context)?;
     // Without a control slot there is no word to mark; the world still plays.
     let _ = progress.mark_current_world_visited();
     Ok(())
@@ -106,23 +125,21 @@ pub fn rebuild_player_at_stored_pose(
         .map_err(RespawnRefused::Propulsion)
 }
 
-/// `FUN_00443560` then `FUN_00451C00`: the entry pose, its surface bits,
-/// then the lift to 0x200 above the ground.
+/// `FUN_00443560` then `FUN_00451C00`: the entry pose, then the whole
+/// arrival step (surface bits, lift, hold, ballast), with the owned-object
+/// list `FUN_00450980` emptied.
 pub fn place_rebuilt_player_at_entry(
     manager: &mut EntityManager,
     entry: CraftPose,
-    terrain: Option<&TerrainGrid>,
-    retail_tick: u32,
+    cargo: CampaignCargoControllerState,
+    context: CampaignCargoRestoreContext<'_>,
 ) -> Result<(), RespawnRefused> {
-    let player = manager.player_mut().ok_or(RespawnRefused::Arrival)?;
+    let player = manager.player_mut().ok_or(RespawnRefused::Arrival(
+        CampaignCargoRestoreError::MissingPlayer,
+    ))?;
     player.set_motion_raw(entry.position_raw, entry.velocity_raw);
     player.set_rotation_heading_pitch_roll_raw(entry.rotation_raw);
-    let waves_enabled = manager.common_environment_physics().waves_enabled;
     manager
-        .restore_campaign_player_surface(
-            terrain.ok_or(RespawnRefused::Arrival)?,
-            retail_tick,
-            waves_enabled,
-        )
-        .map_err(|_| RespawnRefused::Arrival)
+        .restore_campaign_cargo_controller_state(cargo.with_auxiliary_owned_types([]), context)
+        .map_err(RespawnRefused::Arrival)
 }

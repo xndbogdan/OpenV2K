@@ -3,14 +3,18 @@
 
 use v2k_game::{
     entity::{
-        AuthoredPlayerArrival, AuthoredWorldConstruction, EntityConstructionResources,
-        EntityManager,
+        AuthoredPlayerArrival, AuthoredWorldConstruction, CampaignCargoControllerState,
+        CampaignCargoRestoreContext, EntityConstructionResources, EntityManager,
+        PlayerCheckedDamageFrame,
     },
     entity_collision_state::EntityTypeRuntimeMetadata,
     entity_collision_state::{RetailRuntimeValue, ACTIVE_MODEL_SLOT_HIGH_STATE_BIT},
+    gameplay_notifications::GameplayNotifications,
+    player_hull::PlayerHull,
     player_respawn::{respawn_player_at_entry, CraftPose, RespawnRefused},
     power_up_contact::PlayerCampaignProgress,
     session::GameSession,
+    specialized_actor_task_production::SpecializedActorTaskScheduler,
     world_fx::WorldFx,
 };
 
@@ -48,6 +52,76 @@ fn world(session: &GameSession, metadata: &[EntityTypeRuntimeMetadata]) -> Entit
     .unwrap()
 }
 
+/// The respawn's host state: the hold as last packed, and the restore's
+/// world, scheduler and notifications.
+struct Host {
+    tasks: SpecializedActorTaskScheduler,
+    fx: WorldFx,
+    notifications: GameplayNotifications,
+}
+
+impl Host {
+    fn new(manager: &EntityManager) -> Self {
+        let mut tasks = SpecializedActorTaskScheduler::new();
+        tasks.adopt_class0_actors(manager);
+        Self {
+            tasks,
+            fx: WorldFx::new(),
+            notifications: GameplayNotifications::new(),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn respawn(
+        &mut self,
+        session: &GameSession,
+        manager: &mut EntityManager,
+        progress: &mut PlayerCampaignProgress,
+        metadata: Option<&EntityTypeRuntimeMetadata>,
+        stored: CraftPose,
+        entry: CraftPose,
+        cargo: CampaignCargoControllerState,
+    ) -> Result<(), RespawnRefused> {
+        let extent = |id| session.cache.global_model(id).map(|model| model.radius);
+        respawn_player_at_entry(
+            manager,
+            progress,
+            metadata,
+            stored,
+            entry,
+            cargo,
+            CampaignCargoRestoreContext {
+                level: session.cache.level_desc().unwrap(),
+                resources: EntityConstructionResources {
+                    terrain: session.cache.terrain(),
+                    terrain_objects: session.cache.terrain_objects(),
+                    model_extent_raw: Some(&extent),
+                },
+                retail_tick: 0,
+                scheduler: &mut self.tasks,
+                world_fx: &mut self.fx,
+                notifications: &mut self.notifications,
+            },
+        )
+    }
+}
+
+fn hold(manager: &EntityManager) -> CampaignCargoControllerState {
+    match manager.campaign_cargo_controller_state() {
+        RetailRuntimeValue::Known(state) => state,
+        RetailRuntimeValue::Unresolved => panic!("native controller state"),
+    }
+}
+
+fn attached(manager: &EntityManager) -> Vec<u32> {
+    let RetailRuntimeValue::Known(Some(runtime)) =
+        &manager.player().unwrap().sub_j_attachment_runtime
+    else {
+        panic!("player Sub-J")
+    };
+    runtime.ordered_entity_ids().to_vec()
+}
+
 #[v2k_test_support::retail_test]
 fn spare_craft_respawns_at_entry_and_costs_a_life() {
     let dir = v2k_test_support::retail_dir();
@@ -62,7 +136,7 @@ fn spare_craft_respawns_at_entry_and_costs_a_life() {
     let mut manager = world(&session, &metadata);
     let old = manager.player().unwrap().id;
     let bodies = manager.iter_all().count();
-    let mut fx = WorldFx::new();
+    let mut host = Host::new(&manager);
 
     // The dead craft was elsewhere when it died, over a cell whose terrain
     // type has bit 0x10 (the entry's has not).
@@ -91,15 +165,15 @@ fn spare_craft_respawns_at_entry_and_costs_a_life() {
         .set_motion_raw([death_cell[0], 0, death_cell[1]], [0; 3]);
     let stored = CraftPose::of(manager.player().unwrap());
     let mut progress = PlayerCampaignProgress::from_native_snapshot(0, [0; 37], 2, 0);
-    respawn_player_at_entry(
+    let cargo = hold(&manager);
+    host.respawn(
+        &session,
         &mut manager,
         &mut progress,
         metadata.get(46),
         stored,
         ENTRY_POSE,
-        session.cache.terrain(),
-        &mut fx,
-        0,
+        cargo,
     )
     .unwrap();
     assert_eq!(progress.extra_lives(), 1);
@@ -136,15 +210,15 @@ fn spare_craft_respawns_at_entry_and_costs_a_life() {
     // One spare craft left: it spends the last one and lives stay 0.
     // A death at the entry: the plain cell's bit is clear.
     let stored = CraftPose::of(manager.player().unwrap());
-    respawn_player_at_entry(
+    let cargo = hold(&manager);
+    host.respawn(
+        &session,
         &mut manager,
         &mut progress,
         metadata.get(46),
         stored,
         ENTRY_POSE,
-        session.cache.terrain(),
-        &mut fx,
-        0,
+        cargo,
     )
     .unwrap();
     assert_eq!(
@@ -158,18 +232,143 @@ fn spare_craft_respawns_at_entry_and_costs_a_life() {
     );
     assert_eq!(progress.extra_lives(), 0);
     let kept = manager.player().unwrap().id;
-    assert_eq!(
-        respawn_player_at_entry(
+    let cargo = hold(&manager);
+    assert!(matches!(
+        host.respawn(
+            &session,
             &mut manager,
             &mut progress,
             metadata.get(46),
             stored,
             ENTRY_POSE,
-            session.cache.terrain(),
-            &mut fx,
-            0,
+            cargo,
         ),
         Err(RespawnRefused::NoSpareCraft)
-    );
+    ));
     assert_eq!(manager.player().unwrap().id, kept, "no life, no new craft");
+}
+
+/// World 22 is world style 6. The craft dies carrying its ballast: the
+/// death drops it (`FUN_00447590`), so the hold packed after it is empty,
+/// and the respawn's `FUN_00451C00` builds and attaches a fresh Type 68 (the
+/// lab's world-22 respawn draws its one construction word). The dropped
+/// ballast stays in the world, and the owned-object list is empty.
+#[v2k_test_support::retail_test]
+fn style_six_respawn_attaches_a_fresh_ballast() {
+    let dir = v2k_test_support::retail_dir();
+    let mut session = GameSession::init(&dir).unwrap();
+    session.load_auxiliary_ovl(3, 1).unwrap();
+    session.load_level_by_id(22, 1).unwrap();
+    assert_eq!(session.cache.level_desc().unwrap().world_style, 6);
+    let metadata: Vec<_> = session
+        .cache
+        .global_entity_model_table()
+        .iter()
+        .enumerate()
+        .map(|(id, slots)| {
+            session
+                .cache
+                .global_entity_type(id)
+                .map(EntityTypeRuntimeMetadata::from_section12)
+                .unwrap_or(EntityTypeRuntimeMetadata {
+                    model_slots: *slots,
+                    ..Default::default()
+                })
+        })
+        .collect();
+    let extent = |id| session.cache.global_model(id).map(|model| model.radius);
+    let mut manager = EntityManager::from_authored_world(
+        AuthoredWorldConstruction {
+            level: session.cache.level_desc().unwrap(),
+            logical_world_index: 10,
+            type_metadata: &metadata,
+            resources: EntityConstructionResources {
+                terrain: session.cache.terrain(),
+                terrain_objects: session.cache.terrain_objects(),
+                model_extent_raw: Some(&extent),
+            },
+            player_arrival: Some(ENTRY),
+            retail_tick: 0,
+        },
+        &mut WorldFx::new(),
+    )
+    .unwrap();
+    let mut host = Host::new(&manager);
+    let mut progress = PlayerCampaignProgress::from_native_snapshot(0, [0; 37], 2, 0);
+
+    // The world's load: an empty profile gets its ballast.
+    let unlock = manager.player_cargo_unlock_raw();
+    let entry = CraftPose::of(manager.player().unwrap());
+    {
+        let extent = |id| session.cache.global_model(id).map(|model| model.radius);
+        manager
+            .restore_campaign_cargo_controller_state(
+                CampaignCargoControllerState::from_packed(unlock, []),
+                CampaignCargoRestoreContext {
+                    level: session.cache.level_desc().unwrap(),
+                    resources: EntityConstructionResources {
+                        terrain: session.cache.terrain(),
+                        terrain_objects: session.cache.terrain_objects(),
+                        model_extent_raw: Some(&extent),
+                    },
+                    retail_tick: 0,
+                    scheduler: &mut host.tasks,
+                    world_fx: &mut host.fx,
+                    notifications: &mut host.notifications,
+                },
+            )
+            .unwrap();
+    }
+    let [first] = attached(&manager)[..] else {
+        panic!("one ballast")
+    };
+    assert_eq!(manager.entity_mut(first).unwrap().entity_type, 68);
+
+    // Death: the hold drops before the wreck.
+    let mut hull = PlayerHull::default();
+    hull.health_raw = 0;
+    hull.dying = true;
+    manager.sync_player_hull_collision_state(&hull);
+    assert!(manager
+        .begin_player_dying(PlayerCheckedDamageFrame {
+            tasks: &mut host.tasks,
+            hull: &mut hull,
+            resources: &session.cache,
+            world_fx: &mut host.fx,
+            retail_tick: 1,
+            notifications: &mut host.notifications,
+            extra_lives: 2,
+        })
+        .unwrap());
+    let cargo = hold(&manager);
+    assert_eq!(cargo.occupied_slots(), 0, "the death dropped the hold");
+    let ballasts = |manager: &EntityManager| {
+        manager
+            .iter_all()
+            .filter(|entity| entity.entity_type == 68)
+            .count()
+    };
+    let before = ballasts(&manager);
+    let stored = CraftPose::of(manager.player().unwrap());
+    host.respawn(
+        &session,
+        &mut manager,
+        &mut progress,
+        metadata.get(46),
+        stored,
+        entry,
+        cargo,
+    )
+    .unwrap();
+    let [fresh] = attached(&manager)[..] else {
+        panic!("one ballast aboard")
+    };
+    assert_ne!(fresh, first, "a fresh ballast");
+    assert_eq!(manager.entity_mut(fresh).unwrap().entity_type, 68);
+    assert_eq!(ballasts(&manager), before + 1, "one construction");
+    assert!(
+        manager.iter_all().any(|entity| entity.id == first),
+        "the dropped ballast stays"
+    );
+    assert!(hold(&manager).auxiliary_owned_types().is_empty());
 }

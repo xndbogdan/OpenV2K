@@ -1646,6 +1646,15 @@ replaces only the checkpoint's position (the same lab with the network flag
 `004F741C` forced for the respawn tick). The port keeps both poses and does
 the same.
 
+`FUN_00451C00` runs whole there, as at a world's load. Its hold is the
+controller's last packing: `FUN_00443260` packs only while a body exists, and
+the death has dropped the hold, so it is normally empty. A world-style-6 world
+builds and attaches a fresh ballast (Type 68) when the attached mass is under
+200: the lab's world-22 craft, killed carrying its ballast, respawns with a new
+one (one random word, from `0x4256CF`), and the dropped one stays where it
+fell. The owned-object list is empty (`FUN_00450980` clears `+184`). The port
+keeps the last packing after every tick and runs the same step.
+
 ### Mind control
 
 | Routine | Does |

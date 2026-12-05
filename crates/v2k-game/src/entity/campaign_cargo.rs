@@ -118,14 +118,7 @@ impl EntityManager {
         attachments.set_policy_raw_at_0x0c(1);
         self.player_cargo_unlock_raw = state.unlock_raw;
 
-        self.restore_campaign_player_surface(
-            context
-                .resources
-                .terrain
-                .ok_or(CampaignCargoRestoreError::TerrainUnavailable)?,
-            context.retail_tick,
-            context.level.raw_u32(0x84).expect("descriptor+84") != 0,
-        )?;
+        self.restore_campaign_player_surface(&context)?;
         context.scheduler.adopt_class0_actors(self);
         context.scheduler.adopt_portable_radars(self);
         // Player attach authenticates Type123 task custody through the
@@ -513,14 +506,14 @@ impl EntityManager {
         .map_err(|reason| CampaignCargoRestoreError::Attachment { entity_id, reason })
     }
 
-    /// Also the extra-life respawn's and network re-entry's last step (the
-    /// lab's respawn at pass 1269 clears both bits at `0x451C4C`).
-    pub(crate) fn restore_campaign_player_surface(
+    fn restore_campaign_player_surface(
         &mut self,
-        terrain: &TerrainGrid,
-        retail_tick: u32,
-        waves_enabled: bool,
+        context: &CampaignCargoRestoreContext<'_>,
     ) -> Result<(), CampaignCargoRestoreError> {
+        let terrain = context
+            .resources
+            .terrain
+            .ok_or(CampaignCargoRestoreError::TerrainUnavailable)?;
         let player = self
             .player()
             .ok_or(CampaignCargoRestoreError::MissingPlayer)?;
@@ -529,8 +522,8 @@ impl EntityManager {
         let surface_bits = crate::entity_initializer::constructor_surface_bits_at_tick(
             position,
             terrain,
-            retail_tick,
-            waves_enabled,
+            context.retail_tick,
+            context.level.raw_u32(0x84).expect("descriptor+84") != 0,
         )
         .ok_or(CampaignCargoRestoreError::TerrainUnavailable)?;
         // 451C36..451CCA compares the old signed Y with 445920 first. That

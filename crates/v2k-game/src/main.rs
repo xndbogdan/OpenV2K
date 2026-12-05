@@ -3121,6 +3121,11 @@ fn run_game(
     let mut world_entry_pose: Option<v2k_game::player_respawn::CraftPose> = None;
     // Controller +0x74 (FUN_00443440): the craft's pose after each tick.
     let mut player_stored_pose: Option<v2k_game::player_respawn::CraftPose> = None;
+    // Controller +0x199/+0x19C (FUN_00443260): the hold as last packed while a
+    // body existed.
+    let mut player_stored_cargo: RetailRuntimeValue<
+        v2k_game::entity::CampaignCargoControllerState,
+    > = RetailRuntimeValue::Unresolved;
     // Resolved player4 hull id for the persistent type-46 player entity.
     let mut player_model_id: Option<usize> = None;
 
@@ -12557,6 +12562,7 @@ fn run_game(
                 // the wreck's too, until the expiry tick's sweep frees it.
                 if let Some(player) = em.player() {
                     player_stored_pose = Some(v2k_game::player_respawn::CraftPose::of(player));
+                    player_stored_cargo = em.campaign_cargo_controller_state();
                 }
                 // FUN_0044FFA0's controller check (FUN_00450980) ends the frame: a
                 // possessed body gone without its death (which would have
@@ -12590,9 +12596,11 @@ fn run_game(
                                 .global_entity_type(46)
                                 .map(EntityTypeRuntimeMetadata::from_section12);
                             let terrain = session.cache.terrain();
-                            if let (Some(stored), Some(entry)) =
-                                (player_stored_pose, world_entry_pose)
-                            {
+                            if let (Some(stored), Some(entry), RetailRuntimeValue::Known(cargo)) = (
+                                player_stored_pose,
+                                world_entry_pose,
+                                player_stored_cargo.clone(),
+                            ) {
                                 let reentry =
                                     v2k_game::player_respawn::rebuild_player_at_stored_pose(
                                         em,
@@ -12614,21 +12622,43 @@ fn run_game(
                                                 )
                                             })
                                             .ok_or(
-                                                v2k_game::player_respawn::RespawnRefused::Arrival,
+                                                v2k_game::player_respawn::RespawnRefused::NoArrival,
                                             )?;
+                                        let model_extent_raw = |id| {
+                                            session.cache.global_model(id).map(|model| model.radius)
+                                        };
                                         v2k_game::player_respawn::place_rebuilt_player_at_entry(
                                             em,
                                             v2k_game::player_respawn::CraftPose {
                                                 position_raw: arrival.position_raw,
                                                 ..entry
                                             },
-                                            terrain,
-                                            retail_tick,
+                                            cargo,
+                                            v2k_game::entity::CampaignCargoRestoreContext {
+                                                level: session
+                                                    .cache
+                                                    .level_desc()
+                                                    .expect("validated world descriptor"),
+                                                resources:
+                                                    v2k_game::entity::EntityConstructionResources {
+                                                        terrain,
+                                                        terrain_objects: session
+                                                            .cache
+                                                            .terrain_objects(),
+                                                        model_extent_raw: Some(&model_extent_raw),
+                                                    },
+                                                retail_tick,
+                                                scheduler: &mut specialized_actor_tasks,
+                                                world_fx: &mut world_fx,
+                                                notifications: &mut gameplay_notifications,
+                                            },
                                         )
                                     });
                                 if let Err(error) = reentry {
                                     eprintln!("Network re-entry blocked: {error:?}");
                                 }
+                            } else {
+                                eprintln!("Network re-entry blocked: no stored pose or hold");
                             }
                             player_hull = PlayerHull::new(
                                 session
@@ -12672,17 +12702,44 @@ fn run_game(
                                 .map(EntityTypeRuntimeMetadata::from_section12);
                             let entry = world_entry_pose.expect("guarded above");
                             let stored = player_stored_pose.expect("set at the world's load");
-                            if let Err(reason) = v2k_game::player_respawn::respawn_player_at_entry(
-                                em,
-                                &mut player_campaign_progress,
-                                metadata.as_ref(),
-                                stored,
-                                entry,
-                                session.cache.terrain(),
-                                &mut world_fx,
-                                retail_tick,
-                            ) {
-                                eprintln!("Respawn blocked: {reason:?}");
+                            let model_extent_raw =
+                                |id| session.cache.global_model(id).map(|model| model.radius);
+                            let respawn = match player_stored_cargo.clone() {
+                                RetailRuntimeValue::Known(cargo) => {
+                                    v2k_game::player_respawn::respawn_player_at_entry(
+                                        em,
+                                        &mut player_campaign_progress,
+                                        metadata.as_ref(),
+                                        stored,
+                                        entry,
+                                        cargo,
+                                        v2k_game::entity::CampaignCargoRestoreContext {
+                                            level: session
+                                                .cache
+                                                .level_desc()
+                                                .expect("validated world descriptor"),
+                                            resources:
+                                                v2k_game::entity::EntityConstructionResources {
+                                                    terrain: session.cache.terrain(),
+                                                    terrain_objects: session
+                                                        .cache
+                                                        .terrain_objects(),
+                                                    model_extent_raw: Some(&model_extent_raw),
+                                                },
+                                            retail_tick,
+                                            scheduler: &mut specialized_actor_tasks,
+                                            world_fx: &mut world_fx,
+                                            notifications: &mut gameplay_notifications,
+                                        },
+                                    )
+                                    .map_err(|reason| format!("{reason:?}"))
+                                }
+                                RetailRuntimeValue::Unresolved => {
+                                    Err("the stored hold is unresolved".to_string())
+                                }
+                            };
+                            if let Err(reason) = respawn {
+                                eprintln!("Respawn blocked: {reason}");
                             } else {
                                 log!(
                                     "Player respawned at the entry {:?}; spare craft left: {}",
