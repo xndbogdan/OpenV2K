@@ -63,8 +63,8 @@ pub(crate) fn publish_authored_type8(
     let profile = NativeWorkerProfile::from_entity_type(entity_type)
         .ok_or(Intro2Type8Block::Runtime("worker entity type"))?;
     let expected_model = profile.model_id();
-    // An authored birth sees only the spawns before it; a Hive birth the
-    // whole live list.
+    // An authored birth sees only the bodies born before it; a Hive birth
+    // the whole live list.
     let preceding_out_of_order = record.authored_spawn_index.is_some_and(|index| {
         preceding
             .iter()
@@ -287,7 +287,7 @@ pub(crate) fn publish_intro2_type8(
             .any(|&s| entity.actor_tasks.task_in_slot(s).is_some())
         || preceding
             .iter()
-            .any(|e| e.authored_spawn_index.is_none_or(|i| i >= spawn))
+            .any(|e| e.authored_spawn_index.is_some_and(|i| i >= spawn))
     {
         return Err(Intro2Type8Block::Runtime("native Type8 birth"));
     }

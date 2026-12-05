@@ -708,11 +708,12 @@ Lab evidence (20-ms steps): a world 14 save load gives its 48 bodies entries
 on the first frame, and sheds the same bodies on its first four frames
 (207, 209, 211, 213, 217, 223, 239, 241, 243, 245, 249; then 210, 238, 242,
 250; then 207, 211, 223, 239, 243; then 244). Level 1 after Intro2 holds the
-same 38 types in retail's order. Retail's Intro2 births a Type 111 gate
-helper first (entry 253), which the port's Intro2 does not build, so the
-port's Intro2 bodies and the Level 1 after it sit one entry higher than
-retail's (Level 1: 191..154 against 190..153), and Intro2's shed frames skip
-the neighbours of retail's bodies.
+same 38 types in retail's order. New Game's Intro2 and the Level 1 after
+it take retail's 101 handles exactly (Intro2's Type 111 gate helper at 253,
+its records 252..191, Level 1 190..153), and Intro2's first four frames
+shed retail's bodies (none; then 250, 246, 242, 234, 226, 222, 218, 214,
+210, 206, 202, 198, 194; then 251, 247, 243, 239, 235, 231, 227, 219, 211,
+207, 203, 199, 191; then 252, 244, 236, 228, 212, 196).
 
 ### Sine Table (CONFIRMED — `g_state_table` / `DAT_004d14d0`)
 

@@ -16,7 +16,11 @@ No new capture or observed playback is needed to establish these branches.
 
 `42E570 -> 42EA30 -> 433BD0` creates helpers after the persistent player and
 before the Section-13 authored entity loop. `42EFB0` performs the cleanup after
-that loop. Consequently even helpers later marked for deletion consume their
+that loop. Intro2 takes the same path (`451797` reserves the suppressed
+player's ordinal, then `4517AB` calls `42E570`): its one helper, subtype 5 at
+`(-27264, -1600, -4224)`, is the world's first body and its birth the first
+word of the build (lab: entry 253, word `0B1C` from `F7578F9D`); outside the
+37-world table `42EF60` sets no exit bit. Consequently even helpers later marked for deletion consume their
 own common-body `+B4` ordinal and initial behavior-selection RNG word. Filtering
 markers before construction would shift subsequent actor identity and RNG.
 

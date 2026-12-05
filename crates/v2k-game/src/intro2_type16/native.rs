@@ -154,7 +154,7 @@ pub(crate) fn publish_intro2_type16(
     if preceding.iter().any(|candidate| {
         candidate
             .authored_spawn_index
-            .is_none_or(|index| index >= spawn)
+            .is_some_and(|index| index >= spawn)
     }) {
         return Err(Intro2Type16Error::Prefix);
     }

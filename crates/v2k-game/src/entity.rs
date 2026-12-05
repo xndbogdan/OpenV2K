@@ -3759,6 +3759,7 @@ pub enum CapturedIntro2EntityConstructionError {
     Type17Publication(crate::intro2_type17::Intro2Type17Error),
     Type8Publication(crate::intro2_type8::Intro2Type8Block),
     Type9Publication(crate::intro2_type9::Intro2Type9Error),
+    GateHelperConstruction(String),
     FlyerPublication(crate::intro2_flyers_live::Intro2FlyerPublicationError),
     MeteorPublication(crate::intro2_meteors::Intro2MeteorError),
 }
@@ -4482,6 +4483,24 @@ impl EntityManager {
         // Mode2 suppresses the player through 450390, but 451797 still reserves
         // its ordinal. Generic templates above have not attempted native bodies.
         manager.begin_common_body_attempt();
+        // 4517AB -> 42E570 -> 42EA30 births the warp-marker helpers ahead of
+        // the records, at the list's head (42EF60 sets no exit bit outside the
+        // 37-world table); 42EFB0's cleanup follows the records.
+        let helpers = match counters.as_ref() {
+            Some(context) => {
+                let templates = std::mem::take(&mut manager.entities);
+                manager.body_slots = Default::default();
+                manager
+                    .construct_authored_gate_helpers(resources, context.retail_tick, 0, next_random)
+                    .map_err(CapturedIntro2EntityConstructionError::GateHelperConstruction)?;
+                let helpers = manager.entities.len();
+                for entity in templates {
+                    manager.append_live_entity(entity);
+                }
+                helpers
+            }
+            None => 0,
+        };
         for spawn in &level_desc.entities {
             let construction_stamp_at_0xb4 = manager.begin_common_body_attempt();
             let native_sub_d = counters.as_mut().and_then(|counters| {
@@ -4496,7 +4515,7 @@ impl EntityManager {
                     descriptor,
                 ))
             });
-            let (preceding, remaining) = manager.entities.split_at_mut(spawn.index);
+            let (preceding, remaining) = manager.entities.split_at_mut(helpers + spawn.index);
             let entity = remaining
                 .first_mut()
                 .ok_or(CapturedIntro2EntityConstructionError::MissingCapturedEntity)?;
@@ -5154,6 +5173,9 @@ impl EntityManager {
                 _ => {}
             }
         }
+        if helpers != 0 {
+            manager.cleanup_authored_gate_helpers();
+        }
         Ok(manager)
     }
     /// Spawn the first world from its authenticated overlay-13 Section-13
@@ -5408,7 +5430,10 @@ impl EntityManager {
                     resources,
                     fresh_initial_runtime.as_ref().expect("native clock").0,
                     exit_marker_bits,
-                    fresh_initial_runtime.as_mut().expect("native process").1,
+                    &mut || {
+                        let world_fx = fresh_initial_runtime.as_mut().expect("native process");
+                        u32::from(world_fx.1.next_shared_retail_random_u16())
+                    },
                 )
                 .map_err(FreshNewGameEntityConstructionError::GateHelperConstruction)?;
         }

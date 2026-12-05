@@ -227,3 +227,63 @@ fn ordinary_corpus_publishes_markers_before_authored_bodies_and_hive_cleanup() {
     }
     assert!(worlds_with_helpers > 2);
 }
+
+/// Lab (New Game, Intro2's build from `004F7308` = F7578F9D): the helper is
+/// the first body, its birth draws the build's first word (0B1C), and the
+/// records follow it, so Intro2 and the Level 1 after it take retail's
+/// handles (Intro2 253..191).
+#[v2k_test_support::retail_test]
+fn intro2_births_its_warp_helper_before_the_records() {
+    const LAB_TYPES: [u32; 63] = [
+        111, 13, 57, 9, 9, 17, 16, 47, 47, 47, 9, 26, 9, 8, 8, 52, 8, 9, 9, 9, 9, 53, 122, 52, 52,
+        67, 26, 53, 52, 52, 52, 17, 34, 52, 34, 34, 34, 66, 52, 53, 52, 58, 53, 16, 94, 15, 77, 87,
+        52, 52, 9, 9, 66, 92, 102, 102, 10, 10, 52, 9, 9, 9, 115,
+    ];
+    let (session, metadata) = fixture(50);
+    let extent = |id| session.cache.global_model(id).map(|model| model.radius);
+    let resources = EntityConstructionResources {
+        terrain: session.cache.terrain(),
+        terrain_objects: session.cache.terrain_objects(),
+        model_extent_raw: Some(&extent),
+    };
+    let mut helper_only = EntityManager::from_level_with_type_metadata(
+        session.cache.level_desc().unwrap(),
+        &metadata,
+        resources,
+    );
+    helper_only.entities.clear();
+    let mut state = 0xF757_8F9D;
+    let mut words = Vec::new();
+    helper_only
+        .construct_authored_gate_helpers(resources, 431, 0, &mut || {
+            let word = u32::from(crate::retail_rng::retail_random_u16(&mut state));
+            words.push(word);
+            word
+        })
+        .unwrap();
+    assert_eq!(words, [0x0B1C]);
+
+    let mut fx = WorldFx::new();
+    fx.set_shared_retail_random_state(0xF757_8F9D);
+    let mut manager = EntityManager::from_native_intro2_frontend(
+        session.cache.level_desc().unwrap(),
+        &metadata,
+        resources,
+        431,
+        &mut fx,
+    )
+    .unwrap();
+    let helper = manager.iter_all().next().unwrap();
+    assert_eq!(helper.position_raw(), [-27264, -1600, -4224]);
+    let types: Vec<u32> = manager
+        .iter_all()
+        .map(|entity| u32::from(entity.entity_type))
+        .collect();
+    assert_eq!(types, LAB_TYPES);
+    manager.adopt_body_slots(crate::body_slots::BodySlots::start());
+    let entries: Vec<u32> = manager
+        .retail_live_order_ids()
+        .map(|id| crate::body_slots::handle_entry(manager.body_handle(id).unwrap()))
+        .collect();
+    assert_eq!(entries, (191..=253).rev().collect::<Vec<_>>());
+}
