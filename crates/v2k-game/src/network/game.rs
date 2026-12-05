@@ -1039,6 +1039,7 @@ impl NetworkGame {
                     frame.entities.remove_network_body(id);
                     return;
                 }
+                frame.entities.register_peer_body_handle(id, sync.handle);
                 self.peers.insert(id, sync.handle);
                 id
             }

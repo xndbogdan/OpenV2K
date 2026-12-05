@@ -1424,6 +1424,32 @@ impl SpecializedActorTaskScheduler {
         }
     }
 
+    /// `FUN_00412DA0`'s first test, before any owner runs: true when the
+    /// frame's load shedding ends the visit. Only a body in the run's table
+    /// has a handle to test.
+    fn shed_visit(
+        &mut self,
+        manager: &mut EntityManager,
+        entity_id: u32,
+        shed: crate::entity_scheduler::LoadShed,
+    ) -> bool {
+        let Some(handle) = manager.body_handle(entity_id) else {
+            return false;
+        };
+        let Some(entity) = manager.entity_mut(entity_id).filter(|entity| entity.active) else {
+            return false;
+        };
+        match entity.collision.shed_visit(handle, shed) {
+            RetailRuntimeValue::Known(shed) => shed,
+            RetailRuntimeValue::Unresolved => {
+                self.record_hive_diagnostics(vec![format!(
+                    "actor{entity_id}: visit blocked: view bit unresolved under load shedding"
+                )]);
+                true
+            }
+        }
+    }
+
     fn record_hive_diagnostics(&mut self, messages: Vec<String>) {
         for message in messages {
             if !self.hive_diagnostics.contains(&message) {
@@ -5307,6 +5333,7 @@ impl SpecializedActorTaskScheduler {
             notification_phase,
             main_base_abort_active,
         } = frame;
+        let shed = world_fx.load_shed();
         // Beams a Type2 drain linked tick from here too.
         for owner in manager.take_born_native_type69() {
             self.register_native_type69(owner);
@@ -5359,6 +5386,9 @@ impl SpecializedActorTaskScheduler {
                     .map(|entity| entity.id)
                     .collect::<Vec<_>>();
                 for entity_id in ids {
+                    if self.shed_visit(manager, entity_id, shed) {
+                        continue;
+                    }
                     let mut random = || next_shared_random(&mut *world_fx);
                     let Some(visit_elapsed_us) =
                         self.walk_scheduler_prefix(manager, entity_id, elapsed_micros, &mut random)
@@ -5479,6 +5509,12 @@ impl SpecializedActorTaskScheduler {
             let owner_index = pending
                 .iter()
                 .position(|owner| owner.entity_id() == entity_id);
+            if self.shed_visit(manager, entity_id, shed) {
+                if let Some(index) = owner_index {
+                    retained.push(pending.remove(index));
+                }
+                continue;
+            }
             let ownerless = owner_index.is_none();
             let mut visit_elapsed_us = elapsed_micros;
             if owner_index.is_none_or(|index| !pending[index].runs_scheduler_prefix()) {

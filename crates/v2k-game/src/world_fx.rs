@@ -2852,6 +2852,14 @@ impl WorldFx {
         self.frame_pacing.advance(uncapped_elapsed_micros);
     }
 
+    /// The shed `FUN_0044FFA0` hands this frame's walk.
+    pub fn load_shed(&self) -> crate::entity_scheduler::LoadShed {
+        crate::entity_scheduler::LoadShed::from_frame_average(
+            self.frame_pacing.count_scale_q16,
+            self.frame_pacing.frame_counter,
+        )
+    }
+
     /// Consume one word from the process-wide retail random stream.
     ///
     /// Static-object chance gates run in the same `FUN_00457930` stream as

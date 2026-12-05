@@ -1101,6 +1101,7 @@ mod tests {
     fn manager(entities: Vec<Entity>) -> EntityManager {
         EntityManager {
             common_body_stamps: None,
+            body_slots: Default::default(),
             next_entity_id: entities
                 .iter()
                 .map(|entity| entity.id)

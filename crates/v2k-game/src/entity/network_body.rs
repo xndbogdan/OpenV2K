@@ -220,6 +220,19 @@ impl EntityManager {
         position_raw: Option<[i16; 3]>,
         world: Option<PeerBirthWorld<'_>>,
     ) -> Option<PeerBirth> {
+        // Its handle is the peer's: the caller registers it once known.
+        self.body_slots.expect_peer_birth(true);
+        let birth = self.append_network_body_unhandled(entity_type, position_raw, world);
+        self.body_slots.expect_peer_birth(false);
+        birth
+    }
+
+    fn append_network_body_unhandled(
+        &mut self,
+        entity_type: u32,
+        position_raw: Option<[i16; 3]>,
+        world: Option<PeerBirthWorld<'_>>,
+    ) -> Option<PeerBirth> {
         let reason = match (entity_type, position_raw, world) {
             (_, None, _) => "a record without its position".to_string(),
             (_, _, None) => "no terrain".to_string(),
@@ -910,9 +923,17 @@ impl EntityManager {
         sea_level_raw: Option<i16>,
     ) -> Vec<u32> {
         let mut lapsed = Vec::new();
+        let shed = world_fx.load_shed();
         for entity in &mut self.entities {
             if entity.network_body.is_none() {
                 continue;
+            }
+            // FUN_00412DA0's shed test comes before the bit-31 branch. A
+            // hollow body's view bit is unknown: it runs on, as its prefix.
+            if let Some(handle) = self.body_slots.handle(entity.id) {
+                if entity.collision.shed_visit(handle, shed) == RetailRuntimeValue::Known(true) {
+                    continue;
+                }
             }
             let step = match entity
                 .collision

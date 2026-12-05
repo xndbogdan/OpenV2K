@@ -16,6 +16,7 @@ pub mod attract_attention;
 pub mod attract_demo;
 pub mod base_factory_progression;
 pub mod behavior;
+pub mod body_slots;
 pub mod campaign_failure;
 pub mod campaign_map;
 pub mod campaign_transition;

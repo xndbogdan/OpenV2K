@@ -2699,6 +2699,9 @@ fn run_game(
 
     // A network game in progress (FUN_0046BED0 to FUN_0046BFC0).
     let mut network_game: Option<v2k_game::network::game::NetworkGame> = None;
+    // Retail's handle table lives from start-up to exit; a world's manager
+    // holds it while the world lives.
+    let mut body_slots = Some(v2k_game::body_slots::BodySlots::start());
     // Power-ups the player picked up this frame (kind 8), and the host's
     // power-up clock (`DAT_004DB0A4`).
     let mut network_removals: Vec<u32> = Vec::new();
@@ -2755,6 +2758,7 @@ fn run_game(
                 port,
                 tables,
             )?);
+            rehandle_bodies(HOST_SLOT, &mut None, &mut body_slots);
         } else {
             let target = v2k_game::network::transport::SearchTarget::parse(
                 &network.join.clone().unwrap_or_default(),
@@ -4476,6 +4480,11 @@ fn run_game(
                             match hosted {
                                 Ok(net) => {
                                     network_game = Some(net);
+                                    rehandle_bodies(
+                                        HOST_SLOT,
+                                        &mut entity_manager,
+                                        &mut body_slots,
+                                    );
                                     network_search = None;
                                     let world = v2k_game::network::arena::host_world(
                                         network_arena.take(),
@@ -4845,6 +4854,11 @@ fn run_game(
                             if let Some(net) = network_game.take() {
                                 log!("Network: back at the ring, the session closes");
                                 net.close();
+                                rehandle_bodies(
+                                    v2k_game::body_slots::SESSION_CLOSED_SLOT,
+                                    &mut entity_manager,
+                                    &mut body_slots,
+                                );
                             }
                         }
                         _ => {}
@@ -4859,6 +4873,11 @@ fn run_game(
                                 net.frontend_frame((&name, &initials));
                                 let reveal = shell.list_row_typewriter_elapsed_ms(1) * 100.0;
                                 if reveal >= 32767.0 && net.local_slot() != 0 {
+                                    rehandle_bodies(
+                                        net.local_slot(),
+                                        &mut entity_manager,
+                                        &mut body_slots,
+                                    );
                                     shell.replace_screen(menu_data::START_WAIT, &ctx);
                                 }
                                 false
@@ -4874,6 +4893,15 @@ fn run_game(
                             net.host_world = 0;
                             net.frontend_frame((&name, &initials));
                             if net.host_world != 0 {
+                                // Without the wait row, its re-handle runs
+                                // here once the slot is known.
+                                if screen != Some(menu_data::START_WAIT) && net.local_slot() != 0 {
+                                    rehandle_bodies(
+                                        net.local_slot(),
+                                        &mut entity_manager,
+                                        &mut body_slots,
+                                    );
+                                }
                                 log!("Network: the host plays world {}", net.host_world);
                                 network_join_wait = false;
                                 next_state = Some(GameState::Loading {
@@ -4903,6 +4931,7 @@ fn run_game(
             GameState::ReturningToFrontend => {
                 // FUN_0044FEB0: leaving a network game stops its session.
                 network_pause = None;
+                let session_closed = network_game.is_some();
                 if let Some(net) = network_game.take() {
                     net.close();
                     world_fx.set_network_sends(false);
@@ -4928,7 +4957,14 @@ fn run_game(
                 entity_positional_audio.reset_after_audio_stop();
                 campaign_warp.reset_after_audio_stop();
                 retire_world_radars(entity_manager.as_mut(), &mut session.cache, &mut world_fx);
-                entity_manager = None;
+                retire_world_bodies(&mut entity_manager, &mut body_slots);
+                if session_closed {
+                    rehandle_bodies(
+                        v2k_game::body_slots::SESSION_CLOSED_SLOT,
+                        &mut entity_manager,
+                        &mut body_slots,
+                    );
+                }
                 gameplay_overlay_frame = GameplayOverlayFrame::default();
                 specialized_actor_tasks.clear_after_manager_reset();
                 specialized_actor_task_error_reported = false;
@@ -5119,7 +5155,7 @@ fn run_game(
                 // above deliberately returns before either operation. This is
                 // the old world's teardown that FUN_00453EE0 runs on leaving it.
                 retire_world_radars(entity_manager.as_mut(), &mut session.cache, &mut world_fx);
-                entity_manager = None;
+                retire_world_bodies(&mut entity_manager, &mut body_slots);
                 specialized_actor_tasks.clear_after_manager_reset();
                 specialized_actor_task_error_reported = false;
                 particle_collision_error_reported.clear();
@@ -6147,6 +6183,9 @@ fn run_game(
                 }
                 world_complete_tally
                     .snapshot_world_load_census(em.fun_0042e210_capability_census());
+                if let Some(slots) = body_slots.take() {
+                    em.adopt_body_slots(slots);
+                }
                 entity_manager = Some(em);
 
                 keys_down.clear();
@@ -6186,7 +6225,7 @@ fn run_game(
                                 )
                             {
                                 eprintln!("Intro2 structure setup blocked: {error:?}");
-                                entity_manager = None;
+                                retire_world_bodies(&mut entity_manager, &mut body_slots);
                                 specialized_actor_tasks.clear_after_manager_reset();
                                 current_level_id = None;
                                 session.cache.unload_level();
@@ -20425,6 +20464,37 @@ fn draw_menu_branding(
             let scaled = scale_rgba(&logo.rgba, logo.width, logo.height, w, h);
             renderer.draw_sprite(&scaled, w, h, x, y);
         }
+    }
+}
+
+/// The run's handle table outlives each world: the teardown (`FUN_0042E980`)
+/// frees the world's handles and the table comes back.
+fn retire_world_bodies(
+    entity_manager: &mut Option<v2k_game::entity::EntityManager>,
+    body_slots: &mut Option<v2k_game::body_slots::BodySlots>,
+) {
+    if let Some(slots) = entity_manager
+        .take()
+        .and_then(|mut manager| manager.retire_body_slots())
+    {
+        *body_slots = Some(slots);
+    }
+}
+
+/// The host takes the first free slot of its fresh table (`FUN_0046BD80`),
+/// which `FUN_00410BB0` waits for on hosting.
+const HOST_SLOT: u8 = 1;
+
+/// `FUN_00410BB0`, wherever the table is: with the live world or here.
+fn rehandle_bodies(
+    local: u8,
+    entity_manager: &mut Option<v2k_game::entity::EntityManager>,
+    body_slots: &mut Option<v2k_game::body_slots::BodySlots>,
+) {
+    match (entity_manager.as_mut(), body_slots.as_mut()) {
+        (Some(manager), None) => manager.rehandle_body_slots(local),
+        (_, Some(slots)) => slots.rehandle(local, []),
+        (None, None) => {}
     }
 }
 

@@ -642,9 +642,9 @@ Used by particle emitters:
   `DAT_004CB500 = 5000000 - DAT_004F72CC * 64` is written once per particle
   pass by `40120` and read only by `43F350`, the class38 fireball trail, which
   the port implements; it is a step budget, not a count policy. The actor
-  visit tier below is recovered but not implemented.
+  visit tier below is implemented too.
 
-### Actor visit tier (`FUN_00413500` / `FUN_00412DA0`) — RECOVERED, not ported
+### Actor visit tier (`FUN_00413500` / `FUN_00412DA0`) — CONFIRMED, ported
 
 The same scale also thins actor updates. After computing it, `FUN_0044FFA0`
 chooses a mask and passes it, with its post-increment frame counter
@@ -680,13 +680,39 @@ the port drew in the tick-129 sky (Meteor33 and its class40 trail at about
 walking-actor offsets in those frame comparisons. At ordinary frame rates the
 mask is zero, and the port's every-frame visits are correct.
 
-The port does not implement the tier. Which actors skip a given frame
-depends on each actor's process-wide resource index, and the port does not
-model those indices except for a few traced Intro2 constants. The history
-starts cold (scale zero, so mask 1 then 3) at process start and after any
-frame longer than 125 ms. Until the indices are modelled, RNG-exact
-comparisons must avoid those frames, and comparisons with slow recordings
-must expect this lag.
+The history starts cold at process start and after any frame longer than
+125 ms, so the run's first four active-world frames shed with masks 1, 3, 3
+and 7 (teams 1, 2, 3, 4), and the five frames after a long one with masks 1,
+1, 3, 3 and 7. Loading another world does not reset it: in the lab, New
+Game's Intro2 sheds its first four frames and the Level 1 that follows sheds
+none.
+
+Which actors skip depends on each body's entry in retail's one handle table,
+which lives from start-up to exit. The menu's first open births its two
+bodies (`FUN_0042B230`: the flag camera's anchor, then Klaus), which keep
+entries 255 and 254; each birth (`FUN_004104B0`) takes the next free entry of
+the local slot's block before the constructor runs, and each freed body
+(`FUN_004149F0`) returns its entry to the tail of the free list. Fresh
+entries go out from 255 down, then the returned ones in the order they came
+back. A network session moves the live bodies to new entries under the
+session's slot (`FUN_00410BB0`) when hosting, on the client's wait row, and
+when the session closes. The port keeps that table for the whole run
+(`body_slots.rs`): each world's manager records its births and removals in
+order and takes the table over when it is installed; the teardown frees the
+world's bodies in list order, as `FUN_0042E980`'s sweep does; a peer's body
+sits under the handle its owner chose. The walk applies the test before any
+owner runs, a peer's body before its bit-31 step.
+
+Lab evidence (20-ms steps): a world 14 save load gives its 48 bodies entries
+253..206 in list order with the same types as retail, frees the same eleven
+on the first frame, and sheds the same bodies on its first four frames
+(207, 209, 211, 213, 217, 223, 239, 241, 243, 245, 249; then 210, 238, 242,
+250; then 207, 211, 223, 239, 243; then 244). Level 1 after Intro2 holds the
+same 38 types in retail's order. Retail's Intro2 births a Type 111 gate
+helper first (entry 253), which the port's Intro2 does not build, so the
+port's Intro2 bodies and the Level 1 after it sit one entry higher than
+retail's (Level 1: 191..154 against 190..153), and Intro2's shed frames skip
+the neighbours of retail's bodies.
 
 ### Sine Table (CONFIRMED — `g_state_table` / `DAT_004d14d0`)
 

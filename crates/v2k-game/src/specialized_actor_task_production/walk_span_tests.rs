@@ -169,3 +169,58 @@ fn an_ownerless_visit_moves_its_body_only_when_the_callback_is_disabled() {
     let held = manager.entity_mut(enabled).unwrap();
     assert_eq!(held.position_raw(), before[1]);
 }
+
+/// The run's first frame sheds (mask 1, team 1): in a world that holds the
+/// table, each body out of view at an odd entry ends its visit with `+0x70`
+/// at 1; the even ones run their prefix.
+#[v2k_test_support::retail_test]
+fn the_first_frame_sheds_odd_entries_out_of_view() {
+    let (mut session, mut manager, mut fx) = crate::native_type28::tests::fixture(30);
+    manager.adopt_body_slots(crate::body_slots::BodySlots::start());
+    let ids: Vec<u32> = manager.retail_live_order_ids().collect();
+    for &id in &ids {
+        let collision = &mut manager.entity_mut(id).unwrap().collision;
+        collision.zero_scheduler_words_in_view();
+        collision.state_flags_at_0x08.overwrite(0x0200_0000, 0);
+    }
+    fx.advance_frame_pacing(20_000);
+    let mut damage = StaticDamageScheduler::new();
+    let mut tally = crate::world_complete_results::WorldCompleteTally::default();
+    let mut walk = frame(&mut session.cache, &mut fx, &mut damage, 1);
+    walk.hive_components = Some(hive::HiveComponentProductionContext {
+        world_complete_tally: &mut tally,
+    });
+    SpecializedActorTaskScheduler::new().tick(
+        &mut manager,
+        walk,
+        &mut GameplayNotifications::new(),
+    );
+    let entries: Vec<u32> = ids
+        .iter()
+        .map(|&id| crate::body_slots::handle_entry(manager.body_handle(id).unwrap()))
+        .collect();
+    assert_eq!(
+        entries[0], 253,
+        "the world's first body follows the menu pair"
+    );
+    assert!(entries.windows(2).all(|pair| pair[1] == pair[0] - 1));
+    let shed: Vec<u32> = ids
+        .iter()
+        .zip(&entries)
+        .filter(|(&id, _)| {
+            manager
+                .entity_mut(id)
+                .unwrap()
+                .collision
+                .subject_scan_gate_at_0x70
+                == RetailRuntimeValue::Known(1)
+        })
+        .map(|(_, &entry)| entry)
+        .collect();
+    let odd: Vec<u32> = entries
+        .iter()
+        .copied()
+        .filter(|entry| entry & 1 == 1)
+        .collect();
+    assert_eq!(shed, odd);
+}

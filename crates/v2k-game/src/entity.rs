@@ -2867,6 +2867,8 @@ pub struct EntityManager {
     /// 446D70 must own any future non-null replacement, independently of cargo.
     player_pending_replacement_handle: RetailRuntimeValue<Option<u32>>,
     next_entity_id: u32,
+    /// The bodies' handles in retail's run-long table ([`crate::body_slots`]).
+    body_slots: crate::body_slots::ManagerSlots,
     /// Immutable cumulative Section-12 primary model by entity type. Retail's
     /// cargo HUD reads this table directly, bypassing Section-13 live overrides.
     type_primary_models: Vec<Option<usize>>,
@@ -4185,6 +4187,7 @@ impl EntityManager {
             network_death_selection_clear: self.network_death_selection_clear,
             player_pending_replacement_handle: self.player_pending_replacement_handle,
             next_entity_id: self.next_entity_id,
+            body_slots: self.body_slots.clone(),
             type_primary_models: self.type_primary_models.clone(),
             type_metadata: self.type_metadata.clone(),
             player_cargo_unlock_raw: self.player_cargo_unlock_raw,
@@ -5249,6 +5252,7 @@ impl EntityManager {
             network_death_selection_clear: false,
             player_pending_replacement_handle: RetailRuntimeValue::Known(None),
             next_entity_id: 1,
+            body_slots: Default::default(),
             type_primary_models: type_metadata
                 .iter()
                 .map(|metadata| {
@@ -6484,7 +6488,52 @@ impl EntityManager {
             "live entity id {} was allocated twice",
             entity.id
         );
+        self.body_slots.birth(entity.id);
         self.entities.push(entity);
+    }
+
+    /// The body's handle in retail's run-long table, once this manager holds
+    /// it (a peer's body's is its owner's).
+    pub fn body_handle(&self, entity_id: u32) -> Option<u32> {
+        self.body_slots.handle(entity_id)
+    }
+
+    /// Take over the run's table: the births and removals made while this
+    /// manager was built apply now, in their order.
+    pub fn adopt_body_slots(&mut self, slots: crate::body_slots::BodySlots) {
+        self.body_slots.adopt(slots);
+    }
+
+    /// The world's teardown (`FUN_0042E980`): every body but the menu's
+    /// (types 0 and 1, which the port does not hold) is marked in list
+    /// order, and the sweep frees them in that order.
+    pub fn retire_body_slots(&mut self) -> Option<crate::body_slots::BodySlots> {
+        for id in self
+            .entities
+            .iter()
+            .map(|entity| entity.id)
+            .collect::<Vec<_>>()
+        {
+            self.body_slots.release(id);
+        }
+        self.body_slots.take()
+    }
+
+    pub fn body_slots(&self) -> Option<&crate::body_slots::BodySlots> {
+        self.body_slots.slots()
+    }
+
+    /// `FUN_00410BB0` while this world lives: its bodies follow the menu's.
+    pub fn rehandle_body_slots(&mut self, local: u8) {
+        let world: Vec<u32> = self.retail_live_order_ids().collect();
+        if let Some(slots) = self.body_slots.slots_mut() {
+            slots.rehandle(local, world);
+        }
+    }
+
+    /// `FUN_004104B0` with a peer's handle: the body just born is the peer's.
+    pub fn register_peer_body_handle(&mut self, entity_id: u32, handle: u32) {
+        self.body_slots.peer_birth(entity_id, handle);
     }
 
     /// Complete retail D720's success suffix in its fixed order: live-list
@@ -6776,6 +6825,12 @@ impl EntityManager {
             .is_some_and(|runtime| removed_ids.contains(&runtime.player_id()))
         {
             self.player_dying_contact_runtime = None;
+        }
+        // The sweep frees marked bodies in list order (`FUN_00414990`).
+        for entity in &self.entities {
+            if removed_ids.contains(&entity.id) {
+                self.body_slots.release(entity.id);
+            }
         }
         self.entities
             .retain(|entity| !removed_ids.contains(&entity.id));
@@ -13447,6 +13502,7 @@ impl EntityManager {
             network_death_selection_clear: false,
             player_pending_replacement_handle: RetailRuntimeValue::Known(None),
             next_entity_id,
+            body_slots: Default::default(),
             type_primary_models: Vec::new(),
             type_metadata: Vec::new(),
             player_cargo_unlock_raw: 0,
