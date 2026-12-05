@@ -789,6 +789,12 @@ pub(crate) fn completed_contact_owner(
                 && (tasks.intro2_type57_completed_owner(manager, id)
                     || tasks.intro2_type57_tumble_completed_owner(manager, id))
         }
+        // A class0-host body: its own owner, or the Change Sea Level task
+        // that took it over at death.
+        _ if manager.native_class0_allocation_authenticates(id) => {
+            tasks.prepare_class0_actor_external_mutation(manager, id)
+                || tasks.holds_main_base_type54_sea_level(manager, id)
+        }
         _ => tasks.prepare_native_actor_mutation(manager, id),
     }
 }
@@ -969,6 +975,9 @@ pub(crate) fn task_has_null_contact(task: &ActorTaskRuntime) -> bool {
             | ActorTaskRuntime::DefenderDrone
             // 07BC0's Geyser template zeroes +18 (the dead Type118).
             | ActorTaskRuntime::Geyser(_)
+            // So do 04A20's Die When Moved and 05040's Change Sea Level.
+            | ActorTaskRuntime::DieWhenMoved(_)
+            | ActorTaskRuntime::ChangeSeaLevel(_)
     )
 }
 

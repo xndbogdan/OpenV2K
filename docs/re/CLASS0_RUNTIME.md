@@ -422,6 +422,26 @@ class16 for Type36 and class67 for Type110. Regression coverage is in
 `die_when_moved.rs`, `geyser.rs`, `generate_flares.rs` and
 `flare_damage.rs`.
 
+## Pairs
+
+11AD0 treats these bodies like any other: their styles' pair callbacks are null
+(class59's `FUN_0040CAF0` reads only a person), their task templates zero the
+`+18` contact hook, 12760 moves the ones it does not hold fixed, and 15040 on
+the collision damage takes the row's own `10C10` alternate.
+
+- The lab put a Type94 on World 40's plug at 2000 along X: both took 3001, the
+  plug died into class38 with velocity 1000 and the two ended 230 either side
+  of the contact, which the port matches to the unit.
+- The craft put on World 14's weight and World 21's beamer: `FUN_00447D70`
+  returned null, both sides took the damage, the fixed body stayed and the
+  craft bounced.
+
+The port used to stop these pairs (`NoBodyOwner`), and the beamer's against a
+non-person as an unported behavior. A harness that overlapped one body of every
+authored type in every world with moving bodies and the craft, and again after
+a death, found no other `NoBodyOwner` or `NoTaskOwner`. Types 36, 52, 89, 106
+and 111 have no solid to touch. Bodies born during play were not in it.
+
 ## Quiet death and remaining boundaries
 
 Native52/68 abort admission authenticates their construction receipt and

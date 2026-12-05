@@ -272,73 +272,19 @@ fn run(
             entry: LiveActorDamageEntry::Checked,
         },
         |manager, world_fx, feedback| {
-            if matches!(
-                entity_type,
-                crate::main_base_type54_abort::TYPE89_ENTITY_TYPE
-                    | crate::main_base_type54_abort::TYPE74_ENTITY_TYPE
-            ) {
-                let feedback = feedback.ok_or(Class0DeathBlock::Custody)?;
-                return crate::class49_terminal::run_class49_standard_death(
-                    crate::class49_terminal::Class49TerminalFrame {
-                        entities: manager,
-                        resources,
-                        world_fx,
-                        static_damage,
-                        notifications: feedback.notifications,
-                        retail_tick,
-                        world: crate::class49_terminal::Class49WorldContext::Playing {
-                            scheduler,
-                            player_hull,
-                            extra_lives,
-                            active_terminal_calls: Vec::new(),
-                        },
-                    },
-                    id,
-                )
-                .map(|result| LiveActorDeathResult {
-                    returned_nonzero: result.returned_nonzero,
-                    publication: result.returned_nonzero.then_some(Class0Death::Class1),
-                })
-                .map_err(|error| Class0DeathBlock::Class1(Box::new(error)));
-            }
-            if entity_type == crate::main_base_type54_abort::TYPE118_ENTITY_TYPE {
-                return geyser_death(manager, scheduler, resources, id);
-            }
-            if matches!(
-                entity_type,
-                crate::main_base_type54_abort::TYPE36_ENTITY_TYPE
-                    | crate::main_base_type54_abort::TYPE110_ENTITY_TYPE
-            ) {
-                return flare_death(manager, scheduler, id);
-            }
-            if entity_type == crate::entity::AUTOBOT_ENTITY_TYPE {
-                // The scheduler's owner holds the class11 owner it becomes.
-                manager
-                    .apply_autobot_death(id, world_fx)
-                    .map_err(Class0DeathBlock::Class0Alternate)?;
-                return Ok(LiveActorDeathResult {
-                    returned_nonzero: true,
-                    publication: Some(Class0Death::Class11),
-                });
-            }
-            if entity_type == crate::main_base_type54_abort::TYPE63_ENTITY_TYPE {
-                // The Defender Ball's alternate class2: tasks cleared, removal
-                // staged; its owner retires.
-                if !scheduler.take_class0_actor_external_mutation(manager, id) {
-                    return Err(Class0DeathBlock::Custody);
-                }
-                manager
-                    .apply_megablast_death(id, world_fx)
-                    .map_err(Class0DeathBlock::Class0Alternate)?;
-                return Ok(LiveActorDeathResult {
-                    returned_nonzero: true,
-                    publication: Some(Class0Death::Class2),
-                });
-            }
-            if !is_change_sea_level_type(entity_type) {
-                return Err(Class0DeathBlock::UnsupportedAlternate { entity_type });
-            }
-            change_sea_level_death(manager, world_fx, scheduler, resources, id, retail_tick)
+            class0_death(
+                Class0DeathWorld {
+                    manager,
+                    world_fx,
+                    resources,
+                    scheduler,
+                    static_damage,
+                    player: Some((player_hull, extra_lives)),
+                    retail_tick,
+                },
+                feedback,
+                id,
+            )
         },
     )
     .map_err(|error| {
@@ -377,6 +323,111 @@ fn run(
         }
     }
     Ok(checked)
+}
+
+/// What 10C10's alternates read and write. Type89's and Type74's class1 needs
+/// the Playing craft.
+pub(crate) struct Class0DeathWorld<'a> {
+    pub manager: &'a mut EntityManager,
+    pub world_fx: &'a mut crate::world_fx::WorldFx,
+    pub resources: &'a mut crate::resource_cache::ResourceCache,
+    pub scheduler: &'a mut SpecializedActorTaskScheduler,
+    pub static_damage: &'a mut crate::static_damage::StaticDamageScheduler,
+    pub player: Option<(
+        &'a mut crate::player_hull::PlayerHull,
+        RetailRuntimeValue<u8>,
+    )>,
+    pub retail_tick: u32,
+}
+
+/// A class0-host body's 10C10 death, whatever dealt the damage.
+pub(crate) fn class0_death(
+    world: Class0DeathWorld<'_>,
+    feedback: Option<&mut LiveActorDamageFeedback<'_>>,
+    id: u32,
+) -> Result<LiveActorDeathResult<Class0Death>, Class0DeathBlock> {
+    let Class0DeathWorld {
+        manager,
+        world_fx,
+        resources,
+        scheduler,
+        static_damage,
+        player,
+        retail_tick,
+    } = world;
+    let entity_type = manager
+        .iter_all()
+        .find(|entity| entity.id == id)
+        .ok_or(Class0DeathBlock::Custody)?
+        .entity_type;
+    if matches!(
+        entity_type,
+        crate::main_base_type54_abort::TYPE89_ENTITY_TYPE
+            | crate::main_base_type54_abort::TYPE74_ENTITY_TYPE
+    ) {
+        let (feedback, (player_hull, extra_lives)) =
+            feedback.zip(player).ok_or(Class0DeathBlock::Custody)?;
+        return crate::class49_terminal::run_class49_standard_death(
+            crate::class49_terminal::Class49TerminalFrame {
+                entities: manager,
+                resources,
+                world_fx,
+                static_damage,
+                notifications: feedback.notifications,
+                retail_tick,
+                world: crate::class49_terminal::Class49WorldContext::Playing {
+                    scheduler,
+                    player_hull,
+                    extra_lives,
+                    active_terminal_calls: Vec::new(),
+                },
+            },
+            id,
+        )
+        .map(|result| LiveActorDeathResult {
+            returned_nonzero: result.returned_nonzero,
+            publication: result.returned_nonzero.then_some(Class0Death::Class1),
+        })
+        .map_err(|error| Class0DeathBlock::Class1(Box::new(error)));
+    }
+    if entity_type == crate::main_base_type54_abort::TYPE118_ENTITY_TYPE {
+        return geyser_death(manager, scheduler, resources, id);
+    }
+    if matches!(
+        entity_type,
+        crate::main_base_type54_abort::TYPE36_ENTITY_TYPE
+            | crate::main_base_type54_abort::TYPE110_ENTITY_TYPE
+    ) {
+        return flare_death(manager, scheduler, id);
+    }
+    if entity_type == crate::entity::AUTOBOT_ENTITY_TYPE {
+        // The scheduler's owner holds the class11 owner it becomes.
+        manager
+            .apply_autobot_death(id, world_fx)
+            .map_err(Class0DeathBlock::Class0Alternate)?;
+        return Ok(LiveActorDeathResult {
+            returned_nonzero: true,
+            publication: Some(Class0Death::Class11),
+        });
+    }
+    if entity_type == crate::main_base_type54_abort::TYPE63_ENTITY_TYPE {
+        // The Defender Ball's alternate class2: tasks cleared, removal
+        // staged; its owner retires.
+        if !scheduler.take_class0_actor_external_mutation(manager, id) {
+            return Err(Class0DeathBlock::Custody);
+        }
+        manager
+            .apply_megablast_death(id, world_fx)
+            .map_err(Class0DeathBlock::Class0Alternate)?;
+        return Ok(LiveActorDeathResult {
+            returned_nonzero: true,
+            publication: Some(Class0Death::Class2),
+        });
+    }
+    if !is_change_sea_level_type(entity_type) {
+        return Err(Class0DeathBlock::UnsupportedAlternate { entity_type });
+    }
+    change_sea_level_death(manager, world_fx, scheduler, resources, id, retail_tick)
 }
 
 /// 10C10's class65 publication: the class0 owner retires and readopts the

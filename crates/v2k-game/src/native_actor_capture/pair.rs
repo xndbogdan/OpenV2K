@@ -82,6 +82,12 @@ pub enum NativeCaptorPairBlock {
     PossessedDamage(String),
     /// The Autobot's checked hit or its class11 death stopped.
     AutobotPairDamage,
+    Class0PairDamage(
+        crate::live_actor_checked_damage::LiveActorDamageError<
+            crate::class0_impact::Class0DeathBlock,
+            crate::class0_impact::Class0Death,
+        >,
+    ),
     /// The Defender Ball's checked hit or its class2 death stopped.
     DefenderBallPairDamage,
     /// `FUN_0040CAF0` past its receiver: the Type93 or its attach stopped.
@@ -1465,6 +1471,10 @@ fn general_behavior_hold(
                 HivePairCallbackBranch::Impact => false,
             }
         }
+        // 40CAF0, the Remote Beamer's, reads only a person.
+        PairContactCallbackPolicy::UnknownAddress(0x0040_caf0) => {
+            opposite.capability_flags & 0xc00 == 0
+        }
         // 425AF0's A300: a RET, then no 12760.
         PairContactCallbackPolicy::PowerUp => power_up_takes_nothing(opposite, parked),
         // Phase 4's wreck: 447D70 writes nothing ([`behavior`]).
@@ -2269,6 +2279,52 @@ fn run_weapon_pair_terminal(
     .map_err(NativeCaptorPairBlock::WeaponTerminal)
 }
 
+/// A class0-host body's 15040, then its row's 10C10 alternate.
+fn apply_class0_pair_damage(
+    frame: &mut Intro2ContactFrame<'_>,
+    target: u32,
+    delivery: crate::damage::DamageDeliveryRecord,
+    playing_player: Option<PlayingPlayerContact<'_>>,
+    committed: &mut bool,
+) -> Result<(), NativeCaptorPairBlock> {
+    let player = playing_player.map(|player| (player.hull, player.extra_lives));
+    crate::live_actor_checked_damage::apply_live_actor_checked_damage(
+        frame.entities,
+        frame.world_fx,
+        crate::live_actor_checked_damage::LiveActorDamageRequest {
+            ratio_numerator: 0,
+            ratio_denominator: 0,
+            entity_id: target,
+            delivery,
+            entry: crate::live_actor_checked_damage::LiveActorDamageEntry::Checked,
+            feedback: Some(crate::live_actor_checked_damage::LiveActorDamageFeedback {
+                notifications: &mut *frame.notifications,
+                retail_tick: frame.retail_tick,
+            }),
+        },
+        |manager, world_fx, feedback| {
+            crate::class0_impact::class0_death(
+                crate::class0_impact::Class0DeathWorld {
+                    manager,
+                    world_fx,
+                    resources: &mut *frame.resources,
+                    scheduler: &mut *frame.actor_tasks,
+                    static_damage: &mut *frame.static_damage,
+                    player,
+                    retail_tick: frame.retail_tick,
+                },
+                feedback,
+                target,
+            )
+        },
+    )
+    .map(|_| ())
+    .map_err(|error| {
+        *committed |= error.committed_prefix;
+        NativeCaptorPairBlock::Class0PairDamage(error)
+    })
+}
+
 // 12760's directional 15040 delivery has no particle/impact prefix. Native
 // terminals receive the actual enclosing Playing or Cinematic world custody.
 fn apply_native_pair_checked_damage(
@@ -2316,6 +2372,14 @@ fn apply_native_pair_checked_damage(
                 Err(NativeCaptorPairBlock::Runtime("weapon pair player target"))
             }
         };
+    }
+    // A craft or weapon pair's class0 body takes its own death route too.
+    if is_class0_pair_body(actor(frame.entities, target)?)
+        && frame
+            .entities
+            .native_class0_allocation_authenticates(target)
+    {
+        return apply_class0_pair_damage(frame, target, delivery, playing_player, committed);
     }
     let request = crate::live_actor_checked_damage::LiveActorDamageRequest {
         entity_id: target,
@@ -2468,6 +2532,22 @@ fn requires_body_custody(entity: &Entity) -> bool {
             entity.actor_task_state(ActorTaskSlot::Primary),
             Some(ActorTaskRuntime::CommonDying(_))
         )
+        || is_class0_pair_body(entity)
+}
+
+/// A flag, weight, grock, plug, beamer or geyser trigger on the class0 host,
+/// or its Change Sea Level death. 12760 moves it and 15040 damages it.
+fn is_class0_pair_body(entity: &Entity) -> bool {
+    matches!(
+        entity.actor_task_state(ActorTaskSlot::Primary),
+        Some(
+            ActorTaskRuntime::Class0Timer(_)
+                | ActorTaskRuntime::DieWhenMoved(_)
+                | ActorTaskRuntime::ChangeSeaLevel(_)
+                | ActorTaskRuntime::RemoteBeamer(_)
+                | ActorTaskRuntime::Geyser(_)
+        )
+    )
 }
 
 fn apply_pair_checked_damage(
@@ -2563,6 +2643,13 @@ fn apply_pair_checked_damage(
             *committed |= error.committed_prefix;
             NativeCaptorPairBlock::AutobotPairDamage
         });
+    }
+    if is_class0_pair_body(actor(frame.entities, target)?)
+        && frame
+            .entities
+            .native_class0_allocation_authenticates(target)
+    {
+        return apply_class0_pair_damage(frame, target, delivery, playing_player, committed);
     }
     // The Defender Ball's 15040 (health 1), its 10C10 death class2.
     if kind == DEFENDER_BALL && frame.entities.defender_ball_hit_ready(target) {

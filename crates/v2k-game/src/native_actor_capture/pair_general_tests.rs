@@ -622,6 +622,135 @@ fn a_geysers_pair_runs_without_a_contact_hook() {
     assert_ne!(actor(&entities, flyer).unwrap().position_raw(), from);
 }
 
+/// World 40's lab: a Type94 placed on the Die When Moved plug at 2000 along X.
+/// Both take 3001 of collision damage, which kills the plug into class38, and
+/// 12760 leaves them 460 apart on X, the plug at 1000.
+#[v2k_test_support::retail_test]
+fn a_rammed_plug_moves_and_dies_into_class38() {
+    let (mut session, mut entities, mut fx) =
+        crate::native_type122::construction_tests::native_fixture_with_player(40);
+    let mut tasks = adopt_authored(&mut entities);
+    let [flyer, plug] = [94, 50].map(|kind| {
+        entities
+            .iter_all()
+            .find(|e| e.entity_type == kind)
+            .unwrap()
+            .id
+    });
+    let at = actor(&entities, plug).unwrap().position_raw();
+    entities
+        .entity_mut(flyer)
+        .unwrap()
+        .set_motion_raw(at, [2_000, 0, 0]);
+    let mut hull = player_hull(&session, &entities);
+    let pair = in_live_order(&entities, flyer, plug);
+    let outcome = walk_playing(
+        &mut session,
+        &mut entities,
+        &mut fx,
+        &mut tasks,
+        &mut hull,
+        pair[0],
+    );
+    visit_of(&outcome, pair);
+    let body = actor(&entities, plug).unwrap();
+    assert_eq!(body.collision.health_raw, RetailRuntimeValue::Known(0));
+    assert!(tasks.holds_main_base_type54_sea_level(&entities, plug));
+    assert_eq!(
+        (body.position_raw(), body.velocity_raw()),
+        ([at[0] + 230, at[1], at[2]], [1_000, 0, 0])
+    );
+    let other = actor(&entities, flyer).unwrap();
+    assert_eq!(
+        (other.position_raw(), other.velocity_raw()),
+        ([at[0] - 230, at[1], at[2]], [0; 3])
+    );
+}
+
+/// The craft flown into a class0 body at 2000. Retail's lab (World 14's
+/// weight, World 21's beamer): 447D70 returns null, both take collision
+/// damage, the fixed body stays and the craft bounces.
+#[v2k_test_support::retail_test]
+fn the_craft_bounces_off_fixed_class0_bodies() {
+    for (level, kind) in [(14, 68), (21, 74)] {
+        let (mut session, mut entities, mut fx) =
+            crate::native_type122::construction_tests::native_fixture_with_player(level);
+        let mut tasks = adopt_authored(&mut entities);
+        let craft = entities.player().unwrap().id;
+        let body = entities.iter_all().find(|e| e.entity_type == kind).unwrap();
+        let (body, at) = (body.id, body.position_raw());
+        entities.entity_mut(craft).unwrap().physical_body_basis_q31 = RetailRuntimeValue::Known(
+            crate::common_mover::type9_attitude::Type9BodyBasis::from_angle_words(0, 0, 0),
+        );
+        entities
+            .entity_mut(craft)
+            .unwrap()
+            .set_motion_raw([at[0], at[1].wrapping_sub(40), at[2]], [0, 2_000, 0]);
+        let mut hull = player_hull(&session, &entities);
+        let pair = in_live_order(&entities, craft, body);
+        let outcome = walk_playing(
+            &mut session,
+            &mut entities,
+            &mut fx,
+            &mut tasks,
+            &mut hull,
+            pair[0],
+        );
+        let visit = visit_of(&outcome, pair);
+        assert!(
+            matches!(
+                visit.stages.last(),
+                Some(NativeCaptorPairStage::Physical { capped_damage_raw }) if *capped_damage_raw != 0
+            ),
+            "{visit:?}"
+        );
+        let other = actor(&entities, body).unwrap();
+        assert_eq!((other.position_raw(), other.velocity_raw()), (at, [0; 3]));
+        assert!(actor(&entities, craft).unwrap().velocity_raw()[1] < 2_000);
+    }
+}
+
+/// A craft's ram kills World 40's plug into class38 and its geyser trigger
+/// into class65, through the same 10C10 alternates a shot takes.
+#[v2k_test_support::retail_test]
+fn a_crafts_ram_takes_a_class0_bodys_own_death() {
+    for kind in [50, 118] {
+        let (mut session, mut entities, mut fx) =
+            crate::native_type122::construction_tests::native_fixture_with_player(40);
+        let mut tasks = adopt_authored(&mut entities);
+        let craft = entities.player().unwrap().id;
+        let body = entities.iter_all().find(|e| e.entity_type == kind).unwrap();
+        let (body, at) = (body.id, body.position_raw());
+        entities.entity_mut(craft).unwrap().physical_body_basis_q31 = RetailRuntimeValue::Known(
+            crate::common_mover::type9_attitude::Type9BodyBasis::from_angle_words(0, 0, 0),
+        );
+        entities
+            .entity_mut(craft)
+            .unwrap()
+            .set_motion_raw(at, [8_000, 0, 0]);
+        let mut hull = player_hull(&session, &entities);
+        let pair = in_live_order(&entities, craft, body);
+        let outcome = walk_playing(
+            &mut session,
+            &mut entities,
+            &mut fx,
+            &mut tasks,
+            &mut hull,
+            pair[0],
+        );
+        visit_of(&outcome, pair);
+        let dead = actor(&entities, body).unwrap();
+        assert_eq!(dead.collision.health_raw, RetailRuntimeValue::Known(0));
+        match kind {
+            50 => assert!(tasks.holds_main_base_type54_sea_level(&entities, body)),
+            _ => assert!(matches!(
+                dead.actor_task_state(ActorTaskSlot::Primary),
+                Some(ActorTaskRuntime::Geyser(_))
+            )),
+        }
+    }
+}
+
 /// 259F0 reads a capability-0x2000 body's words only, so a Rolling Boulder
 /// takes the Hive's impact (1CE10) like any other body.
 #[v2k_test_support::retail_test]
