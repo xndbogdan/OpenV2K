@@ -3451,8 +3451,8 @@ fn run_game(
         let mut events = Vec::new();
         let mut polled = game_window.poll_events();
         // Where in this frame each key event happened, for the reader's
-        // on-times (FUN_00471400). Scripted and fixed-step frames count every
-        // event from the frame's start.
+        // on-times (FUN_00471400). Scripted and fixed-step frames land every
+        // event at the poll, as the retail lab does.
         let frame_key_events = {
             let times = game_window.key_event_times();
             let mut stamps = times.events_ms.iter().copied();

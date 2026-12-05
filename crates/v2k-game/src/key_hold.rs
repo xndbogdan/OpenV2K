@@ -38,8 +38,9 @@ impl FrameKeyEvents {
 
     /// Where an event at SDL time `event_ms` falls in the frame polled at
     /// `poll_ms` after one polled at `previous_poll_ms`. Scripted events
-    /// carry no time and count from the frame's start, as a key down at
-    /// the frame's end was held for all of it before.
+    /// carry no time and land at the poll, as the retail lab's keys do (it
+    /// pushes them at the pass boundary with that pass's clock): a press
+    /// reads no on-time until the next frame, a release the whole frame.
     pub fn offset_us(
         event_ms: Option<u32>,
         previous_poll_ms: u32,
@@ -47,7 +48,7 @@ impl FrameKeyEvents {
         dt_us: u32,
     ) -> u32 {
         match event_ms {
-            None => 0,
+            None => dt_us,
             Some(ms) if ms >= poll_ms => dt_us,
             Some(ms) => {
                 (u64::from(ms.saturating_sub(previous_poll_ms)) * 1000).min(u64::from(dt_us)) as u32
@@ -140,7 +141,7 @@ mod tests {
 
     #[test]
     fn event_times_map_into_the_frame() {
-        assert_eq!(FrameKeyEvents::offset_us(None, 100, 120, 20_000), 0);
+        assert_eq!(FrameKeyEvents::offset_us(None, 100, 120, 20_000), 20_000);
         assert_eq!(
             FrameKeyEvents::offset_us(Some(105), 100, 120, 20_000),
             5_000
