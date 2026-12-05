@@ -155,8 +155,21 @@ Klaus's closing morph (unless the final card's flag `+28A` was up, which
 keeps the black card), with no captions or emblem; the flash covers both,
 as its key zero drains after Klaus. In the lab the skip at pass 800 shows
 grey, the washed world at 801 to 805, the world at 808 and Klaus from 812;
-Level 1 loads at 854. The port leaves on the skip frame and draws the leg
-from the next, the flash first among them.
+Level 1 loads at 854. The skip pass's presentation is the leg's first frame:
+its model selectors draw the same words as every later leg pass (the lab's
+twelve at pass 800), and Klaus's first pose word follows in the next pass.
+The port draws that frame on the skip frame, then runs the leg from the next.
+Klaus's close requests the world mode one pass before the load. The load pass's
+scheduler (`FUN_0044E460` -> `FUN_00494070`) switches modes only after it has
+run the leg's list once more, so that pass draws the leg's 121 words (Klaus's
+pose word and 40 class-20 puffs, three words each) before the world's
+construction (83 words) and its radar coverage (28,357). The port runs the
+leg's update once in its load frame before building the world. The load pass
+also presents the world: retail's terrain draw advances the infection
+animation (`FUN_00433530`, globals `004CAB78..84`) twice in pass 854 with the
+pass's 20 ms, and its selector refill falls at pass 856. The port presents
+nothing on its load frame, so the refill's 128 words come one pass late
+(pass 857).
 
 The exact commands, retained task fields, and descriptor transitions are in
 [the Klaus handoff contract](MENU_SYSTEM.md#persistent-klaus-animation-intro-sequence-behavior).

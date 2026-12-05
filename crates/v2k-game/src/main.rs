@@ -3625,6 +3625,111 @@ fn run_game(
             .filter(|_| network_pause.is_none())
             .map(|sample| pad_bindings.joystick_sample(sample));
 
+        // One closing-leg simulation step (4D0710 -> 450C00): Klaus, the
+        // eye and the physical particles; the world otherwise stands still.
+        macro_rules! post_intro_leg_update {
+            ($shell:expr) => {{
+                $shell.update(
+                    elapsed_micros,
+                    &mut GlobalSoundRuntime::new(
+                        &session.cache,
+                        &mut world_fx,
+                        sound_manager.as_mut(),
+                    ),
+                );
+                // 4D08C8 -> 4D0710 runs FUN_00450C00: only Klaus, ED10 and
+                // physical particles continue while the world remains loaded.
+                // The class-1 proxy, ordinary actors, static programs and
+                // active-pair contacts do not advance in this transition.
+                advance_opening_camera_eye(
+                    &session.cache,
+                    &mut camera,
+                    &mut intro_camera,
+                    elapsed_micros,
+                    config.active_camera,
+                );
+                let effects = v2k_game::intro2_effects::update_intro2_effects(
+                    v2k_game::intro2_effects::Intro2EffectsFrame {
+                        cache: &mut session.cache,
+                        entities: entity_manager
+                            .as_mut()
+                            .expect("retained Intro2 entity manager"),
+                        world_fx: &mut world_fx,
+                        static_damage: &mut static_damage,
+                        scheduler: &mut specialized_actor_tasks,
+                        notifications: &mut gameplay_notifications,
+                        elapsed_micros,
+                        retail_tick,
+                    },
+                );
+                for &entity_id in &effects.unresolved_collision_entity_ids {
+                    report_unresolved_particle_collision(
+                        entity_id,
+                        &mut particle_collision_error_reported,
+                    );
+                }
+                for delivery in &effects.entity_deliveries {
+                    log!("Intro2 closing impact: {delivery:?}");
+                }
+                world_fx.process_pending();
+            }};
+        }
+        // The closing leg's presentation: the Intro2 world as it stands
+        // under Klaus and the skip's flash (or the final card's black).
+        macro_rules! draw_post_intro_leg {
+            ($shell:expr, $elapsed:expr) => {{
+                let prepared_full_frame_sprite = prepare_full_frame_sprite_command(
+                    &*renderer,
+                    &session.cache,
+                    &mut main_base_level_abort.outer_frame_sequence,
+                );
+                let klaus = KlausHandoffFrame {
+                    shell: $shell,
+                    cache: &session.cache,
+                    colors: &face_colors,
+                    retail_tick,
+                };
+                if intro2_final_card {
+                    // The final card's flag (+28A) keeps 53760 on Klaus alone
+                    // until 453EE0 clears it: the black card stays resident.
+                    renderer.begin_scene(RenderScene::World);
+                    renderer.clear(0.0, 0.0, 0.0);
+                    draw_klaus_handoff_overlay(&mut *renderer, klaus);
+                    if let Some(command) = prepared_full_frame_sprite.as_ref() {
+                        draw_prepared_full_frame_sprite_command(&mut *renderer, command);
+                    }
+                    renderer.present();
+                } else {
+                    // A skipped Intro2: the world, as it stood, under Klaus
+                    // and the skip's flash.
+                    render_opening_cinematic(
+                        &mut *renderer,
+                        &session.cache,
+                        &face_colors,
+                        entity_manager
+                            .as_mut()
+                            .expect("retained Intro2 entity manager"),
+                        &camera,
+                        $elapsed,
+                        menu_fonts.as_ref(),
+                        sky_background.as_ref(),
+                        terrain_frames.as_ref(),
+                        OpeningWorldEffects {
+                            terrain_lights: &mut terrain_lights,
+                            world_fx: &mut world_fx,
+                            explosion_lights: &[],
+                            full_frame_sprite: prepared_full_frame_sprite.as_ref(),
+                            native_viewport: intro_camera.native_viewport(),
+                            world_projection: Some(world_projection),
+                        },
+                        0,
+                        retail_tick,
+                        elapsed_micros,
+                        OpeningCinematicPresentation::ClosingLeg(klaus),
+                    );
+                }
+            }};
+        }
         let menu_is_paused = matches!(&state, GameState::Paused { .. });
         match &mut state {
             GameState::Intro => {
@@ -5057,6 +5162,15 @@ fn run_game(
                 closing_scene_exit = None;
                 let lid = *level_id;
                 let mut purpose = std::mem::replace(purpose, LoadingPurpose::Normal);
+                // Klaus's close requests the world mode in the previous pass;
+                // this pass's scheduler (44E460 -> 494070) still runs the leg's
+                // list once before the load replaces it.
+                if let (LoadingPurpose::ResumePostIntro { shell }, Some(INTRO2_LEVEL_ID)) =
+                    (&mut purpose, current_level_id)
+                {
+                    retail_tick = retail_clock.advance(u64::from(elapsed_micros));
+                    post_intro_leg_update!(shell);
+                }
                 // FUN_004515E0 (FUN_0042A850) turns the HUD setting on at every
                 // world start, and off past logical world 36 or below phase 5:
                 // Intro2 and the closing scene, both overlays past 48.
@@ -6553,6 +6667,10 @@ fn run_game(
                         }
                         None => MenuShell::new_post_intro(&ctx),
                     };
+                    // 44FFA0 consumes +290, dispatches event 2 and returns
+                    // before any actor; the same pass still presents the
+                    // world as it stood, under the flash's first sprite.
+                    draw_post_intro_leg!(&shell, *elapsed);
                     // 453BA0 selects world[4]; its 44FE20 callback consumes
                     // world+274 and resets the 50 Hz clock through 428AD0
                     // before the first closing actor callback.
@@ -7123,103 +7241,12 @@ fn run_game(
                         _ => {}
                     }
                 }
-                shell.update(
-                    elapsed_micros,
-                    &mut GlobalSoundRuntime::new(
-                        &session.cache,
-                        &mut world_fx,
-                        sound_manager.as_mut(),
-                    ),
-                );
-                // 4D08C8 -> 4D0710 runs FUN_00450C00: only Klaus, ED10 and
-                // physical particles continue while the world remains loaded.
-                // The class-1 proxy, ordinary actors, static programs and
-                // active-pair contacts do not advance in this transition.
-                advance_opening_camera_eye(
-                    &session.cache,
-                    &mut camera,
-                    &mut intro_camera,
-                    elapsed_micros,
-                    config.active_camera,
-                );
-                let effects = v2k_game::intro2_effects::update_intro2_effects(
-                    v2k_game::intro2_effects::Intro2EffectsFrame {
-                        cache: &mut session.cache,
-                        entities: entity_manager
-                            .as_mut()
-                            .expect("retained Intro2 entity manager"),
-                        world_fx: &mut world_fx,
-                        static_damage: &mut static_damage,
-                        scheduler: &mut specialized_actor_tasks,
-                        notifications: &mut gameplay_notifications,
-                        elapsed_micros,
-                        retail_tick,
-                    },
-                );
-                for &entity_id in &effects.unresolved_collision_entity_ids {
-                    report_unresolved_particle_collision(
-                        entity_id,
-                        &mut particle_collision_error_reported,
-                    );
-                }
-                for delivery in &effects.entity_deliveries {
-                    log!("Intro2 closing impact: {delivery:?}");
-                }
-                world_fx.process_pending();
+                post_intro_leg_update!(shell);
                 // 453E00 switches to 4D0918 once Klaus is closed; FUN_004942E0
                 // skips the draw chain of a pass whose tick switched.
                 let switched = shell.take_transition_ready();
                 if !switched {
-                    let prepared_full_frame_sprite = prepare_full_frame_sprite_command(
-                        &*renderer,
-                        &session.cache,
-                        &mut main_base_level_abort.outer_frame_sequence,
-                    );
-                    let klaus = KlausHandoffFrame {
-                        shell,
-                        cache: &session.cache,
-                        colors: &face_colors,
-                        retail_tick,
-                    };
-                    if intro2_final_card {
-                        // The final card's flag (+28A) keeps 53760 on Klaus alone
-                        // until 453EE0 clears it: the black card stays resident.
-                        renderer.begin_scene(RenderScene::World);
-                        renderer.clear(0.0, 0.0, 0.0);
-                        draw_klaus_handoff_overlay(&mut *renderer, klaus);
-                        if let Some(command) = prepared_full_frame_sprite.as_ref() {
-                            draw_prepared_full_frame_sprite_command(&mut *renderer, command);
-                        }
-                        renderer.present();
-                    } else {
-                        // A skipped Intro2: the world, as it stood, under Klaus
-                        // and the skip's flash.
-                        render_opening_cinematic(
-                            &mut *renderer,
-                            &session.cache,
-                            &face_colors,
-                            entity_manager
-                                .as_mut()
-                                .expect("retained Intro2 entity manager"),
-                            &camera,
-                            *elapsed,
-                            menu_fonts.as_ref(),
-                            sky_background.as_ref(),
-                            terrain_frames.as_ref(),
-                            OpeningWorldEffects {
-                                terrain_lights: &mut terrain_lights,
-                                world_fx: &mut world_fx,
-                                explosion_lights: &[],
-                                full_frame_sprite: prepared_full_frame_sprite.as_ref(),
-                                native_viewport: intro_camera.native_viewport(),
-                                world_projection: Some(world_projection),
-                            },
-                            0,
-                            retail_tick,
-                            elapsed_micros,
-                            OpeningCinematicPresentation::ClosingLeg(klaus),
-                        );
-                    }
+                    draw_post_intro_leg!(shell, *elapsed);
                 }
                 play_world_audio(
                     WorldAudioFrame {
