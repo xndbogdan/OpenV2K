@@ -564,6 +564,64 @@ fn general_pair(
     (entities, ids, visit)
 }
 
+/// A dead Type118 holds `407BC0`'s Geyser, whose `+18` contact hook is null:
+/// retail's World 40 pair with a Type94 runs 11AD0 whole. Both bodies take the
+/// collision damage and the fixed geyser stays put.
+#[v2k_test_support::retail_test]
+fn a_geysers_pair_runs_without_a_contact_hook() {
+    let (mut session, mut entities, mut fx) =
+        crate::native_type122::construction_tests::native_fixture_with_player(40);
+    let mut tasks = adopt_authored(&mut entities);
+    let [flyer, geyser] = [94, 118].map(|kind| {
+        entities
+            .iter_all()
+            .find(|e| e.entity_type == kind)
+            .unwrap()
+            .id
+    });
+    assert!(tasks.take_class0_actor_external_mutation(&entities, geyser));
+    let terrain = session.cache.terrain().unwrap().clone();
+    entities
+        .apply_class0_geyser_death(geyser, &terrain)
+        .unwrap();
+    tasks.register_class0_actor(crate::entity::Class0ActorOwner::adopt(&entities, geyser).unwrap());
+    let pair = in_live_order(&entities, flyer, geyser);
+    overlap(&mut entities, &session, pair);
+    let at = actor(&entities, geyser).unwrap().position_raw();
+    let from = actor(&entities, flyer).unwrap().position_raw();
+    let toward =
+        std::array::from_fn::<i32, 3, _>(|axis| i32::from(at[axis]) - i32::from(from[axis]));
+    let length = toward.iter().map(|v| v * v).sum::<i32>().max(1).isqrt();
+    entities
+        .entity_mut(flyer)
+        .unwrap()
+        .set_motion_raw(from, toward.map(|v| (v * 2_000 / length) as i16));
+    let outcome = walk(&mut session, &mut entities, &mut fx, &mut tasks, pair[0]);
+    assert!(
+        outcome.general_stop_lines().is_empty(),
+        "{:?}",
+        outcome.general_stop_lines()
+    );
+    let NativeCaptorPairOutcome::Resolved { visits } = &outcome else {
+        panic!("the pair resolves: {outcome:?}");
+    };
+    let visit = visits
+        .iter()
+        .find(|visit| visit.candidate_id == pair[1])
+        .expect("the touching pair is visited");
+    assert!(
+        matches!(
+            visit.stages.last(),
+            Some(NativeCaptorPairStage::Physical { .. })
+        ),
+        "{visit:?}"
+    );
+    let body = actor(&entities, geyser).unwrap();
+    assert_eq!(body.position_raw(), at);
+    assert_eq!(body.collision.health_raw, RetailRuntimeValue::Known(0));
+    assert_ne!(actor(&entities, flyer).unwrap().position_raw(), from);
+}
+
 /// 259F0 reads a capability-0x2000 body's words only, so a Rolling Boulder
 /// takes the Hive's impact (1CE10) like any other body.
 #[v2k_test_support::retail_test]

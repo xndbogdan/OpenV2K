@@ -323,6 +323,11 @@ callbacks or policy words, so unlike class0 its effective `0x20027` lacks
 Retail's world-40 Type118s read `(25856, -3296, 23552)` and
 `(10752, -2848, 30208)` with `0x08468805` at their first visit.
 
+The geyser's task template zeroes its `+18` contact hook, so A900 skips it and
+11AD0 runs a pair with the dead body whole. The lab killed World 40's second
+one and put a Type94 on it: both bodies took the collision damage (`0x004124AB`
+and `0x004124EC`), and the geyser, a fixed body, stayed put at health zero.
+
 **Type36, Generate Flares.** Class16 runs from birth: `FUN_0040B8B0` clears T
 then S and `FUN_00406300` publishes a Primary with no timeout or private data.
 Its style `0x004C77C8` has no policy words, so coarse visits run E870's walk

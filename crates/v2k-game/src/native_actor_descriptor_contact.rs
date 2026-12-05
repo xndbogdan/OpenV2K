@@ -954,6 +954,8 @@ pub(crate) fn task_has_null_contact(task: &ActorTaskRuntime) -> bool {
             | ActorTaskRuntime::DefenderBall
             // So does 071F0's.
             | ActorTaskRuntime::DefenderDrone
+            // 07BC0's Geyser template zeroes +18 (the dead Type118).
+            | ActorTaskRuntime::Geyser(_)
     )
 }
 
