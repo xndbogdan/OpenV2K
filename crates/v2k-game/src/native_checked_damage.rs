@@ -589,7 +589,9 @@ pub(crate) fn prepare_native_actor_damage_mutation(
     } else {
         crate::shared_fish::allocation_authenticates(manager, id)
     };
-    let quiet_flyer = matches!(entity.entity_type, 15 | 87 | 108 | 41)
+    // Phase 4's craft keeps the same flyer custody.
+    let quiet_flyer = (matches!(entity.entity_type, 15 | 87 | 108 | 41)
+        || entity.is_attract_craft())
         && entity.intro2_flyer_frame_owner.is_some();
     let native_actor = direct_extra
         || native_weapon

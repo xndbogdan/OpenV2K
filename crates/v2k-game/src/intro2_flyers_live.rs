@@ -1238,6 +1238,7 @@ impl Intro2FlyerSchedulerOwner {
             && !type41::acquiring_graph_authenticates(entity)
             && !type41::fleeing_graph_authenticates(entity)
             && !type41::dying_graph_authenticates(entity)
+            && !craft_wreck_graph_authenticates(entity)
         {
             return Err(Intro2FlyerSchedulerAdoptionError::GraphUnavailable {
                 entity_id: entity.id,
@@ -1382,6 +1383,21 @@ fn intro2_flyer_acquiring_graph_authenticates(entity: &Entity) -> bool {
             Some(ActorTaskRuntime::TargetAcquisition(_))
         )
         && entity.actor_task_state(ActorTaskSlot::Tertiary).is_none()
+}
+
+/// Phase 4's dead craft: the Dying bounce over cleared slots, its 3000 ms
+/// timed object held by the wreck.
+fn craft_wreck_graph_authenticates(entity: &Entity) -> bool {
+    flyer_identity_authenticates(entity)
+        && entity
+            .intro2_flyer_frame_owner
+            .is_some_and(|owner| owner.craft_wreck.is_some())
+        && matches!(entity.current_behavior_context,
+            RetailRuntimeValue::Known(Some(context))
+                if context.active_style().style_address() == 0x004c_daa8)
+        && ActorTaskSlot::IN_RETAIL_TICK_ORDER
+            .into_iter()
+            .all(|slot| entity.actor_tasks.task_in_slot(slot).is_none())
 }
 
 fn intro2_flyer_aimless_graph_authenticates(entity: &Entity) -> bool {

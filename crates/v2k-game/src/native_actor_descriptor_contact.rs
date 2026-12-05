@@ -346,7 +346,7 @@ fn commit_plan(
                     .unwrap()
                     .sub_d_runtime
             }
-            14 | 15 | 39 | 41 | 51 | 87 | 108 => {
+            14 | 15 | 39 | 41 | 46 | 51 | 87 | 108 => {
                 &mut entity
                     .intro2_flyer_frame_owner
                     .as_mut()
@@ -578,10 +578,14 @@ fn contact_topology(
         });
     }
     let fish = crate::shared_fish::is_shared_fish_type(entity.entity_type);
-    let flying = matches!(
-        entity.entity_type,
-        13 | 14 | 15 | 39 | 41 | 51 | 87 | 108 | 10 | 5 | 80 | 126 | 55 | 81 | 29 | 11 | 57
-    );
+    // Phase 4's craft: a G flyer that keeps type 46's Sub-A, which 01A20's A
+    // branch reverses as a walker's.
+    let craft = entity.is_attract_craft();
+    let flying = craft
+        || matches!(
+            entity.entity_type,
+            13 | 14 | 15 | 39 | 41 | 51 | 87 | 108 | 10 | 5 | 80 | 126 | 55 | 81 | 29 | 11 | 57
+        );
     let person = matches!(entity.entity_type, 9 | 123)
         || NativeWorkerProfile::from_entity_type(entity.entity_type).is_some()
         || NativeFourChoiceProfile::from_entity_type(entity.entity_type).is_some();
@@ -600,7 +604,7 @@ fn contact_topology(
         || !animation_presence_matches
         || if fish {
             !crate::shared_fish::is_fish_topology(topology)
-        } else if flying {
+        } else if flying && !craft {
             topology.sub_a || topology.sub_f
         } else {
             !topology.sub_a || topology.sub_f
@@ -608,7 +612,7 @@ fn contact_topology(
     {
         return Err(Error::Runtime("native descriptor component shape"));
     }
-    let sub_a = if fish || flying {
+    let sub_a = if fish || (flying && !craft) {
         if entity.sub_a_propulsion_runtime != RetailRuntimeValue::Known(None)
             || metadata.sub_a_propulsion_descriptor != RetailRuntimeValue::Known(None)
         {
@@ -642,7 +646,7 @@ fn contact_topology(
             12 | 127 => entity.native_type12_runtime.is_none(),
             31 | 105 | 73 | 109 => entity.native_type31_runtime.is_none(),
             13 => entity.intro2_type13_common_mover_runtime.is_none(),
-            14 | 15 | 39 | 41 | 51 | 87 | 108 => entity.intro2_flyer_frame_owner.is_none(),
+            14 | 15 | 39 | 41 | 46 | 51 | 87 | 108 => entity.intro2_flyer_frame_owner.is_none(),
             10 | 5 | 80 | 126 | 55 | 81 | 29 | 11 => entity.intro2_type10_runtime.is_none(),
             57 => entity.intro2_type57_runtime.is_none(),
             17 => entity.type17_sub_d_runtime.is_none(),
@@ -767,6 +771,7 @@ pub(crate) fn completed_contact_owner(
                 || tasks.prepare_native_actor_mutation(manager, id)
         }
         15 | 41 | 87 | 108 => tasks.intro2_flyer_completed_owner(manager, id),
+        46 if entity.is_attract_craft() => tasks.intro2_flyer_completed_owner(manager, id),
         // A class1 flyer's corpse keeps only its Finished receipt until 14990.
         14 | 39 => {
             crate::class49_death::finished_terminal_hit_authenticates(manager, id)
@@ -812,6 +817,14 @@ fn allocation_authenticates(manager: &EntityManager, id: u32, kind: u32) -> bool
             .iter_all()
             .find(|entity| entity.id == id)
             .is_some_and(crate::intro2_flyers_live::flyer_identity_authenticates),
+        // Phase 4's craft: the same constructor with type 51's list.
+        46 => manager
+            .iter_all()
+            .find(|entity| entity.id == id)
+            .is_some_and(|entity| {
+                entity.is_attract_craft()
+                    && crate::intro2_flyers_live::flyer_identity_authenticates(entity)
+            }),
         kind if NativeWorkerProfile::from_entity_type(kind).is_some() => {
             crate::intro2_type8::intro2_type8_manager_allocation_authenticates(manager, id)
         }

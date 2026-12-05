@@ -1,0 +1,637 @@
+//! Phase 4's craft against retail's lab: attract row 11 (world 26), whose
+//! craft a shot kills at pass 29063 (tick 22201).
+
+use super::*;
+use crate::actor_task_owner::ActorTaskSlot;
+use crate::entity_collision_state::EntityTypeRuntimeMetadata;
+use crate::gameplay_notifications::GameplayNotifications;
+use crate::intro2_contacts::Intro2ContactFrame;
+use crate::intro2_flyer_contacts::resolve_native_flyer_contacts_with_playing;
+use crate::intro2_flyers_live::{
+    tick_intro2_flyer_scheduler_owner, Intro2FlyerFrame, Intro2FlyerSchedulerOwner,
+};
+use crate::native_actor_capture::pair::PlayingPlayerContact;
+use crate::player_hull::PlayerHull;
+use crate::session::GameSession;
+use crate::specialized_actor_task_production::SpecializedActorTaskScheduler;
+use crate::static_damage::StaticDamageScheduler;
+
+/// Retail's craft at the start of passes 29064..=29142: position and velocity
+/// words (`+96`, `+9C`). Its attitude stays `(4572, 0ACC, FD17)`.
+const WRECK: [([i16; 3], [i16; 3]); 79] = [
+    ([-29463, -1114, 32513], [1529, -658, -872]),
+    ([-29434, -1128, 32496], [1526, -685, -870]),
+    ([-29405, -1142, 32479], [1523, -712, -868]),
+    ([-29377, -1157, 32462], [1520, -739, -866]),
+    ([-29349, -1172, 32445], [1517, -766, -864]),
+    ([-29321, -1188, 32428], [1514, -793, -862]),
+    ([-29293, -1204, 32411], [1511, -820, -860]),
+    ([-29265, -1221, 32394], [1508, -847, -858]),
+    ([-29237, -1238, 32377], [1505, -873, -856]),
+    ([-29209, -1256, 32360], [1502, -899, -854]),
+    ([-29181, -1274, 32343], [1499, -925, -852]),
+    ([-29153, -1293, 32326], [1496, -951, -850]),
+    ([-29125, -1312, 32309], [1493, -977, -848]),
+    ([-29097, -1332, 32292], [1490, -1003, -846]),
+    ([-29069, -1352, 32275], [1487, -1029, -844]),
+    ([-29041, -1373, 32258], [1484, -1055, -842]),
+    ([-29013, -1394, 32241], [1481, -1081, -840]),
+    ([-28985, -1416, 32225], [1478, -1107, -838]),
+    ([-28957, -1438, 32209], [1475, -1133, -836]),
+    ([-28929, -1461, 32193], [1472, -1159, -834]),
+    ([-28901, -1484, 32177], [1469, -1185, -832]),
+    ([-28874, -1508, 32161], [1466, -1211, -830]),
+    ([-28847, -1532, 32145], [1463, -1237, -828]),
+    ([-28820, -1557, 32129], [1460, -1263, -826]),
+    ([-28793, -1582, 32113], [1457, -1289, -824]),
+    ([-28766, -1608, 32097], [1454, -1314, -822]),
+    ([-28739, -1634, 32081], [1451, -1339, -820]),
+    ([-28712, -1661, 32065], [1448, -1364, -818]),
+    ([-28685, -1688, 32049], [1445, -1389, -816]),
+    ([-28658, -1715, 32033], [1442, -1414, -814]),
+    ([-28631, -1743, 32017], [1439, -1439, -812]),
+    ([-28604, -1771, 32001], [1436, -1464, -810]),
+    ([-28577, -1800, 31985], [1433, -1489, -808]),
+    ([-28550, -1829, 31969], [1430, -1514, -806]),
+    ([-28523, -1859, 31953], [1427, -1539, -804]),
+    ([-28496, -1889, 31937], [1424, -1564, -802]),
+    ([-28469, -1920, 31921], [1421, -1589, -800]),
+    ([-28442, -1951, 31905], [1418, -1614, -798]),
+    ([-28416, -1983, 31895], [1415, -1639, 398]),
+    ([-28390, -2015, 31902], [1412, -1664, 398]),
+    ([-28364, -2048, 31909], [1409, -1689, 398]),
+    ([-28338, -2081, 31916], [1406, -1714, 398]),
+    ([-28312, -2112, 31923], [1403, 1000, 398]),
+    ([-28286, -2094, 31930], [1400, 969, 398]),
+    ([-28260, -2077, 31937], [1397, 938, 398]),
+    ([-28234, -2060, 31944], [1394, 907, 398]),
+    ([-28208, -2044, 31951], [1391, 876, 398]),
+    ([-28182, -2028, 31958], [1388, 846, 398]),
+    ([-28156, -2013, 31965], [1385, 816, 398]),
+    ([-28130, -1999, 31972], [1382, 786, 398]),
+    ([-28104, -1985, 31979], [1379, 756, 398]),
+    ([-28078, -1972, 31986], [1376, 726, 398]),
+    ([-28052, -1959, 31993], [1373, 696, 398]),
+    ([-28026, -1947, 32000], [1370, 666, 398]),
+    ([-28000, -1935, 32007], [1367, 636, 398]),
+    ([-27974, -1924, 32014], [1364, 606, 398]),
+    ([-27949, -1914, 32021], [1361, 576, 398]),
+    ([-27924, -1904, 32028], [1358, 546, 398]),
+    ([-27899, -1895, 32035], [1355, 516, 398]),
+    ([-27874, -1886, 32042], [1352, 486, 398]),
+    ([-27849, -1878, 32049], [1349, 456, 398]),
+    ([-27824, -1870, 32056], [1346, 427, 398]),
+    ([-27799, -1863, 32063], [1343, 398, 398]),
+    ([-27774, -1856, 32070], [1340, 369, 398]),
+    ([-27749, -1850, 32077], [1337, 340, 398]),
+    ([-27724, -1845, 32084], [1334, 311, 398]),
+    ([-27699, -1840, 32091], [1331, 282, 398]),
+    ([-27674, -1836, 32098], [1328, 253, 398]),
+    ([-27649, -1832, 32105], [1325, 224, 398]),
+    ([-27624, -1829, 32112], [1322, 195, 398]),
+    ([-27599, -1826, 32119], [1319, 166, 398]),
+    ([-27574, -1824, 32126], [1316, 137, 398]),
+    ([-27549, -1822, 32133], [1313, 108, 398]),
+    ([-27525, -1821, 32140], [1310, 79, 398]),
+    ([-27501, -1821, 32147], [1308, 50, 398]),
+    ([-27477, -1821, 32154], [1306, 21, 398]),
+    ([-27453, -1822, 32161], [1304, -7, 398]),
+    ([-27429, -1823, 32168], [1302, -35, 398]),
+    ([-27405, -1825, 32175], [1300, -63, 398]),
+];
+
+fn world26() -> (GameSession, EntityManager, WorldFx, u32) {
+    attract_world(11, 26)
+}
+
+fn attract_world(row: usize, logical_world: u16) -> (GameSession, EntityManager, WorldFx, u32) {
+    let row = crate::attract_demo::ATTRACT_ROWS[row];
+    assert_eq!(u16::from(row.logical_world), logical_world);
+    let mut session = GameSession::init(&v2k_test_support::retail_dir()).unwrap();
+    session.load_auxiliary_ovl(3, 1).unwrap();
+    session.load_level_by_id(row.overlay_id(), 1).unwrap();
+    let metadata: Vec<_> = (0..session.cache.global_entity_model_table().len())
+        .map(|id| {
+            EntityTypeRuntimeMetadata::from_section12(session.cache.global_entity_type(id).unwrap())
+        })
+        .collect();
+    let terrain = session.cache.terrain().unwrap();
+    let mut world_fx = WorldFx::new();
+    let manager = EntityManager::from_authored_world(
+        AuthoredWorldConstruction {
+            level: session.cache.level_desc().unwrap(),
+            logical_world_index: i32::from(row.logical_world),
+            type_metadata: &metadata,
+            player_arrival: None,
+            retail_tick: 0,
+            resources: EntityConstructionResources {
+                terrain: Some(terrain),
+                terrain_objects: session.cache.terrain_objects(),
+                model_extent_raw: Some(&|id| session.cache.global_model(id).map(|m| m.radius)),
+            },
+        }
+        .with_attract(
+            0,
+            AttractWorld {
+                craft: Some(AttractCraftArrival {
+                    position_raw: row.player_position_raw(terrain),
+                    self_righting: 9,
+                    sub_e_record: None,
+                }),
+            },
+        ),
+        &mut world_fx,
+    )
+    .unwrap();
+    let craft = manager.attract_craft_id().unwrap();
+    (session, manager, world_fx, craft)
+}
+
+fn wreck_next_burst(manager: &EntityManager, craft: u32) -> i32 {
+    manager
+        .iter_all()
+        .find(|entity| entity.id == craft)
+        .and_then(|entity| entity.intro2_flyer_frame_owner)
+        .and_then(|owner| owner.craft_wreck)
+        .unwrap()
+        .next_burst_retail_tick
+}
+
+/// The wreck's visit (gravity, drag, motion) then its 11AD0 contacts, pass
+/// by pass from retail's death to pass 29141: the static hit at 29101
+/// (`FUN_00447C90`, then 11760 turns VZ), and the ground at 29105, whose
+/// `FUN_00447AF0` bursts (the `+208` clock 22203 is due), reseeds from the
+/// LCG word retail held (`128A9470`: 22243 + 3) and sets VY = 1000.
+#[v2k_test_support::retail_test]
+fn the_attract_craft_wreck_bounces_as_retails() {
+    let (mut session, mut manager, mut fx, craft) = world26();
+    let owner = Intro2FlyerSchedulerOwner::adopt_published(
+        manager
+            .iter_all()
+            .find(|entity| entity.id == craft)
+            .unwrap(),
+    )
+    .unwrap();
+    // Retail's craft at pass 29063 (state 06C78825, health 6000).
+    let entity = manager.entity_mut(craft).unwrap();
+    entity
+        .collision
+        .state_flags_at_0x08
+        .overwrite(u32::MAX, 0x06C7_8825);
+    entity.collision.health_raw = RetailRuntimeValue::Known(6000);
+    entity.set_rotation_heading_pitch_roll_raw([0x4672, 0x1B34, 0xFDDBu16 as i16]);
+    entity.apply_d720_euler_body_basis();
+    entity.set_motion_raw([-29490, -1098, 32524], [1436, -844, -576]);
+    let mut hull = PlayerHull::default();
+    let mut tasks = SpecializedActorTaskScheduler::new();
+    let mut notifications = GameplayNotifications::new();
+    let mut static_damage = StaticDamageScheduler::new();
+    // 410C10 -> 447280 at tick 22201: the burst, then the +208 seed.
+    fx.set_shared_retail_random_state(0x57D6_B754);
+    manager
+        .kill_attract_craft(
+            craft,
+            PlayerCheckedDamageFrame {
+                tasks: &mut tasks,
+                hull: &mut hull,
+                resources: &session.cache,
+                world_fx: &mut fx,
+                retail_tick: 22201,
+                notifications: &mut notifications,
+                extra_lives: 0,
+            },
+        )
+        .unwrap();
+    assert_eq!(fx.shared_retail_random_state(), 0x59DE_206E);
+    assert_eq!(wreck_next_burst(&manager, craft), 22203);
+    // The shot's impact reaction moved it; the wreck keeps this attitude.
+    let entity = manager.entity_mut(craft).unwrap();
+    entity.set_rotation_heading_pitch_roll_raw([0x4572, 0x0ACC, 0xFD17u16 as i16]);
+    entity.apply_d720_euler_body_basis();
+    entity.set_motion_raw(WRECK[0].0, WRECK[0].1);
+
+    let mut owner = owner;
+    let mut static_hits = Vec::new();
+    let mut solid_hits = Vec::new();
+    for (pass, expected) in (29064..).zip(&WRECK[1..]) {
+        let tick = pass - 29063 + 22201;
+        let visit = tick_intro2_flyer_scheduler_owner(
+            &mut manager,
+            owner,
+            Intro2FlyerFrame {
+                resources: &session.cache,
+                elapsed_micros: 20_000,
+                global_elapsed_micros: 20_000,
+                retail_tick: tick,
+            },
+            &mut fx,
+        );
+        owner = visit
+            .retained_owner
+            .expect("the wreck outlives these passes");
+        tasks.register_intro2_flyer(owner);
+        if tick == 22243 {
+            fx.set_shared_retail_random_state(0x128A_9470);
+        }
+        let contacts = resolve_native_flyer_contacts_with_playing(
+            &mut Intro2ContactFrame {
+                entities: &mut manager,
+                resources: &mut session.cache,
+                world_fx: &mut fx,
+                static_damage: &mut static_damage,
+                notifications: &mut notifications,
+                retail_tick: tick,
+                actor_tasks: &mut tasks,
+            },
+            craft,
+            Some(PlayingPlayerContact {
+                hull: &mut hull,
+                extra_lives: RetailRuntimeValue::Known(0),
+                craft: None,
+            }),
+        );
+        assert!(
+            !contacts.blocks_later_contacts(),
+            "pass {pass}: {contacts:?}"
+        );
+        if matches!(
+            contacts.surface,
+            crate::intro2_flyer_contacts::Intro2FlyerContactOutcome::Applied {
+                solid_contact: true,
+                ..
+            }
+        ) {
+            solid_hits.push(pass);
+        }
+        if matches!(
+            contacts.static_contact,
+            Some(crate::native_ground_actor::contact::NativeGroundContactOutcome::Applied(_))
+        ) {
+            static_hits.push(pass);
+        }
+        if tick == 22243 {
+            assert_eq!(wreck_next_burst(&manager, craft), 22246);
+        }
+        let entity = manager
+            .iter_all()
+            .find(|entity| entity.id == craft)
+            .unwrap();
+        assert_eq!(
+            (entity.position_raw(), entity.velocity_raw()),
+            *expected,
+            "after pass {pass}"
+        );
+        assert!(ActorTaskSlot::IN_RETAIL_TICK_ORDER
+            .into_iter()
+            .all(|slot| entity.actor_tasks.task_in_slot(slot).is_none()));
+    }
+    assert_eq!(static_hits, [29101]);
+    assert_eq!(solid_hits, [29105]);
+}
+
+/// Retail's lab, attract row 11 (world 26) pass 169966 (tick 141298): the
+/// craft shoots a Type39 whose death blast (type 39's record `+50..+67`,
+/// origin below) reaches the craft through `FUN_00414AE0` ->
+/// `FUN_00414E10`. `FUN_004484A0` passes 3936 unchanged and draws nothing.
+/// With the craft's health set to 100 first, `FUN_00414E90` ->
+/// `FUN_00410C10` -> `FUN_00447280` follow, from LCG word `415600E3` to
+/// `14FDCE75`, leaving state `06C7C825`.
+fn blast_on_craft(health: i32) -> (EntityManager, WorldFx, u32, Vec<u32>) {
+    let (mut session, mut manager, mut fx, craft) = world26();
+    let header = &session.cache.global_entity_type(39).unwrap().raw_header;
+    let word = |at: usize| i16::from_le_bytes(header[at..at + 2].try_into().unwrap());
+    let dword = |at: usize| i32::from_le_bytes(header[at..at + 4].try_into().unwrap());
+    let template = crate::radial_damage::RadialDamageTemplate {
+        inner_radius_raw: word(0x50),
+        outer_radius_raw: word(0x52),
+        impulse_raw: dword(0x54),
+        packet: crate::damage::DamagePacket {
+            channels: [dword(0x58), dword(0x5c)],
+            amounts_raw: [dword(0x60), dword(0x64)],
+        },
+        trailing_raw: [39, 0],
+    };
+    // Retail's template words at 001AFA8C.
+    assert_eq!(
+        (
+            template.inner_radius_raw,
+            template.outer_radius_raw,
+            template.impulse_raw
+        ),
+        (512, 1024, 2000)
+    );
+    assert_eq!(template.packet.channels, [1, 3]);
+    // The craft after its visit (pass 169967's position) with the lab's
+    // health and an empty buffer.
+    let entity = manager.entity_mut(craft).unwrap();
+    entity
+        .collision
+        .state_flags_at_0x08
+        .overwrite(u32::MAX, 0x06C7_8825);
+    entity.collision.health_raw = RetailRuntimeValue::Known(health);
+    entity.collision.pre_health_damage_buffer_raw = RetailRuntimeValue::Known(0);
+    entity.set_rotation_heading_pitch_roll_raw([0x2690, 0x2063, 0x07AB]);
+    entity.apply_d720_euler_body_basis();
+    entity.set_motion_raw([-28485, -496, -26350], [1371, -222, 1371]);
+    let mut tasks = SpecializedActorTaskScheduler::new();
+    tasks.register_intro2_flyer(
+        Intro2FlyerSchedulerOwner::adopt_published(
+            manager
+                .iter_all()
+                .find(|entity| entity.id == craft)
+                .unwrap(),
+        )
+        .unwrap(),
+    );
+    let mut hull = PlayerHull::default();
+    let mut notifications = GameplayNotifications::new();
+    let mut static_damage = StaticDamageScheduler::new();
+    fx.set_shared_retail_random_state(0x4156_00E3);
+    let outcome = tasks.apply_playing_radial_damage(
+        crate::specialized_actor_task_production::PlayingRadialFrame {
+            entities: &mut manager,
+            player_hull: &mut hull,
+            extra_lives: RetailRuntimeValue::Known(0),
+            origin_raw: [-28199, -976, -26052],
+            template,
+            world_fx: &mut fx,
+            notifications: &mut notifications,
+            retail_tick: 141298,
+            resources: &mut session.cache,
+            static_damage: &mut static_damage,
+            active_terminal_calls: Vec::new(),
+        },
+    );
+    assert!(outcome.blocked.is_none(), "{outcome:?}");
+    (manager, fx, craft, outcome.completed_target_ids)
+}
+
+#[v2k_test_support::retail_test]
+fn a_blast_takes_retails_amount_from_the_attract_craft() {
+    let (manager, _, craft, targets) = blast_on_craft(4000);
+    assert_eq!(targets, [craft]);
+    let entity = manager
+        .iter_all()
+        .find(|entity| entity.id == craft)
+        .unwrap();
+    assert_eq!(
+        entity.collision.health_raw,
+        RetailRuntimeValue::Known(4000 - 3936)
+    );
+}
+
+#[v2k_test_support::retail_test]
+fn a_lethal_blast_wrecks_the_attract_craft_as_retails() {
+    let (manager, fx, craft, targets) = blast_on_craft(100);
+    assert_eq!(targets, [craft]);
+    let entity = manager
+        .iter_all()
+        .find(|entity| entity.id == craft)
+        .unwrap();
+    assert_eq!(entity.collision.health_raw, RetailRuntimeValue::Known(0));
+    assert_eq!(
+        entity.collision.state_flags_at_0x08.masked(u32::MAX),
+        RetailRuntimeValue::Known(0x06C7_C825)
+    );
+    assert!(entity
+        .intro2_flyer_frame_owner
+        .is_some_and(|owner| owner.craft_wreck.is_some()));
+    assert_eq!(fx.shared_retail_random_state(), 0x14FD_CE75);
+}
+
+/// Retail's lab, attract row 11 (world 26) pass 29063 (tick 22201): a Type103
+/// shot (`FUN_00410EB0`, packet `004CC090`: channels 2 and 3, 4000 and 1500)
+/// hits the craft at health 6000. The hit draws 8 words before
+/// `FUN_00415040` (entry `1A9C250C`, then `57D6B754`), which takes 6800
+/// through `FUN_004484A0` and kills it with nothing drawn in between.
+#[v2k_test_support::retail_test]
+fn a_lethal_shot_wrecks_the_attract_craft_as_retails() {
+    let (mut session, mut manager, mut fx, craft) = world26();
+    let mut tasks = SpecializedActorTaskScheduler::new();
+    tasks.register_intro2_flyer(
+        Intro2FlyerSchedulerOwner::adopt_published(
+            manager
+                .iter_all()
+                .find(|entity| entity.id == craft)
+                .unwrap(),
+        )
+        .unwrap(),
+    );
+    let entity = manager.entity_mut(craft).unwrap();
+    entity
+        .collision
+        .state_flags_at_0x08
+        .overwrite(u32::MAX, 0x06C7_8825);
+    entity.collision.health_raw = RetailRuntimeValue::Known(6000);
+    entity.collision.pre_health_damage_buffer_raw = RetailRuntimeValue::Known(0);
+    entity.set_rotation_heading_pitch_roll_raw([0x4672, 0x1B34, 0xFDDBu16 as i16]);
+    entity.apply_d720_euler_body_basis();
+    entity.set_motion_raw([-29490, -1098, 32524], [1436, -844, -576]);
+    let mut hull = PlayerHull::default();
+    let mut notifications = GameplayNotifications::new();
+    let mut static_damage = StaticDamageScheduler::new();
+    fx.set_shared_retail_random_state(0x1A9C_250C);
+    let outcome = crate::shared_actor_impact::apply_playing_actor_particle_hit(
+        crate::shared_actor_impact::PlayingActorImpactFrame {
+            resources: &mut session.cache,
+            entities: &mut manager,
+            world_fx: &mut fx,
+            scheduler: &mut tasks,
+            notifications: &mut notifications,
+            static_damage: &mut static_damage,
+            player_hull: &mut hull,
+            extra_lives: RetailRuntimeValue::Known(0),
+            retail_tick: 22201,
+        },
+        crate::world_fx::ParticleEntityImpact {
+            no_packet: false,
+            source_particle_class: 16,
+            impact_position_argument_va: 0,
+            target_entity_id: craft,
+            position_world: [0.; 3],
+            velocity_raw: [0, 0, 8192],
+            damage: Some(crate::world_fx::BallisticDamageRequest {
+                packet: crate::damage::DamagePacket {
+                    channels: [2, 3],
+                    amounts_raw: [4000, 1500],
+                },
+                source_entity_type_at_birth: Some(103),
+                source_owner_id: Some(2),
+            }),
+        },
+    )
+    .unwrap();
+    assert!(outcome.applied(), "{outcome:?}");
+    let entity = manager
+        .iter_all()
+        .find(|entity| entity.id == craft)
+        .unwrap();
+    assert_eq!(entity.collision.health_raw, RetailRuntimeValue::Known(0));
+    assert!(entity
+        .intro2_flyer_frame_owner
+        .is_some_and(|owner| owner.craft_wreck.is_some()));
+    assert_eq!(fx.shared_retail_random_state(), 0x59DE_206E);
+    assert_eq!(wreck_next_burst(&manager, craft), 22203);
+}
+
+/// The same shot at health 7000: 6800 taken, as retail's `415040` returned.
+#[v2k_test_support::retail_test]
+fn a_shot_takes_retails_amount_from_the_attract_craft() {
+    let (mut session, mut manager, mut fx, craft) = world26();
+    let mut tasks = SpecializedActorTaskScheduler::new();
+    tasks.register_intro2_flyer(
+        Intro2FlyerSchedulerOwner::adopt_published(
+            manager
+                .iter_all()
+                .find(|entity| entity.id == craft)
+                .unwrap(),
+        )
+        .unwrap(),
+    );
+    let entity = manager.entity_mut(craft).unwrap();
+    entity.collision.health_raw = RetailRuntimeValue::Known(7000);
+    entity.collision.pre_health_damage_buffer_raw = RetailRuntimeValue::Known(0);
+    let mut hull = PlayerHull::default();
+    let mut notifications = GameplayNotifications::new();
+    let mut static_damage = StaticDamageScheduler::new();
+    let outcome = crate::shared_actor_impact::apply_playing_actor_particle_hit(
+        crate::shared_actor_impact::PlayingActorImpactFrame {
+            resources: &mut session.cache,
+            entities: &mut manager,
+            world_fx: &mut fx,
+            scheduler: &mut tasks,
+            notifications: &mut notifications,
+            static_damage: &mut static_damage,
+            player_hull: &mut hull,
+            extra_lives: RetailRuntimeValue::Known(0),
+            retail_tick: 22201,
+        },
+        crate::world_fx::ParticleEntityImpact {
+            no_packet: false,
+            source_particle_class: 16,
+            impact_position_argument_va: 0,
+            target_entity_id: craft,
+            position_world: [0.; 3],
+            velocity_raw: [0, 0, 8192],
+            damage: Some(crate::world_fx::BallisticDamageRequest {
+                packet: crate::damage::DamagePacket {
+                    channels: [2, 3],
+                    amounts_raw: [4000, 1500],
+                },
+                source_entity_type_at_birth: Some(103),
+                source_owner_id: Some(2),
+            }),
+        },
+    )
+    .unwrap();
+    assert!(outcome.applied(), "{outcome:?}");
+    let entity = manager
+        .iter_all()
+        .find(|entity| entity.id == craft)
+        .unwrap();
+    assert_eq!(entity.collision.health_raw, RetailRuntimeValue::Known(200));
+}
+
+/// Retail's lab, attract row 7 (world 12) pass 19040 (tick 13826): the
+/// craft's only damaging hit on the ground or a static in 240,000 demo
+/// passes, here a static model. The Primary's hook `FUN_00402CA0` draws two
+/// words (`A2BE6F0C` to `6FC655E6`); `FUN_00411760` (read on entry below)
+/// returns 551 into `FUN_00415040`, `FUN_004484A0` passes it and nothing
+/// draws until `FUN_00410C10`. With health 256 the wreck follows to
+/// `036E0390`, at pass 19041's pose.
+fn crash(
+    health: i32,
+) -> (
+    EntityManager,
+    WorldFx,
+    u32,
+    crate::intro2_flyer_contacts::NativeFlyerContactOutcome,
+) {
+    let (mut session, mut manager, mut fx, craft) = attract_world(7, 12);
+    let mut tasks = SpecializedActorTaskScheduler::new();
+    tasks.register_intro2_flyer(
+        Intro2FlyerSchedulerOwner::adopt_published(
+            manager
+                .iter_all()
+                .find(|entity| entity.id == craft)
+                .unwrap(),
+        )
+        .unwrap(),
+    );
+    let entity = manager.entity_mut(craft).unwrap();
+    entity
+        .collision
+        .state_flags_at_0x08
+        .overwrite(u32::MAX, 0x06C7_8825);
+    entity.collision.health_raw = RetailRuntimeValue::Known(health);
+    entity.collision.pre_health_damage_buffer_raw = RetailRuntimeValue::Known(0);
+    entity.set_rotation_heading_pitch_roll_raw([7239, 9399, -19]);
+    entity.apply_d720_euler_body_basis();
+    entity.set_motion_raw([-10465, -2151, 8971], [1544, 121, 1536]);
+    let mut hull = PlayerHull::default();
+    let mut notifications = GameplayNotifications::new();
+    let mut static_damage = StaticDamageScheduler::new();
+    fx.set_shared_retail_random_state(0xA2BE_6F0C);
+    let contacts = resolve_native_flyer_contacts_with_playing(
+        &mut Intro2ContactFrame {
+            entities: &mut manager,
+            resources: &mut session.cache,
+            world_fx: &mut fx,
+            static_damage: &mut static_damage,
+            notifications: &mut notifications,
+            retail_tick: 13826,
+            actor_tasks: &mut tasks,
+        },
+        craft,
+        Some(PlayingPlayerContact {
+            hull: &mut hull,
+            extra_lives: RetailRuntimeValue::Known(0),
+            craft: None,
+        }),
+    );
+    assert!(!contacts.blocks_later_contacts(), "{contacts:?}");
+    (manager, fx, craft, contacts)
+}
+
+#[v2k_test_support::retail_test]
+fn a_crash_takes_retails_amount_from_the_attract_craft() {
+    let (manager, fx, craft, contacts) = crash(1000);
+    assert_eq!(fx.shared_retail_random_state(), 0x6FC6_55E6);
+    let Some(crate::native_ground_actor::contact::NativeGroundContactOutcome::Applied(hit)) =
+        contacts.static_contact
+    else {
+        panic!("{contacts:?}");
+    };
+    assert_eq!(hit.contact.normal_q12, [-3884, 154, -1309]);
+    assert_eq!(hit.actor_damage.unwrap().filtered_damage_raw, 551);
+    let entity = manager
+        .iter_all()
+        .find(|entity| entity.id == craft)
+        .unwrap();
+    assert_eq!(
+        entity.collision.health_raw,
+        RetailRuntimeValue::Known(1000 - 551)
+    );
+}
+
+#[v2k_test_support::retail_test]
+fn a_lethal_crash_wrecks_the_attract_craft_as_retails() {
+    let (manager, fx, craft, _) = crash(256);
+    let entity = manager
+        .iter_all()
+        .find(|entity| entity.id == craft)
+        .unwrap();
+    assert_eq!(entity.collision.health_raw, RetailRuntimeValue::Known(0));
+    assert_eq!(
+        entity.collision.state_flags_at_0x08.masked(u32::MAX),
+        RetailRuntimeValue::Known(0x06C7_C825)
+    );
+    assert!(entity
+        .intro2_flyer_frame_owner
+        .is_some_and(|owner| owner.craft_wreck.is_some()));
+    assert_eq!(fx.shared_retail_random_state(), 0x036E_0390);
+    assert_eq!(
+        (entity.position_raw(), entity.velocity_raw()),
+        ([-10493, -2150, 8961], [-1231, 231, 601])
+    );
+}

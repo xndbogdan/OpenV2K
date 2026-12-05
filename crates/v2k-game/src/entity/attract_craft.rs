@@ -31,6 +31,14 @@ pub struct AttractWorld {
     pub craft: Option<AttractCraftArrival>,
 }
 
+impl Entity {
+    /// Phase 4's craft, living or a wreck: the one type-46 body a flyer
+    /// owner runs.
+    pub fn is_attract_craft(&self) -> bool {
+        self.entity_type == TYPE46_ENTITY_TYPE && self.intro2_flyer_frame_owner.is_some()
+    }
+}
+
 impl EntityManager {
     /// The world was built in phase 4 (`FUN_00456F10() == 4`).
     pub fn session_phase_4(&self) -> bool {
@@ -44,11 +52,7 @@ impl EntityManager {
         }
         self.entities
             .iter()
-            .find(|entity| {
-                entity.active
-                    && entity.entity_type == TYPE46_ENTITY_TYPE
-                    && entity.intro2_flyer_frame_owner.is_some()
-            })
+            .find(|entity| entity.active && entity.is_attract_craft())
             .map(|entity| entity.id)
     }
 
@@ -70,6 +74,8 @@ impl EntityManager {
         arrival: AttractCraftArrival,
         resources: EntityConstructionResources<'_>,
         world_fx: &mut WorldFx,
+        retail_tick: u32,
+        waves_enabled: bool,
     ) -> Result<u32, String> {
         let metadata = flyer_runtime_metadata(self, TYPE46_ENTITY_TYPE)
             .ok_or("missing type 46/51 metadata")?;
@@ -86,6 +92,14 @@ impl EntityManager {
                 position_raw: controller.position_raw,
                 objective: false,
             },
+        );
+        // 104B0 classifies the body against sea and wave where it is built.
+        super::fill_constructor_surface_bits(
+            &mut entity,
+            controller.position_raw,
+            terrain,
+            retail_tick,
+            waves_enabled,
         );
         // Not the port's player: Player Control and its keys are phase 5's.
         entity.kind = EntityKind::Unknown(TYPE46_ENTITY_TYPE);
@@ -266,6 +280,56 @@ impl EntityManager {
         Ok(())
     }
 
+    /// `FUN_00447AF0`, the Dying bounce's ground and water hooks on phase 4's
+    /// wreck: the controller lookup passes and the pad feedback is a PC
+    /// no-op; a due `+208` clock (strictly below the tick) bursts
+    /// (`FUN_004475F0`, half the active model's radius) and reseeds; then
+    /// VY = 1000.
+    pub(crate) fn bounce_attract_craft_wreck(
+        &mut self,
+        id: u32,
+        resources: &crate::resource_cache::ResourceCache,
+        world_fx: &mut WorldFx,
+        retail_tick: u32,
+    ) -> Result<(), &'static str> {
+        let entity = self
+            .entities
+            .iter_mut()
+            .find(|entity| entity.id == id && entity.is_attract_craft())
+            .ok_or("attract craft")?;
+        let position = entity.position_raw();
+        let extent = entity
+            .model_index
+            .and_then(|model| resources.global_model(model))
+            .ok_or("wreck model")?
+            .radius
+            >> 1;
+        let wreck = entity
+            .intro2_flyer_frame_owner
+            .as_mut()
+            .and_then(|owner| owner.craft_wreck.as_mut())
+            .ok_or("craft wreck")?;
+        let tick = retail_tick as i32;
+        if wreck.next_burst_retail_tick < tick {
+            let sea = resources
+                .terrain()
+                .and_then(|terrain| terrain.water_enabled().then(|| terrain.sea_level_raw()));
+            world_fx.emit_player_wreck_burst_raw(
+                position,
+                extent,
+                sea,
+                id,
+                TYPE46_ENTITY_TYPE as u8,
+            );
+            wreck.next_burst_retail_tick =
+                tick.wrapping_add(i32::from(world_fx.next_shared_retail_random_u16() >> 11));
+        }
+        let mut velocity = entity.velocity_raw();
+        velocity[1] = 1000;
+        entity.set_velocity_raw(velocity);
+        Ok(())
+    }
+
     /// `FUN_004503C0`'s per-visit writes to the craft's Sub-E runtime and
     /// type 46's shared Sub-E record.
     pub fn arm_attract_craft(&mut self, id: u32, arming: CraftEmitterArming) -> bool {
@@ -279,3 +343,6 @@ impl EntityManager {
         true
     }
 }
+
+#[cfg(test)]
+mod tests;

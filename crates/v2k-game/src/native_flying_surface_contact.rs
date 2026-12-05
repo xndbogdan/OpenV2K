@@ -30,6 +30,8 @@ pub enum NativeFlyingSurfaceDeathBlock {
     Type57(Intro2Type57DeathBlock),
     Type10Water(crate::intro2_type10::contact::Intro2Type10ContactBlock),
     Type57Water(crate::intro2_type57::contact::Intro2Type57ContactBlock),
+    /// Phase 4's craft dies the player's death (`FUN_00447280`).
+    AttractCraft(crate::entity::PlayerCheckedDamageBlock),
     Runtime(&'static str),
 }
 
@@ -94,6 +96,43 @@ pub(crate) fn run_native_flying_standard_death(
     id: u32,
 ) -> Result<LiveActorDeathResult<NativeFlyingSurfaceDeathPublication>, NativeFlyingSurfaceDeathBlock>
 {
+    if frame
+        .entities
+        .iter_all()
+        .any(|entity| entity.id == id && entity.is_attract_craft())
+    {
+        let crate::class49_terminal::Class49WorldContext::Playing {
+            scheduler,
+            player_hull,
+            extra_lives: RetailRuntimeValue::Known(extra_lives),
+            ..
+        } = frame.world
+        else {
+            return Err(NativeFlyingSurfaceDeathBlock::Runtime(
+                "attract craft death outside Playing",
+            ));
+        };
+        // 410C10 returns 1: the hook leaves the dying bit set.
+        return frame
+            .entities
+            .kill_attract_craft(
+                id,
+                crate::entity::PlayerCheckedDamageFrame {
+                    tasks: scheduler,
+                    hull: player_hull,
+                    resources: frame.resources,
+                    world_fx: frame.world_fx,
+                    retail_tick: frame.retail_tick,
+                    notifications: frame.notifications,
+                    extra_lives,
+                },
+            )
+            .map(|()| LiveActorDeathResult {
+                returned_nonzero: true,
+                publication: None,
+            })
+            .map_err(NativeFlyingSurfaceDeathBlock::AttractCraft);
+    }
     let auto_pilot = frame.entities.iter_all().any(|entity| {
         entity.id == id && crate::intro2_type10::type10_auto_pilot_profile(entity).is_some()
     });

@@ -600,7 +600,8 @@ fn resolve_flying_static_contact_entry(
     if !matches!(
         kind,
         13 | 14 | 15 | 39 | 41 | 87 | 108 | 10 | 5 | 80 | 126 | 55 | 81 | 29 | 11 | 57
-    ) {
+    ) && !entity.is_attract_craft()
+    {
         return NativeGroundContactOutcome::Ineligible;
     }
     let RetailRuntimeValue::Known(Some(context)) = entity.current_behavior_context else {
@@ -641,6 +642,9 @@ fn resolve_flying_static_contact_entry(
                     }
                     57 => crate::intro2_type57::intro2_type57_allocation_authenticates(entity),
                     14 | 15 | 39 | 41 | 87 | 108 => {
+                        crate::intro2_flyers_live::flyer_identity_authenticates(entity)
+                    }
+                    46 if entity.is_attract_craft() => {
                         crate::intro2_flyers_live::flyer_identity_authenticates(entity)
                     }
                     _ => false,
@@ -686,7 +690,7 @@ fn resolve_flying_static_contact_entry(
                         manager, id,
                     ) || tasks.intro2_flyer_completed_owner(manager, id)
                 }
-                41 => tasks.intro2_flyer_completed_owner(manager, id),
+                41 | 46 => tasks.intro2_flyer_completed_owner(manager, id),
                 _ => false,
             }
         },
@@ -737,7 +741,7 @@ fn resolve_profile_static_contact(
             if committed {
                 // A completed death publication has already replaced the living
                 // owner. The scheduler parks whichever exact prefix survived.
-                if matches!(profile.entity_type, 14 | 15 | 39 | 41 | 87 | 108) {
+                if matches!(profile.entity_type, 14 | 15 | 39 | 41 | 46 | 87 | 108) {
                     if !frame
                         .actor_tasks
                         .park_native_contact_prefix(frame.entities, id)
@@ -907,6 +911,8 @@ fn resolve(
         || (matches!(profile.entity_type, 15 | 87 | 108)
             && profile.retained_entry_model_id.is_some()
             && context.active_style().style_address() == 0x4c7420)
+        // Phase 4's wreck: the Dying bounce, +1C 447C90.
+        || (profile.entity_type == 46 && context.active_style().style_address() == 0x4cdaa8)
         || (matches!(profile.entity_type, 13 | 14 | 39 | 43 | 38 | 119 | 32 | 2 | 12)
             && context.active_style().style_address() == 0x4c7150
             && crate::class49_death::finished_terminal_hit_authenticates(frame.entities, id))
@@ -998,7 +1004,10 @@ fn apply_contact(
         .entities
         .type_runtime_metadata(profile.entity_type)
         .ok_or(Block::Runtime("metadata"))?;
-    if !(profile.metadata_authenticates)(metadata) {
+    // Phase 4's craft carries Sub-A (type 46); its task hook below reads the
+    // topology itself, as 019C0 does.
+    if !(profile.metadata_authenticates)(metadata) && frame.entities.attract_craft_id() != Some(id)
+    {
         return Err(Block::Runtime("metadata"));
     }
     let common_mover_topology = metadata.common_mover_topology;
@@ -1015,6 +1024,8 @@ fn apply_contact(
     let capability = match profile.entity_type {
         3 | 27 => 0x2000,
         107 | 121 if entity.capability_flags == 0x1004 => 0x1004,
+        // Phase 4's craft: bits 0 and 2, as type 51's.
+        46 => 5,
         _ => 8,
     };
     if entity.capability_flags != capability
@@ -1131,6 +1142,8 @@ fn apply_contact(
         | 0x4c80c8 | 0x4c8110 | 0x4c8158 | 0x4c7e88 | 0x4c7930 | 0x4c7738 | 0x4c74f8 | 0x4c7420
         | 0x4c7150 | 0x4c7198 | 0x4c7618 | 0x4c7660 | 0x4c76f0 | 0x4c7bb8 | 0x4c7c00 | 0x4c7c48
         | 0x4c7c90 | 0x4c7cd8 => profile.default_flags,
+        // The Dying bounce's +34/+38 are zero.
+        0x4cdaa8 => profile.default_flags,
         0x4c7978 => (profile.default_flags | 0x80) & !2,
         // Class29's +34 sets 4027; class49's BD20 style has zero masks.
         0x4c8230 => profile.default_flags | 0x4027,
@@ -1193,7 +1206,19 @@ fn apply_contact(
         )
         .map_err(|_| Block::Runtime("Mobbing dive static C750"))?;
     }
-    // C890 has completed above; all other admitted style+1C hooks are null.
+    // 447C90, the wreck's +1C: the controller lookup passes and the pad
+    // feedback is a PC no-op; a kind-9 static is destroyed (427B20).
+    if style.active_style().style_address() == 0x4cdaa8 && contact.kind_index == 9 {
+        *committed = true;
+        if let crate::static_damage::StaticCraterOutcome::UnsupportedKind { kind_index } = frame
+            .static_damage
+            .submit_crater_destruction(contact.cell, 9)
+        {
+            return Err(Block::UnsupportedStaticKind(kind_index));
+        }
+    }
+    // C890 and 447C90 have completed above; all other admitted style+1C
+    // hooks are null.
     // Re-resolve the survivor after D9B0,
     // then 11760 uses the retained plane with the current motion and mass.
     let entity = frame
@@ -1240,10 +1265,14 @@ fn apply_contact(
                 entity_id: id,
                 delivery,
                 entry: LiveActorDamageEntry::Checked,
-                feedback: None,
+                feedback: Some(crate::live_actor_checked_damage::LiveActorDamageFeedback {
+                    notifications: &mut *frame.notifications,
+                    retail_tick: frame.retail_tick,
+                }),
             },
             profile.publish_lethal_split.is_some(),
-            |manager, world_fx, _feedback, entry| {
+            |manager, world_fx, feedback, entry| {
+                let notifications = crate::live_actor_checked_damage::death_sink(feedback);
                 let death = match (entry, profile.publish_lethal_split) {
                     (LiveActorDeathEntry::LethalSplit(split), Some(publish)) => {
                         return publish(
@@ -1254,7 +1283,7 @@ fn apply_contact(
                                 static_damage: frame.static_damage,
                                 tasks: frame.actor_tasks,
                                 world_fx,
-                                notifications: frame.notifications,
+                                notifications,
                                 retail_tick: frame.retail_tick,
                                 player: playing.as_mut().map(PlayingPlayerContact::reborrow),
                             },
@@ -1271,7 +1300,7 @@ fn apply_contact(
                         static_damage: frame.static_damage,
                         tasks: frame.actor_tasks,
                         world_fx,
-                        notifications: frame.notifications,
+                        notifications,
                         retail_tick: frame.retail_tick,
                         player: playing.as_mut().map(PlayingPlayerContact::reborrow),
                     },
@@ -1378,6 +1407,8 @@ fn contact_task_hook(
         (0x4c7420, None, None) if matches!(entity.entity_type, 15 | 87 | 108) => {
             Ok(NativeGroundStaticTaskHook::Null)
         }
+        // Phase 4's wreck holds no task; its timed object is the wreck's.
+        (0x4cdaa8, None, None) if entity.is_attract_craft() => Ok(NativeGroundStaticTaskHook::Null),
         (0x4c7150, None, None)
             if matches!(
                 entity.entity_type,

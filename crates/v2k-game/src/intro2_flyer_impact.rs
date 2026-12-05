@@ -181,7 +181,8 @@ fn apply(
 ) -> NativeFlyerImpactOutcome {
     if !entities.iter_all().any(|entity| {
         entity.id == impact.target_entity_id
-            && matches!(entity.entity_type, 14 | 15 | 39 | 41 | 87 | 108)
+            && (matches!(entity.entity_type, 14 | 15 | 39 | 41 | 87 | 108)
+                || entity.is_attract_craft())
     }) {
         return NativeFlyerImpactOutcome::NotApplicable;
     }
@@ -236,9 +237,9 @@ fn run(
         .map_err(|()| Block::Runtime("particle provenance"))?;
     let entity = manager.iter_all().find(|entity| entity.id == id).unwrap();
     let explodes = crate::intro2_flyers_live::flyer_explodes(entity.entity_type);
-    let metadata = manager
-        .type_runtime_metadata(entity.entity_type)
-        .cloned()
+    let craft = entity.is_attract_craft();
+    // The craft's context draws type 51's list.
+    let metadata = crate::intro2_flyers_live::flyer_runtime_metadata(manager, entity.entity_type)
         .ok_or(Block::Runtime("metadata"))?;
     if !flyer_manager_identity_authenticates(manager, id) {
         return Err(Block::Runtime("native flyer allocation"));
@@ -246,7 +247,8 @@ fn run(
     authenticate_flyer_mover_metadata(entity.entity_type, &metadata)
         .map_err(|_| Block::Runtime("flyer metadata"))?;
     if metadata.mass_raw != crate::intro2_flyers_live::flyer_mass(entity.entity_type)
-        || metadata.capability_flags != 8
+        || metadata.capability_flags
+            != crate::intro2_flyers_live::flyer_capability(entity.entity_type)
         || metadata.model_slots.map(usize::from).map(Some) != entity.model_slots
         || metadata.constructor_sound_attachment_id
             != RetailRuntimeValue::Known(flyer_attachment_sound(entity.entity_type))
@@ -401,6 +403,38 @@ fn run(
                 },
             )
             .map_err(|error| NativeFlyingSurfaceDeathBlock::Class1(Box::new(error))),
+            // Phase 4's craft dies the player's death (447280).
+            (
+                HitResources::Playing {
+                    resources,
+                    player_hull,
+                    extra_lives: RetailRuntimeValue::Known(extra_lives),
+                    ..
+                },
+                Some(feedback),
+            ) if craft => manager
+                .kill_attract_craft(
+                    id,
+                    crate::entity::PlayerCheckedDamageFrame {
+                        tasks: scheduler,
+                        hull: player_hull,
+                        resources,
+                        world_fx,
+                        retail_tick: feedback.retail_tick,
+                        notifications: feedback.notifications,
+                        extra_lives: *extra_lives,
+                    },
+                )
+                .map(
+                    |()| crate::live_actor_checked_damage::LiveActorDeathResult {
+                        returned_nonzero: true,
+                        publication: None,
+                    },
+                )
+                .map_err(NativeFlyingSurfaceDeathBlock::AttractCraft),
+            _ if craft => Err(NativeFlyingSurfaceDeathBlock::Runtime(
+                "attract craft death outside Playing",
+            )),
             _ => publish_native_flying_standard_death(manager, id, world_fx),
         },
     )

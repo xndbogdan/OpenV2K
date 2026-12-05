@@ -191,7 +191,10 @@ pub(crate) fn resolve_null_hook_flying_surface<E, D: Copy>(
                 LiveActorDamageRequest {
                     ratio_numerator: 0,
                     ratio_denominator: 0,
-                    feedback: None,
+                    feedback: Some(crate::live_actor_checked_damage::LiveActorDamageFeedback {
+                        notifications: &mut *frame.notifications,
+                        retail_tick: frame.retail_tick,
+                    }),
                     entity_id: id,
                     delivery: DamageDeliveryRecord {
                         packet: DamagePacket::collision(collision_damage_raw),
@@ -200,13 +203,13 @@ pub(crate) fn resolve_null_hook_flying_surface<E, D: Copy>(
                     },
                     entry: LiveActorDamageEntry::Checked,
                 },
-                |manager, world_fx, _feedback| {
+                |manager, world_fx, feedback| {
                     standard_death(crate::class49_terminal::Class49TerminalFrame {
                         entities: manager,
                         resources: frame.resources,
                         world_fx,
                         static_damage: frame.static_damage,
-                        notifications: frame.notifications,
+                        notifications: crate::live_actor_checked_damage::death_sink(feedback),
                         retail_tick: frame.retail_tick,
                         world: crate::class49_terminal::Class49WorldContext::for_contact(
                             frame.actor_tasks,

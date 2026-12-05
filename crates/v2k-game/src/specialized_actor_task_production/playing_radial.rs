@@ -184,6 +184,8 @@ impl SpecializedActorTaskScheduler {
                 17 => entity.intro2_type17_runtime.is_some(),
                 57 => entity.intro2_type57_runtime.is_some(),
                 15 | 87 | 108 | 41 => entity.intro2_flyer_frame_owner.is_some(),
+                // Phase 4's craft: 4484A0, then the player's death (447280).
+                46 => entity.is_attract_craft(),
                 47 | 71 => entity.native_type47_construction.is_some(),
                 94 => entity.intro2_type94_runtime.is_some(),
                 53 => entity.intro2_type53_runtime.is_some(),
@@ -649,6 +651,46 @@ impl DynamicRadialLiveCallbacks for PlayingNativeCallbacks<'_> {
                 .map_err(crate::entity::DynamicRadialLiveBlockReason::RollingBoulder),
             );
         }
+        // Phase 4's craft dies the player's death.
+        if entities
+            .iter_all()
+            .any(|entity| entity.id == id && entity.is_attract_craft())
+        {
+            let crate::entity_collision_state::RetailRuntimeValue::Known(extra_lives) =
+                self.extra_lives
+            else {
+                return Some(Err(
+                    crate::entity::DynamicRadialLiveBlockReason::UnsupportedDeath {
+                        entity_type: kind,
+                        alternate_class: Some(25),
+                    },
+                ));
+            };
+            return Some(
+                entities
+                    .kill_attract_craft(
+                        id,
+                        crate::entity::PlayerCheckedDamageFrame {
+                            tasks: self.scheduler,
+                            hull: self.player_hull,
+                            resources: self.resources,
+                            world_fx,
+                            retail_tick,
+                            notifications,
+                            extra_lives,
+                        },
+                    )
+                    .map(|()| crate::live_actor_checked_damage::LiveActorDeathResult {
+                        returned_nonzero: true,
+                        publication: None,
+                    })
+                    .map_err(|block| {
+                        crate::entity::DynamicRadialLiveBlockReason::NativeFlyer(
+                            crate::native_flying_surface_contact::NativeFlyingSurfaceDeathBlock::AttractCraft(block),
+                        )
+                    }),
+            );
+        }
         // 10C10 gives the quiet flyers alternate class2 and Type41 its class12 fall.
         if matches!(kind, 15 | 87 | 108 | 41)
             && crate::intro2_flyers_live::flyer_manager_identity_authenticates(entities, id)
@@ -748,6 +790,12 @@ impl DynamicRadialLiveCallbacks for PlayingNativeCallbacks<'_> {
         {
             return self.scheduler.shared_fish_completed_owner(manager, id)
                 && !self.scheduler.shared_fish_has_pending_prefix(id);
+        }
+        if manager
+            .iter_all()
+            .any(|entity| entity.id == id && entity.is_attract_craft())
+        {
+            return self.scheduler.intro2_flyer_completed_owner(manager, id);
         }
         self.scheduler.prepare_native_actor_mutation(manager, id)
     }

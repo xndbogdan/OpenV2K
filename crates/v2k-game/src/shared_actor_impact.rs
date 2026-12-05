@@ -282,8 +282,9 @@ pub fn apply_playing_actor_particle_hit(
             crate::native_type12::impact::apply_playing_type12_family_particle_hit(frame, impact),
         ));
     }
-    // A flyer's lethal class1 blast (Type14, Type39) needs the same Playing world.
-    if crate::intro2_flyers_live::flyer_explodes(entity.entity_type)
+    // A flyer's lethal class1 blast (Type14, Type39) needs the same Playing
+    // world, as does phase 4's craft's death (the player's hold and notices).
+    if (crate::intro2_flyers_live::flyer_explodes(entity.entity_type) || entity.is_attract_craft())
         && entity.intro2_flyer_frame_owner.is_some()
     {
         return Some(SharedActorImpactOutcome::Flyer(

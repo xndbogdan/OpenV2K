@@ -1467,6 +1467,8 @@ fn general_behavior_hold(
         }
         // 425AF0's A300: a RET, then no 12760.
         PairContactCallbackPolicy::PowerUp => power_up_takes_nothing(opposite, parked),
+        // Phase 4's wreck: 447D70 writes nothing ([`behavior`]).
+        PairContactCallbackPolicy::PlayerContact => entity.is_attract_craft(),
         // 40CF00 (both Mobbing styles) hits only a capability-bit0 body.
         PairContactCallbackPolicy::UnknownAddress(0x0040_cf00) => {
             crate::intro2_type10::mobbing::is_type29(entity) && opposite.capability_flags & 1 == 0
@@ -1547,6 +1549,15 @@ fn behavior(
         .actor_tasks
         .possession
         .is_some_and(|custody| custody.state.craft == owner)
+    {
+        return Ok(NativeCaptorPairBehaviorResult::Null);
+    }
+    // Phase 4's wreck: 447D70 returns null against a 0xC00 body; otherwise
+    // the controller lookup passes and the pad feedback is a PC no-op.
+    if entity.is_attract_craft()
+        && matches!(entity.current_behavior_context, RetailRuntimeValue::Known(Some(context))
+            if context.active_style().pair_contact_callback_policy()
+                == PairContactCallbackPolicy::PlayerContact)
     {
         return Ok(NativeCaptorPairBehaviorResult::Null);
     }
@@ -2680,7 +2691,8 @@ fn apply_pair_checked_damage(
     if matches!(
         kind,
         13 | 14 | 15 | 39 | 41 | 87 | 108 | 10 | 5 | 80 | 126 | 55 | 81 | 29 | 11 | 57
-    ) {
+    ) || actor(frame.entities, target)?.is_attract_craft()
+    {
         let result = crate::live_actor_checked_damage::apply_live_actor_checked_damage(
             frame.entities,
             frame.world_fx,
