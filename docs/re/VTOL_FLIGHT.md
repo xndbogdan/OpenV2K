@@ -656,8 +656,8 @@ spawn/model/rotation guarded rather than type-wide; type 67 now shares the
 world-independent constructor identity of types 6 and 66.
 
 Pending type-61 pickups are excluded from a second same-frame acquisition,
-remain in the live list for the rest of that pass, and are spliced at the next
-`EntityManager::update` while preserving survivor order. None of these paths
+remain in the live list for the rest of that pass and the next frame's walk,
+and that walk's closing `FUN_00414990` sweep frees them in list order. None of these paths
 enables another type-9 identity, any type-17/47/62 descriptor contact,
 multiplayer transport, or generic lethal lifecycle dispatch. The separately
 bounded fresh-Level-1 type-17 null-hook composition is wired at F590 for an

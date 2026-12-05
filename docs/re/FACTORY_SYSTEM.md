@@ -90,8 +90,11 @@ Section-8 collision and signed-8.8 toroidal deltas, stages inventory,
 Targetter/Turbo capabilities, hull, and campaign progress transactionally, and
 queues accepted ids
 without mutating the list during the scan. Pending ids cannot be acquired again
-in the same frame; the next `EntityManager::update` splices them while retaining
-survivor order. The ordered result keeps accepted and rejected feedback in the
+in the same frame; they stay in the list through the next frame's walk (each
+visited with its callbacks off) and its closing `FUN_00414990` sweep frees
+them, with the walk's other marked bodies, in list order (lab: a Level 1
+power-up taken on tick 598 is visited on 599 with state `0x0E308805`, then
+gone). The ordered result keeps accepted and rejected feedback in the
 same live-list order. Selector 2 derives event 6/7 and direct-text arguments
 from the installed descriptor; selector `0x3C` owns its first/duplicate sound
 rates and acquisition messages; selector `0x3E` owns its first/duplicate

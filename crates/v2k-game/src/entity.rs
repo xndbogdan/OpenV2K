@@ -8133,9 +8133,10 @@ impl EntityManager {
         &self.pending_actor_deferred_destroy_ids
     }
 
-    /// Run the later `FUN_00414990` deferred sweep for the bounded ordinary
-    /// class-2/class-12/class-38 families without consuming the independent
-    /// Power-Up or Main Base queues.
+    /// Run the `FUN_00414990` sweep that ends each walk: every body marked
+    /// by `FUN_00410B70` goes, in list order, whichever path marked it (the
+    /// class-2/12/38 deaths, and the Power-Up, Main Base conversion and
+    /// Working Factory scientist removals the pair walk queued last frame).
     pub fn cleanup_pending_actor_deferred_destroys(&mut self) -> Vec<u32> {
         let mut removed_ids = Vec::new();
 
@@ -8152,7 +8153,15 @@ impl EntityManager {
             let mut removed_in_pass = false;
 
             for entity_id in scan_order {
-                if !self.pending_actor_deferred_destroy_ids.contains(&entity_id) {
+                if ![
+                    &self.pending_actor_deferred_destroy_ids,
+                    &self.pending_power_up_destroy_ids,
+                    &self.pending_main_base_conversion_destroy_ids,
+                    &self.pending_factory_scientist_destroy_ids,
+                ]
+                .iter()
+                .any(|queue| queue.contains(&entity_id))
+                {
                     continue;
                 }
 
@@ -8279,11 +8288,8 @@ impl EntityManager {
         RetailRuntimeValue::Known(empty)
     }
 
-    /// Run retail's deferred type-61 splice explicitly.
-    ///
-    /// [`Self::update`] calls this at its next entry. The explicit form lets a
-    /// caller with a more exact recovered frame schedule place the splice at
-    /// that ordering point without exposing the generic removal helper.
+    /// Splice only the queued type-61 allocations. The frame's own removal is
+    /// the end-of-walk sweep ([`Self::cleanup_pending_actor_deferred_destroys`]).
     pub fn cleanup_pending_power_up_destroys(&mut self) -> Vec<u32> {
         let removed_ids = self.pending_power_up_destroy_ids.clone();
         self.remove_live_entity_ids(&removed_ids);
@@ -14664,16 +14670,6 @@ impl EntityManager {
         &mut self,
         request: PlayerUpdateRequest<'_>,
     ) -> PlayerUpdateOutcome {
-        // Power-Up FUN_00425AF0 queues destruction while the active-pair walk
-        // still owns its intrusive-list cursors. Splice only on the following
-        // manager update (or an explicit caller-selected cleanup point).
-        self.cleanup_pending_power_up_destroys();
-        // Main Base FUN_004258A0 has the same deferred lifetime requirement,
-        // but owns a distinct accepted-native queue and spawn-failure boundary.
-        self.cleanup_pending_main_base_conversion_destroys();
-        // Working Factory FUN_00418D30 also returns through the active-pair
-        // walk after acceptance. Its type-8 queue is spliced only here.
-        self.cleanup_pending_factory_scientist_destroys();
         let PlayerUpdateRequest {
             elapsed_micros,
             terrain,
@@ -18661,14 +18657,8 @@ mod tests {
             "acceptance only stages the later live-list splice"
         );
 
-        assert_eq!(manager.cleanup_pending_power_up_destroys(), [1, 4]);
-        assert_eq!(manager.retail_live_order_ids().collect::<Vec<_>>(), [2, 3]);
-        assert_eq!(
-            manager.pending_main_base_conversion_destroy_ids(),
-            [2],
-            "the independent Main Base queue survives the Power-Up splice"
-        );
-        assert_eq!(manager.cleanup_pending_main_base_conversion_destroys(), [2]);
+        // FUN_00414990 frees every FUN_00410B70 mark in one list-order pass.
+        assert_eq!(manager.cleanup_pending_actor_deferred_destroys(), [1, 2, 4]);
         assert_eq!(manager.retail_live_order_ids().collect::<Vec<_>>(), [3]);
     }
 
