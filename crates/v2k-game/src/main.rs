@@ -10026,8 +10026,11 @@ fn run_game(
                 if specialized_pass.full_frame_flash {
                     main_base_level_abort.outer_frame_sequence.request();
                 }
-                if base_factory_progression.full_frame_sequence_requested {
-                    // FUN_00419B50 stage 32, param_3 == 0: FUN_00456750.
+                // FUN_00419B50 stage 32, param_3 == 0: FUN_00456750, raised in
+                // the dying factory's or Main Base's own visit.
+                if base_factory_progression.full_frame_sequence_requested
+                    || specialized_pass.progressive_death_presentation_requested
+                {
                     main_base_level_abort.outer_frame_sequence.request();
                 }
                 // A Hive's forced death (a hard pair hit) with no objective left.

@@ -391,6 +391,19 @@ delivery pose idles on the first dying frame. Stage 32 with `param_3 == 0`
 requests the shared session-`+0x295` flash through `FUN_00456750`. A zero
 or missing pickup handle is still a no-op.
 
+Retail runs `FUN_00419B50` only from the factory's or Main Base's own task
+callback: `FUN_00425C60 -> FUN_00419010` (the task `FUN_00425BD0` installs)
+and `FUN_00425D60` (the task `FUN_00425CD0` installs). Its stage draws and
+explosion bundles therefore fall inside that body's `FUN_00412DA0` visit
+(lab: Intro2 tick 303, 19 draws inside body `04D80001`'s visit). The
+port's native owners do the same: every authored
+Main Base and Working Factory in worlds 13 to 48 has a Main Base or
+Working Factory owner in the walk, whose visit advances the clock, draws and
+requests the stage-32 flash; Playing now honours that request as Intro2
+does. The unclaimed legacy pass above therefore only reaches a body with no
+walk owner (a parked or dropped one), and found none in a 3,000-frame run
+of each world 13 to 50.
+
 The native Working Factory owner (Type66, Type82, Type125) runs the
 understaffed death in place: when `+0x6C` reaches the limit `+0x14`,
 `FUN_00419010` queues text `0xCF` and calls `FUN_00410C10` on its own
