@@ -172,11 +172,6 @@ pub enum WarpCatalogError {
         record_index: usize,
         flags: u32,
     },
-    MissingRouteMarker {
-        level_id: u32,
-        record_index: usize,
-        subtype: i8,
-    },
 }
 
 /// The record index is the pair-link column source, including preceding abort
@@ -210,14 +205,15 @@ pub fn authored_campaign_routes(
             });
         }
         let transition = record.marker_transition().expect("flag 0x10");
-        let marker = markers
+        // Only a placed 0x16..0x1A static stamps a subtype, so retail's 42E300
+        // never matches a record whose marker the world lacks, and the scan
+        // moves on to the next record (Intro2's record 1 names subtype 5).
+        let Some(marker) = markers
             .iter()
             .find(|marker| i32::from(marker.subtype) == i32::from(transition.marker_subtype))
-            .ok_or(WarpCatalogError::MissingRouteMarker {
-                level_id,
-                record_index,
-                subtype: transition.marker_subtype,
-            })?;
+        else {
+            continue;
+        };
         let destination_level_id = transition
             .destination_global_level()
             .filter(|id| (13..=48).contains(id))

@@ -285,3 +285,34 @@ fn failed_interior_preempts_a_real_marker_stamp_without_pair_or_exit_progress_wr
     );
     assert_eq!(state, CampaignCasualtyState::default());
 }
+
+/// Retail's lab, New Game through Intro2: 42DD10 probes both of world 50's
+/// records every tick, record 1's subtype 5 (no such marker placed) after
+/// record 0's subtype 1, and never stops the scan.
+#[v2k_test_support::retail_test]
+fn a_record_without_its_marker_leaves_the_others_routed() {
+    let data = v2k_test_support::retail_dir();
+    let mut session = crate::session::GameSession::init(&data).unwrap();
+    session.load_auxiliary_ovl(3, 1).unwrap();
+    session.load_level_by_id(50, 1).unwrap();
+    let level = session.cache.level_desc().unwrap();
+    assert_eq!(
+        level.campaign_records[1]
+            .marker_transition()
+            .unwrap()
+            .marker_subtype,
+        5
+    );
+    let routes = authored_campaign_routes(
+        50,
+        level,
+        session.cache.terrain().unwrap(),
+        session.cache.terrain_objects().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(routes.len(), 1);
+    assert_eq!(routes[0].record_index, 0);
+    assert_eq!(routes[0].route.marker_subtype, 1);
+    assert_eq!(routes[0].route.marker_cell, [149, 239]);
+    assert_eq!(routes[0].route.destination_level_id, 30);
+}
