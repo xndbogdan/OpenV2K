@@ -596,22 +596,9 @@ impl WorldFx {
                     .raw_u16(0x04),
                 0
             );
-        } else if combat_program.is_some()
-            || virus_projectile
-            || shell
-            || weather_fall
-            || uses_wind_trail_update_callback(particle.source_class)
-            || uses_power_up_debris_update_callback(particle.source_class)
-            || uses_death_scatter_update_callback(particle.source_class)
-            || uses_fire_trail_update_callback(particle.source_class)
-        {
-            integrate_particle_words(&mut particle, elapsed_micros);
         } else {
-            particle.position[0] =
-                v2k_core::world::wrap(particle.position[0] + particle.velocity[0] * dt_secs);
-            particle.position[1] += particle.velocity[1] * dt_secs;
-            particle.position[2] =
-                v2k_core::world::wrap(particle.position[2] + particle.velocity[2] * dt_secs);
+            // 4401E8..44021A: every unattached record moves in words.
+            integrate_particle_words(&mut particle, elapsed_micros);
         }
         particle.water_state = classify_particle_water(
             terrain_context,

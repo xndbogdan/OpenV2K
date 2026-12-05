@@ -8875,6 +8875,17 @@ mod tests {
         }
     }
 
+    /// 4401E8: each axis adds the narrowed product `(v * (us >> 5)) >> 15`
+    /// to the signed position word.
+    fn word_step(position: [f32; 3], velocity: [f32; 3], elapsed_micros: u32) -> [f32; 3] {
+        let position = world_position_to_raw(position);
+        let scale = (elapsed_micros >> 5) as i32;
+        raw_position_to_world(std::array::from_fn(|axis| {
+            let velocity = i32::from(world_velocity_component_to_raw(velocity[axis]) as i16);
+            position[axis].wrapping_add((velocity * scale >> 15) as i16)
+        }))
+    }
+
     fn flat_terrain(height: i8, terrain_type: u8) -> TerrainGrid {
         TerrainGrid {
             header: [i32::MIN, 0, 0, 0, 0],
@@ -11174,8 +11185,7 @@ mod tests {
         let mut fx = WorldFx::new();
         fx.queue_primary_fire_batch(&[primary_event(-4.0, [1.0, 0.0, 0.0])], None);
         fx.process_pending();
-        let muzzle_start = fx.test_particles_in_virgin_birth_order()[1].position;
-        let muzzle_velocity = fx.test_particles_in_virgin_birth_order()[1].velocity[0];
+        let muzzle = fx.test_particles_in_virgin_birth_order()[1];
         fx.update(
             ParticleUpdateRequest::dry(20_000, 1).with_callbacks(ParticleCallbackContext {
                 owner_motions: &[ParticleOwnerMotion {
@@ -11187,7 +11197,7 @@ mod tests {
         );
         assert!(
             (fx.test_particles_in_virgin_birth_order()[1].position[0]
-                - (muzzle_start[0] + muzzle_velocity * 0.02))
+                - word_step(muzzle.position, muzzle.velocity, 20_000)[0])
                 .abs()
                 < 1.0e-6
         );
@@ -11286,11 +11296,7 @@ mod tests {
         // The endpoint travels beyond both targets. Retail's midpoint sphere
         // finds the traversed region, then keeps active-list order.
         let bullet = fx.test_particles_in_virgin_birth_order()[0];
-        let endpoint = [
-            v2k_core::world::wrap(start[0] + bullet.velocity[0] * 0.1),
-            start[1] + bullet.velocity[1] * 0.1,
-            v2k_core::world::wrap(start[2] + bullet.velocity[2] * 0.1),
-        ];
+        let endpoint = word_step(start, bullet.velocity, 100_000);
         let mut post_update_velocity = bullet.velocity;
         post_update_velocity[1] -= METEOR_SCATTER_GRAVITY_WORLD_PER_SEC2 * 0.1;
         let post_update_velocity_raw =
@@ -13697,7 +13703,7 @@ mod tests {
             impacts,
             vec![PrimaryImpact::Terrain {
                 projectile_owner_id: 7,
-                position_world: position,
+                position_world: word_step(position, [0.0; 3], 0),
                 surface_y: 0.0,
                 material_code: 5,
                 response_selector: 5,
@@ -13729,7 +13735,7 @@ mod tests {
             vec![PositionalSoundEvent {
                 volume_q16: 0x1_0000,
                 sound_id: PRIMARY_TERRAIN_IMPACT_SOUND_ID,
-                position,
+                position: word_step(position, [0.0; 3], 0),
                 frequency_q16: expected_rate,
             }]
         );
@@ -15217,8 +15223,6 @@ mod tests {
         fx.process_pending();
         let scatter_before = fx.test_particles_in_virgin_birth_order()[0];
         let surface_before = fx.test_particles_in_virgin_birth_order()[METEOR_IMPACT_SCATTER_COUNT];
-        let dt = 0.1;
-
         fx.update(ParticleUpdateRequest::dry(100_000, 5));
         let scatter_after = fx.test_particles_in_virgin_birth_order()[0];
         let surface_after = fx.test_particles_in_virgin_birth_order()[METEOR_IMPACT_SCATTER_COUNT];
@@ -15227,7 +15231,7 @@ mod tests {
         // subsequent class callback and affects the next integration.
         assert!(
             (scatter_after.position[1]
-                - (scatter_before.position[1] + scatter_before.velocity[1] * dt))
+                - word_step(scatter_before.position, scatter_before.velocity, 100_000)[1])
                 .abs()
                 < 1e-5
         );
@@ -15238,7 +15242,7 @@ mod tests {
 
         assert!(
             (surface_after.position[1]
-                - (surface_before.position[1] + surface_before.velocity[1] * dt))
+                - word_step(surface_before.position, surface_before.velocity, 100_000)[1])
                 .abs()
                 < 1e-5
         );
@@ -15385,9 +15389,8 @@ mod tests {
             origin: [255.5, 1.0, 0.25],
             particles: vec![ParticleSpawn {
                 sprite_id: 699,
-                // Class 75 has no update callback, so it keeps the plain
-                // float integration this test exercises (class 85 now has
-                // its own 43F350 program).
+                // Class 75 has no update callback: only 4401E8's word
+                // integration moves it (class 85 has its own 43F350).
                 source_class: 75,
                 offset: [0.0; 3],
                 velocity: [2.0, -1.0, -2.0],
@@ -15409,9 +15412,11 @@ mod tests {
 
         fx.update(ParticleUpdateRequest::dry(100_000, 5));
         let particle = fx.test_particles_in_virgin_birth_order()[0];
-        assert!((particle.position[0] - 255.7).abs() < 1e-5);
-        assert!((particle.position[1] - 0.9).abs() < 1e-5);
-        assert!((particle.position[2] - 0.05).abs() < 1e-5);
+        assert_eq!(
+            particle.position,
+            word_step([255.5, 1.0, 0.25], [2.0, -1.0, -2.0], 100_000)
+        );
+        assert!((particle.position[0] - 255.7).abs() < 1.0 / 256.0, "wraps");
         assert!((particle.normalized_age() - 0.5).abs() < 1e-5);
 
         fx.update(ParticleUpdateRequest::dry(100_000, 10));
