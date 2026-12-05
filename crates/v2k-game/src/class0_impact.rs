@@ -1,7 +1,8 @@
 //! Native class0 hits: 10EB0/11180/11250/11320 -> 11030 -> 15040.
 //!
 //! Class0's style 4C7468 has null +20/+24/+28, so a hit never reselects;
-//! so do Type50's class36 4C7390 and Type89's class38 4C7348. Lethal checked
+//! so do Type50's class36 4C7390 and class38 4C7348, which Type89 and a
+//! sea-lowering Change Sea Level body are hit in. Lethal checked
 //! damage runs 10C10's class38 Change Sea Level for Type54, Type72, Type85
 //! and Type50, exactly as the Main Base abort does, Type89's class1
 //! explosion, Type118's class65 Geyser, Type36's class16 again and Type63's
@@ -141,9 +142,12 @@ fn run(
     // Type89's finished class1 body stays hittable until 14990's sweep; its
     // receipt replaces the retired class0 custody.
     let finished_class1 = crate::class49_death::finished_terminal_hit_authenticates(manager, id);
+    // A class38 body belongs to its Change Sea Level task; 15040 stops at its
+    // dying bit, so the hit never reaches that task.
+    let sea_level = scheduler.holds_main_base_type54_sea_level(manager, id);
     if !finished_class1
         && (manager.native_class0_has_pending_prefix(id)
-            || !scheduler.prepare_class0_actor_external_mutation(manager, id))
+            || !(sea_level || scheduler.prepare_class0_actor_external_mutation(manager, id)))
     {
         return Err(Block::Runtime("completed actor custody"));
     }
@@ -189,6 +193,9 @@ fn run(
         && Some(context.active_style().style_address())
             == crate::entity_behavior::behavior_program(65)
                 .map(|program| program.initial_style.frame_address);
+    let sea_level_style = sea_level
+        && context.active_style().style_address()
+            == crate::main_base_type54_abort::LEVEL_ONE_TYPE54_DEATH_STYLE_ADDRESS;
     // A falling Autobot's class11 style has null hit slots too.
     let tumble_style = entity_type == crate::entity::AUTOBOT_ENTITY_TYPE
         && context.active_style().style_address()
@@ -199,6 +206,7 @@ fn run(
         && !class1_style
         && !geyser_style
         && !tumble_style
+        && !sea_level_style
     {
         return Err(Block::Runtime("unaudited style hit slot"));
     }

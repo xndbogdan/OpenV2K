@@ -3023,6 +3023,20 @@ impl SpecializedActorTaskScheduler {
         self.owners.iter().any(|present|
             matches!(present, SpecializedActorTaskOwner::Class0Actor(owner) if owner.holds(current)))
     }
+    /// A Change Sea Level task holds `id`'s dying class38 body.
+    pub(crate) fn holds_main_base_type54_sea_level(
+        &self,
+        manager: &EntityManager,
+        id: u32,
+    ) -> bool {
+        let lease = manager
+            .main_base_abort_actor_observation(id)
+            .map(|obs| obs.lease);
+        self.owners.iter().any(|present| {
+            matches!(present, SpecializedActorTaskOwner::MainBaseType54SeaLevel(receipt)
+                if Some(receipt.lease().actor()) == lease)
+        })
+    }
     pub(crate) fn take_class0_actor_external_mutation(
         &mut self,
         manager: &EntityManager,

@@ -225,6 +225,9 @@ retail run (the lab's direct `00414E90` call of 2000 damage on Level 1's grock,
 handle `04B30001`, at pass 1300) reads state `0x0042C005` and health 0 after
 the hit, and the sea word `0xFFFCB100` falls to `0xFFFA2000` (delta `-168192`)
 in 690 paced updates, through pass 1989. The port matches each of these.
+A shot on the body while the sea moves still runs `10EB0`: class38's style
+`4C7348` has null `+20/+24/+28`, so it stamps `+34`, jolts a detailed body
+and stops in `15040` at the dying bit; the sea task is untouched.
 
 **Type85's death.** `FUN_0040BDC0` gives Type85 (`0x55`) its own branch in
 place of `FUN_00440950`'s burst. It queues template `004C89E8` through

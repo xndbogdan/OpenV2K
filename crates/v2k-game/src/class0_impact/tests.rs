@@ -179,6 +179,26 @@ fn a_lethal_hit_on_the_level1_grock_lowers_the_sea_as_retail() {
         RetailRuntimeValue::Known(0x0042_C005 & MASK)
     );
     assert!(!tasks.prepare_class0_actor_external_mutation(&manager, id));
+    // A second shot while the sea lowers: 10EB0 stamps +34 and 15040 stops at
+    // the dying bit, so neither health nor the sea task changes.
+    let again = shoot(
+        &mut session,
+        &mut manager,
+        &mut fx,
+        &mut tasks,
+        hit(id, 2, 100_000),
+        301,
+    );
+    let Class0ImpactOutcome::Applied(again) = again else {
+        panic!("{again:?}");
+    };
+    assert_eq!(again.death_publication, None);
+    let grock = entity(&manager, id);
+    assert_eq!(grock.collision.health_raw, RetailRuntimeValue::Known(0));
+    assert_eq!(
+        grock.collision.last_hit_presentation_tick_at_0x34,
+        RetailRuntimeValue::Known(301)
+    );
     let mut finished = None;
     for t in 301..=1300 {
         let outcomes = tick(&mut tasks, &mut manager, &mut session, &mut fx, t);
