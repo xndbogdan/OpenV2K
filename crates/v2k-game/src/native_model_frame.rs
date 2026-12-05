@@ -210,22 +210,13 @@ impl NativeModelFrame {
     /// 46D3F0 uses raw anchor words, wrapping IMUL/ADD and a strict negative
     /// result. Generated or projected anchor coordinates are not its input.
     pub fn face_plane_visible(&self, plane: ModelFaceCullPlane) -> Option<bool> {
-        let anchor = plane.native_anchor_raw?;
         let ModelViewSelection::Retail {
             local_origin_from_camera_raw: origin,
         } = self.view_selection()
         else {
             return None;
         };
-        Some(
-            (0..3).fold(0_i32, |sum, axis| {
-                sum.wrapping_add(
-                    origin[axis]
-                        .wrapping_add(anchor[axis])
-                        .wrapping_mul(plane.normal_raw[axis]),
-                )
-            }) < 0,
-        )
+        plane.native_visible(origin)
     }
 
     /// D360/41E310 consumes the current node's already resolved type-0 VIEW

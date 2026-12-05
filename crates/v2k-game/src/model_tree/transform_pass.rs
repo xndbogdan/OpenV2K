@@ -210,6 +210,7 @@ impl TransformWalk<'_> {
         };
         let resolver = WorldModelVertexResolver {
             surface,
+            surface_pin: true,
             transform,
             view: Some(ModelTreeView {
                 position: [0.0; 3],

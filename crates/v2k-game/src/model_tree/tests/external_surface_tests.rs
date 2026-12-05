@@ -259,6 +259,7 @@ fn native_live_normal_gate_uses_wrapping_raw_plane_and_strict_sign() {
         panic!("a normal gate cannot invoke a vertex callback")
     };
     let mut resolver = WorldModelVertexResolver {
+        surface_pin: true,
         surface: None,
         native_context: None,
         native_edges_required: false,
@@ -437,6 +438,7 @@ fn native_shadow_consumes_the_cached_view_quantization_without_changing_direct_w
         })
     };
     let resolver = WorldModelVertexResolver {
+        surface_pin: true,
         surface: Some(WorldSurfaceProjection::new(&terrain, 0)),
         transform: ModelTransform {
             orientation: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
@@ -507,6 +509,7 @@ fn native_callback_rebases_all_words_to_viewport_image_before_q31_projection() {
         })
     };
     let resolver = WorldModelVertexResolver {
+        surface_pin: true,
         surface: None,
         transform: ModelTransform {
             orientation: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
@@ -658,6 +661,7 @@ fn actual_newant_antenna_tail_retains_zero_cosine_before_final_sine_registers() 
     let mut vars = AnimVars::default();
     vars.dynamic[0] = 952;
     let resolver = WorldModelVertexResolver {
+        surface_pin: true,
         surface: None,
         transform: ModelTransform {
             orientation: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],

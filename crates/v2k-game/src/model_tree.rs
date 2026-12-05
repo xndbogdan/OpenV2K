@@ -214,6 +214,9 @@ fn node_view_axes_raw(view: Option<ModelTreeView>, orientation: [[f32; 3]; 3]) -
 /// collision and intrinsic asset decoding deliberately retain the pure alias.
 struct WorldModelVertexResolver<'a> {
     surface: Option<WorldSurfaceProjection<'a>>,
+    /// tf12/tf13 project onto the world surface; a context without the pin
+    /// (frontend, HUD) keeps their source points.
+    surface_pin: bool,
     transform: ModelTransform,
     view: Option<ModelTreeView>,
     native_view: Option<ModelViewSelection>,
@@ -246,6 +249,17 @@ impl ModelVertexResolver for WorldModelVertexResolver<'_> {
         kind: ModelVertexKind,
         source: ResolvedModelSlot,
     ) -> Option<ResolvedModelSlot> {
+        if !self.surface_pin {
+            // The default slot table (0x4D4A78): tf12 (46E9F0, 46EA60,
+            // 46EAE0) copies the source's VIEW point; tf13 (46EB60, 46EBD0,
+            // 46EC60) keeps its X and Z and sets Y to -0x7FFF.
+            let mut slot = ResolvedModelSlot::clear(source.position_raw);
+            slot.native_view_point = source.native_view_point.map(|view| match kind {
+                ModelVertexKind::Alias => view,
+                ModelVertexKind::ViewPin => [view[0], -0x7FFF, view[2]],
+            });
+            return Some(slot);
+        }
         let surface = self.surface?;
         let source_raw = source.position_raw;
         if let Some((_, viewport)) = self.native_context.as_ref() {
@@ -388,6 +402,11 @@ impl ModelVertexResolver for WorldModelVertexResolver<'_> {
     }
 
     fn resolve_jitter_raw(&self, jitter: ModelVertexJitter) -> Option<ResolvedModelSlot> {
+        // A context without the pin and without the generator keeps the
+        // source point, as `FrontendModelVertexResolver` does.
+        if !self.surface_pin && self.jitter.random.is_none() {
+            return Some(ResolvedModelSlot::clear(jitter.source.position_raw));
+        }
         self.jitter.resolve(jitter)
     }
 
@@ -1302,6 +1321,7 @@ impl<'a> ModelTreeRenderer<'a> {
                 shade_table: None,
                 light_direction_raw: RETAIL_ORDINARY_MODEL_LIGHT_DIRECTION_RAW,
                 native_light_raw: None,
+                native_view_origin_raw: None,
                 shade_shift: 0,
                 materials: &materials,
             },
@@ -1426,6 +1446,12 @@ impl<'a> ModelTreeRenderer<'a> {
                 .external_frame
                 .native_context()
                 .map(|(frame, _)| frame.model_light_raw(self.light_direction_raw)),
+            native_view_origin_raw: match self.external_frame.native_view_selection() {
+                Some(ModelViewSelection::Retail {
+                    local_origin_from_camera_raw,
+                }) => Some(local_origin_from_camera_raw),
+                _ => None,
+            },
             shade_shift: self.shade_shift,
             materials: &face_materials,
         };
@@ -1805,9 +1831,14 @@ impl<'a> ModelTreeRenderer<'a> {
         };
         let process_random = self.process_random;
         let jitter = || ModelJitterOwner::new(model_id, process_random, transform);
+        // Every context that owns an integer frame resolves its vertices
+        // in VIEW through that frame (465870's node, then the slot
+        // handlers), surface pin or not.
+        let surface_pin = self.view_pin == ViewPinMode::WorldSurface;
         let world_vertex =
-            (self.view_pin == ViewPinMode::WorldSurface).then(|| WorldModelVertexResolver {
+            (surface_pin || native_context.is_some()).then(|| WorldModelVertexResolver {
                 surface: self.world_surface,
+                surface_pin,
                 transform,
                 view: self.view_policy.view(),
                 native_view,

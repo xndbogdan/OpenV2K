@@ -505,6 +505,7 @@ fn retail_spatial_generators_receive_native_view_for_both_parities_and_current_p
             let viewport = viewport(view_case);
             let frame = NativeModelFrame::from_actor(viewport, ORIGIN, AXES);
             let resolver = WorldModelVertexResolver {
+                surface_pin: true,
                 surface: session
                     .cache
                     .terrain()

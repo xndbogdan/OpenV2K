@@ -358,7 +358,15 @@ each prop through its record's frame and that lens: native canvases
 place it as their text is, the fitted modes at the drawable's full
 height, centred across it, and at the authored size the lens is the
 display block's own words. A decoration prop now sits at depth 2301, its
-record's, not 2500.
+record's, not 2500. B410's context keeps the default slot table, whose
+tf13 puts VIEW Y at `-0x7FFF`, and its record names `FUN_0042A560`, the
+world origin, as the tf14 callback; the port's props take both
+(`ViewPinMode::CameraFacing`, `ExternalFrameMode::WorldPoint`). Every node
+drawn through an integer frame resolves its vertices through that frame,
+and its face planes take `FUN_0046D3F0`'s test on the raw anchor words
+and the node's origin from the camera in its own axes
+(`ModelFaceCullPlane::native_visible`), in the software queue as in the
+frame path.
 
 The HUD models draw in a dedicated context. `FUN_004292B0` copies the
 template at `0x004CA628`: origin zero, the view-relative word (`+0x10`)
@@ -405,8 +413,10 @@ path his pixels match and the frame drops from 38,091 to 23,441 at pass
 400 (21,818 to 18,608 at pass 900); what remained was the emblem, one
 pixel right and down. With the frame stretched by the scan converter the
 counts are 1,860 at pass 400, 1,124 at 470, 1,099 at 560, 7,622 at 700
-and 7,493 at 900, the last two mostly the save rows again. The rest at
-pass 400 is the ring's computer and the selected craft.
+and 7,493 at 900, the last two mostly the save rows again. With the
+frame's vertices, face test and B410's tf13 and tf14 above, passes 400,
+470 and 560 match exactly, and at 700 and 900 only the save rows differ
+(5,675 pixels).
 
 The later model entry `FUN_00464E60` separately compares signed view Z with
 the unsigned radius at model header `+0x08`. It rejects

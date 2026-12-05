@@ -263,6 +263,10 @@ pub struct ModelMesh<'a> {
     /// owns the node's integer frame. Both the software and OpenGL backends
     /// dot it with `face_normals_raw` instead of rotating normals.
     pub native_light_raw: Option<[i32; 3]>,
+    /// The node's model origin from the camera in its local axes (ctx+0x7C),
+    /// when the producer owns the node's integer frame: the software queue
+    /// tests each face plane on it with the raw anchor words (46D3F0).
+    pub native_view_origin_raw: Option<[i32; 3]>,
     /// Signed contextual shift applied to the 16-slot model-light table.
     /// World entity draws use terrain light minus the 0..8 underwater
     /// darkness step; menu and diagnostic draws leave this at zero.
@@ -295,6 +299,7 @@ impl<'a> ModelMesh<'a> {
             shade_table: None,
             light_direction_raw: RETAIL_ORDINARY_MODEL_LIGHT_DIRECTION_RAW,
             native_light_raw: None,
+            native_view_origin_raw: None,
             shade_shift: 0,
             materials,
         }

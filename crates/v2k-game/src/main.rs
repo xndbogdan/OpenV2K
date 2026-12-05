@@ -19715,13 +19715,16 @@ fn draw_prop(
     vars.dynamic[1] = fly_anim_raw as i32;
     vars.dynamic[2] = fly_anim_raw as i32;
     draw_identity_context_model(renderer, lens, point_raw, basis_q31, |renderer, pose| {
+        // B410's context keeps the default slot table, whose tf13 puts VIEW Y
+        // at -0x7FFF, and its record names FUN_0042A560 as the tf14 callback:
+        // the world origin.
         ModelTreeRenderer::new(
             renderer,
             cache,
             colors,
             GAMEPLAY_MODEL_SCALE,
             Some(light),
-            ViewPinMode::Disabled,
+            ViewPinMode::CameraFacing,
         )
         .with_view((&lens.1).into())
         .with_depth_fade(depth_fade)
@@ -19729,7 +19732,7 @@ fn draw_prop(
         .with_process_random(v2k_game::model_tree::ModelTreeProcessRandom::new(
             random, &lens.1,
         ))
-        .with_native_external_frame(ExternalFrameMode::Raw, Some(pose.native))
+        .with_native_external_frame(ExternalFrameMode::WorldPoint([0.0; 3]), Some(pose.native))
         .draw_linked(
             model_id,
             pose.orientation,

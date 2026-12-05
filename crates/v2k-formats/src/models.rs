@@ -119,6 +119,24 @@ pub struct ModelFaceCullPlane {
     pub normal_raw: [i32; 3],
 }
 
+impl ModelFaceCullPlane {
+    /// `FUN_0046D3F0` on the raw anchor words and the node's model origin
+    /// from the camera in its local axes (ctx+0x7C): wrapping IMUL/ADD, and
+    /// only a strictly negative sum faces the camera.
+    pub fn native_visible(&self, local_origin_from_camera_raw: [i32; 3]) -> Option<bool> {
+        let anchor = self.native_anchor_raw?;
+        Some(
+            (0..3).fold(0_i32, |sum, axis| {
+                sum.wrapping_add(
+                    local_origin_from_camera_raw[axis]
+                        .wrapping_add(anchor[axis])
+                        .wrapping_mul(self.normal_raw[axis]),
+                )
+            }) < 0,
+        )
+    }
+}
+
 /// Retail backface policy attached to one materialized body triangle.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ModelFaceCull {

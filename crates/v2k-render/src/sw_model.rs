@@ -541,6 +541,9 @@ pub(crate) fn prepare_model_body(
     // A node with its integer frame shades from the raw pool normals and
     // its model-space light; slot 0 is the face normal, 1..=3 its corners.
     let native_light = mesh.native_light_raw.filter(|_| scene.native.is_some());
+    let native_origin = mesh
+        .native_view_origin_raw
+        .filter(|_| scene.native.is_some());
     let shade_dword = |face: usize, slot: usize, normal: [f32; 3]| -> u32 {
         let raw = native_light.zip(mesh.face_normals_raw.get(face));
         match raw {
@@ -598,13 +601,20 @@ pub(crate) fn prepare_model_body(
         let material = mesh.materials.get(index);
         let texture = material.and_then(|material| material.texture);
         let culled = mesh.face_cull.get(index).is_some_and(|cull| {
-            matches!(cull, ModelFaceCull::Plane(plane) if !authored_face_plane_visible(
-                *plane,
-                draw.transform.orientation,
-                draw.transform.position,
-                draw.transform.scale,
-                eye,
-            ))
+            let ModelFaceCull::Plane(plane) = cull else {
+                return false;
+            };
+            // A node with its integer frame tests the raw anchor words.
+            match native_origin.and_then(|origin| plane.native_visible(origin)) {
+                Some(visible) => !visible,
+                None => !authored_face_plane_visible(
+                    *plane,
+                    draw.transform.orientation,
+                    draw.transform.position,
+                    draw.transform.scale,
+                    eye,
+                ),
+            }
         });
         let face_normal = mesh.normals.get(index).copied().unwrap_or([0.0, 1.0, 0.0]);
         let corner_normals = mesh
