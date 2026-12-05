@@ -12,6 +12,9 @@
 //! (`FUN_00450390`), so those worlds, and network play (`DAT_004F741C`),
 //! start play at the first visit, with no glide. In network play the proxy
 //! also stands on the player's own position, so the eye starts level there.
+//! The attract demo glides to its craft, which session `+2A8` names, in
+//! every row but logical world 11's, whose `FUN_00450390` returns 1; its
+//! first tick waits for the arrival like any other world's.
 //!
 //! [`camera_arrival_raw`]: crate::closing_scene::camera_arrival_raw
 

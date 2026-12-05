@@ -5221,10 +5221,11 @@ fn run_game(
                 }
                 post_intro_world_cover = None;
                 // The class-1 proxy stays where the world left it.
-                if let Some(scene) = closing_scene.take() {
-                    class1_proxy = scene.camera;
-                } else if let Some(glide) = world_start_glide.take() {
+                let scene = closing_scene.take();
+                if let Some(glide) = world_start_glide.take() {
                     class1_proxy = glide.camera;
+                } else if let Some(scene) = scene {
+                    class1_proxy = scene.camera;
                 }
                 attract_intro = false;
                 attract_exit = false;
@@ -6850,6 +6851,41 @@ fn run_game(
                         class1_proxy = glide.camera.clone();
                         chase_camera = glide.into_chase();
                     }
+                } else if let Some(scene) = closing_scene
+                    .as_mut()
+                    .filter(|scene| scene.attract.is_some())
+                {
+                    // Phase 4 has a player in every row but world 11's
+                    // (FUN_00450390): the proxy glides in to the craft.
+                    if let Some(craft_raw) = entity_manager
+                        .as_ref()
+                        .and_then(EntityManager::controller_body_position_raw)
+                    {
+                        let mut glide = v2k_game::world_start_glide::WorldStartGlide {
+                            camera: scene.camera.clone(),
+                        };
+                        if glide.visit(craft_raw, elapsed_micros)
+                            == v2k_game::world_start_glide::GlideVisit::Stepped
+                        {
+                            let native_viewport = glide.camera.native_viewport();
+                            world_start_glide = Some(glide);
+                            let prepared_full_frame_sprite = prepare_full_frame_sprite_command(
+                                &*renderer,
+                                &session.cache,
+                                &mut main_base_level_abort.outer_frame_sequence,
+                            );
+                            let em = entity_manager
+                                .as_mut()
+                                .expect("loaded world entity manager");
+                            draw_world_start_glide!(
+                                em,
+                                native_viewport,
+                                prepared_full_frame_sprite
+                            );
+                        } else {
+                            scene.camera = glide.camera;
+                        }
+                    }
                 }
                 v2k_game::crash_log::step(v2k_game::crash_log::Step::Frame);
                 // Loading is synchronous. Its wall time is neither a retail
@@ -7744,8 +7780,7 @@ fn run_game(
                     }
                     let player_raw = entity_manager
                         .as_ref()
-                        .and_then(|manager| manager.player())
-                        .map(|player| player.position_raw());
+                        .and_then(EntityManager::controller_body_position_raw);
                     let prepared_full_frame_sprite = prepare_full_frame_sprite_command(
                         &*renderer,
                         &session.cache,
@@ -7800,9 +7835,15 @@ fn run_game(
                         // nothing; FUN_004532E0 hands +2A8 to the player
                         // and the eye's springs carry on from the proxy.
                         if let Some(glide) = world_start_glide.take() {
-                            glide_first_play_proxy = Some(glide.camera.position_raw());
-                            class1_proxy = glide.camera.clone();
-                            chase_camera = glide.into_chase();
+                            if let Some(scene) = closing_scene.as_mut() {
+                                // The attract demo's FUN_004503C0 picks the
+                                // subject from play's first frame.
+                                scene.camera = glide.camera;
+                            } else {
+                                glide_first_play_proxy = Some(glide.camera.position_raw());
+                                class1_proxy = glide.camera.clone();
+                                chase_camera = glide.into_chase();
+                            }
                         }
                         suspend_after_glide = window_suspended;
                         continue;

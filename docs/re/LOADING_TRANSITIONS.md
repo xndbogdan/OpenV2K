@@ -104,6 +104,12 @@ body after that frame, and the eye's springs carry on. In network play
 visit starts play. Arriving with the window inactive runs the deactivate
 hook (`FUN_004513E0`), so play's first frame suspends.
 
+The attract demo (phase 4) builds its craft in every row but logical world
+11's, so it glides too: the proxy steps toward the craft, which `+2A8`
+names, and the demo's first tick waits for the arrival. In the lab's row 11
+the load is at pass 28178, the steps run to 28193, the arrival is at 28194
+and the first tick at 28195; the port's proxy matches every step.
+
 The lab (Replay this World on Level 1, dumps of the proxy and the springs at
 `004DAF18` each pass): the load at pass 1696, sixteen steps (1696 to 1711)
 from Y `0x100` and Z `0x2C00` to Y -223 and Z `0x3900` beside the player at
