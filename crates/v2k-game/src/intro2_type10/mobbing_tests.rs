@@ -479,3 +479,155 @@ fn a_lethal_hit_mid_dive_tumbles() {
             && g.mode_at_0x3f() == RetailRuntimeValue::Known(1)
     ));
 }
+
+/// G104: 40CF00 has no player test. The retail lab's attract row 7 (logical
+/// world 12) has an approaching Type29 touch the attract craft, and 40CF00
+/// gives the craft its checked `{1, 6000}` of kind 29 (caller `0040CF7B`)
+/// before the pair's own damage. The craft's channel-1 threshold is 6000, so
+/// retail's filter leaves its health; a lower threshold shows the hit lands.
+#[v2k_test_support::retail_test]
+fn an_approaching_mobber_hits_the_attract_craft() {
+    for threshold in [6000, 0] {
+        let row = crate::attract_demo::ATTRACT_ROWS[7];
+        assert_eq!(row.logical_world, 12);
+        let mut session =
+            crate::session::GameSession::init(&v2k_test_support::retail_dir()).unwrap();
+        session.load_auxiliary_ovl(3, 1).unwrap();
+        session.load_level_by_id(row.overlay_id(), 1).unwrap();
+        let metadata: Vec<_> = (0..session.cache.global_entity_model_table().len())
+            .map(|id| {
+                crate::entity_collision_state::EntityTypeRuntimeMetadata::from_section12(
+                    session.cache.global_entity_type(id).unwrap(),
+                )
+            })
+            .collect();
+        let terrain = session.cache.terrain().unwrap();
+        let mut fx = WorldFx::new();
+        let mut manager = EntityManager::from_authored_world(
+            crate::entity::AuthoredWorldConstruction {
+                level: session.cache.level_desc().unwrap(),
+                logical_world_index: i32::from(row.logical_world),
+                type_metadata: &metadata,
+                player_arrival: None,
+                retail_tick: 0,
+                resources: crate::entity::EntityConstructionResources {
+                    terrain: Some(terrain),
+                    terrain_objects: session.cache.terrain_objects(),
+                    model_extent_raw: Some(&|id| session.cache.global_model(id).map(|m| m.radius)),
+                },
+            }
+            .with_attract(
+                0,
+                crate::entity::AttractWorld {
+                    craft: Some(crate::entity::AttractCraftArrival {
+                        position_raw: row.player_position_raw(terrain),
+                        self_righting: 9,
+                        sub_e_record: None,
+                    }),
+                },
+            ),
+            &mut fx,
+        )
+        .unwrap();
+        let craft = manager.attract_craft_id().unwrap();
+        let ids = ids(&manager);
+        assert!(!ids.is_empty(), "row 7 has Type29s");
+        activate(&mut manager, &ids);
+        let id = ids[0];
+        let entity_mut = manager.entity_mut(id).unwrap();
+        if !matches!(
+            entity_mut.current_behavior_context,
+            RetailRuntimeValue::Known(Some(context))
+                if context.active_style().style_address() == mobbing::SEARCHING_STYLE_ADDRESS
+        ) {
+            let metadata = manager.type_runtime_metadata(29).cloned().unwrap();
+            let entity_mut = manager.entity_mut(id).unwrap();
+            let mut words = [0x0000, 0, 0].into_iter();
+            native::reselect_acquiring(entity_mut, &metadata, 600, false, &mut || {
+                words.next().unwrap()
+            })
+            .unwrap();
+        }
+        mobbing::switch_style_for_test(manager.entity_mut(id).unwrap(), 1, Some(craft), &mut fx)
+            .unwrap();
+        let mut tasks = SpecializedActorTaskScheduler::new();
+        tasks.adopt_intro2_type10(&manager);
+        tasks.register_intro2_flyer(
+            crate::intro2_flyers_live::Intro2FlyerSchedulerOwner::adopt_published(entity(
+                &manager, craft,
+            ))
+            .unwrap(),
+        );
+        let position = entity(&manager, id).position_raw();
+        let body = manager.entity_mut(craft).unwrap();
+        let RetailRuntimeValue::Known(mut profile) = body.collision.damage_profile else {
+            panic!("craft damage profile");
+        };
+        assert_eq!(profile.thresholds_raw[1], 6000);
+        profile.thresholds_raw[1] = threshold;
+        body.collision.damage_profile = RetailRuntimeValue::Known(profile);
+        body.set_motion_raw(position, [0; 3]);
+        let before = entity(&manager, craft).collision.health_raw;
+        let mut hull = PlayerHull::new(HullDamageProfile::from_type_record(
+            session.cache.global_entity_type(46).unwrap(),
+        ));
+        // 11AD0 visits the pair from whichever body comes first.
+        let order: Vec<u32> = manager.retail_live_order_ids().collect();
+        let craft_first =
+            order.iter().position(|&x| x == craft) < order.iter().position(|&x| x == id);
+        let (subject, candidate) = if craft_first {
+            (craft, id)
+        } else {
+            (id, craft)
+        };
+        let outcome = resolve_native_captor_active_contacts_with_playing(
+            &mut Intro2ContactFrame {
+                entities: &mut manager,
+                resources: &mut session.cache,
+                world_fx: &mut fx,
+                static_damage: &mut StaticDamageScheduler::new(),
+                notifications: &mut GameplayNotifications::new(),
+                retail_tick: 1002,
+                actor_tasks: &mut tasks,
+            },
+            subject,
+            CaptureFeedbackPolicy::Gameplay,
+            Some(PlayingPlayerContact {
+                craft: None,
+                hull: &mut hull,
+                extra_lives: RetailRuntimeValue::Known(0),
+            }),
+        );
+        assert!(outcome.general_stop_lines().is_empty(), "{outcome:?}");
+        let NativeCaptorPairOutcome::Resolved { visits } = &outcome else {
+            panic!("{outcome:?}")
+        };
+        let visit = visits
+            .iter()
+            .find(|visit| visit.candidate_id == candidate)
+            .expect("Type29 x attract craft pair");
+        assert!(
+            visit.stages.contains(&NativeCaptorPairStage::Behavior {
+                owner: id,
+                style: mobbing::APPROACH_STYLE_ADDRESS,
+                result: NativeCaptorPairBehaviorResult::Null,
+            }),
+            "{:?}",
+            visit.stages
+        );
+        let after = entity(&manager, craft).collision.health_raw;
+        let RetailRuntimeValue::Known(health) = before else {
+            panic!("craft health")
+        };
+        if threshold == 6000 {
+            assert_eq!(after, before, "{:?}", visit.stages);
+        } else {
+            assert_eq!(
+                after,
+                RetailRuntimeValue::Known(health - mobbing::PAIR_HIT_DAMAGE_RAW),
+                "{:?}",
+                visit.stages
+            );
+        }
+    }
+}

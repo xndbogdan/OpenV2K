@@ -424,8 +424,10 @@ ticks of a hit.
   `+40`, so a body killed mid-dive tumbles normally.
 - **Hooks.** All three styles hold `C690` at `+20/+24/+28`. Both later styles
   hold `FUN_0040CF00` at `+18`: a touched body with capability bit 0 takes a
-  checked `{1, 6000}` packet of kind 29 through `15040`. The craft's channel-1
-  threshold is 6000, so the filter leaves the player's hull untouched. The
+  checked `{1, 6000}` packet of kind 29 through `15040`. It has no player
+  test: the retail lab's attract row 7 (logical world 12) has an approaching
+  Type29 hit the attract craft the same way (caller `0040CF7B`). The craft's
+  channel-1 threshold is 6000, so the filter leaves its hull untouched. The
   dive holds `C750` at `+10`, `+14` and `+1C`, so terrain, water and static
   contacts return it to the approach before their responses. The port's
   scheduler then takes the approach's new task, as after its own switch.

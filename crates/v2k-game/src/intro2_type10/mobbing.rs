@@ -20,7 +20,8 @@
 //!   the target is more than 0x300 away in X or Z. The record's `+1C` cue is
 //!   type `+9C`, zero for Type29, so its random gate never draws.
 //! * Both later styles' `+18` pair hook `40CF00` gives a capability-bit0 body
-//!   a checked `{1, 6000}` hit of this row's kind ([`pair_hit_packet`]).
+//!   (the player or the attract craft) a checked `{1, 6000}` hit of this row's
+//!   kind ([`pair_hit_packet`]).
 
 use super::{
     intro2_type10_allocation_authenticates, mover::MoverFrame, type10_profile, Intro2Type10Block,

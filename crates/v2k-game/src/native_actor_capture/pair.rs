@@ -1703,9 +1703,11 @@ fn general_behavior_hold(
         PairContactCallbackPolicy::PowerUp => power_up_takes_nothing(opposite, parked),
         // Phase 4's wreck: 447D70 writes nothing ([`behavior`]).
         PairContactCallbackPolicy::PlayerContact => entity.is_attract_craft(),
-        // 40CF00 (both Mobbing styles) hits only a capability-bit0 body.
+        // 40CF00 (both Mobbing styles) hits only a capability-bit0 body; the
+        // attract craft takes it through its own 15040 ([`behavior`]).
         PairContactCallbackPolicy::UnknownAddress(0x0040_cf00) => {
-            crate::intro2_type10::mobbing::is_type29(entity) && opposite.capability_flags & 1 == 0
+            crate::intro2_type10::mobbing::is_type29(entity)
+                && (opposite.capability_flags & 1 == 0 || opposite.is_attract_craft())
         }
         // 40C800: another ball takes the A300; any other body its checked
         // hit, which needs that body's native owner (a Hive has its death, a
@@ -2050,26 +2052,33 @@ fn behavior(
         PairContactCallbackPolicy::UnknownAddress(0x0040_cf00)
             if crate::intro2_type10::mobbing::is_type29(entity) =>
         {
-            if actor(frame.entities, opposite)?.capability_flags & 1 == 0 {
+            let target = actor(frame.entities, opposite)?;
+            if target.capability_flags & 1 == 0 {
                 return Ok(NativeCaptorPairBehaviorResult::Null);
             }
-            if frame.entities.player().map(|player| player.id) != Some(opposite) {
+            let delivery = crate::damage::DamageDeliveryRecord {
+                packet: crate::intro2_type10::mobbing::pair_hit_packet(),
+                source_entity_type_raw: 29,
+                owner_handle: owner,
+            };
+            *committed = true;
+            if frame.entities.player().map(|player| player.id) == Some(opposite) {
+                apply_native_pair_checked_damage(
+                    frame,
+                    opposite,
+                    delivery,
+                    playing_player,
+                    committed,
+                )?;
+            } else if target.is_attract_craft() {
+                // 40CF00 has no player test: the attract craft takes the
+                // same checked hit, through its own 15040.
+                apply_pair_checked_damage(frame, opposite, delivery, playing_player, committed)?;
+            } else {
                 return Err(NativeCaptorPairBlock::Runtime(
                     "Mobbing hit on a non-player",
                 ));
             }
-            *committed = true;
-            apply_native_pair_checked_damage(
-                frame,
-                opposite,
-                crate::damage::DamageDeliveryRecord {
-                    packet: crate::intro2_type10::mobbing::pair_hit_packet(),
-                    source_entity_type_raw: 29,
-                    owner_handle: owner,
-                },
-                playing_player,
-                committed,
-            )?;
             Ok(NativeCaptorPairBehaviorResult::Null)
         }
         PairContactCallbackPolicy::UnknownAddress(0x0040_cd50) if entity.entity_type == 30 => {

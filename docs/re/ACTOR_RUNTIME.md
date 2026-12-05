@@ -622,8 +622,10 @@ runs first and writes nothing. It admits the pair when:
   against any body without capability 1 (its `0xA300` return is a bare `RET`
   and cancels the response), and Mobbing's `40CF00` (the `+0x18` of both
   Type29 styles, `4C7C90` and `4C7CD8`), which hits only a body with
-  capability bit 0 (the player, whose pairs are the player adapter's) and
-  otherwise returns null; the one writing hook it admits is the Defender
+  capability bit 0 (the player, whose pairs are the player adapter's, or
+  the attract craft) and otherwise returns null; the writing hooks it
+  admits are Mobbing's `40CF00` against the attract craft (its checked hit,
+  through the craft's own `15040`) and the Defender
   Ball's `40C800`, against another Type63 (`0x004BE320`'s A300, which
   cancels the response) or against a body with a native owner, which takes
   its checked `{1, 40000}` attributed to the ball before the visit goes on;
