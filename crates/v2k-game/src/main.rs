@@ -12350,7 +12350,7 @@ fn run_game(
                             }
                         }
                         // Ordinary Type47 newants collide with static objects as
-                        // well. The 02CA0 task-hook retarget stays open.
+                        // well.
                         let entity_type = em
                             .iter_all()
                             .find(|entity| entity.id == id)

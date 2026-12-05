@@ -6,6 +6,8 @@
 //! Intro2 controls prove the dispatch runs against authored level-50 statics.
 
 use v2k_game::{
+    actor_task_dispatcher::ActorTaskRuntime,
+    actor_task_owner::ActorTaskSlot,
     entity::{
         AuthoredPlayerArrival, AuthoredWorldConstruction, Entity, EntityConstructionResources,
         EntityManager,
@@ -157,6 +159,11 @@ fn pen_fence_response_separates_newant_without_damage_on_soft_overlap() {
     // Proven pen-fence pose from the spider/peasant controls (cell [157,151]).
     fixture.place([-24961, 3, -26881], [0; 3]);
     let health = fixture.health_raw();
+    let primary = fixture
+        .entity()
+        .actor_task_state(ActorTaskSlot::Primary)
+        .copied();
+    let heading = fixture.entity().heading_raw();
     let applied = fixture.contact();
     assert_eq!(applied.contact.cell, [157, 151]);
     assert_eq!(applied.contact.kind_index, 9);
@@ -166,6 +173,30 @@ fn pen_fence_response_separates_newant_without_damage_on_soft_overlap() {
     assert_eq!(applied.actor_damage, None);
     assert_eq!(fixture.entity().position_raw(), applied.position_after_raw);
     assert_eq!(fixture.health_raw(), health);
+    // The Primary's 02CA0 (Sub-A, no Sub-I): direction reversed with the
+    // 2500-ms timer, target X/Z retargeted with two words, heading kept.
+    let Some(ActorTaskRuntime::OrdinaryType9Wander(before)) = primary else {
+        panic!("Guard's Wander Primary: {primary:?}")
+    };
+    let mut expected = before.private_state();
+    let mut oracle = WorldFx::new();
+    for axis in [0, 2] {
+        let word = oracle.next_shared_retail_random_u16();
+        expected.target_position_raw[axis] =
+            [-24961i16, 3, -26881][axis].wrapping_add(((word >> 6) as i16).wrapping_sub(0x200));
+    }
+    expected.direction = expected.direction.wrapping_neg();
+    expected.reversal_timer_ms = 2_500;
+    let after = fixture
+        .entity()
+        .actor_task_state(ActorTaskSlot::Primary)
+        .copied();
+    let Some(ActorTaskRuntime::OrdinaryType9Wander(after)) = after else {
+        panic!("{after:?}")
+    };
+    assert_eq!(after.private_state(), expected);
+    assert_eq!(fixture.entity().heading_raw(), heading);
+    assert_eq!(format!("{:?}", fixture.world_fx), format!("{oracle:?}"));
 }
 
 #[v2k_test_support::retail_test]
