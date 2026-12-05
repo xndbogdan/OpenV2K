@@ -1456,6 +1456,108 @@ fn a_peers_body_cannot_take_this_machines_power_up() {
     }
 }
 
+/// N43: this machine's craft against a peer's Power-Up copy. 11AD0 visits the
+/// pair as a local one (425AF0 has no remote test): the walk pauses for the
+/// pickup, and the resumed pair runs the pickup's A300 (no response) and both
+/// A900s.
+#[v2k_test_support::retail_test]
+fn a_peers_power_up_pair_runs_its_chain_after_the_pickup() {
+    let mut fx = WorldFx::new();
+    let (mut session, mut entities) = crate::entity::network_body::tests::client_arena(29, &mut fx);
+    let mut tasks = SpecializedActorTaskScheduler::default();
+    let player = entities.player().unwrap().id;
+    let copy = peer_body(&session, &mut entities, &mut fx, 61);
+    assert!(actor(&entities, copy).unwrap().is_network_remote());
+    entities.entity_mut(player).unwrap().physical_body_basis_q31 = RetailRuntimeValue::Known(
+        crate::common_mover::type9_attitude::Type9BodyBasis::from_angle_words(0, 0, 0),
+    );
+    let mut hull = player_hull(&session, &entities);
+    let pair = in_live_order(&entities, player, copy);
+    overlap(&mut entities, &session, pair);
+    let before = pair.map(|id| actor(&entities, id).unwrap().position_raw());
+    let player_craft = crate::player::PlayerCraft::new();
+    let mut static_damage = StaticDamageScheduler::new();
+    let mut notifications = GameplayNotifications::new();
+    let mut frame = Intro2ContactFrame {
+        entities: &mut entities,
+        resources: &mut session.cache,
+        world_fx: &mut fx,
+        static_damage: &mut static_damage,
+        notifications: &mut notifications,
+        retail_tick: 4794,
+        actor_tasks: &mut tasks,
+    };
+    let outcome = resolve_native_captor_active_contacts_with_playing(
+        &mut frame,
+        pair[0],
+        CaptureFeedbackPolicy::Gameplay,
+        Some(PlayingPlayerContact {
+            craft: Some(&player_craft),
+            hull: &mut hull,
+            extra_lives: RetailRuntimeValue::Known(3),
+        }),
+    );
+    assert!(
+        matches!(outcome, NativeCaptorPairOutcome::Resolved { .. }),
+        "{outcome:?}"
+    );
+    let pending = frame
+        .actor_tasks
+        .pending_power_up_pickup
+        .take()
+        .expect("the walk stops at the pickup");
+    assert_eq!(pending.power_up, copy);
+    let outcome = resume_after_power_up_pickup(
+        &mut frame,
+        pending,
+        true,
+        CaptureFeedbackPolicy::Gameplay,
+        Some(PlayingPlayerContact {
+            craft: Some(&player_craft),
+            hull: &mut hull,
+            extra_lives: RetailRuntimeValue::Known(3),
+        }),
+    );
+    let NativeCaptorPairOutcome::Resolved { visits } = &outcome else {
+        panic!("{outcome:?}")
+    };
+    let visit = visits.iter().find(|v| v.candidate_id == pair[1]).unwrap();
+    assert!(visit.stages.iter().any(|stage| matches!(
+        stage,
+        NativeCaptorPairStage::Behavior {
+            owner,
+            result: NativeCaptorPairBehaviorResult::PowerUpPickupA300,
+            ..
+        } if *owner == copy
+    )));
+    assert!(visit
+        .stages
+        .contains(&NativeCaptorPairStage::DispatchPowerUpPickup));
+    for owner in pair {
+        for slot in ActorTaskSlot::IN_RETAIL_TICK_ORDER {
+            assert!(
+                visit.stages.iter().any(|stage| matches!(
+                    stage,
+                    NativeCaptorPairStage::Component { owner: o, slot: s, .. } if *o == owner && *s == slot
+                )),
+                "{visit:?}"
+            );
+        }
+    }
+    assert!(
+        visit.physical_suppressed
+            && !visit
+                .stages
+                .iter()
+                .any(|stage| matches!(stage, NativeCaptorPairStage::Physical { .. })),
+        "{visit:?}"
+    );
+    assert_eq!(
+        pair.map(|id| actor(frame.entities, id).unwrap().position_raw()),
+        before
+    );
+}
+
 /// A peer's body of `kind`, built as a client builds it.
 fn peer_body(
     session: &crate::session::GameSession,

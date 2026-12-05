@@ -399,8 +399,6 @@ pub struct PendingPowerUpPickup {
     next: Option<u32>,
     /// The Power-Up is the subject: the craft's own hook runs after its.
     craft_hook_after: bool,
-    /// A peer's Power-Up: its pair runs nothing else here.
-    peer: bool,
 }
 
 /// Finish the pair [`PendingPowerUpPickup`] stopped at (the pickup `taken`
@@ -861,25 +859,25 @@ fn resolve(
                     Ok(None) => continue,
                     Err(error) => return Err(NativeCaptorPairBlock::Geometry(error)),
                 };
+                // 11AD0 runs a peer's Power-Up copy's pair as a local one's:
+                // 425AF0 has no remote test, and the pickup is this craft's.
                 let mut stages = Vec::new();
-                if !peer {
-                    contact_sounds(frame, id, candidate_id, committed, &mut stages)?;
-                    if craft_first {
-                        let style = style_address(actor(frame.entities, id)?)?;
-                        let result = behavior(
-                            frame,
-                            id,
-                            candidate_id,
-                            feedback,
-                            playing_player.as_mut().map(PlayingPlayerContact::reborrow),
-                            committed,
-                        )?;
-                        stages.push(NativeCaptorPairStage::Behavior {
-                            owner: id,
-                            style,
-                            result,
-                        });
-                    }
+                contact_sounds(frame, id, candidate_id, committed, &mut stages)?;
+                if craft_first {
+                    let style = style_address(actor(frame.entities, id)?)?;
+                    let result = behavior(
+                        frame,
+                        id,
+                        candidate_id,
+                        feedback,
+                        playing_player.as_mut().map(PlayingPlayerContact::reborrow),
+                        committed,
+                    )?;
+                    stages.push(NativeCaptorPairStage::Behavior {
+                        owner: id,
+                        style,
+                        result,
+                    });
                 }
                 visits.push(NativeCaptorPairVisit {
                     candidate_id,
@@ -895,7 +893,6 @@ fn resolve(
                     contact,
                     next: candidate_cursor,
                     craft_hook_after: !craft_first,
-                    peer,
                 });
                 return Ok(true);
             }
@@ -1305,7 +1302,6 @@ fn finish_power_up_pair(
         power_up,
         contact,
         craft_hook_after,
-        peer,
         ..
     } = pending;
     let candidate_id = if craft_hook_after {
@@ -1318,7 +1314,7 @@ fn finish_power_up_pair(
         power_up
     };
     let mut stages = Vec::new();
-    if taken && !peer {
+    if taken {
         stages.push(NativeCaptorPairStage::Behavior {
             owner: power_up,
             style: style_address(actor(frame.entities, power_up)?)?,

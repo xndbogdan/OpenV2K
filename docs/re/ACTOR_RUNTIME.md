@@ -723,7 +723,9 @@ normals, penetrations, replacement positions and hook results the port's
 tests check (`converted_worker_runtime.rs`, `factory_pair_live.rs`). A
 Power-Up pair pauses the walk at its place: the player's pickup runs, then
 the pair's A900s and the subject's next candidate, as the retail lab's
-world 19 run orders them. Level 1 is no exception: the game builds it
+world 19 run orders them. A peer's Power-Up copy takes the same chain:
+`425AF0` has no remote test, so this machine's craft picks it up and the
+pair runs its sounds, hooks and A900s like a local one. Level 1 is no exception: the game builds it
 natively, its peasants under their selected owners and its factory under
 its native Type66 owner, and the retail lab's Level 1 run (a peasant written
 in front of the Main Base) converts it at tick 10 and takes the scientist
