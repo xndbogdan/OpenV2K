@@ -635,3 +635,179 @@ fn a_lethal_crash_wrecks_the_attract_craft_as_retails() {
         ([-10493, -2150, 8961], [-1231, 231, 601])
     );
 }
+
+/// Pair.rs's flyer arm: one direction of the general pair's 15040.
+fn pair_hit(
+    session: &mut GameSession,
+    manager: &mut EntityManager,
+    fx: &mut WorldFx,
+    tasks: &mut SpecializedActorTaskScheduler,
+    target: u32,
+    delivery: crate::damage::DamageDeliveryRecord,
+) -> i32 {
+    let mut notifications = GameplayNotifications::new();
+    let mut static_damage = StaticDamageScheduler::new();
+    let mut hull = PlayerHull::default();
+    let outcome = crate::live_actor_checked_damage::apply_live_actor_checked_damage(
+        manager,
+        fx,
+        crate::live_actor_checked_damage::LiveActorDamageRequest {
+            ratio_numerator: 0,
+            ratio_denominator: 0,
+            entity_id: target,
+            delivery,
+            entry: crate::live_actor_checked_damage::LiveActorDamageEntry::Checked,
+            feedback: Some(crate::live_actor_checked_damage::LiveActorDamageFeedback {
+                notifications: &mut notifications,
+                retail_tick: 184_189,
+            }),
+        },
+        |manager, world_fx, feedback| {
+            crate::native_flying_surface_contact::run_native_flying_standard_death(
+                crate::class49_terminal::Class49TerminalFrame {
+                    entities: manager,
+                    resources: &mut session.cache,
+                    world_fx,
+                    static_damage: &mut static_damage,
+                    notifications: crate::live_actor_checked_damage::death_sink(feedback),
+                    retail_tick: 184_189,
+                    world: crate::class49_terminal::Class49WorldContext::for_contact(
+                        tasks,
+                        Some(PlayingPlayerContact {
+                            hull: &mut hull,
+                            extra_lives: RetailRuntimeValue::Known(0),
+                            craft: None,
+                        }),
+                    ),
+                },
+                target,
+            )
+        },
+    )
+    .unwrap_or_else(|error| panic!("{error:?}"));
+    outcome.filtered_damage_raw
+}
+
+/// Retail's lab, attract row 11 (world 26) pass 220502 (tick 184189): a
+/// Type81 carrier's pair hit on the craft. Untouched, one 12280 packet
+/// filters to 6280 on the craft and 10280 on the carrier. With the craft's
+/// health set to 1000, `FUN_00414D30` caps it to 7001: the craft takes 1001
+/// from source 81 and dies inside that `FUN_00415040` (`AA6E124D` to
+/// `AC417B2F`), and the carrier still takes 5001 from source 46, the dying
+/// craft's handle, drawing nothing.
+#[v2k_test_support::retail_test]
+fn a_lethal_pair_hit_wrecks_the_attract_craft_as_retails() {
+    use crate::damage::{
+        cap_pair_damage_raw, DamageDeliveryRecord, DamagePacket, PairDamageCapTarget,
+    };
+    let (mut session, mut manager, mut fx, craft) = world26();
+    let carrier = manager
+        .iter_all()
+        .find(|entity| entity.entity_type == 81)
+        .unwrap()
+        .id;
+    let mut tasks = SpecializedActorTaskScheduler::new();
+    tasks.register_intro2_flyer(
+        Intro2FlyerSchedulerOwner::adopt_published(
+            manager
+                .iter_all()
+                .find(|entity| entity.id == craft)
+                .unwrap(),
+        )
+        .unwrap(),
+    );
+    let profile = |manager: &EntityManager, id: u32| match manager
+        .iter_all()
+        .find(|entity| entity.id == id)
+        .unwrap()
+        .collision
+        .damage_profile
+    {
+        RetailRuntimeValue::Known(profile) => profile,
+        RetailRuntimeValue::Unresolved => panic!("damage profile"),
+    };
+    let (craft_profile, carrier_profile) = (profile(&manager, craft), profile(&manager, carrier));
+    let cap = |craft_health| {
+        cap_pair_damage_raw(
+            1,
+            12_280,
+            [
+                PairDamageCapTarget {
+                    health_raw: craft_health,
+                    profile: &craft_profile,
+                },
+                PairDamageCapTarget {
+                    health_raw: 32_000,
+                    profile: &carrier_profile,
+                },
+            ],
+        )
+    };
+    assert_eq!(cap(27_700), 12_280);
+    assert_eq!(craft_profile.filter(DamagePacket::collision(12_280)), 6_280);
+    assert_eq!(
+        carrier_profile.filter(DamagePacket::collision(12_280)),
+        10_280
+    );
+    assert_eq!(cap(1_000), 7_001);
+
+    let entity = manager.entity_mut(craft).unwrap();
+    entity
+        .collision
+        .state_flags_at_0x08
+        .overwrite(u32::MAX, 0x06C7_8825);
+    entity.collision.health_raw = RetailRuntimeValue::Known(1_000);
+    entity.collision.pre_health_damage_buffer_raw = RetailRuntimeValue::Known(0);
+    entity.set_rotation_heading_pitch_roll_raw([32477, -5537, 383]);
+    entity.apply_d720_euler_body_basis();
+    entity.set_motion_raw([-29952, -721, -31692], [1533, -415, 1184]);
+    let carrier_entity = manager.entity_mut(carrier).unwrap();
+    carrier_entity.collision.health_raw = RetailRuntimeValue::Known(32_000);
+    carrier_entity.collision.pre_health_damage_buffer_raw = RetailRuntimeValue::Known(0);
+    fx.set_shared_retail_random_state(0xAA6E_124D);
+    let packet = DamagePacket::collision(7_001);
+    let taken = pair_hit(
+        &mut session,
+        &mut manager,
+        &mut fx,
+        &mut tasks,
+        craft,
+        DamageDeliveryRecord {
+            packet,
+            source_entity_type_raw: 81,
+            owner_handle: carrier,
+        },
+    );
+    assert_eq!(taken, 1_001);
+    assert_eq!(fx.shared_retail_random_state(), 0xAC41_7B2F);
+    let entity = manager
+        .iter_all()
+        .find(|entity| entity.id == craft)
+        .unwrap();
+    assert_eq!(entity.collision.health_raw, RetailRuntimeValue::Known(0));
+    assert!(entity
+        .intro2_flyer_frame_owner
+        .is_some_and(|owner| owner.craft_wreck.is_some()));
+    let taken = pair_hit(
+        &mut session,
+        &mut manager,
+        &mut fx,
+        &mut tasks,
+        carrier,
+        DamageDeliveryRecord {
+            packet,
+            source_entity_type_raw: 46,
+            owner_handle: craft,
+        },
+    );
+    assert_eq!(taken, 5_001);
+    assert_eq!(fx.shared_retail_random_state(), 0xAC41_7B2F);
+    let carrier_entity = manager
+        .iter_all()
+        .find(|entity| entity.id == carrier)
+        .unwrap();
+    assert_eq!(
+        carrier_entity.collision.health_raw,
+        RetailRuntimeValue::Known(26_999)
+    );
+}
