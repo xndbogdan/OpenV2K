@@ -2600,6 +2600,133 @@ fn a_possessed_crafts_pairs_take_passive_players_pair_hook() {
     assert!(!scheduler.possession_pair_pass_ended, "the pass goes on");
 }
 
+/// A Power-Up under the parked craft: `425AF0`'s pickup fails `443AF0`, so it
+/// takes nothing and returns its A300. A Power-Up before the craft in the live
+/// list (the lab relinked one there) gets no response and the walk goes on; the
+/// craft's own walk skips the Power-Up's hook, bounces off it and ends the pass.
+#[v2k_test_support::retail_test]
+fn a_parked_crafts_power_up_pair_takes_nothing() {
+    use crate::entity_collision_state::RetailRuntimeValue;
+    use crate::intro2_contacts::Intro2ContactFrame;
+    use crate::native_actor_capture::pair::{
+        CaptureFeedbackPolicy, NativeCaptorPairBehaviorResult, NativeCaptorPairOutcome,
+        NativeCaptorPairStage, PlayingPlayerContact,
+    };
+    use crate::player_hull::{HullDamageProfile, PlayerHull};
+
+    for power_up_first in [true, false] {
+        let (mut session, mut entities, mut fx) =
+            crate::native_type122::construction_tests::native_fixture_with_player(13);
+        let mut scheduler =
+            crate::specialized_actor_task_production::SpecializedActorTaskScheduler::new();
+        let craft = entities.player().expect("a player").id;
+        let find = |entities: &crate::entity::EntityManager, kind: u32| {
+            entities
+                .iter_all()
+                .find(|entity| entity.entity_type == kind)
+                .unwrap()
+                .id
+        };
+        let power_up = find(&entities, 61);
+        let body = find(&entities, 17);
+        let RetailRuntimeValue::Known(Some(previous_context)) = entities
+            .iter_all()
+            .find(|entity| entity.id == body)
+            .unwrap()
+            .current_behavior_context
+        else {
+            panic!("a context")
+        };
+        scheduler.possession = Some(PossessionCustody {
+            state: Possession::take_over(craft, body),
+            native_owner: false,
+            previous_context,
+        });
+        if power_up_first {
+            entities.test_move_to_live_tail(craft);
+        }
+        entities.entity_mut(craft).unwrap().physical_body_basis_q31 = RetailRuntimeValue::Known(
+            crate::common_mover::type9_attitude::Type9BodyBasis::from_angle_words(0, 0, 0),
+        );
+        let before = entities
+            .iter_all()
+            .find(|entity| entity.id == power_up)
+            .unwrap();
+        let (at, health) = (before.position_raw(), before.collision.health_raw);
+        entities
+            .entity_mut(craft)
+            .unwrap()
+            .set_motion_raw([at[0], at[1].wrapping_sub(40), at[2]], [0, 2_000, 0]);
+        let mut hull = PlayerHull::new(HullDamageProfile::from_type_record(
+            session.cache.global_entity_type(46).unwrap(),
+        ));
+        hull.readback_entity_damage_state(&entities.player().unwrap().collision);
+        let (subject, other) = if power_up_first {
+            (power_up, craft)
+        } else {
+            (craft, power_up)
+        };
+        let outcome =
+            crate::native_actor_capture::pair::resolve_native_captor_active_contacts_with_playing(
+                &mut Intro2ContactFrame {
+                    entities: &mut entities,
+                    resources: &mut session.cache,
+                    world_fx: &mut fx,
+                    static_damage: &mut crate::static_damage::StaticDamageScheduler::new(),
+                    notifications: &mut crate::gameplay_notifications::GameplayNotifications::new(),
+                    retail_tick: 4794,
+                    actor_tasks: &mut scheduler,
+                },
+                subject,
+                CaptureFeedbackPolicy::Gameplay,
+                Some(PlayingPlayerContact {
+                    craft: None,
+                    hull: &mut hull,
+                    extra_lives: RetailRuntimeValue::Known(3),
+                }),
+            );
+        let NativeCaptorPairOutcome::Resolved { visits } = &outcome else {
+            panic!("the walk resolves: {outcome:?}");
+        };
+        let visit = visits
+            .iter()
+            .find(|visit| visit.candidate_id == other)
+            .expect("the pair");
+        assert!(
+            !visit
+                .stages
+                .iter()
+                .any(|stage| matches!(stage, NativeCaptorPairStage::Held(_))),
+            "{visit:?}"
+        );
+        let refused = visit.stages.iter().any(|stage| {
+            matches!(
+                stage,
+                NativeCaptorPairStage::Behavior {
+                    result: NativeCaptorPairBehaviorResult::PowerUpUnsupportedRecipientA300,
+                    ..
+                }
+            )
+        });
+        let moved = visit
+            .stages
+            .iter()
+            .any(|stage| matches!(stage, NativeCaptorPairStage::Physical { .. }));
+        assert_eq!((refused, moved), (power_up_first, !power_up_first));
+        assert_eq!(scheduler.possession_pair_pass_ended, !power_up_first);
+        let after = entities
+            .iter_all()
+            .find(|entity| entity.id == power_up)
+            .unwrap();
+        assert!(after.active && !entities.is_power_up_destroy_pending(power_up));
+        assert_eq!(
+            (after.position_raw(), after.collision.health_raw),
+            (at, health),
+            "the Power-Up takes no response and no damage"
+        );
+    }
+}
+
 /// A death's explosion context.
 fn blast<'a>(
     static_damage: &'a mut crate::static_damage::StaticDamageScheduler,

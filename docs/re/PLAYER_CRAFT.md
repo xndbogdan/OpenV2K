@@ -1967,8 +1967,8 @@ Held, each with one logged stop a run:
   gate as the possessed body is), the collision damage runs in both
   directions (to the craft through the player path, to the possessed body
   through its release path), and the pass ends after the pair. The port's
-  split-off pair passes after its walk (the Main Base conversion, factory
-  arrivals and the craft's Power-Up pickups) still run on such a tick.
+  split-off pair passes after its walk (the Main Base conversion and factory
+  arrivals) still run on such a tick.
 
   Weapons and sharks are bodies without `0xC00` and take the same rule. A
   shark's bite is an A900 hook, so the parked craft is still bitten. A weapon
@@ -1984,6 +1984,19 @@ Held, each with one logged stop a run:
 
   Retail-backed tests run the spider and two people on world 14, a shark on
   world 22 and a grenade; the lab did not move a weapon onto the craft.
+
+  A Power-Up gives the parked craft nothing: `FUN_00425AF0`'s pickup
+  (`FUN_00445A90`) fails `FUN_00443AF0` and returns zero, and the hook still
+  returns its `0xA300`. The Power-Up behind the craft in the live list gets
+  the rule above (its hook is skipped; it neither moves nor takes damage, so
+  the craft bounces off it). A Power-Up ahead of the craft runs its hook
+  first, then the craft's: `FUN_00411AD0` drops the response, goes to the
+  next body without testing the `0x4C20C0`, and the pass goes on. The lab
+  (Level 1, Power-Up `04750001`) shows both, the second after relinking the
+  Power-Up ahead of the craft in the live list (`4DB090`), an order no
+  single-player load makes: births go to the tail and a death reloads the
+  world. A peer's dying craft ends the walk the same way and can follow a
+  dropped Power-Up. The port's own pickup pass takes none while possessed.
 
 **Types 2, 12, 30, 32, 33, 38, 119, 127 and 129.** These armed bodies also
 run the two steps that follow Sub-H on a possessed visit: Sub-L

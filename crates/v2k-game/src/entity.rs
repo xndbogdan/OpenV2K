@@ -9067,6 +9067,18 @@ impl EntityManager {
         self.entities.iter().map(|entity| entity.id)
     }
 
+    /// Move a body to the tail of the live list.
+    #[cfg(test)]
+    pub(crate) fn test_move_to_live_tail(&mut self, entity_id: u32) {
+        let index = self
+            .entities
+            .iter()
+            .position(|e| e.id == entity_id)
+            .unwrap();
+        let entity = self.entities.remove(index);
+        self.entities.push(entity);
+    }
+
     /// `13500` samples the intrusive successor after the callback. New tail
     /// allocations are therefore visited during this pass; retirement stays
     /// deferred until the actor pass has completed.

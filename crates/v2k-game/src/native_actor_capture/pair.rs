@@ -1100,14 +1100,9 @@ fn resolve(
             }
         }
         // `0x4C20C0` ends 11AD0 after the response, and 11A80's whole pass
-        // with it (the lab's pass ran 3 walks, not ~40).
-        if ending_hook.is_some() {
-            if physical_suppressed {
-                // 11AD0 keeps the 0x4C20C0 and walks on; not ported.
-                return Err(NativeCaptorPairBlock::Runtime(
-                    "possessed craft pair after an A300",
-                ));
-            }
+        // with it (the lab's pass ran 3 walks, not ~40). After a subject's
+        // A300 there is no response and 11AD0 walks on past the return test.
+        if ending_hook.is_some() && !physical_suppressed {
             frame.actor_tasks.possession_pair_pass_ended = true;
             break;
         }
@@ -1172,7 +1167,7 @@ fn peer_behavior_hold(
         }
         PairContactCallbackPolicy::LifterDelivery => opposite.capability_flags & 0x400 == 0,
         PairContactCallbackPolicy::MainBaseConversion => opposite.capability_flags & 0x800 == 0,
-        PairContactCallbackPolicy::PowerUp => power_up_takes_nothing(opposite),
+        PairContactCallbackPolicy::PowerUp => power_up_takes_nothing(opposite, None),
         PairContactCallbackPolicy::Hive => matches!(
             hive_pair_callback_branch(opposite.capability_flags),
             HivePairCallbackBranch::NoEffect
@@ -1225,6 +1220,10 @@ fn general_pair_hold(
     let player = frame.entities.player().map(|player| player.id);
     let peer = bits(actor(frame.entities, id)?, REMOTE_OWNED_STATE_BIT)? != 0
         || bits(actor(frame.entities, candidate_id)?, REMOTE_OWNED_STATE_BIT)? != 0;
+    let parked = frame
+        .actor_tasks
+        .possession
+        .map(|custody| custody.state.craft);
     for (owner, opposite) in [(id, candidate_id), (candidate_id, id)] {
         let entity = actor(frame.entities, owner)?;
         let opposite = actor(frame.entities, opposite)?;
@@ -1254,11 +1253,7 @@ fn general_pair_hold(
         }
         // The parked craft's own hook writes nothing; see
         // [`passive_craft_ends_walk`].
-        if let Some(craft) = frame
-            .actor_tasks
-            .possession
-            .map(|custody| custody.state.craft)
-        {
+        if let Some(craft) = parked {
             if owner == craft {
                 continue;
             }
@@ -1268,7 +1263,7 @@ fn general_pair_hold(
                 continue;
             }
         }
-        if let Some(reason) = general_behavior_hold(entity, opposite)? {
+        if let Some(reason) = general_behavior_hold(entity, opposite, parked)? {
             return Ok(Some(reason));
         }
     }
@@ -1283,7 +1278,7 @@ fn general_pair_hold(
         .map(|(owner, opposite)| {
             let entity = actor(frame.entities, owner)?;
             let opposite = actor(frame.entities, opposite)?;
-            Ok(power_up_cancels_response(entity, opposite)
+            Ok(power_up_cancels_response(entity, opposite, parked)
                 || (possessed_body == Some(owner)
                     && !possessed_pair_hook_is_null(entity, opposite)?))
         })
@@ -1413,16 +1408,19 @@ fn delivery_pair_owned_elsewhere(first: &Entity, second: &Entity) -> bool {
         })
 }
 
-fn power_up_cancels_response(entity: &Entity, opposite: &Entity) -> bool {
+fn power_up_cancels_response(entity: &Entity, opposite: &Entity, parked: Option<u32>) -> bool {
     matches!(entity.current_behavior_context, RetailRuntimeValue::Known(Some(context))
         if context.active_style().pair_contact_callback_policy() == PairContactCallbackPolicy::PowerUp)
-        && power_up_takes_nothing(opposite)
+        && power_up_takes_nothing(opposite, parked)
 }
 
 /// `425AF0` writes nothing and returns its A300 for a body without capability
-/// bit 0, and for a peer's craft: the pickup (`445A90`) fails `443AF0` there.
-fn power_up_takes_nothing(opposite: &Entity) -> bool {
-    opposite.capability_flags & 1 == 0 || opposite.is_network_remote()
+/// bit 0, and where the pickup (`445A90`) fails `443AF0`: a peer's craft, and
+/// the `parked` craft of a possession.
+fn power_up_takes_nothing(opposite: &Entity, parked: Option<u32>) -> bool {
+    opposite.capability_flags & 1 == 0
+        || opposite.is_network_remote()
+        || parked == Some(opposite.id)
 }
 
 /// The D780 branches of [`behavior`] the general visit admits: those that
@@ -1430,6 +1428,7 @@ fn power_up_takes_nothing(opposite: &Entity) -> bool {
 fn general_behavior_hold(
     entity: &Entity,
     opposite: &Entity,
+    parked: Option<u32>,
 ) -> Result<Option<ActivePairHoldReason>, NativeCaptorPairBlock> {
     use crate::hive_impact::{hive_pair_callback_branch, HivePairCallbackBranch};
     let context = match entity.current_behavior_context {
@@ -1467,7 +1466,7 @@ fn general_behavior_hold(
             }
         }
         // 425AF0's A300: a RET, then no 12760.
-        PairContactCallbackPolicy::PowerUp => power_up_takes_nothing(opposite),
+        PairContactCallbackPolicy::PowerUp => power_up_takes_nothing(opposite, parked),
         // 40CF00 (both Mobbing styles) hits only a capability-bit0 body.
         PairContactCallbackPolicy::UnknownAddress(0x0040_cf00) => {
             crate::intro2_type10::mobbing::is_type29(entity) && opposite.capability_flags & 1 == 0
@@ -1927,7 +1926,13 @@ fn behavior(
             Ok(NativeCaptorPairBehaviorResult::Null)
         }
         PairContactCallbackPolicy::PowerUp
-            if power_up_takes_nothing(actor(frame.entities, opposite)?) =>
+            if power_up_takes_nothing(
+                actor(frame.entities, opposite)?,
+                frame
+                    .actor_tasks
+                    .possession
+                    .map(|custody| custody.state.craft),
+            ) =>
         {
             Ok(NativeCaptorPairBehaviorResult::PowerUpUnsupportedRecipientA300)
         }
