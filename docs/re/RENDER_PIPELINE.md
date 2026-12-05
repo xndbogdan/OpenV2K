@@ -303,12 +303,45 @@ crosshair's third row keeps retail's low product
 words; models 235 to 239 have zero Z everywhere, so it cannot show.
 
 The model tree keeps the port's floating scene pose where no record frame
-is owned: the frontend's Klaus and menu props in their contexts, an actor
-whose body basis is unresolved, and the Free camera and widescreen
-adapter, which have no retail frame at all. (The frontend's V2000 emblem
-is no model: `FUN_0042D030` queues a screen quad whose corners are integer
-words from the display block's focal Y and the pose, which
-`MenuBillboardLayout` already reproduces.)
+is owned: the frontend's Klaus, an actor whose body basis is unresolved,
+and the Free camera and widescreen adapter, which have no retail frame at
+all. (The frontend's V2000 emblem is no model: `FUN_0042D030` queues a
+screen quad whose corners are integer words from the display block's
+focal Y and the pose, which `MenuBillboardLayout` already reproduces.)
+
+Klaus is a frontend-world actor. Each frontend tick `FUN_0042B5D0` runs
+`FUN_0040ED10` over the type-1 anchor with no terrain context; from pass
+10 on, the lab's springs hold eye `(0, 0, -0x800)` and focus
+`(0, 0, 249)` (`0xFA` along the anchor's forward row), so the camera rows
+at `0x004DAEE0` are `0x7FFDFFC7`, `0x7FEFBD9A`, `0x7FF1BD9A` on the
+diagonal, as `native_viewport_from_spring_points` builds them (up's Y is
+forward Z times right X in Q31), and the eye at `0x004DAF10` is
+`(0, 0, -2048)`. `FUN_0042C090` writes his private view pose (`+0x96`:
+`m18`, `m1a + 0x40`, `m1c`) and names him through `FUN_0040F9C0`; ED10
+then gives him the camera's rows as his basis and the eye plus those rows
+over the private pose as his origin, and the world draw turns both back
+through the same rows. Owning his frame needs that frontend camera and
+the world path for his draw (its lens, the frontend world's light, his
+matte and painter group); the port still draws him in private view
+space.
+
+The frontend's props draw in the same kind of context. `FUN_0043B410`'s
+record sits at its integer VIEW point (`ring_prop_view_point`: 800,
+0x140 and 0x4B0 along the item's angle, from the row's input) in the
+frontend's local template `0x004CB460` (view-relative, identity, light
+`(0x49, 0x49, -0x49)`). A labelled item takes `FUN_0042A2E0`'s rows over
+the spin words `0x004DCEB0/B4/B8`; only B0 is ever written, B4 and B8 lie
+in `.bss` and stay zero. `FUN_0043B130`'s optionsh panel passes no label
+and keeps identity rows, which turn its decorated -Z side to the eye.
+`FUN_0043AA40` gives every prop group (row flag 2) the input `0xDAC` plus
+the fly offsets, the decoration prop of a list screen included, and
+publishes the display block with the row's layout point as its centre to
+`DAT_004FEED0`; B130 centres its panel on layout point 5. The port draws
+each prop through its record's frame and that lens: native canvases
+place it as their text is, the fitted modes at the drawable's full
+height, centred across it, and at the authored size the lens is the
+display block's own words. A decoration prop now sits at depth 2301, its
+record's, not 2500.
 
 The HUD models draw in a dedicated context. `FUN_004292B0` copies the
 template at `0x004CA628`: origin zero, the view-relative word (`+0x10`)
@@ -344,6 +377,14 @@ In the lab's New Game at Level 1 pass 6000, the port's frame then matches
 retail's but for the foam and radar cells (the process random stream),
 one-pixel blends on the orb's outer and inner rims, and 73 pixels in the
 gun's box: edge pixels and single shade steps on a few faces.
+
+In the lab's frontend (one Right, then Return into the Load screen;
+port frame = lab pass + 400), the software frame's differing pixels drop
+with the props' frames: the optionsh panel band from 22,317 to 7,106 (the
+rest is mostly the save rows the lab's empty save folder lacks), the
+floppy decoration from 1,529 to 367, the ring's computer from 1,059 to
+582 and its monitor from 421 to 110 at pass 400. Klaus and the emblem's
+additive glow over him still differ.
 
 The later model entry `FUN_00464E60` separately compares signed view Z with
 the unsigned radius at model header `+0x08`. It rejects

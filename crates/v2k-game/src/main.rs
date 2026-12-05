@@ -17325,51 +17325,27 @@ impl GameplayHudModelView {
     }
 
     /// `FUN_004292B0`'s context lens, which the HUD draws publish to
-    /// `DAT_004FEED0`: the display block's focal lengths and size with the
+    /// `DAT_004FEED0`: the selected display block's focal lengths with the
     /// item's authored point as the centre, mapped as the HUD's sprites are.
-    /// The floating camera is the same lens, unrounded.
-    fn lens(
-        self,
-        display: WorldProjection,
-        point: [f32; 2],
-    ) -> Option<(
-        v2k_render::projection::NativeScreenProjection,
-        v2k_render::Camera,
-    )> {
+    fn lens(self, display_focal: [i32; 2], point: [f32; 2]) -> Option<DisplayLens> {
         let UiMapping {
             scale,
             offset_x,
             offset_y,
         } = UiMapping::new(self.ui);
-        let [focal_x, focal_y, ..] = display.authored_words();
         let focal = match self.lens {
-            GameplayHudModelLens::SelectedCanvas => [focal_x, focal_y],
+            GameplayHudModelLens::SelectedCanvas => display_focal,
             GameplayHudModelLens::High640Art => HIGH_ART_HUD_FOCAL_PIXELS,
-        }
-        .map(|value| value as f32 * scale);
-        let centre = [
-            offset_x as f32 + point[0] * scale,
-            offset_y as f32 + point[1] * scale,
-        ];
-        let lens = v2k_render::projection::NativeScreenProjection::new(
-            focal.map(|value| value.round() as i32),
-            centre.map(|value| value.round() as i32),
-            self.ui.viewport.map(|value| value as i32),
-            ProjectionEffect::None,
-        )?
-        .with_fit(v2k_render::projection::ScreenFit {
-            pixel_q16: (scale * 65536.0).round() as i32,
-            ..v2k_render::projection::ScreenFit::RETAIL
-        });
-        let [width, height] = self.ui.viewport.map(|value| value.max(1) as f32);
-        let mut camera = menu_camera(width / height);
-        camera.fov = 2.0 * (height / (2.0 * focal[1])).atan();
-        camera.aspect = width / height * focal[1] / focal[0];
-        camera.projection_offset = [
-            1.0 - 2.0 * centre[0] / width,
-            2.0 * centre[1] / height - 1.0,
-        ];
-        Some((lens, camera))
+        };
+        scaled_display_lens(
+            focal,
+            scale,
+            [
+                offset_x as f32 + point[0] * scale,
+                offset_y as f32 + point[1] * scale,
+            ],
+            self.ui.viewport,
+        )
     }
 }
 
@@ -17377,13 +17353,111 @@ impl GameplayHudModelView {
 /// the trophy's normal high-art lens above the original outputs.
 const HIGH_ART_HUD_FOCAL_PIXELS: [i32; 2] = [512, 512];
 
-/// The scene words for the HUD's floating fallbacks: the port's HUD camera
-/// looks down -Z, retail's VIEW down +Z.
-const HUD_FALLBACK_VIEW_WORDS: v2k_render::projection::NativeViewportWords =
+/// A model context's lens and the floating camera of the same lens,
+/// unrounded, for the scene's fallbacks.
+type DisplayLens = (
+    v2k_render::projection::NativeScreenProjection,
+    v2k_render::Camera,
+);
+
+/// The display block's focal lengths at `scale` screen pixels per authored
+/// pixel, centred on `centre` screen pixels.
+fn scaled_display_lens(
+    focal: [i32; 2],
+    scale: f32,
+    centre: [f32; 2],
+    viewport: [u32; 2],
+) -> Option<DisplayLens> {
+    let focal = focal.map(|value| value as f32 * scale);
+    let lens = v2k_render::projection::NativeScreenProjection::new(
+        focal.map(|value| value.round() as i32),
+        centre.map(|value| value.round() as i32),
+        viewport.map(|value| value as i32),
+        ProjectionEffect::None,
+    )?
+    .with_fit(v2k_render::projection::ScreenFit {
+        pixel_q16: (scale * 65536.0).round() as i32,
+        ..v2k_render::projection::ScreenFit::RETAIL
+    });
+    let [width, height] = viewport.map(|value| value.max(1) as f32);
+    let mut camera = menu_camera(width / height);
+    camera.fov = 2.0 * (height / (2.0 * focal[1])).atan();
+    camera.aspect = width / height * focal[1] / focal[0];
+    camera.projection_offset = [
+        1.0 - 2.0 * centre[0] / width,
+        2.0 * centre[1] / height - 1.0,
+    ];
+    Some((lens, camera))
+}
+
+/// The selected display block's focal lengths (system 2's first two words).
+fn display_focal(cache: &v2k_game::resource_cache::ResourceCache) -> Option<[i32; 2]> {
+    let [focal_x, focal_y, ..] = WorldProjection::from_cache(cache)?.authored_words();
+    Some([focal_x, focal_y])
+}
+
+/// A view-relative identity context (`0x4CA628` for the HUD, `0x4CB460` for
+/// the frontend's props): VIEW is the record's own frame.
+const IDENTITY_CONTEXT: v2k_game::native_model_frame::NativeWorldViewport =
+    v2k_game::native_model_frame::NativeWorldViewport {
+        origin_raw: [0; 3],
+        axes_q31: [[i32::MAX, 0, 0], [0, i32::MAX, 0], [0, 0, i32::MAX]],
+        identity: true,
+    };
+
+/// The scene words for an identity context's floating fallbacks: the port's
+/// camera looks down -Z, retail's VIEW down +Z.
+const IDENTITY_CONTEXT_VIEW_WORDS: v2k_render::projection::NativeViewportWords =
     v2k_render::projection::NativeViewportWords {
         origin_raw: [0; 3],
         axes_q31: [[i32::MAX, 0, 0], [0, i32::MAX, 0], [0, 0, -i32::MAX]],
     };
+
+/// One record in an identity context: 465870 takes its VIEW point and Q31
+/// rows as the frame and projects through the context's lens, and 466160
+/// turns the context's light (0x49, 0x49, -0x49) into the model's axes.
+/// The floating pose beside it (raw / 256, -Z for retail's +Z) keeps the
+/// scene's fallbacks.
+struct IdentityContextPose {
+    native: (
+        NativeModelFrame,
+        v2k_game::native_model_frame::NativeWorldViewport,
+    ),
+    orientation: [[f32; 3]; 3],
+    position: [f32; 3],
+}
+
+/// Draw one identity-context record through `lens`, restoring the scene's
+/// projection afterwards.
+fn draw_identity_context_model(
+    renderer: &mut dyn v2k_render::Renderer,
+    (lens, camera): &DisplayLens,
+    point_raw: [i32; 3],
+    basis_q31: [[i32; 3]; 3],
+    draw: impl FnOnce(&mut dyn v2k_render::Renderer, IdentityContextPose),
+) {
+    renderer.set_camera(camera);
+    let authority = renderer.scene_projection_authority();
+    renderer.set_scene_projection_authority(
+        v2k_render::projection::SceneProjectionAuthority::Native(*lens),
+    );
+    renderer.set_native_world_viewport(Some(IDENTITY_CONTEXT_VIEW_WORDS));
+    let frame = NativeModelFrame::from_world_point(IDENTITY_CONTEXT, point_raw, basis_q31);
+    draw(
+        renderer,
+        IdentityContextPose {
+            native: (frame, IDENTITY_CONTEXT),
+            orientation: v2k_game::gameplay_hud::hud_camera_orientation(basis_q31),
+            position: [
+                point_raw[0] as f32 / 256.0,
+                point_raw[1] as f32 / 256.0,
+                -point_raw[2] as f32 / 256.0,
+            ],
+        },
+    );
+    renderer.set_native_world_viewport(None);
+    renderer.set_scene_projection_authority(authority);
+}
 
 /// Submit one Section-8 object into retail's dedicated HUD model context.
 /// Cargo and the selected weapon share this geometry path but retain their
@@ -17403,67 +17477,49 @@ fn draw_gameplay_hud_model(
     if !renderer.supports_models() || cache.global_model(global_model_id).is_none() {
         return false;
     }
-    let Some((lens, mut hud_camera)) = WorldProjection::from_cache(cache)
-        .and_then(|display| view.lens(display, [model_position.x as f32, model_position.y as f32]))
+    let Some(mut lens) = display_focal(cache)
+        .and_then(|focal| view.lens(focal, [model_position.x as f32, model_position.y as f32]))
     else {
         return false;
     };
-
-    // Gameplay units: raw / 256, which the native scene converts back.
-    let model_depth = depth_raw as f32 / 256.0;
     // Retail's high-resolution weapon branch can exceed the menu ring's
     // ordinary far plane. Widen only this foreground camera.
-    hud_camera.far = hud_camera.far.max(model_depth + 100.0);
-    renderer.set_camera(&hud_camera);
-    let authority = renderer.scene_projection_authority();
-    renderer.set_scene_projection_authority(
-        v2k_render::projection::SceneProjectionAuthority::Native(lens),
+    lens.1.far = lens.1.far.max(depth_raw as f32 / 256.0 + 100.0);
+    // 4CA628's record: the origin (0, 0, depth) and the item's rows.
+    draw_identity_context_model(
+        renderer,
+        &lens,
+        [0, 0, depth_raw],
+        basis_q31,
+        |renderer, pose| {
+            let mut tree = ModelTreeRenderer::new(
+                renderer,
+                cache,
+                colors,
+                GAMEPLAY_MODEL_SCALE,
+                Some(MenuSceneLight::NEUTRAL),
+                ViewPinMode::Disabled,
+            )
+            .with_near_clip(ModelNearClip::RetailFrontend)
+            .with_view((&lens.1).into())
+            .with_native_external_frame(ExternalFrameMode::Raw, Some(pose.native));
+            match materialization {
+                GameplayHudModelMaterialization::Static => {
+                    tree.draw_static(global_model_id, pose.orientation, pose.position, 0, None)
+                }
+                GameplayHudModelMaterialization::Linked(vars) => tree.draw_linked(
+                    global_model_id,
+                    pose.orientation,
+                    pose.position,
+                    // 42A520 materializes the complete linked hierarchy. Model138
+                    // is a face-free trophy root whose visible body is child139.
+                    8,
+                    None,
+                    vars,
+                ),
+            }
+        },
     );
-    renderer.set_native_world_viewport(Some(HUD_FALLBACK_VIEW_WORDS));
-    // 465870 in 4CA628's context (view-relative, identity): the record's
-    // origin (0, 0, depth) and rows are its frame, and 466160 turns the
-    // context's light (0x49, 0x49, -0x49) into the model's axes.
-    let context = v2k_game::native_model_frame::NativeWorldViewport {
-        origin_raw: [0; 3],
-        axes_q31: [[i32::MAX, 0, 0], [0, i32::MAX, 0], [0, 0, i32::MAX]],
-        identity: true,
-    };
-    let frame = NativeModelFrame::from_world_point(context, [0, 0, depth_raw], basis_q31);
-    let orientation = v2k_game::gameplay_hud::hud_camera_orientation(basis_q31);
-    {
-        let mut tree = ModelTreeRenderer::new(
-            renderer,
-            cache,
-            colors,
-            GAMEPLAY_MODEL_SCALE,
-            Some(MenuSceneLight::NEUTRAL),
-            ViewPinMode::Disabled,
-        )
-        .with_near_clip(ModelNearClip::RetailFrontend)
-        .with_view((&hud_camera).into())
-        .with_native_external_frame(ExternalFrameMode::Raw, Some((frame, context)));
-        match materialization {
-            GameplayHudModelMaterialization::Static => tree.draw_static(
-                global_model_id,
-                orientation,
-                [0.0, 0.0, -model_depth],
-                0,
-                None,
-            ),
-            GameplayHudModelMaterialization::Linked(vars) => tree.draw_linked(
-                global_model_id,
-                orientation,
-                [0.0, 0.0, -model_depth],
-                // 42A520 materializes the complete linked hierarchy. Model138
-                // is a face-free trophy root whose visible body is child139.
-                8,
-                None,
-                vars,
-            ),
-        }
-    }
-    renderer.set_native_world_viewport(None);
-    renderer.set_scene_projection_authority(authority);
     true
 }
 
@@ -18493,67 +18549,39 @@ fn menu_camera(aspect: f32) -> v2k_render::Camera {
     cam
 }
 
-/// V2000 changes the renderer context's projection centre for each prop row
-/// (`ctx+0x5c/+0x60`). Using a true off-centre projection keeps the authored
-/// model at its fixed 3-D position while it flies through depth; translating
-/// the model by a depth-dependent Y offset subtly bends articulated geometry.
-fn menu_camera_for_projection_y(
-    projection_y: f32,
+/// `FUN_0043AA40`'s lens for one frontend row: the display block with the
+/// row's projection centre (`ctx+0x5C/+0x60`), published to `DAT_004FEED0`
+/// before the row's 43B410 draws. Native canvases place it as their text
+/// is; the fitted modes keep the lens at the drawable's full height,
+/// centred across it, a narrow drawable included.
+fn menu_row_lens(
+    focal: [i32; 2],
+    centre: [f32; 2],
     request: UiMappingRequest,
-) -> v2k_render::Camera {
-    if request.policy == UiSubmissionPolicy::NativeCanvas {
-        // The foreground frame and its text share the authored canvas. Native
-        // fullscreen must scale both their anchor and their pixel focal length.
-        return menu_camera_for_authored_point(
-            [request.authored_canvas[0] as f32 * 0.5, projection_y],
-            request,
-        );
-    }
-    // Low Native and the fitted classic modes retain their existing lens,
-    // including the full-height projection-centre policy on a narrow drawable.
-    let mut cam = menu_camera(request.viewport[0] as f32 / request.viewport[1].max(1) as f32);
-    cam.projection_offset[1] = 2.0 * projection_y / request.authored_canvas[1].max(1) as f32 - 1.0;
-    cam
-}
-
-/// Off-centre menu camera whose origin projects to one authored 2-D point.
-/// The authored point and the model's focal length use the same explicit UI
-/// submission policy as its sprites and text. Native high art grows together;
-/// Fit retains the existing menu lens. OpenGL projection X has the opposite
-/// stored sign from top-origin screen X.
-fn menu_camera_for_authored_point(
-    point: [f32; 2],
-    request: UiMappingRequest,
-) -> v2k_render::Camera {
-    let [viewport_width, viewport_height] = request.viewport;
-    let UiMapping {
+) -> Option<DisplayLens> {
+    let [width, height] = request.viewport.map(|value| value.max(1) as f32);
+    let [canvas_width, canvas_height] = request.authored_canvas.map(|value| value.max(1) as f32);
+    let (scale, origin) = if request.policy == UiSubmissionPolicy::NativeCanvas {
+        let UiMapping {
+            scale,
+            offset_x,
+            offset_y,
+        } = UiMapping::new(request);
+        (scale, [offset_x as f32, offset_y as f32])
+    } else {
+        let scale = height / canvas_height;
+        (scale, [(width - canvas_width * scale) * 0.5, 0.0])
+    };
+    scaled_display_lens(
+        focal,
         scale,
-        offset_x,
-        offset_y,
-    } = UiMapping::new(request);
-    let screen_x = offset_x as f32 + point[0] * scale;
-    let screen_y = offset_y as f32 + point[1] * scale;
-    let mut cam = menu_camera(viewport_width as f32 / viewport_height.max(1) as f32);
-    if matches!(
-        request.policy,
-        UiSubmissionPolicy::NativeCanvas | UiSubmissionPolicy::NativeHud { .. }
-    ) {
-        // A full-viewport perspective would enlarge the model independently of
-        // its sprites. Apply the authored canvas's scale to the pixel focal
-        // length in this dedicated foreground camera, including down-fitting.
-        let mapped_canvas_height = (request.authored_canvas[1].max(1) as f32 * scale).max(1.0);
-        let viewport_to_canvas = viewport_height.max(1) as f32 / mapped_canvas_height;
-        cam.fov = 2.0 * (viewport_to_canvas * (cam.fov * 0.5).tan()).atan();
-    }
-    cam.projection_offset = [
-        1.0 - 2.0 * screen_x / viewport_width.max(1) as f32,
-        2.0 * screen_y / viewport_height.max(1) as f32 - 1.0,
-    ];
-    cam
+        [origin[0] + centre[0] * scale, origin[1] + centre[1] * scale],
+        request.viewport,
+    )
 }
 
 /// Convert the scene entity's vertical displacement into world space. Menu
-/// prop rows use [`menu_camera_for_projection_y`] instead; this helper remains
+/// prop rows use [`menu_row_lens`] instead; this helper remains
 /// for Klaus, whose tracked entity genuinely moves vertically in FUN_0042C090.
 fn menu_world_y_for_projection_center(
     local_y_raw: f32,
@@ -19708,15 +19736,17 @@ fn draw_authored_sky_model(
 /// channels 1/2; materializing the hierarchy here preserves authored wrapper
 /// rotations instead of freezing them at callback value zero.
 #[allow(clippy::too_many_arguments)]
+/// One frontend prop: `FUN_0043B410`'s record (its integer VIEW point and
+/// rows) in the frontend's identity context `0x4CB460`, through its row's
+/// lens.
 fn draw_prop(
     renderer: &mut dyn v2k_render::Renderer,
     cache: &v2k_game::resource_cache::ResourceCache,
     colors: &v2k_game::model_color::ModelMaterialCache,
-    camera: &Camera,
+    lens: &DisplayLens,
     model_id: usize,
-    position: [f32; 3],
-    rotation_y: f32,
-    scale: f32,
+    point_raw: [i32; 3],
+    basis_q31: [[i32; 3]; 3],
     depth: u8,
     light: MenuSceneLight,
     depth_fade: ModelDepthFade,
@@ -19724,26 +19754,35 @@ fn draw_prop(
     fly_anim_raw: u16,
     random: &dyn Fn() -> u16,
 ) {
-    let orientation = menu_model_orientation(rotation_y);
     let mut vars = AnimVars::default();
     vars.dynamic[0] = (retail_tick & 0xFFFF) as i32;
     vars.dynamic[1] = fly_anim_raw as i32;
     vars.dynamic[2] = fly_anim_raw as i32;
-    ModelTreeRenderer::new(
-        renderer,
-        cache,
-        colors,
-        scale,
-        Some(light),
-        ViewPinMode::Disabled,
-    )
-    .with_view(camera.into())
-    .with_depth_fade(depth_fade)
-    .with_near_clip(ModelNearClip::RetailFrontend)
-    .with_process_random(v2k_game::model_tree::ModelTreeProcessRandom::new(
-        random, camera,
-    ))
-    .draw_linked(model_id, orientation, position, depth, None, &vars);
+    draw_identity_context_model(renderer, lens, point_raw, basis_q31, |renderer, pose| {
+        ModelTreeRenderer::new(
+            renderer,
+            cache,
+            colors,
+            GAMEPLAY_MODEL_SCALE,
+            Some(light),
+            ViewPinMode::Disabled,
+        )
+        .with_view((&lens.1).into())
+        .with_depth_fade(depth_fade)
+        .with_near_clip(ModelNearClip::RetailFrontend)
+        .with_process_random(v2k_game::model_tree::ModelTreeProcessRandom::new(
+            random, &lens.1,
+        ))
+        .with_native_external_frame(ExternalFrameMode::Raw, Some(pose.native))
+        .draw_linked(
+            model_id,
+            pose.orientation,
+            pose.position,
+            depth,
+            None,
+            &vars,
+        );
+    });
 }
 
 /// Recursion depth for the player craft sub-model hierarchy
@@ -20065,19 +20104,6 @@ const MENU_PAUSE_DEPTH_FADE_COLOR: [f32; 3] = [0.0; 3];
 /// child anchors, and directional artwork are reflected together.
 const MENU_MODEL_LOCAL_X_BASIS: [[f32; 3]; 3] =
     [[-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
-/// `optionsh`'s two mirrored `anim` children author their decorated front on
-/// the opposite local-Z side from the ordinary ring props. This half-turn is
-/// the port-basis equivalent of the retail menu renderer's angle-zero basis.
-const MENU_OPTIONS_PANEL_ROTATION_Y: f32 = std::f32::consts::PI;
-
-/// The spin word `DAT_004DCEB0` as the renderer's angle. `FUN_0042A2E0`
-/// builds `[sin a, 0, -cos a; 0, 1, 0; cos a, 0, sin a]` from it, a quarter
-/// turn ahead of the port's yaw basis at every angle (the lab's New Game ring
-/// at pass 395, word 0x69A7, matches only at +0x4000).
-fn menu_spin_radians(spin: u16) -> f32 {
-    f32::from(spin.wrapping_add(0x4000)) * std::f32::consts::TAU / 65536.0
-}
-
 fn menu_model_orientation(rotation_y: f32) -> [[f32; 3]; 3] {
     mat3_mul(
         orientation_from_ypr(rotation_y, 0.0, 0.0),
@@ -20504,14 +20530,19 @@ fn render_ring_3d(
         .or_else(|| v2k_game::menu_text::layout_point(cache, 0))
         .map(|(_, y)| y)
         .unwrap_or(virtual_h * 155.0 / 240.0);
-    let selected_camera = menu_camera_for_projection_y(projection_y, ui_request);
-    // A receding prop's centre drops during a fly-out (FUN_0043AA40).
-    let receding_drop = v2k_game::game_state::fly_receding_centre_drop(shell.phase);
-    let receding_camera = menu_camera_for_projection_y(projection_y + receding_drop, ui_request);
     let centre_x = fonts
         .and_then(|f| f.layout_point(0))
         .or_else(|| v2k_game::menu_text::layout_point(cache, 0))
-        .map_or(0, |(x, _)| x as i32);
+        .map_or(0.0, |(x, _)| x);
+    let focal = display_focal(cache);
+    let row_lens = |centre_y: f32| {
+        focal.and_then(|focal| menu_row_lens(focal, [centre_x, centre_y], ui_request))
+    };
+    let selected_lens = row_lens(projection_y);
+    // A receding prop's centre drops during a fly-out (FUN_0043AA40).
+    let receding_drop = v2k_game::game_state::fly_receding_centre_drop(shell.phase);
+    let receding_lens = row_lens(projection_y + receding_drop);
+    let basis_q31 = v2k_game::game_state::menu_prop_basis_q31(menu.spin);
 
     let depth_fade_color = menu_depth_fade_color(cache);
     for (i, item) in menu.items.iter().enumerate() {
@@ -20520,10 +20551,10 @@ fn render_ring_3d(
         };
         let selected = i == menu.selected;
         let y_in = RING_Y_IN + if selected { sel_off } else { other_off };
-        let (prop_camera, centre_y) = if selected {
-            (&selected_camera, projection_y)
+        let (prop_lens, centre_y) = if selected {
+            (&selected_lens, projection_y)
         } else {
-            (&receding_camera, projection_y + receding_drop)
+            (&receding_lens, projection_y + receding_drop)
         };
         let angle = v2k_game::game_state::ring_prop_angle(
             menu.items.len(),
@@ -20535,19 +20566,13 @@ fn render_ring_3d(
             cache,
             model_id as usize,
             view_point,
-            [centre_x, centre_y as i32],
+            [centre_x as i32, centre_y as i32],
         ) {
             continue;
         }
-        renderer.set_camera(prop_camera);
-        // FUN_0043B410's integer VIEW point, raw units → port world units
-        // (÷100); camera looks down −Z.
-        let depth_raw = view_point[2] as f32;
-        let pos = [
-            view_point[0] as f32 / 100.0,
-            view_point[1] as f32 / 100.0,
-            -depth_raw / 100.0,
-        ];
+        let Some(prop_lens) = prop_lens else {
+            continue;
+        };
         // ALL props spin about one axis at 3.436 s/rev (DAT_004DCEB0);
         // authored sizes are intentional — no per-prop normalization, no
         // selected-prop scale boost.
@@ -20555,16 +20580,15 @@ fn render_ring_3d(
             renderer,
             cache,
             colors,
-            prop_camera,
+            prop_lens,
             model_id as usize,
-            pos,
-            menu_spin_radians(menu.spin),
-            1.0,
+            view_point,
+            basis_q31,
             2,
             MenuSceneLight::NEUTRAL,
             menu_prop_row_depth_fade(
                 billboard.row_depth_fade_near_raw,
-                depth_raw,
+                view_point[2] as f32,
                 depth_fade_color,
             ),
             retail_tick,
@@ -21124,40 +21148,38 @@ fn render_list(
                 menu_depth_fade_from_raw(panel_fade_raw, panel_fade_raw, depth_fade_color);
             if cache.global_model(73).is_some() {
                 let virtual_h = fonts.map(|f| f.virtual_h).unwrap_or(240.0);
-                let (_, projection_y) = fonts
+                // B130 centres its context on this layout point.
+                let centre = fonts
                     .and_then(|f| f.layout_point(5))
                     .or_else(|| menu_text::layout_point(cache, 5))
                     .unwrap_or((virtual_h * 2.0 / 3.0, virtual_h * 106.0 / 240.0));
-                let prop_camera = menu_camera_for_projection_y(projection_y, ui_request);
-                renderer.set_camera(&prop_camera);
-                draw_prop(
-                    renderer,
-                    cache,
-                    colors,
-                    &prop_camera,
-                    73,
-                    [0.0, -0x140 as f32 / 100.0, -29.0],
-                    // `optionsh` is a wrapper around two mirrored `anim`
-                    // halves. Its authored front points down local -Z, opposite
-                    // the ordinary ring props. Retail's angle-zero menu basis
-                    // presents that side to the camera; the port's identity
-                    // model basis presented the back instead. That left only the
-                    // rear pipe/light geometry visible and culled every front
-                    // face carrying sprites 390 (the two emblems), 628 (the dark
-                    // green fill), 1180 (hazard tape), and 1183 (the inner
-                    // frame). Supply the equivalent half-turn before
-                    // authored-plane culling.
-                    MENU_OPTIONS_PANEL_ROTATION_Y,
-                    1.0,
-                    2,
-                    // The emblem attack illuminates Klaus behind the submenu,
-                    // not the opaque optionsh frame/screen in the foreground.
-                    MenuSceneLight::NEUTRAL,
-                    panel_depth_fade,
-                    retail_tick,
-                    v2k_game::game_state::fly_model_anim_raw(shell.phase),
-                    random,
-                );
+                if let Some(lens) = display_focal(cache)
+                    .and_then(|focal| menu_row_lens(focal, [centre.0, centre.1], ui_request))
+                {
+                    draw_prop(
+                        renderer,
+                        cache,
+                        colors,
+                        &lens,
+                        73,
+                        v2k_game::game_state::ring_prop_view_point(0, 0x1004),
+                        // `optionsh` is a wrapper around two mirrored `anim`
+                        // halves. Its authored front points down local -Z, which
+                        // the record's identity rows turn toward the eye; that
+                        // side carries sprites 390 (the two emblems), 628 (the
+                        // dark green fill), 1180 (hazard tape) and 1183 (the
+                        // inner frame).
+                        IDENTITY_CONTEXT.axes_q31,
+                        2,
+                        // The emblem attack illuminates Klaus behind the submenu,
+                        // not the opaque optionsh frame/screen in the foreground.
+                        MenuSceneLight::NEUTRAL,
+                        panel_depth_fade,
+                        retail_tick,
+                        v2k_game::game_state::fly_model_anim_raw(shell.phase),
+                        random,
+                    );
+                }
             }
         }
 
@@ -21173,31 +21195,32 @@ fn render_list(
                 // It recedes as an unselected prop (FUN_0043AA40).
                 let projection_y =
                     projection_y + v2k_game::game_state::fly_receding_centre_drop(shell.phase);
-                let depth_raw = 2500.0 + other_off;
+                // AA40 gives every prop group 0xDAC (plus the fly offsets) as
+                // B410's input, so it sits where the selected ring prop does.
+                let view_point = v2k_game::game_state::ring_prop_view_point(
+                    0,
+                    (RING_Y_IN + other_off) as i32 as i16,
+                );
                 let in_view = menu_prop_root_in_view(
                     cache,
                     model_id as usize,
-                    v2k_game::game_state::ring_prop_view_point(
-                        0,
-                        (RING_Y_IN + other_off) as i32 as i16,
-                    ),
+                    view_point,
                     [centre_x as i32, projection_y as i32],
                 );
-                let prop_camera = menu_camera_for_projection_y(projection_y, ui_request);
-                renderer.set_camera(&prop_camera);
+                let lens = display_focal(cache)
+                    .and_then(|focal| menu_row_lens(focal, [centre_x, projection_y], ui_request));
                 let row_near_raw = frontend_frame
                     .map(|frame| frame.row_depth_fade_near_raw)
                     .unwrap_or(MENU_PROP_ROW_NEUTRAL_NEAR_RAW);
-                if in_view {
+                if let (true, Some(lens)) = (in_view, lens) {
                     draw_prop(
                         renderer,
                         cache,
                         colors,
-                        &prop_camera,
+                        &lens,
                         model_id as usize,
-                        [0.0, -0x140 as f32 / 100.0, -depth_raw / 100.0],
-                        menu_spin_radians(menu.spin),
-                        1.0,
+                        view_point,
+                        v2k_game::game_state::menu_prop_basis_q31(menu.spin),
                         2,
                         // Screen-specific foreground decoration (the monitor on
                         // Display, speaker on Sound, etc.) keeps authored colour.
@@ -21205,7 +21228,11 @@ fn render_list(
                         // This one-prop row has flags 0x03, so AA40 rebuilds its
                         // band before B410. Frontend uses the post-pin world near;
                         // pause retains a capped neutral band without S7[55] red.
-                        menu_prop_row_depth_fade(row_near_raw, depth_raw, depth_fade_color),
+                        menu_prop_row_depth_fade(
+                            row_near_raw,
+                            view_point[2] as f32,
+                            depth_fade_color,
+                        ),
                         retail_tick,
                         v2k_game::game_state::fly_model_anim_raw(shell.phase),
                         random,
@@ -22615,34 +22642,33 @@ mod menu_visual_tests {
     #[test]
     fn gameplay_hud_weapon_projection_tracks_authored_point_and_native_pillarbox() {
         let point = [44.0, 198.0];
-        let four_three = menu_camera_for_authored_point(
-            point,
-            UiMappingRequest {
-                viewport: [320, 240],
+        let lens = |viewport| {
+            GameplayHudModelView::selected_canvas(UiMappingRequest {
+                viewport,
                 authored_canvas: [320, 240],
                 policy: UiSubmissionPolicy::FitAuthoredCanvas,
-            },
-        );
-        assert!((four_three.projection_offset[0] - 0.725).abs() < 1.0e-6);
-        assert!((four_three.projection_offset[1] - 0.65).abs() < 1.0e-6);
+            })
+            .lens([256, 256], point)
+            .unwrap()
+        };
+        let (four_three, four_three_camera) = lens([320, 240]);
+        assert_eq!(four_three.centre_pixels(), [44, 198]);
+        assert_eq!(four_three.focal_pixels(), [256, 256]);
+        assert!((four_three_camera.projection_offset[0] - 0.725).abs() < 1.0e-6);
+        assert!((four_three_camera.projection_offset[1] - 0.65).abs() < 1.0e-6);
 
-        let native_widescreen = menu_camera_for_authored_point(
-            point,
-            UiMappingRequest {
-                viewport: [1920, 1080],
-                authored_canvas: [320, 240],
-                policy: UiSubmissionPolicy::FitAuthoredCanvas,
-            },
-        );
-        assert!((native_widescreen.projection_offset[0] - 0.54375).abs() < 1.0e-6);
-        assert!((native_widescreen.projection_offset[1] - 0.65).abs() < 1.0e-6);
-        assert_eq!(four_three.fov, menu_camera(4.0 / 3.0).fov);
-        assert_eq!(native_widescreen.fov, menu_camera(1920.0 / 1080.0).fov);
+        // 4.5 pixels per authored pixel, pillarboxed by 240 pixels.
+        let (native_widescreen, native_widescreen_camera) = lens([1920, 1080]);
+        assert_eq!(native_widescreen.centre_pixels(), [438, 891]);
+        assert_eq!(native_widescreen.focal_pixels(), [1152, 1152]);
+        assert!((native_widescreen_camera.projection_offset[0] - 0.54375).abs() < 1.0e-6);
+        assert!((native_widescreen_camera.projection_offset[1] - 0.65).abs() < 1.0e-6);
     }
 
     #[test]
     fn high_native_hud_models_share_sprite_anchor_and_authored_pixel_focal_length() {
-        for authored_canvas in [[640, 480], [800, 600], [1024, 768]] {
+        // Each tier's system-2 focal lengths.
+        for (authored_canvas, focal) in [([640, 480], 512), ([800, 600], 640), ([1024, 768], 820)] {
             for viewport in [authored_canvas, [1920, 1080], [320, 240], [3840, 2160]] {
                 let request = UiMappingRequest {
                     viewport,
@@ -22654,19 +22680,21 @@ mod menu_visual_tests {
                     y: authored_canvas[1] as i32 * 3 / 4,
                 };
                 let mapping = UiMapping::new(request);
-                let camera =
-                    menu_camera_for_authored_point([point.x as f32, point.y as f32], request);
+                let (lens, camera) = GameplayHudModelView::selected_canvas(request)
+                    .lens([focal; 2], [point.x as f32, point.y as f32])
+                    .unwrap();
+                let authored_focal_y_pixels = focal as f32 * mapping.scale;
+                assert_eq!(
+                    lens.focal_pixels(),
+                    [authored_focal_y_pixels.round() as i32; 2]
+                );
                 let projection = camera.projection_matrix();
                 let focal_y_pixels = projection[5] * viewport[1] as f32 * 0.5;
-                let authored_focal_y_pixels = menu_camera(4.0 / 3.0).projection_matrix()[5]
-                    * authored_canvas[1] as f32
-                    * mapping.scale
-                    * 0.5;
-                assert!((focal_y_pixels - authored_focal_y_pixels).abs() < 0.001);
+                assert!((focal_y_pixels - authored_focal_y_pixels).abs() < 0.01);
                 // Viewport aspect also keeps the horizontal pixel focal equal
                 // to the vertical one, so arbitrary articulated models retain
                 // the same native footprint rather than only a fitted anchor.
-                assert!((projection[0] * viewport[0] as f32 * 0.5 - focal_y_pixels).abs() < 0.001);
+                assert!((projection[0] * viewport[0] as f32 * 0.5 - focal_y_pixels).abs() < 0.01);
                 let projected_origin = [
                     (1.0 - camera.projection_offset[0]) * viewport[0] as f32 * 0.5,
                     (1.0 + camera.projection_offset[1]) * viewport[1] as f32 * 0.5,
@@ -22689,7 +22717,9 @@ mod menu_visual_tests {
         let mut session =
             v2k_game::session::GameSession::init(&data).expect("canonical retail preload required");
         for variant in 1..=3 {
+            session.load_auxiliary_ovl(2, variant).unwrap();
             session.load_auxiliary_ovl(3, variant).unwrap();
+            let focal = display_focal(&session.cache).unwrap();
             let hud = GameplayHudLayout::from_cache(&session.cache, variant).unwrap();
             let radar = GameplayRadarLayout::from_cache(&session.cache, variant).unwrap();
             let authored_canvas = [hud.virtual_width, hud.virtual_height];
@@ -22744,7 +22774,9 @@ mod menu_visual_tests {
                         .abs()
                         < 1.0
                 );
-                let camera = menu_camera_for_authored_point(point, request);
+                let (_, camera) = GameplayHudModelView::selected_canvas(request)
+                    .lens(focal, point)
+                    .unwrap();
                 let projection = camera.projection_matrix();
                 let projected_weapon_origin = [
                     (1.0 - camera.projection_offset[0]) * viewport[0] as f32 * 0.5,
@@ -22760,9 +22792,8 @@ mod menu_visual_tests {
                 {
                     assert!((actual - expected).abs() < 0.001);
                 }
-                let expected_focal = authored_canvas[1] as f32 * expected_scale * 0.5
-                    / (50.4_f32.to_radians() * 0.5).tan();
-                assert!((projection[5] * viewport[1] as f32 * 0.5 - expected_focal).abs() < 0.001);
+                let expected_focal = focal[1] as f32 * expected_scale;
+                assert!((projection[5] * viewport[1] as f32 * 0.5 - expected_focal).abs() < 0.01);
                 // The modal keeps a separate centred fit. Its entire map,
                 // icon clips and status panel must remain on the drawable even
                 // when the corner HUD outgrows its unused authored canvas.
@@ -22813,7 +22844,8 @@ mod menu_visual_tests {
 
     #[test]
     fn options_panel_turns_its_authored_front_toward_the_menu_camera() {
-        let orientation = menu_model_orientation(MENU_OPTIONS_PANEL_ROTATION_Y);
+        // 43B130's record keeps identity rows; VIEW +Z points away from the eye.
+        let orientation = v2k_game::gameplay_hud::hud_camera_orientation(IDENTITY_CONTEXT.axes_q31);
         let authored_front = mat3_apply(orientation, [0.0, 0.0, -1.0]);
         assert!(authored_front[0].abs() < 1.0e-6);
         assert!(authored_front[1].abs() < 1.0e-6);
@@ -22821,6 +22853,29 @@ mod menu_visual_tests {
             authored_front[2] > 0.999,
             "optionsh's decorated -Z side must face the camera at the origin"
         );
+    }
+
+    #[test]
+    fn frontend_prop_rows_keep_the_lab_matched_spin_pose() {
+        // `FUN_0042A2E0` builds `[sin a, 0, -cos a; 0, 1, 0; cos a, 0, sin a]`
+        // from the spin word. The lab's New Game ring at pass 395 (word
+        // 0x69A7) matched the port's floating pose only a quarter turn ahead
+        // of its yaw; the record's rows give that pose at every word, to the
+        // sine table's step.
+        for spin in (0..=0xFFFF_u32).step_by(0x0DEF) {
+            let spin = spin as u16;
+            let rows = v2k_game::gameplay_hud::hud_camera_orientation(
+                v2k_game::game_state::menu_prop_basis_q31(spin),
+            );
+            let floating = menu_model_orientation(
+                f32::from(spin.wrapping_add(0x4000)) * std::f32::consts::TAU / 65536.0,
+            );
+            for (row, expected) in rows.iter().zip(floating) {
+                for axis in 0..3 {
+                    assert!((row[axis] - expected[axis]).abs() < 1.0e-3, "{spin:#06x}");
+                }
+            }
+        }
     }
 
     #[test]
@@ -23771,33 +23826,37 @@ mod menu_visual_tests {
 
     #[test]
     fn submenu_projection_centers_keep_prop_below_panel() {
-        let focal_y = 120.0 / (50.4_f32.to_radians() * 0.5).tan();
         let request = UiMappingRequest {
             viewport: [320, 240],
             authored_canvas: [320, 240],
             policy: UiSubmissionPolicy::FitAuthoredCanvas,
         };
-        let panel = menu_camera_for_projection_y(106.0, request);
-        let prop = menu_camera_for_projection_y(170.0, request);
-        let panel_screen_y = 120.0
-            * (1.0 - (panel.projection_matrix()[5] * -3.2 / 29.0 - panel.projection_matrix()[9]));
-        let prop_screen_y = 120.0
-            * (1.0 - (prop.projection_matrix()[5] * -3.2 / 25.0 - prop.projection_matrix()[9]));
-
-        assert!((panel_screen_y - (106.0 + focal_y * 3.2 / 29.0)).abs() < 0.01);
-        assert!((prop_screen_y - (170.0 + focal_y * 3.2 / 25.0)).abs() < 0.01);
-        assert!(prop_screen_y > panel_screen_y + 60.0);
+        let row = |centre_y| {
+            menu_row_lens([256, 256], [160.0, centre_y], request)
+                .unwrap()
+                .0
+        };
+        // 43B130's panel and an idle decoration row, through B410's points.
+        let panel = row(106.0).project(v2k_game::game_state::ring_prop_view_point(0, 0x1004));
+        let prop = row(170.0).project(v2k_game::game_state::ring_prop_view_point(
+            0,
+            RING_Y_IN as i16,
+        ));
+        assert_eq!(panel.screen, [160, 106 + (256 * 319 / 2901) as i16]);
+        assert_eq!(prop.screen, [160, 170 + (256 * 319 / 2301) as i16]);
+        assert!(prop.screen[1] > panel.screen[1] + 60);
     }
 
     #[test]
-    fn high_native_frontend_cameras_keep_text_anchors_through_fullscreen_and_back() {
-        for (authored_canvas, hd_scale, uhd_scale) in [
-            ([640, 480], 1.8, 3.6),
-            ([800, 600], 1.8, 3.6),
-            ([1024, 768], 1.40625, 2.8125),
+    fn high_native_frontend_lenses_keep_text_anchors_through_fullscreen_and_back() {
+        // Each tier's system-2 focal lengths.
+        for (authored_canvas, focal, hd_scale, uhd_scale) in [
+            ([640, 480], 512, 1.8, 3.6),
+            ([800, 600], 640, 1.8, 3.6),
+            ([1024, 768], 820, 1.40625, 2.8125),
         ] {
             let authored_height = authored_canvas[1] as f32;
-            let authored_focal = authored_height * 0.5 / (50.4_f32.to_radians() * 0.5).tan();
+            let centre_x = authored_canvas[0] as f32 * 0.5;
             for (viewport, expected_scale) in [
                 (authored_canvas, 1.0),
                 ([1920, 1080], hd_scale),
@@ -23813,56 +23872,42 @@ mod menu_visual_tests {
                 // Text and the foreground model grow together, with the whole
                 // authored composition bounded by the drawable dimensions.
                 assert_eq!(text_mapping.scale, expected_scale);
-                let margins = [
-                    ((viewport[0] as f32 - authored_canvas[0] as f32 * expected_scale) * 0.5) as i32
-                        as f32,
-                    ((viewport[1] as f32 - authored_canvas[1] as f32 * expected_scale) * 0.5) as i32
-                        as f32,
-                ];
                 // Ring, optionsh panel and screen decoration each own a Y
-                // projection centre, while all intentionally share centre X.
+                // projection centre, while all share centre X.
                 for authored_y in [155.0, 106.0, 170.0].map(|y| y * authored_height / 240.0) {
-                    let camera = menu_camera_for_projection_y(authored_y, request);
-                    let projection = camera.projection_matrix();
+                    let (lens, camera) =
+                        menu_row_lens([focal; 2], [centre_x, authored_y], request).unwrap();
+                    let text_origin = [
+                        text_mapping.offset_x as f32 + centre_x * text_mapping.scale,
+                        text_mapping.offset_y as f32 + authored_y * text_mapping.scale,
+                    ];
+                    assert_eq!(
+                        lens.centre_pixels(),
+                        text_origin.map(|value| value.round() as i32)
+                    );
+                    let focal_pixels = focal as f32 * expected_scale;
+                    assert_eq!(lens.focal_pixels(), [focal_pixels.round() as i32; 2]);
                     let origin = [
                         (1.0 - camera.projection_offset[0]) * viewport[0] as f32 * 0.5,
                         (1.0 + camera.projection_offset[1]) * viewport[1] as f32 * 0.5,
                     ];
-                    let expected_origin = [
-                        margins[0] + authored_canvas[0] as f32 * 0.5 * expected_scale,
-                        margins[1] + authored_y * expected_scale,
-                    ];
-                    for (actual, expected) in origin.into_iter().zip(expected_origin) {
-                        assert!((actual - expected).abs() < 0.001);
-                    }
-                    let text_origin = [
-                        text_mapping.offset_x as f32
-                            + authored_canvas[0] as f32 * 0.5 * text_mapping.scale,
-                        text_mapping.offset_y as f32 + authored_y * text_mapping.scale,
-                    ];
                     for (actual, expected) in origin.into_iter().zip(text_origin) {
-                        assert!((actual - expected).abs() < 0.001);
+                        assert!((actual - expected).abs() < 0.01);
                     }
-                    let focal = [
+                    let projection = camera.projection_matrix();
+                    for actual in [
                         projection[0] * viewport[0] as f32 * 0.5,
                         projection[5] * viewport[1] as f32 * 0.5,
-                    ];
-                    for actual in focal {
-                        assert!((actual - authored_focal * expected_scale).abs() < 0.001);
+                    ] {
+                        assert!((actual - focal_pixels).abs() < 0.01);
                     }
-                    // A panel point below its origin grows by the same factor
-                    // as the distance from its corresponding glyph baseline.
-                    let panel_y = origin[1] + focal[1] * 3.2 / 29.0;
-                    let expected_panel_y =
-                        margins[1] + (authored_y + authored_focal * 3.2 / 29.0) * expected_scale;
-                    assert!((panel_y - expected_panel_y).abs() < 0.001);
                 }
             }
         }
     }
 
     #[test]
-    fn fitted_frontend_cameras_keep_the_existing_low_and_scaled_lens() {
+    fn fitted_frontend_lenses_keep_the_display_block_at_full_height() {
         for authored_canvas in [[320, 240], [640, 480], [800, 600], [1024, 768]] {
             for viewport in [authored_canvas, [1920, 1080], [480, 800]] {
                 let request = UiMappingRequest {
@@ -23871,34 +23916,52 @@ mod menu_visual_tests {
                     policy: UiSubmissionPolicy::FitAuthoredCanvas,
                 };
                 let authored_y = authored_canvas[1] as f32 * 106.0 / 240.0;
-                let camera = menu_camera_for_projection_y(authored_y, request);
-                let mut expected = menu_camera(viewport[0] as f32 / viewport[1] as f32);
-                expected.projection_offset[1] = 2.0 * authored_y / authored_canvas[1] as f32 - 1.0;
-                assert_eq!(camera.projection_matrix(), expected.projection_matrix());
+                let (lens, camera) = menu_row_lens(
+                    [300, 300],
+                    [authored_canvas[0] as f32 * 0.5, authored_y],
+                    request,
+                )
+                .unwrap();
+                let scale = viewport[1] as f32 / authored_canvas[1] as f32;
+                assert_eq!(
+                    lens.centre_pixels(),
+                    [
+                        (viewport[0] as f32 * 0.5).round() as i32,
+                        (authored_y * scale).round() as i32
+                    ]
+                );
+                assert_eq!(lens.focal_pixels(), [(300.0 * scale).round() as i32; 2]);
+                if viewport == authored_canvas {
+                    // The authored size draws through the display block's words.
+                    assert_eq!(lens.focal_pixels(), [300, 300]);
+                }
+                assert!(camera.projection_offset[0].abs() < 1.0e-6);
+                assert!(
+                    (camera.projection_offset[1]
+                        - (2.0 * authored_y / authored_canvas[1] as f32 - 1.0))
+                        .abs()
+                        < 1.0e-6
+                );
             }
         }
     }
 
     #[test]
     fn selected_ring_prop_uses_authored_high_detail_projection_center() {
-        let virtual_h = 480.0;
-        let center_y = virtual_h * 0.5;
-        let focal_y = center_y / (50.4_f32.to_radians() * 0.5).tan();
-        let depth_raw = 2300.0;
-        let camera = menu_camera_for_projection_y(
-            310.0,
+        let (lens, _) = menu_row_lens(
+            [512, 512],
+            [320.0, 310.0],
             UiMappingRequest {
                 viewport: [640, 480],
                 authored_canvas: [640, 480],
                 policy: UiSubmissionPolicy::FitAuthoredCanvas,
             },
-        );
-        let projection = camera.projection_matrix();
-        let screen_y =
-            center_y * (1.0 - (projection[5] * -3.2 / (depth_raw / 100.0) - projection[9]));
-
-        assert!((screen_y - (310.0 + focal_y * 3.2 / 23.0)).abs() < 0.01);
-        assert!(screen_y > center_y + 100.0);
+        )
+        .unwrap();
+        // 46CD90 truncates the quotient, then subtracts it from centre Y.
+        let screen = lens.project([0, -320, 2300]).screen;
+        assert_eq!(screen, [320, 310 + (512 * 320 / 2300) as i16]);
+        assert!(screen[1] > 240 + 100);
     }
 
     #[test]

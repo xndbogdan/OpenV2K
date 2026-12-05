@@ -502,6 +502,14 @@ pub fn ring_prop_view_point(angle: i16, y_in: i16) -> [i32; 3] {
     ]
 }
 
+/// `FUN_0043B410`'s rows for a labelled item: `FUN_0042A2E0` over the spin
+/// words `DAT_004DCEB0/B4/B8`. Only B0 is ever written; B4 and B8 lie in
+/// `.bss` and stay zero. The label-less optionsh panel (43B130) keeps the
+/// record's identity rows.
+pub fn menu_prop_basis_q31(spin: u16) -> [[i32; 3]; 3] {
+    crate::gameplay_hud::retail_euler_basis_q31(spin, 0, 0)
+}
+
 /// `FUN_00465870`'s root test for a model at a VIEW point under an identity
 /// context: its near depth `z + radius` must pass 0x3F and its projection,
 /// with `radius` pixels to spare, must meet the frame. `lens` is the display

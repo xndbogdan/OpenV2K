@@ -500,8 +500,7 @@ ribbons are skipped and its lid is drawn.
   rounded to world words; world sprites without particle inputs still use
   an approximate quad.
 - Nodes without an owned integer frame (a cinematic pose proxy, an actor
-  with an unresolved body basis, the frontend's Klaus and props, the free
-  camera) still take VIEW points from the
+  with an unresolved body basis, the frontend's Klaus, the free camera) still take VIEW points from the
   port's floating-point world points, so they can differ by a unit, and dot
   floating-point VIEW normals with the context's light
   ([model light table](RENDER_PIPELINE.md#model-light-table)), so a normal
