@@ -127,14 +127,13 @@ impl WorldFx {
             // null-frame D410 sets 80 before projection; D300's equivalent
             // write affects only its stack copy, never the live allocation.
             if descriptor.frame_list_va() == 0 {
-                if record == DrawRecord::Live
-                    && particle.source_class != PLAYER_SURFACE_PROBE_PARTICLE_CLASS
+                // 43D43C (and 44230B's first D410 call on the real record)
+                // sets 80; 40120 frees the record at its next visit. Copied
+                // calls set only 80 in their own stack record.
+                if (record == DrawRecord::Live
+                    && particle.source_class != PLAYER_SURFACE_PROBE_PARTICLE_CLASS)
+                    || record == DrawRecord::LiveThenBackwardStackStreak
                 {
-                    self.particles.free(slot);
-                } else if record == DrawRecord::LiveThenBackwardStackStreak {
-                    // 44230B first calls D410 on the real record. D410 sets 80;
-                    // 40120 owns later removal, while copied calls set only 80
-                    //in their own stack record.
                     if let Some(live) = self.particles.slots[slot].as_mut() {
                         live.pending_destruction = true;
                     }
@@ -209,9 +208,7 @@ impl WorldFx {
                         draw_record_address,
                     }),
                     ParticlePreCull::RetainHidden => {}
-                    ParticlePreCull::Delete if record == DrawRecord::Live => {
-                        self.particles.free(slot);
-                    }
+                    // 43D4DC sets 80; 40120 frees the record at its next visit.
                     ParticlePreCull::Delete if live_record => {
                         if let Some(live) = self.particles.slots[slot].as_mut() {
                             live.pending_destruction = true;

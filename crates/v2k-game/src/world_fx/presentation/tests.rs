@@ -223,6 +223,11 @@ fn ordinary_d410_hard_cull_still_frees_only_its_real_slot() {
     assert_eq!(visits[0], 15);
     assert_eq!(visits[1..], [55; 10]);
     assert_eq!(frame.particles().len(), 0);
+    // 43D4DC only sets +1D 0x80; 40120 frees the record at its next visit.
+    assert!(fx.particles.slots[ordinary].unwrap().pending_destruction);
+    assert!(!fx.particles.slots[streak].unwrap().pending_destruction);
+    assert_eq!(fx.particle_count(), 2);
+    fx.update(ParticleUpdateRequest::dry(0, 1));
     assert_eq!(fx.particles.slots[ordinary], None);
     assert!(fx.particles.slots[streak].is_some());
     assert_eq!(fx.particle_count(), 1);
