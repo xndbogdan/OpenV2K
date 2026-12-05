@@ -1512,11 +1512,12 @@ fn peasant_dropped_near_main_base_walks_into_scientist_conversion() {
 #[v2k_test_support::retail_test]
 fn west_coastal_peasant_approach_preserves_cadence_dependent_surface_expiry() {
     // The west12-cell target is rawY-1440, below E370's -888 threshold.
-    // With 20-ms frames the peasant walks underwater long enough to exhaust
-    // its five-second timer, including time carried by Type93. The two finer
-    // frame cadences reach the Base first. Preserve all three exact outcomes.
+    // How long the peasant walks underwater, against its five-second timer
+    // (including time carried by Type93), follows its random 12DA0 waits and
+    // so the whole world's stream. With every body drawing as retail's do,
+    // all three frame cadences reach the Base first.
     for (elapsed_micros, expected) in [
-        (20_000, NearBaseDropExpectation::DrownsBeforeReachingBase),
+        (20_000, NearBaseDropExpectation::Converts),
         (16_667, NearBaseDropExpectation::Converts),
         (6_944, NearBaseDropExpectation::Converts),
     ] {

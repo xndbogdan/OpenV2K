@@ -51,6 +51,7 @@ use crate::entity::EntityManager;
 use crate::entity_collision_state::RetailRuntimeValue;
 #[cfg(test)]
 use crate::entity_scheduler::SCHEDULER_RANDOM_WAIT_DISABLED_STATE_BIT;
+use crate::entity_scheduler::{commit_common_scheduler_post_callback, CommonSchedulerPrefixFlow};
 use crate::entity_view_detail::RetailViewDetailContext;
 use crate::factory_arrival_production::{
     apply_queued_arrival, tick_level_one_factory_arrival_owner, LevelOneFactoryArrivalFrame,
@@ -330,6 +331,15 @@ impl From<crate::entity::NativeHiveNewborn> for SpecializedActorTaskOwner {
 }
 
 impl SpecializedActorTaskOwner {
+    /// Whether this owner's tick runs `FUN_00412DA0`'s prefix itself; the
+    /// walk runs it for the others.
+    const fn runs_scheduler_prefix(&self) -> bool {
+        !matches!(
+            self,
+            Self::MainBaseType54SeaLevel(_) | Self::Type60ExplodingRing(_)
+        )
+    }
+
     /// Shared allocation identity for Type-9 simulation and presentation.
     fn type9_actor_lease(&self) -> Option<MainBaseAbortActorLease> {
         match self {
@@ -1372,6 +1382,45 @@ pub(crate) enum NativeType9HitCustody {
 }
 
 impl SpecializedActorTaskScheduler {
+    /// `FUN_00412DA0`'s prefix for a visit whose owner does not run it (a
+    /// Hive, a Power-Up, a body without a task, a Type 60 ring): its draws,
+    /// and its random wait, which skips the rest of the visit and carries
+    /// the time to the next one. Returns the visit's callback time, or
+    /// `None` when the visit ends here.
+    fn walk_scheduler_prefix(
+        &mut self,
+        manager: &mut EntityManager,
+        entity_id: u32,
+        elapsed_us: u32,
+        next_random: &mut impl FnMut() -> u32,
+    ) -> Option<u32> {
+        let entity = manager.entity_mut(entity_id)?;
+        if !entity.active {
+            // Only tests park a body; it takes no part in the simulation.
+            return Some(elapsed_us);
+        }
+        match entity
+            .collision
+            .advance_common_scheduler_prefix(elapsed_us, next_random)
+        {
+            RetailRuntimeValue::Known(CommonSchedulerPrefixFlow::Continue {
+                callback_elapsed_us,
+            }) => Some(callback_elapsed_us),
+            RetailRuntimeValue::Known(CommonSchedulerPrefixFlow::WaitingAtCallbackGate) => None,
+            RetailRuntimeValue::Unresolved => {
+                let body = if entity.authored_radial_emitter.is_some() {
+                    "Hive"
+                } else {
+                    "actor"
+                };
+                self.record_hive_diagnostics(vec![format!(
+                    "{body}{entity_id}: visit blocked: scheduler words unresolved"
+                )]);
+                None
+            }
+        }
+    }
+
     fn record_hive_diagnostics(&mut self, messages: Vec<String>) {
         for message in messages {
             if !self.hive_diagnostics.contains(&message) {
@@ -5280,6 +5329,12 @@ impl SpecializedActorTaskScheduler {
                     .map(|entity| entity.id)
                     .collect::<Vec<_>>();
                 for entity_id in ids {
+                    let mut random = || next_shared_random(&mut *world_fx);
+                    let Some(visit_elapsed_us) =
+                        self.walk_scheduler_prefix(manager, entity_id, elapsed_micros, &mut random)
+                    else {
+                        continue;
+                    };
                     let mut newborns = Vec::new();
                     let hive_pass = hive::tick_hive_component(
                         manager,
@@ -5288,7 +5343,7 @@ impl SpecializedActorTaskScheduler {
                         world_fx,
                         context,
                         notifications,
-                        elapsed_micros,
+                        visit_elapsed_us,
                         retail_tick,
                         notification_phase,
                         main_base_abort_active,
@@ -5301,6 +5356,9 @@ impl SpecializedActorTaskScheduler {
                         },
                     );
                     pass.terrain_changed |= hive_pass.terrain_changed;
+                    if let Some(entity) = manager.entity_mut(entity_id) {
+                        commit_common_scheduler_post_callback(&mut entity.collision);
+                    }
                     self.record_hive_diagnostics(hive_pass.diagnostics);
                     self.owners.extend(
                         newborns
@@ -5388,6 +5446,24 @@ impl SpecializedActorTaskScheduler {
             {
                 continue;
             }
+            let owner_index = pending
+                .iter()
+                .position(|owner| owner.entity_id() == entity_id);
+            let ownerless = owner_index.is_none();
+            let mut visit_elapsed_us = elapsed_micros;
+            if owner_index.is_none_or(|index| !pending[index].runs_scheduler_prefix()) {
+                let mut random = || next_shared_random(&mut *world_fx);
+                match self.walk_scheduler_prefix(manager, entity_id, elapsed_micros, &mut random) {
+                    Some(callback_elapsed_us) => visit_elapsed_us = callback_elapsed_us,
+                    None => {
+                        // The wait ends the visit; an owner keeps its custody.
+                        if let Some(index) = owner_index {
+                            retained.push(pending.remove(index));
+                        }
+                        continue;
+                    }
+                }
+            }
             if let Some(context) = hive_components.as_mut() {
                 let mut death_diagnostic = None;
                 let mut host =
@@ -5473,7 +5549,7 @@ impl SpecializedActorTaskScheduler {
                                     scheduler: &mut *self,
                                     notifications,
                                     retail_tick,
-                                    elapsed_us: elapsed_micros,
+                                    elapsed_us: visit_elapsed_us,
                                     extra_lives: lives,
                                     session_aborted: main_base_abort_active,
                                 },
@@ -5491,7 +5567,7 @@ impl SpecializedActorTaskScheduler {
                     world_fx,
                     context,
                     notifications,
-                    elapsed_micros,
+                    visit_elapsed_us,
                     retail_tick,
                     notification_phase,
                     main_base_abort_active,
@@ -5510,6 +5586,13 @@ impl SpecializedActorTaskScheduler {
                         .into_iter()
                         .map(SpecializedActorTaskOwner::from),
                 );
+            }
+            if ownerless {
+                // The visit's tail clears +0xB2 after its callbacks.
+                if let Some(entity) = manager.entity_mut(entity_id) {
+                    commit_common_scheduler_post_callback(&mut entity.collision);
+                }
+                continue;
             }
             // External writer hosts receive a fresh suffix at this callback.
             let live_order = manager.retail_live_order_ids().collect::<Vec<_>>();
@@ -5572,9 +5655,12 @@ impl SpecializedActorTaskScheduler {
                             manager,
                             receipt,
                             terrain,
-                            elapsed_micros,
+                            visit_elapsed_us,
                         )
                     };
+                    if let Some(entity) = manager.entity_mut(entity_id) {
+                        commit_common_scheduler_post_callback(&mut entity.collision);
+                    }
                     let sea_after = resources
                         .level_terrain()
                         .expect("Type 54 cannot remove strict Section 10")
@@ -7151,6 +7237,21 @@ impl SpecializedActorTaskScheduler {
                     );
                     terrain_flash |= tick.terrain_flash;
                     full_frame_flash |= tick.full_frame_flash;
+                    // A dropped owner ran no prefix; the body's visit still takes it.
+                    if matches!(
+                        tick.outcome,
+                        crate::entity::Class0ActorOutcome::Dropped { .. }
+                    ) {
+                        let mut random = || next_shared_random(&mut *world_fx);
+                        if self
+                            .walk_scheduler_prefix(manager, entity_id, elapsed_micros, &mut random)
+                            .is_some()
+                        {
+                            if let Some(entity) = manager.entity_mut(entity_id) {
+                                commit_common_scheduler_post_callback(&mut entity.collision);
+                            }
+                        }
+                    }
                     if world_reach {
                         let live_order: Vec<_> = manager.retail_live_order_ids().collect();
                         let current = live_order.iter().position(|&id| id == owner.entity_id());
@@ -7409,9 +7510,12 @@ impl SpecializedActorTaskScheduler {
                     let tick = tick_type60_exploding_ring_production_owner(
                         manager,
                         owner,
-                        elapsed_micros,
+                        visit_elapsed_us,
                         world_fx,
                     );
+                    if let Some(entity) = manager.entity_mut(entity_id) {
+                        commit_common_scheduler_post_callback(&mut entity.collision);
+                    }
                     if let Some(owner) = tick.retained_owner {
                         retained.push(SpecializedActorTaskOwner::Type60ExplodingRing(owner));
                     }
@@ -11167,6 +11271,11 @@ mod tests {
         let [type17_id, type47_id, type54_id, type9_id] = other_ids.as_slice() else {
             unreachable!()
         };
+        manager
+            .entity_mut_for_test(*type54_id)
+            .unwrap()
+            .collision
+            .zero_scheduler_words_in_view();
         let type54_actor = manager
             .main_base_abort_actor_observation(*type54_id)
             .unwrap()
@@ -12241,17 +12350,11 @@ mod tests {
             ),
             &mut || panic!("an evidence block consumes no shared RNG"),
         );
-        assert_eq!(
-            blocked.outcomes,
-            [
-                SpecializedActorTaskProductionOutcome::MainBaseType54SeaLevel(
-                    MainBaseType54SeaLevelProductionOutcome::Blocked {
-                        entity_id: 54,
-                        reason: MainBaseType54SeaLevelTickBlock::DeferredDestroyStateUnresolved,
-                    },
-                ),
-            ]
-        );
+        // 12DA0's own read of the state word stops the visit first.
+        assert!(blocked.outcomes.is_empty());
+        assert!(scheduler
+            .hive_diagnostics
+            .contains(&"actor54: visit blocked: scheduler words unresolved".to_owned()));
         assert_eq!(scheduler.registered_len(), 1);
         assert_eq!(resources.level_terrain().unwrap().header[0], 10_000);
         assert_unblocked_without_surface_bubbles(&blocked);
@@ -12261,7 +12364,7 @@ mod tests {
             .entity_mut_for_test(54)
             .unwrap()
             .collision
-            .state_flags_at_0x08 = RetailStateWord::exact(0);
+            .state_flags_at_0x08 = RetailStateWord::exact(0x0200_0000);
         let resumed = scheduler.tick_with_scripted_random(
             &mut manager,
             production_frame(
@@ -12503,6 +12606,19 @@ mod tests {
         let mut static_damage = crate::static_damage::StaticDamageScheduler::new();
         let (mut manager, owner) = exact_type66_post_abort_owner();
         let task_lease = owner.task_lease();
+        // The rest of the base in full view: their own 12DA0 prefixes draw
+        // nothing, so the stream shows the blocked owner's draws alone.
+        let others: Vec<_> = manager
+            .retail_live_order_ids()
+            .filter(|&id| id != owner.entity_id())
+            .collect();
+        for id in others {
+            manager
+                .entity_mut_for_test(id)
+                .unwrap()
+                .collision
+                .zero_scheduler_words_in_view();
+        }
         let mut scheduler = SpecializedActorTaskScheduler::new();
         scheduler
             .register_main_base_type66_production(task_lease)
@@ -13008,7 +13124,8 @@ mod tests {
                 .iter()
                 .map(SpecializedActorTaskProductionOutcome::entity_id)
                 .collect::<Vec<_>>(),
-            [54, 55]
+            [54],
+            "12DA0 stops at 55's unknown state word"
         );
         assert_eq!(resources.level_terrain().unwrap().header[0], 9_200);
         assert_unblocked_without_surface_bubbles(&pass);

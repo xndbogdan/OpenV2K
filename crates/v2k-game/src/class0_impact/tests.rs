@@ -199,9 +199,31 @@ fn a_lethal_hit_on_the_level1_grock_lowers_the_sea_as_retail() {
         grock.collision.last_hit_presentation_tick_at_0x34,
         RetailRuntimeValue::Known(301)
     );
+    // Retail's sea writes run from the hit's own pass 1300 through 1989, on the
+    // dying grock's visits that 12DA0 lets through: it is out of view and waits
+    // at random, carrying the time. The port's stream is its own, so the sea
+    // moves on, and only on, those visits, and ends on the first of them once
+    // its 690 ticks of time are in.
     let mut finished = None;
-    for t in 301..=1300 {
+    let mut passes = Vec::new();
+    for t in 301..=1400 {
+        let words = entity(&manager, id)
+            .collision
+            .recent_relation_elapsed_us_at_0x68;
+        let sea = session.cache.terrain().unwrap().header[0];
         let outcomes = tick(&mut tasks, &mut manager, &mut session, &mut fx, t);
+        let passed = entity(&manager, id)
+            .collision
+            .recent_relation_elapsed_us_at_0x68
+            != words;
+        if passed {
+            passes.push(t);
+        }
+        assert_eq!(
+            session.cache.terrain().unwrap().header[0] != sea,
+            passed,
+            "tick{t}"
+        );
         if outcomes.iter().any(|outcome| {
             matches!(
                 outcome,
@@ -214,8 +236,11 @@ fn a_lethal_hit_on_the_level1_grock_lowers_the_sea_as_retail() {
             break;
         }
     }
-    // Retail's sea writes run from the hit's own pass 1300 through 1989.
-    assert_eq!(finished, Some(300 + 690), "the sea's 690 paced updates");
+    assert_eq!(
+        finished,
+        passes.iter().copied().find(|&t| t >= 300 + 690),
+        "the sea's 690 ticks of paced updates"
+    );
     assert_eq!(
         session.cache.terrain().unwrap().header[0] as u32,
         0xFFFA_2000

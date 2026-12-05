@@ -259,7 +259,6 @@ fn tick_playing(
     hull: &mut crate::player_hull::PlayerHull,
     retail_tick: u32,
 ) -> crate::specialized_actor_task_production::SpecializedActorTaskProductionPass {
-    let view = manager.player().unwrap().position_raw();
     let mut tally = crate::world_complete_results::WorldCompleteTally::default();
     tasks.tick(
         manager,
@@ -272,11 +271,6 @@ fn tick_playing(
             hive_components: Some(
                 crate::specialized_actor_task_production::HiveComponentProductionContext {
                     world_complete_tally: &mut tally,
-                    view_detail: crate::entity_view_detail::RetailViewDetailContext::from_raw(
-                        view.map(i32::from),
-                        0,
-                        (52, 30),
-                    ),
                 },
             ),
             notification_phase: crate::gameplay_notifications::GameplayNotificationPhase::Playing,

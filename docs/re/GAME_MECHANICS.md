@@ -1175,6 +1175,19 @@ both random waits, while nonzero byte `+0xB6` forces a continuing delta to one.
 The accepted delta wraps into recent-relation age `+0x68`. RNG is consumed only
 on the reachable retail branches; the early wait also clears `+0xB2`.
 
+Every body on the live list takes this prefix on each visit of `FUN_00413500`'s
+walk, whatever its type: Hives, Power-Ups and bodies without a behavior task
+draw from the shared stream and wait exactly as task owners do. Owners whose
+tick runs the prefix themselves keep it there; the walk runs it for every
+other visit (`walk_scheduler_prefix`), including the Type 54 sea level, the
+Type 60 ring and an owner that drops before its own prefix. A waiting visit
+ends there and carries its time to the next one, so a Hive's component
+callback gets the accumulated time, and its detailed or coarse callback is
+chosen by the published bit `0x02000000`. A retail Level 1 run (59,632 visits
+of 15 body types) replayed through the port's prefix with retail's entry RNG
+word matched every draw, every wait and every word after the visit; the Hive's
+task ran on exactly retail's 538 of 1,529 visits.
+
 ---
 
 ## 9. Save System

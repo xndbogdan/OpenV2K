@@ -2084,6 +2084,16 @@ mod tests {
             .register_ordinary_type9_run_away(owner)
             .expect("isolated scheduler has no cross-family conflict")
             .is_none());
+        // Every other body would take 12DA0's own draws: park them.
+        let player = manager.player().map(|entity| entity.id);
+        let others: Vec<_> = manager
+            .iter_all()
+            .map(|entity| entity.id)
+            .filter(|&id| id != entity_id && Some(id) != player)
+            .collect();
+        for id in others {
+            manager.entity_mut(id).unwrap().active = false;
+        }
         (manager, scheduler, actor)
     }
 

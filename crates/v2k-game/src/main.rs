@@ -6544,7 +6544,6 @@ fn run_game(
                         })
                     })
                     .unwrap_or((52, 30));
-                let camera_true_up_z = camera.view_matrix()[9];
                 let actor_animation_claims = specialized_actor_tasks
                     .actor_animation_claims()
                     .collect::<Vec<_>>();
@@ -6567,8 +6566,6 @@ fn run_game(
                             world: v2k_game::specialized_actor_task_production::SpecializedActorTaskWorld::Cinematic,
                             hive_components: Some(v2k_game::specialized_actor_task_production::HiveComponentProductionContext {
                                 world_complete_tally: &mut world_complete_tally,
-                                view_detail: RetailViewDetailContext::from_world(camera.position,
-                                    camera_true_up_z, terrain_scan_dimensions),
                             }),
                             resources: &mut session.cache,
                             world_fx: &mut world_fx,
@@ -9004,12 +9001,6 @@ fn run_game(
                                 },
                                 hive_components: Some(v2k_game::specialized_actor_task_production::HiveComponentProductionContext {
                                     world_complete_tally: &mut world_complete_tally,
-                                    view_detail: RetailViewDetailContext::from_world(camera.position,
-                                        camera.view_matrix()[9], terrain_frames.as_ref()
-                                            .map(|frames| (frames.scan_columns, frames.scan_rows))
-                                            .or_else(|| session.cache.level_desc().map(|level|
-                                                v2k_render::terrain_tiles::scan_dimensions(level.terrain_draw_depth)))
-                                            .unwrap_or((52, 30))),
                                 }),
                                 resources: &mut session.cache,
                                 world_fx: &mut world_fx,

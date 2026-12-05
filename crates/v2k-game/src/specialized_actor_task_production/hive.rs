@@ -21,7 +21,6 @@ mod tests;
 
 pub struct HiveComponentProductionContext<'a> {
     pub world_complete_tally: &'a mut WorldCompleteTally,
-    pub view_detail: RetailViewDetailContext,
 }
 
 pub(super) struct HiveComponentProductionPass {
@@ -210,14 +209,20 @@ pub(super) fn tick_hive_component(
         return pass;
     };
     let source_position_raw = entity.position_raw();
-    let mode = if context
-        .view_detail
-        .classify(source_position_raw)
-        .uses_detailed_update()
+    // 12DA0 takes the detailed callback on the published bit 0x02000000.
+    let mode = match entity
+        .collision
+        .state_flags_at_0x08
+        .masked(crate::entity_view_detail::BROADER_DETAIL_STATE_BIT)
     {
-        ComponentUpdateMode::Detailed
-    } else {
-        ComponentUpdateMode::Coarse
+        RetailRuntimeValue::Known(0) => ComponentUpdateMode::Coarse,
+        RetailRuntimeValue::Known(_) => ComponentUpdateMode::Detailed,
+        RetailRuntimeValue::Unresolved => {
+            pass.diagnostics.push(format!(
+                "Hive{entity_id}: visit held: detail bit unresolved"
+            ));
+            return pass;
+        }
     };
     let terrain = resources
         .level_terrain()

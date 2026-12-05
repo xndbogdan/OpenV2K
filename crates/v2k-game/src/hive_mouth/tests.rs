@@ -267,12 +267,6 @@ fn actor_pass(
             },
             hive_components: Some(HiveComponentProductionContext {
                 world_complete_tally: &mut tally,
-                // Out of view: the Hive's coarse visit.
-                view_detail: crate::entity_view_detail::RetailViewDetailContext::from_raw(
-                    [0, 0, 0],
-                    0,
-                    (52, 30),
-                ),
             }),
             resources: &mut session.cache,
             world_fx,

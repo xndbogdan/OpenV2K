@@ -572,6 +572,10 @@ impl PlayingWorld {
             HiveComponentProductionContext, SpecializedActorTaskProductionFrame,
             SpecializedActorTaskWorld,
         };
+        self.tasks.publish_presented_view_detail(
+            &mut self.manager,
+            RetailViewDetailContext::from_raw(self.view, 0, (52, 30)),
+        );
         let pass = self.tasks.tick(
             &mut self.manager,
             SpecializedActorTaskProductionFrame {
@@ -582,7 +586,6 @@ impl PlayingWorld {
                 // The Hive gives birth through its own components.
                 hive_components: Some(HiveComponentProductionContext {
                     world_complete_tally: &mut self.tally,
-                    view_detail: RetailViewDetailContext::from_raw(self.view, 0, (52, 30)),
                 }),
                 notification_phase: GameplayNotificationPhase::Playing,
                 resources: &mut session.cache,

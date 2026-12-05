@@ -183,6 +183,22 @@ impl EntityCollisionRuntimeState {
     }
 }
 
+#[cfg(test)]
+impl EntityCollisionRuntimeState {
+    /// A constructor's zeroed `FUN_00412DA0` words, in full view: the prefix
+    /// draws nothing and hands each visit's time on.
+    pub(crate) fn zero_scheduler_words_in_view(&mut self) {
+        self.state_flags_at_0x08.overwrite(
+            SCHEDULER_RANDOM_WAIT_DISABLED_STATE_BIT,
+            SCHEDULER_RANDOM_WAIT_DISABLED_STATE_BIT,
+        );
+        self.recent_relation_elapsed_us_at_0x68 = RetailRuntimeValue::Known(0);
+        self.callback_scheduler_accumulator_us_at_0x6c = RetailRuntimeValue::Known(0);
+        self.subject_scan_gate_at_0x70 = RetailRuntimeValue::Known(0);
+        self.scheduler_unit_delta_flag_at_0xb6 = RetailRuntimeValue::Known(0);
+    }
+}
+
 /// Reproduce retail's low-16-bit random scaling without floating point.
 const fn scaled_random_us(random_sample: u32, span_us: u32) -> u32 {
     (((random_sample & 0xffff) as u64 * span_us as u64) >> 16) as u32
