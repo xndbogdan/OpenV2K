@@ -8592,8 +8592,10 @@ fn prepare_intro2_radial_actor_mutation(
                 if owner.entity_id() == entity_id && owner.completed_contact_boundary(manager))
             });
     }
+    // Phase 4's craft keeps the same flyer custody.
     if (crate::intro2_flyers_live::flyer_explodes(entity.entity_type)
-        || matches!(entity.entity_type, 15 | 87 | 108 | 41))
+        || matches!(entity.entity_type, 15 | 87 | 108 | 41)
+        || entity.is_attract_craft())
         && entity.intro2_flyer_frame_owner.is_some()
     {
         // A completed class1 corpse keeps only its Finished receipt until the sweep.

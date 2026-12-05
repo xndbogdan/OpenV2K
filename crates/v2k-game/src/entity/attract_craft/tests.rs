@@ -366,6 +366,64 @@ fn blast_on_craft(health: i32) -> (EntityManager, WorldFx, u32, Vec<u32>) {
     (manager, fx, craft, outcome.completed_target_ids)
 }
 
+/// `FUN_004425D0`: a burning particle attached to the craft hands its owner
+/// a checked hit (`FUN_00415040`), as for any other body. The request is the
+/// one the five-minute sweeps logged: packet `004CC0F0`, source type -5,
+/// ratio 1/255.
+#[v2k_test_support::retail_test]
+fn an_attached_particle_takes_its_hit_from_the_attract_craft() {
+    let (mut session, mut manager, mut fx, craft) = world26();
+    let entity = manager.entity_mut(craft).unwrap();
+    entity.collision.health_raw = RetailRuntimeValue::Known(4000);
+    entity.collision.pre_health_damage_buffer_raw = RetailRuntimeValue::Known(0);
+    let mut tasks = SpecializedActorTaskScheduler::new();
+    tasks.register_intro2_flyer(
+        Intro2FlyerSchedulerOwner::adopt_published(
+            manager
+                .iter_all()
+                .find(|entity| entity.id == craft)
+                .unwrap(),
+        )
+        .unwrap(),
+    );
+    let mut hull = PlayerHull::default();
+    let mut notifications = GameplayNotifications::new();
+    let mut static_damage = StaticDamageScheduler::new();
+    let taken = crate::attached_particle_damage::apply_attached_particle_damage(
+        crate::attached_particle_damage::AttachedParticleDamageFrame {
+            resources: &mut session.cache,
+            entities: &mut manager,
+            world_fx: &mut fx,
+            static_damage: &mut static_damage,
+            scheduler: &mut tasks,
+            notifications: &mut notifications,
+            retail_tick: 0,
+            world: crate::attached_particle_damage::AttachedParticleDamageWorld::Playing {
+                player_hull: &mut hull,
+                extra_lives: RetailRuntimeValue::Known(0),
+            },
+        },
+        crate::world_fx::AttachedParticleDamageRequest {
+            target_handle: craft,
+            packet_va: 0x004c_c0f0,
+            source_entity_type_raw: (-5i32) as u32,
+            current_emitter: None,
+            ratio_numerator: 1,
+            ratio_denominator: 255,
+        },
+    )
+    .unwrap();
+    assert!(taken > 0);
+    let entity = manager
+        .iter_all()
+        .find(|entity| entity.id == craft)
+        .unwrap();
+    assert_eq!(
+        entity.collision.health_raw,
+        RetailRuntimeValue::Known(4000 - taken)
+    );
+}
+
 #[v2k_test_support::retail_test]
 fn a_blast_takes_retails_amount_from_the_attract_craft() {
     let (manager, _, craft, targets) = blast_on_craft(4000);

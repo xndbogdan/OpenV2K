@@ -374,6 +374,10 @@ The PE at `4425D0..442918` owns one callback for all three attached descriptors,
 83/84/86, including direct scaled checked damage on native living actors. Both
 Intro2 and Playing use their mutable world, task/death custody and real B2
 writer. Playing also lends the actual player hull and synchronous death effects.
+The attract demo's craft (phase 4's type 46) takes the same direct hit under
+its flyer custody, as for the Intro2 flyers: 425D0 has no player test, so a
+class-83 particle burning on the demo craft hands it packet `004CC0F0` at its
+ratio.
 The actual postdeath Type9 class84 route above remains a genuine zero return:
 Class14 clears bit8000 while retaining the global handle, and15040 at
 41505D..415063 exits before profile lookup or any damage/death callback.
