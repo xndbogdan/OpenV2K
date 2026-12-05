@@ -9898,6 +9898,12 @@ fn run_game(
                     }
                 }
                 let specialized_pass = specialized_pass.expect("the walk's first span always runs");
+                // FUN_00414990 ends the walk: the expired wreck's Dying style
+                // queued it, so no later phase sees it.
+                if matches!(player_death_tick, PlayerDeathTick::ExpiredNow { .. }) {
+                    em.remove_player_and_attached_entities();
+                    has_player = false;
+                }
 
                 // Live world uses V2000's +Z-forward, +X-screen-right camera.
                 // Free-fly only detaches the chase spring; it keeps the same
@@ -9905,157 +9911,6 @@ fn run_game(
                 // never reach this write.
                 camera.left_handed = true;
 
-                // FUN_0044FFA0's controller check ends the previous frame: a
-                // possessed body gone without its death (which would have
-                // released it) leaves the controller bodiless, and
-                // FUN_00450980 kills the player as the craft's own end does (updating bit 4 via FUN_0042EEE0).
-                if specialized_actor_tasks.possession.is_some_and(|custody| {
-                    !em.iter_all()
-                        .any(|entity| entity.id == custody.state.body && entity.active)
-                }) && network_game.is_none()
-                {
-                    log!("Possession: the possessed body is gone; the player dies");
-                    em.remove_player_and_attached_entities();
-                    has_player = false;
-                    chase_mode = false;
-                    return_to_frontend_pending = true;
-                    continue 'main_loop;
-                }
-                // FUN_00450980: the wreck's dwell ran out in its visit above.
-                if matches!(player_death_tick, PlayerDeathTick::ExpiredNow { .. }) {
-                    match player_death_tick {
-                        PlayerDeathTick::ExpiredNow { .. } if network_game.is_some() => {
-                            // FUN_00450980 then FUN_00451AF0: a network player
-                            // re-enters the same world at a random point.
-                            em.remove_player_and_attached_entities();
-                            let metadata = session
-                                .cache
-                                .global_entity_type(46)
-                                .map(EntityTypeRuntimeMetadata::from_section12);
-                            // --start's network position holds for every entry.
-                            if let Some(arrival) = network_test_entry.or_else(|| {
-                                v2k_game::network::arena::entry_arrival(&session.cache, &mut || {
-                                    world_fx.next_shared_retail_random_u16()
-                                })
-                            }) {
-                                em.place_or_spawn_player_at_campaign_arrival(
-                                    metadata.as_ref(),
-                                    arrival.position_raw,
-                                    arrival.heading_raw,
-                                    session.cache.terrain(),
-                                );
-                                if let Err(error) = em.construct_player_propulsion(&mut world_fx) {
-                                    eprintln!("Network re-entry blocked: {error}");
-                                }
-                            }
-                            player_hull = PlayerHull::new(
-                                session
-                                    .cache
-                                    .global_entity_type(46)
-                                    .map(HullDamageProfile::from_type_record)
-                                    .unwrap_or(PLAYER_TYPE_46_HULL_PROFILE),
-                            );
-                            em.sync_player_hull_collision_state(&player_hull);
-                            player_death = PlayerDeathLifecycle::default();
-                            weapon_inventory = WeaponInventory::network_entry();
-                            player_capabilities = PlayerCapabilities::network_entry();
-                            player_craft.fuel_raw =
-                                v2k_game::weapon_inventory::NETWORK_ENTRY_FUEL_RAW;
-                            em.raise_player_cargo_capacity_to(
-                                v2k_game::weapon_inventory::NETWORK_ENTRY_CARGO_CAPACITY,
-                            );
-                            sync_player_weapon_callback(&mut player_craft, &weapon_inventory);
-                            if let Some(player) = em.player() {
-                                targetter.rebind_owner(player.id);
-                                if !targetter.is_active() {
-                                    targetter.install();
-                                }
-                            }
-                            has_player = em.player().is_some();
-                        }
-                        PlayerDeathTick::ExpiredNow { .. }
-                            if world_arrival_pose.is_some()
-                                && player_campaign_progress.extra_lives() > 0 =>
-                        {
-                            // FUN_0044FFA0 -> FUN_00450980 with a spare craft:
-                            // the same, still-damaged world gets a new craft at
-                            // the level-entry arrival (session +0x38). Mode and
-                            // fuel stay with the controller, hull is 40000, the
-                            // weapons are the session's.
-                            let metadata = session
-                                .cache
-                                .global_entity_type(46)
-                                .map(EntityTypeRuntimeMetadata::from_section12);
-                            let entry = world_arrival_pose.expect("guarded above");
-                            if let Err(reason) = v2k_game::player_respawn::respawn_player_at_entry(
-                                em,
-                                &mut player_campaign_progress,
-                                metadata.as_ref(),
-                                entry,
-                                session.cache.terrain(),
-                                &mut world_fx,
-                            ) {
-                                eprintln!("Respawn blocked: {reason:?}");
-                            } else {
-                                log!(
-                                    "Player respawned at the entry {:?}; spare craft left: {}",
-                                    entry.position_raw,
-                                    player_campaign_progress.extra_lives()
-                                );
-                            }
-                            let hover_target = em
-                                .player()
-                                .and_then(|player| match player.sub_a_propulsion_runtime {
-                                    RetailRuntimeValue::Known(Some(sub_a)) => {
-                                        match sub_a.target_speed_raw() {
-                                            RetailRuntimeValue::Known(target) => Some(target),
-                                            _ => None,
-                                        }
-                                    }
-                                    _ => None,
-                                })
-                                .unwrap_or_else(|| player_craft.hover_target_speed_raw());
-                            player_craft = player_craft.campaign_world_replacement(
-                                player_craft.hover_physics(),
-                                hover_target,
-                            );
-                            player_hull = player_hull.campaign_world_replacement(
-                                session
-                                    .cache
-                                    .global_entity_type(46)
-                                    .map(HullDamageProfile::from_type_record)
-                                    .unwrap_or(PLAYER_TYPE_46_HULL_PROFILE),
-                            );
-                            em.sync_player_hull_collision_state(&player_hull);
-                            player_death = PlayerDeathLifecycle::default();
-                            player_shield =
-                                v2k_game::player_shield::PlayerShieldPresentation::default();
-                            player_model_id = session
-                                .cache
-                                .global_model_by_name("player4")
-                                .map(|(id, _)| id);
-                            sync_player_weapon_callback(&mut player_craft, &weapon_inventory);
-                            if let Some(player) = em.player() {
-                                targetter.rebind_owner(player.id);
-                                if player_capabilities.has_targetter() && !targetter.is_active() {
-                                    targetter.install();
-                                }
-                            }
-                            has_player = em.player().is_some();
-                            chase_mode = has_player;
-                        }
-                        PlayerDeathTick::ExpiredNow { .. } => {
-                            // Expiry runs the Dying bounce style's +00, FUN_00447AC0, which
-                            // advances to the next frame; its initializer removes the wreck.
-                            em.remove_player_and_attached_entities();
-                            has_player = false;
-                            chase_mode = false;
-                            return_to_frontend_pending = true;
-                            continue 'main_loop;
-                        }
-                        PlayerDeathTick::Inactive | PlayerDeathTick::Dying { .. } => {}
-                    }
-                }
                 // 12DA0 visits every power-up this frame, whatever the camera.
                 em.clear_power_up_b2();
                 // FUN_004374B0, the static damage programs, with the eye's
@@ -10207,7 +10062,7 @@ fn run_game(
                         }
                     };
 
-                    if player_hull.dying {
+                    if player_hull.dying && has_player {
                         em.sync_player_hull_collision_state(&player_hull);
                         if let Err(block) = em.begin_player_dying(PlayerCheckedDamageFrame {
                             tasks: &mut specialized_actor_tasks,
@@ -12551,7 +12406,7 @@ fn run_game(
                 // phase. Its constructor is synchronous; this idempotent
                 // publication attaches the BB8 clock without charging the
                 // current frame's already-completed controlled visit.
-                if player_hull.dying {
+                if player_hull.dying && has_player {
                     match em.begin_player_dying(PlayerCheckedDamageFrame {
                         tasks: &mut specialized_actor_tasks,
                         hull: &mut player_hull,
@@ -12653,6 +12508,160 @@ fn run_game(
                             power_up_contact_error_reported = true;
                         }
                         Err(_) => {}
+                    }
+                }
+
+                // FUN_0044FFA0's controller check (FUN_00450980) ends the frame: a
+                // possessed body gone without its death (which would have
+                // released it) leaves the controller bodiless, and
+                // FUN_00450980 kills the player as the craft's own end does (updating bit 4 via FUN_0042EEE0).
+                if specialized_actor_tasks.possession.is_some_and(|custody| {
+                    !em.iter_all()
+                        .any(|entity| entity.id == custody.state.body && entity.active)
+                }) && network_game.is_none()
+                {
+                    log!("Possession: the possessed body is gone; the player dies");
+                    em.remove_player_and_attached_entities();
+                    has_player = false;
+                    chase_mode = false;
+                    return_to_frontend_pending = true;
+                    continue 'main_loop;
+                }
+                // FUN_00450980: the wreck's dwell ran out in its visit and the
+                // walk's sweep freed it; a spare craft, a network re-entry or
+                // the frontend follows.
+                if matches!(player_death_tick, PlayerDeathTick::ExpiredNow { .. }) {
+                    match player_death_tick {
+                        PlayerDeathTick::ExpiredNow { .. } if network_game.is_some() => {
+                            // FUN_00450980 then FUN_00451AF0: a network player
+                            // re-enters the same world at a random point.
+                            em.remove_player_and_attached_entities();
+                            let metadata = session
+                                .cache
+                                .global_entity_type(46)
+                                .map(EntityTypeRuntimeMetadata::from_section12);
+                            // --start's network position holds for every entry.
+                            if let Some(arrival) = network_test_entry.or_else(|| {
+                                v2k_game::network::arena::entry_arrival(&session.cache, &mut || {
+                                    world_fx.next_shared_retail_random_u16()
+                                })
+                            }) {
+                                em.place_or_spawn_player_at_campaign_arrival(
+                                    metadata.as_ref(),
+                                    arrival.position_raw,
+                                    arrival.heading_raw,
+                                    session.cache.terrain(),
+                                );
+                                if let Err(error) = em.construct_player_propulsion(&mut world_fx) {
+                                    eprintln!("Network re-entry blocked: {error}");
+                                }
+                            }
+                            player_hull = PlayerHull::new(
+                                session
+                                    .cache
+                                    .global_entity_type(46)
+                                    .map(HullDamageProfile::from_type_record)
+                                    .unwrap_or(PLAYER_TYPE_46_HULL_PROFILE),
+                            );
+                            em.sync_player_hull_collision_state(&player_hull);
+                            player_death = PlayerDeathLifecycle::default();
+                            weapon_inventory = WeaponInventory::network_entry();
+                            player_capabilities = PlayerCapabilities::network_entry();
+                            player_craft.fuel_raw =
+                                v2k_game::weapon_inventory::NETWORK_ENTRY_FUEL_RAW;
+                            em.raise_player_cargo_capacity_to(
+                                v2k_game::weapon_inventory::NETWORK_ENTRY_CARGO_CAPACITY,
+                            );
+                            sync_player_weapon_callback(&mut player_craft, &weapon_inventory);
+                            if let Some(player) = em.player() {
+                                targetter.rebind_owner(player.id);
+                                if !targetter.is_active() {
+                                    targetter.install();
+                                }
+                            }
+                            has_player = em.player().is_some();
+                        }
+                        PlayerDeathTick::ExpiredNow { .. }
+                            if world_arrival_pose.is_some()
+                                && player_campaign_progress.extra_lives() > 0 =>
+                        {
+                            // FUN_0044FFA0 -> FUN_00450980 with a spare craft:
+                            // the same, still-damaged world gets a new craft at
+                            // the level-entry arrival (session +0x38). Mode and
+                            // fuel stay with the controller, hull is 40000, the
+                            // weapons are the session's.
+                            let metadata = session
+                                .cache
+                                .global_entity_type(46)
+                                .map(EntityTypeRuntimeMetadata::from_section12);
+                            let entry = world_arrival_pose.expect("guarded above");
+                            if let Err(reason) = v2k_game::player_respawn::respawn_player_at_entry(
+                                em,
+                                &mut player_campaign_progress,
+                                metadata.as_ref(),
+                                entry,
+                                session.cache.terrain(),
+                                &mut world_fx,
+                            ) {
+                                eprintln!("Respawn blocked: {reason:?}");
+                            } else {
+                                log!(
+                                    "Player respawned at the entry {:?}; spare craft left: {}",
+                                    entry.position_raw,
+                                    player_campaign_progress.extra_lives()
+                                );
+                            }
+                            let hover_target = em
+                                .player()
+                                .and_then(|player| match player.sub_a_propulsion_runtime {
+                                    RetailRuntimeValue::Known(Some(sub_a)) => {
+                                        match sub_a.target_speed_raw() {
+                                            RetailRuntimeValue::Known(target) => Some(target),
+                                            _ => None,
+                                        }
+                                    }
+                                    _ => None,
+                                })
+                                .unwrap_or_else(|| player_craft.hover_target_speed_raw());
+                            player_craft = player_craft.campaign_world_replacement(
+                                player_craft.hover_physics(),
+                                hover_target,
+                            );
+                            player_hull = player_hull.campaign_world_replacement(
+                                session
+                                    .cache
+                                    .global_entity_type(46)
+                                    .map(HullDamageProfile::from_type_record)
+                                    .unwrap_or(PLAYER_TYPE_46_HULL_PROFILE),
+                            );
+                            em.sync_player_hull_collision_state(&player_hull);
+                            player_death = PlayerDeathLifecycle::default();
+                            player_shield =
+                                v2k_game::player_shield::PlayerShieldPresentation::default();
+                            player_model_id = session
+                                .cache
+                                .global_model_by_name("player4")
+                                .map(|(id, _)| id);
+                            sync_player_weapon_callback(&mut player_craft, &weapon_inventory);
+                            if let Some(player) = em.player() {
+                                targetter.rebind_owner(player.id);
+                                if player_capabilities.has_targetter() && !targetter.is_active() {
+                                    targetter.install();
+                                }
+                            }
+                            has_player = em.player().is_some();
+                            chase_mode = has_player;
+                        }
+                        PlayerDeathTick::ExpiredNow { .. } => {
+                            // Expiry runs the Dying bounce style's +00, FUN_00447AC0, which
+                            // advances to the next frame; its initializer removes the wreck.
+                            em.remove_player_and_attached_entities();
+                            has_player = false;
+                            chase_mode = false;
+                            return_to_frontend_pending = true;
+                            continue 'main_loop;
+                        }
+                        PlayerDeathTick::Inactive | PlayerDeathTick::Dying { .. } => {}
                     }
                 }
 
