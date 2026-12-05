@@ -1652,12 +1652,11 @@ The new body is at the tail of the live list, so its terrain, water and
 static phases (`FUN_00411AD0`) come at its place there. A retail lab respawn
 on world 18 (an Extra Life from the Repairs cheat, Skip to World, then
 LSHIFT+D) re-enters at (19708, -210, 13935) moving at (2, 10, -129), pitch 251,
-roll -12, and its first tick sets the above-surface bit (`0x400000`). The
-port's respawn there comes one frame late: a death landing before the craft's
-visit in its frame (LSHIFT+D's does, from the key callbacks) starts the port's
-wreck clock on the next visit, where retail's visit charges it in the same
-frame. With its clock charged in that frame, a port run matches the lab's
-respawn tick for tick (position, velocity, pitch and roll).
+roll -12, and its first tick sets the above-surface bit (`0x400000`). A death
+landing before the craft's visit in its frame (LSHIFT+D's does, from the key
+callbacks) has retail's visit (`FUN_0040E870`) charge the 150-tick wreck clock
+in that same frame; the port's visit does the same, and a port run matches the
+lab's respawn tick for tick for 520 ticks (position, velocity, pitch and roll).
 
 `FUN_00451C00` runs whole there, as at a world's load. Its hold is the
 controller's last packing: `FUN_00443260` packs only while a body exists, and
