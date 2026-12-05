@@ -1589,8 +1589,9 @@ fn draw_mind_ball(
     }
 }
 
-/// TAB's Hover/VTOL request (`FUN_004442B0`), from the key or a pad. Retail
-/// briefly installs
+/// A raised `+20D` taken by the craft's visit (`FUN_00446640`, 0x446A42): TAB's
+/// request (`FUN_004442B0`, from the key or a pad) or a restored profile's
+/// (`FUN_00443560`). Retail briefly installs
 /// VTOL even with an empty tank, then `FUN_00445310` immediately queues
 /// event 0x0B/sound 0x31 and requests Hover again. The port collapses that
 /// short-lived mode round trip into the explicit `RefusedNoFuel` outcome.
@@ -7395,6 +7396,9 @@ fn run_game(
                                     // 4561A0: the snapshot's words, the world
                                     // visited again and no longer finished.
                                     restore.campaign.begin_replay_of_current_world();
+                                    // 4561A0's FUN_00443560 put the snapshot's
+                                    // style in the controller before the reload.
+                                    restore.style_built = true;
                                     GameState::Loading {
                                         level_id: restore.logical_level_id
                                             + WORLD_OVERLAY_CONTROL_SLOT_OFFSET,
@@ -8547,13 +8551,9 @@ fn run_game(
                                 // possessed body's visit.
                                 possession_tab_pressed = true;
                             } else if *kc == Keycode::Tab && has_player && !player_hull.dying {
-                                request_vehicle_mode_toggle(
-                                    &mut player_craft,
-                                    &mut gameplay_notifications,
-                                    &mut world_fx,
-                                    em.player().map(|player| player.position_raw()),
-                                    retail_tick as i32,
-                                );
+                                // FUN_004442B0 raises +20D from the reader;
+                                // the craft's visit swaps the style.
+                                player_craft.request_mode_change();
                             }
                             // F11 = dev free-fly camera toggle, unless the
                             // Repairs cheat gives F11 its retail callback.
@@ -8641,14 +8641,13 @@ fn run_game(
                             continue;
                         }
                         PadAction::ToggleMode => {
-                            if has_player && !player_hull.dying {
-                                request_vehicle_mode_toggle(
-                                    &mut player_craft,
-                                    &mut gameplay_notifications,
-                                    &mut world_fx,
-                                    em.player().map(|player| player.position_raw()),
-                                    retail_tick as i32,
-                                );
+                            // Passive Player never takes +20D, so a request
+                            // made during a possession would wait for its end.
+                            if has_player
+                                && !player_hull.dying
+                                && specialized_actor_tasks.possession.is_none()
+                            {
+                                player_craft.request_mode_change();
                             }
                             continue;
                         }
@@ -8985,6 +8984,9 @@ fn run_game(
                 // (FUN_00446640) at the craft's place and a possessed body's at
                 // that body's; a visit the walk does not reach runs at its end.
                 let mut craft_visited = false;
+                // FUN_00446640 returned at its style swap (0x446A42), before
+                // the Targetter program's step.
+                let mut craft_visit_cut_short = false;
                 let mut possession_visited = false;
                 let mut player_death_tick = PlayerDeathTick::Inactive;
                 let mut craft_contacts = None;
@@ -9650,7 +9652,28 @@ fn run_game(
                                         );
                                     }
                                     log!("Out of fuel — forced back to Hover");
+                                    craft_visit_cut_short = true;
                                 }
+                            }
+                            // FUN_00446640 0x446A42: a raised +20D (TAB, a
+                            // restored profile, or the empty tank above, which
+                            // raises the same flag) swaps the style after the
+                            // integrator and the plume, and the visit returns.
+                            // FUN_00401120 drops that return (code 0x9C02), so
+                            // the rest of the walk and the frame run. Passive
+                            // Player (FUN_00446FC0) does not read the flag.
+                            if !possessed_at_entry
+                                && player_craft.take_mode_change_request()
+                                && !craft_visit_cut_short
+                            {
+                                request_vehicle_mode_toggle(
+                                    &mut player_craft,
+                                    &mut gameplay_notifications,
+                                    &mut world_fx,
+                                    em.player().map(|player| player.position_raw()),
+                                    retail_tick as i32,
+                                );
+                                craft_visit_cut_short = true;
                             }
                         }
                     } else if possession_now {
@@ -9970,15 +9993,19 @@ fn run_game(
                     camera.position[2] = v2k_core::world::wrap(camera.position[2]);
                 }
 
-                update_targetter_runtime(
-                    &mut targetter,
-                    &session.cache,
-                    em,
-                    &player_craft,
-                    &weapon_inventory,
-                    elapsed_micros,
-                    retail_tick,
-                );
+                // FUN_0044CF70 ends the craft's visit, which a style swap
+                // returns from first.
+                if !craft_visit_cut_short {
+                    update_targetter_runtime(
+                        &mut targetter,
+                        &session.cache,
+                        em,
+                        &player_craft,
+                        &weapon_inventory,
+                        elapsed_micros,
+                        retail_tick,
+                    );
+                }
 
                 world_fx.process_pending();
                 // FUN_0041BEB0's mouth walk ran in each Hive's own visit.

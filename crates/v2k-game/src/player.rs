@@ -544,6 +544,15 @@ pub struct PlayerCraft {
     /// Movement style (TAB swaps hover ↔ fly): retail's Player Control variant,
     /// which its initializer reads back through FUN_0040D150.
     pub mode: VehicleMode,
+    /// Controller `+20D`: a style swap asked for and not yet made. TAB
+    /// (`FUN_004442B0`) and a restored profile whose style differs from the
+    /// built body's (`FUN_00443560`) raise it; the craft's visit
+    /// (`FUN_00446640`, 0x446A42) takes it after the integrator.
+    mode_change_requested: bool,
+    /// Controller `+86` between a restore that raised `+20D` and the visit
+    /// that takes it: the saved style, while the body still runs the style it
+    /// was built in.
+    restored_style: Option<VehicleMode>,
     /// Gun barrel joint elevation (16-bit angle domain; clamp per §3 hover).
     /// Both integrators keep it a whole signed word; it is stored as f32 for
     /// the renderer and diagnostics.
@@ -604,6 +613,8 @@ impl PlayerCraft {
     ) -> Self {
         Self {
             mode: VehicleMode::Hover,
+            mode_change_requested: false,
+            restored_style: None,
             gun_barrel: 0.0,
             body_pitch: 0.0,
             body_roll: 0.0,
@@ -683,6 +694,33 @@ impl PlayerCraft {
         };
         self.mode = new_mode;
         VehicleModeToggleOutcome::Changed(self.mode)
+    }
+
+    /// Raise controller `+20D` (TAB's `FUN_004442B0`): the craft's visit swaps
+    /// the style after its integrator has run in the current one.
+    pub fn request_mode_change(&mut self) {
+        self.mode_change_requested = true;
+    }
+
+    /// `FUN_00443560`'s end: the body was built in the controller's style
+    /// (`FUN_004438A0`) before the saved profile was copied in, so a different
+    /// saved style only raises `+20D`.
+    pub fn restore_style(&mut self, saved: VehicleMode) {
+        if saved != self.mode {
+            self.mode_change_requested = true;
+            self.restored_style = Some(saved);
+        }
+    }
+
+    /// Take a raised `+20D`, as `FUN_00446640` does at 0x446A42.
+    pub fn take_mode_change_request(&mut self) -> bool {
+        self.restored_style = None;
+        std::mem::take(&mut self.mode_change_requested)
+    }
+
+    /// Controller `+86`, the style a save records.
+    pub fn controller_style(&self) -> VehicleMode {
+        self.restored_style.unwrap_or(self.mode)
     }
 
     /// Advance control state one frame and write attitude/heading into `player`.

@@ -32,6 +32,10 @@ pub struct NativeSaveRestore {
     pub state_payload: [u8; STATE_PAYLOAD_SIZE],
     pub player: SavedPlayerState,
     pub mode: VehicleMode,
+    /// The controller already held this profile when the body was built:
+    /// Replay this World (`FUN_004561A0`) copies it in before the reload, so
+    /// `FUN_004438A0` builds the craft in the saved style.
+    pub style_built: bool,
     pub fuel_raw: i32,
     pub inventory: WeaponInventory,
     pub capabilities: PlayerCapabilities,
@@ -103,6 +107,7 @@ impl NativeSaveRestore {
             state_payload: *payload,
             player,
             mode,
+            style_built: false,
             fuel_raw: word(payload, 0x38) as i32,
             inventory,
             capabilities: PlayerCapabilities::from_native_flags(payload[0x147])
@@ -117,7 +122,11 @@ impl NativeSaveRestore {
     /// Apply persistent controller fields to the newly constructed component;
     /// its timers, animation joints, and constructor RNG state stay fresh.
     pub fn restore_craft(&self, craft: &mut PlayerCraft) {
-        craft.mode = self.mode;
+        if self.style_built {
+            craft.mode = self.mode;
+        } else {
+            craft.restore_style(self.mode);
+        }
         craft.fuel_raw = self.fuel_raw;
         craft.restore_body_angle_words([self.player.pitch_raw as i16, self.player.roll_raw as i16]);
         craft.select_weapon_callback(self.inventory.selected_descriptor().callback_selector());
@@ -212,7 +221,18 @@ mod tests {
         }
         let mut craft = PlayerCraft::new();
         restore.restore_craft(&mut craft);
-        assert_eq!(craft.mode, VehicleMode::Vtol);
+        // The fresh body stays in Hover until its first visit takes +20D.
+        assert_eq!(craft.mode, VehicleMode::Hover);
+        assert_eq!(craft.controller_style(), VehicleMode::Vtol);
+        assert!(craft.take_mode_change_request());
+        assert!(!craft.take_mode_change_request());
+        assert_eq!(craft.controller_style(), VehicleMode::Hover);
+        let mut replayed = PlayerCraft::new();
+        let mut built = restore.clone();
+        built.style_built = true;
+        built.restore_craft(&mut replayed);
+        assert_eq!(replayed.mode, VehicleMode::Vtol);
+        assert!(!replayed.take_mode_change_request());
         assert_eq!(craft.fuel_raw, 199_123);
         assert_eq!(craft.body_angle_words(), [-1234, 2345]);
     }

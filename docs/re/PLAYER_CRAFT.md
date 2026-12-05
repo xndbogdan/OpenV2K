@@ -40,6 +40,33 @@ another entity):
    (game_logic.c:34986-34994) → auto-morph back to hover next consume. The
    earlier note that treated `0x0B` as the sound selector was wrong.
 
+**The swap ends the visit, not the frame.** `FUN_00446640` takes `+0x20d`
+at `0x446A42`, after the reader, the integrator of the style still installed
+and the low-hull plume: it runs the style's hook and returns the static error
+record `0x4C20C8` (code `0x9C02`) before the Targetter program's step
+(`FUN_0044CF70`), the only later step a type-46 craft has. The task runner
+`FUN_00401120` frees a `0x9C02` result and returns 0, so `FUN_00412DA0`
+integrates the craft's position and the walk, the static programs, the eye,
+the particles and the contacts all run. The retail lab logged the visit's
+`0x4C20C8` beside a zero from `FUN_00412DA0`, `FUN_0044FFA0` and the frame
+pump on the same pass. The port raises the same request for TAB and takes it
+at the end of the craft's visit.
+
+**A load from the frontend swaps on the first visit.** The world start
+(`FUN_00451AF0`) builds the body in the controller's style (`FUN_004438A0`
+reads `+0x86` and clears `+0x20d`) and then copies the saved profile in
+(`FUN_00443560`), which raises `+0x20d` when the style changed. The frontend's
+return (`FUN_0044FEB0`) had reset the controller to Hover, so a VTOL save
+plays its first visit as Hover and swaps at its end: in the lab the body's
+style record was `0x4CD940` on visit 1 and `0x4CD988` from visit 2. A campaign
+warp keeps the controller's style, and Replay this World (`FUN_004561A0`)
+copies its snapshot into the controller before the reload, so neither raises
+the flag. Loading a VTOL save and pressing TAB twice, the port's position,
+angles and velocity equal retail's on each of 200 ticks; a second VTOL save
+equals retail's angles on each, with the one-unit vertical velocity
+difference a Hover save in that world also shows. The port still refuses a
+saved style other than 0 or 1.
+
 **Empty-fuel Hover→VTOL is an immediate callback round trip, not a separate
 input gate.** User observation correctly established that pressing TAB with an
 empty fuel bar leaves the craft in skimmer. Disassembly now closes the

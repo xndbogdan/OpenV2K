@@ -124,7 +124,7 @@ impl NativeSaveSnapshot<'_> {
         ] {
             payload[offset..offset + 2].copy_from_slice(&word.to_le_bytes());
         }
-        payload[0x36] = match self.craft.mode {
+        payload[0x36] = match self.craft.controller_style() {
             VehicleMode::Hover => 0,
             VehicleMode::Vtol => 1,
         };
