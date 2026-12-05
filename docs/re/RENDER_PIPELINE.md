@@ -282,20 +282,58 @@ actor way (16-bit delta plus the viewport origin, e.g. `40982E-40986D`,
 `41CC84-41CCA2`, `42150B-421542`) before the call, so the port's wrapped
 VIEW point plus the header radius is the faithful gate for each.
 The port applies it to the MindBall (whole draw), the Hive rings, the
-reticle instances, the Targetter ring and crosshair, the shield aura and
-the two sky copies in the authored frame alongside the actor bodies and
-the static objects. Two roots keep their own dispositions. The particle
-models (`FUN_00442BA0`/`FUN_00442CB0`) are not presented in the port at
-all (attached class 83/84/86 models stop with a logged line); gating them
-belongs to that feature. The HUD models draw in a dedicated HUD context:
-`FUN_004292B0` installs a HUD lens into `DAT_004FEED0`, and the port
-submits each model centered in an aim-at-point camera
-(`menu_camera_for_authored_point`) at a positive Section-8 depth (cargo
-4000, weapons 2560 and up) with its Section-8 radius, so the frame test
-operates on centered geometry from which no reject can arise and the
-near test always clears `0x3F`; the port intentionally runs them
-unfiltered. `FUN_0042A6F0`'s selected-item depth policy is ported as
-`retail_weapon_depth_raw` with its branch tests.
+reticle instances, the Targetter ring and crosshair, the shield aura, the
+two sky copies and the attached particle models (`FUN_00442CB0`) in the
+authored frame alongside the actor bodies and the static objects.
+`FUN_00442BA0` (classes 91/92) has no producer retail reaches.
+
+Each of those draws also hands the model tree its record's integer frame,
+as `FUN_00465870` forms it: the wrapped origin less the viewport origin and
+the record's three Q31 rows, each turned by the viewport rows. The node
+transforms, the VIEW points and the `FUN_00466160` light then come from
+integers (`NativeModelFrame`, `with_native_external_frame`). The records'
+rows are retail's own: the MindBall's turned basis, the Hive ring's
+`FUN_00457C30` turn, the shield aura's body rows turned by
+`FUN_00457C30` then `FUN_00457DD0`, the Targetter ring's two turns of the
+target's rows, the terrain crosshair's `FUN_0044DF00` basis sampled from
+the two cells ahead and to the right, the sky copies' identity at
+`camera_x - camera_x/2` (and `- 0x8000`) unwrapped, and the particle
+model's owner rows; a Type60 ring takes its Type60 body's frame. The
+crosshair's third row keeps retail's low product
+words; models 235 to 239 have zero Z everywhere, so it cannot show.
+
+The model tree keeps the port's floating scene pose where no record frame
+is owned: the frontend's Klaus, menu props and emblem in their local
+identity contexts, the HUD models below, an actor whose body basis is
+unresolved, and the Free camera and widescreen adapter, which have no
+retail frame at all.
+
+The HUD models draw in a dedicated context. `FUN_004292B0` copies the
+template at `0x004CA628`: origin zero, identity rows, light
+`(0x49, 0x49, -0x49)`. Its lens is the live display block's first four
+words (focal X/Y, width, height; 512, 512, 640, 480 at 640x480) with the
+item's authored point as the centre. The record sits at `(0, 0, depth)`
+(cargo 4000, the trophy 2000, weapons 3000 plus 260 per carousel row, or
+16 per pixel above 640 wide; `retail_weapon_depth_raw`), its basis
+`FUN_0042A2E0`'s, fed by `0x004CA5E0`/`0x004CA5E4` (0x9000, 0x0C00, read
+nowhere else) and the spin `0x004DB1B4`. A centered model at those depths
+always meets the frame and clears `0x3F`, so the root test cannot reject
+one. The port draws each through an identity camera whose projection
+centre is shifted to the authored point (`menu_camera_for_authored_point`).
+That camera looks down -Z, so the record's VIEW axes take the same Z
+reflection as the depth (`retail_orientation`). Without it, the eye sat
+behind the model in model space: the far faces drew, with mirrored light.
+In the lab's New Game at Level 1 pass 6000 (spin `0xC4C2`), the port's
+weapon at that spin has retail's silhouette and shading; the leftover
+one-step shade differences on a few faces are the floating fallback, as
+the HUD draws own no integer frame.
+
+The spin itself does not match yet. `FUN_00429240`, called once per
+gameplay tick from `FUN_0044FFA0` (`004500C0`) with the tick's delta
+clamped to 125,000 us, adds `delta * 58000 >> 20` to `0x004DB1B4` and
+`delta * 20000 >> 20` to the cargo spin. Nothing resets either. At pass
+6000 (tick 5497) retail drew `0xC4C2` = 5497 x 1106, every tick since the
+process started counted. The port's matching frame drew 13,162.
 
 The later model entry `FUN_00464E60` separately compares signed view Z with
 the unsigned radius at model header `+0x08`. It rejects
