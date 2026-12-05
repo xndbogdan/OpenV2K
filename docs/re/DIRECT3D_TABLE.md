@@ -104,6 +104,31 @@ The Direct3D sprite handler draws a half-additive sprite (material flag
 that it blends. It clips any other sprite to the Graph2D rectangle and blits
 it from its DirectDraw surface (`FUN_004A9EB0`, `FUN_004A9DC0`).
 
+## Checked against retail
+
+The scenario lab runs retail with the Hardware renderer on the infbridge
+out-of-process renderer and saves the Direct3D back buffer it presents, the
+game's own output (no screen capture). Its frontend run (one Right, then
+Return into the Load screen) at 640x480 against OpenGL at the lab's
+settings, port frame = lab pass + 400, pixels more than 8 or 24 levels apart:
+
+| Pass | Defaults | All fixes off |
+|---|---|---|
+| 400 (ring) | 124, 123 | 253, 0 |
+| 470 (ring) | 0, 0 | 277, 0 |
+| 560 (ring) | 0, 0 | 201, 0 |
+| 700, 900 (Load list, outside the save rows) | 0, 0 | 156 and 134, 0 |
+
+With the fixes off the rest is 16-bit rounding; with them on, the 123
+pixels at pass 400 are edge texels of the craft icon and the floppy that
+`fixes.solid_fog` fogs once (that fix alone off, they match). The Load
+list's save rows differ because the lab's save folder is empty.
+
+Direct3D's frame has its top row first; OpenGL's has its bottom row first.
+Edges that fall exactly on pixel centres fill on opposite sides under the
+two conventions, so the port draws OpenGL's frame top row first and turns it
+over when it presents (snapshots read it as drawn).
+
 ## Omitted from the progress report
 
 The progress report omits the 59 functions only this table reaches (the port

@@ -202,13 +202,14 @@ attribute vec4 diffuse;
 attribute vec4 fog;
 attribute vec4 mode;
 uniform vec2 screen;
+uniform float rows;
 varying vec2 texel;
 varying vec4 colour;
 varying vec4 haze;
 varying vec3 kind;
 void main() {
     vec2 ndc = position.xy / screen * 2.0 - 1.0;
-    gl_Position = vec4(ndc.x, -ndc.y, position.z, 1.0);
+    gl_Position = vec4(ndc.x, ndc.y * rows, position.z, 1.0);
     texel = uv;
     colour = diffuse;
     haze = fog;
@@ -245,6 +246,7 @@ pub(super) struct HwBatch {
     stream: Stream,
     program: u32,
     screen: i32,
+    rows: i32,
     page: i32,
     cutout: i32,
     buffer: u32,
@@ -285,6 +287,7 @@ impl HwBatch {
         crate::gl::UseProgram(program);
         crate::gl::Uniform1i(uniform(b"atlas\0"), 0);
         let (screen, page) = (uniform(b"screen\0"), uniform(b"page\0"));
+        let rows = uniform(b"rows\0");
         let cutout = uniform(b"cutout\0");
         crate::gl::UseProgram(0);
         let mut buffer = 0;
@@ -293,6 +296,7 @@ impl HwBatch {
             stream: Stream::default(),
             program,
             screen,
+            rows,
             page,
             cutout,
             buffer,
@@ -384,15 +388,17 @@ impl HwBatch {
         );
     }
 
-    /// Draw what was pushed onto a `screen`-pixel target, leaving blending on
-    /// as `SRCALPHA/INVSRCALPHA`, depth testing and culling off and no
-    /// program or buffer bound.
-    pub unsafe fn draw(&mut self, screen: (u32, u32)) {
+    /// Draw what was pushed onto a `screen`-pixel target whose rows run top
+    /// first (`top_first`) or bottom first, leaving blending on as
+    /// `SRCALPHA/INVSRCALPHA`, depth testing and culling off and no program
+    /// or buffer bound.
+    pub unsafe fn draw(&mut self, screen: (u32, u32), top_first: bool) {
         if self.stream.vertices.is_empty() {
             return;
         }
         crate::gl::UseProgram(self.program);
         crate::gl::Uniform2f(self.screen, screen.0 as f32, screen.1 as f32);
+        crate::gl::Uniform1f(self.rows, if top_first { 1.0 } else { -1.0 });
         crate::gl::Disable(crate::gl::DEPTH_TEST);
         crate::gl::Disable(crate::gl::CULL_FACE);
         crate::gl::Disable(crate::gl::ALPHA_TEST);

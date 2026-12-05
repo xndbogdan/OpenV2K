@@ -23,30 +23,40 @@ use crate::renderer::{
 use crate::scene_queue::{quad_packet, SceneQueue};
 use crate::software::{ClipRect, FillSlot, MaterialId};
 
-/// The 16-bit (RGB565) buffer retail's Hardware renderer draws into.
+/// The frame's buffer: 16-bit (RGB565) as retail's Hardware renderer draws,
+/// or full colour. Its rows run top first, as Direct3D's do, so the
+/// rasterizer settles a pixel centre on an edge the way Direct3D does (top
+/// and left edges in); `present` turns it the window's way up.
 struct FrameTarget {
     framebuffer: u32,
     renderbuffers: [u32; 2],
     size: (u32, u32),
+    full_colour: bool,
 }
 
 impl FrameTarget {
-    unsafe fn new(size: (u32, u32)) -> Option<Self> {
+    unsafe fn new(size: (u32, u32), full_colour: bool) -> Option<Self> {
         if !crate::gl::GenFramebuffers::is_loaded() {
             return None;
         }
         // GL_RGB565 is newer than the 2.1 bindings.
         const RGB565: u32 = 0x8D62;
+        let colour = if full_colour {
+            crate::gl::RGBA8
+        } else {
+            RGB565
+        };
         let mut target = Self {
             framebuffer: 0,
             renderbuffers: [0; 2],
             size,
+            full_colour,
         };
         crate::gl::GenFramebuffers(1, &mut target.framebuffer);
         crate::gl::BindFramebuffer(crate::gl::FRAMEBUFFER, target.framebuffer);
         crate::gl::GenRenderbuffers(2, target.renderbuffers.as_mut_ptr());
         for (index, (format, attachment)) in [
-            (RGB565, crate::gl::COLOR_ATTACHMENT0),
+            (colour, crate::gl::COLOR_ATTACHMENT0),
             (crate::gl::DEPTH_COMPONENT24, crate::gl::DEPTH_ATTACHMENT),
         ]
         .into_iter()
@@ -516,7 +526,7 @@ impl GlRenderer {
 
     unsafe fn draw_batch(&mut self) {
         let size = (self.viewport.physical_width, self.viewport.physical_height);
-        self.hw.draw(size);
+        self.hw.draw(size, self.frame_target.is_some());
         crate::gl::Disable(crate::gl::BLEND);
     }
 
@@ -557,25 +567,31 @@ impl GlRenderer {
         self.bind_render_target();
     }
 
-    /// Create, resize or drop the 16-bit target to match the setting.
+    /// Create or resize the frame's target to match the setting.
     fn sync_frame_target(&mut self) {
-        let size = (self.output_width, self.output_height);
-        let wanted = (!self.full_colour).then_some(size);
-        if self.frame_target.as_ref().map(|target| target.size) == wanted {
+        let wanted = ((self.output_width, self.output_height), self.full_colour);
+        if self
+            .frame_target
+            .as_ref()
+            .map(|target| (target.size, target.full_colour))
+            == Some(wanted)
+        {
             return;
         }
         unsafe {
             if let Some(target) = self.frame_target.take() {
                 target.delete();
             }
-            if !self.full_colour {
-                self.frame_target = FrameTarget::new(size);
-                if self.frame_target.is_none() {
-                    eprintln!("16-bit OpenGL target unavailable; drawing in full colour");
-                    self.full_colour = true;
-                }
+            self.frame_target = FrameTarget::new(wanted.0, wanted.1);
+            if self.frame_target.is_none() && !self.full_colour {
+                eprintln!("16-bit OpenGL target unavailable; drawing in full colour");
+                self.full_colour = true;
             }
-            if self.frame_target.is_some() {
+            if self
+                .frame_target
+                .as_ref()
+                .is_some_and(|target| !target.full_colour)
+            {
                 crate::gl::Disable(crate::gl::DITHER);
             } else {
                 crate::gl::Enable(crate::gl::DITHER);
@@ -591,10 +607,30 @@ impl GlRenderer {
             }
             crate::gl::Viewport(
                 self.viewport.x,
-                self.viewport.y,
+                self.target_viewport_y(),
                 self.viewport.physical_width as i32,
                 self.viewport.physical_height as i32,
             );
+        }
+    }
+
+    /// The viewport's first row in the bound buffer: from the top in the
+    /// frame's target, from the bottom in the window's own buffer. Either way
+    /// the window shows the same margins.
+    fn target_viewport_y(&self) -> i32 {
+        if self.frame_target.is_some() {
+            self.output_height as i32 - self.viewport.physical_height as i32 - self.viewport.y
+        } else {
+            self.viewport.y
+        }
+    }
+
+    /// `glOrtho`'s bottom and top for a frame `height` high whose y runs down.
+    fn ortho_rows(&self, height: f64) -> (f64, f64) {
+        if self.frame_target.is_some() {
+            (0.0, height)
+        } else {
+            (height, 0.0)
         }
     }
 
@@ -638,7 +674,8 @@ impl GlRenderer {
             crate::gl::MatrixMode(crate::gl::PROJECTION);
             crate::gl::PushMatrix();
             crate::gl::LoadIdentity();
-            crate::gl::Ortho(0.0, self.width as f64, self.height as f64, 0.0, -1.0, 1.0);
+            let (bottom, top) = self.ortho_rows(self.height as f64);
+            crate::gl::Ortho(0.0, self.width as f64, bottom, top, -1.0, 1.0);
             crate::gl::MatrixMode(crate::gl::MODELVIEW);
             crate::gl::PushMatrix();
             crate::gl::LoadIdentity();
@@ -1140,7 +1177,7 @@ impl Renderer for GlRenderer {
                 crate::gl::Enable(crate::gl::SCISSOR_TEST);
                 crate::gl::Scissor(
                     self.viewport.x,
-                    self.viewport.y,
+                    self.target_viewport_y(),
                     self.viewport.physical_width as i32,
                     self.viewport.physical_height as i32,
                 );
@@ -1178,15 +1215,16 @@ impl Renderer for GlRenderer {
                 crate::gl::Disable(crate::gl::SCISSOR_TEST);
                 crate::gl::BindFramebuffer(crate::gl::READ_FRAMEBUFFER, target.framebuffer);
                 crate::gl::BindFramebuffer(crate::gl::DRAW_FRAMEBUFFER, 0);
+                // Top row first in the target, bottom row first in the window.
                 crate::gl::BlitFramebuffer(
                     0,
                     0,
                     width,
                     height,
                     0,
-                    0,
-                    width,
                     height,
+                    width,
+                    0,
                     crate::gl::COLOR_BUFFER_BIT,
                     crate::gl::NEAREST,
                 );
@@ -1206,6 +1244,7 @@ impl Renderer for GlRenderer {
             .checked_mul(4)?;
         let mut rgba = vec![0; byte_len];
         self.flush();
+        let from_target = self.frame_target.is_some() && source == FrameCaptureSource::CurrentScene;
 
         unsafe {
             // Presented reads the completed swap; CurrentScene reads the
@@ -1229,7 +1268,11 @@ impl Renderer for GlRenderer {
             crate::gl::PixelStorei(crate::gl::PACK_ALIGNMENT, 1);
             crate::gl::ReadPixels(
                 self.viewport.x,
-                self.viewport.y,
+                if from_target {
+                    self.target_viewport_y()
+                } else {
+                    self.viewport.y
+                },
                 width as i32,
                 height as i32,
                 crate::gl::RGBA,
@@ -1242,9 +1285,11 @@ impl Renderer for GlRenderer {
         }
         self.bind_render_target();
 
-        // OpenGL readback starts at the lower-left; fullscreen images in the
-        // renderer use top-to-bottom rows.
-        flip_rgba_rows(&mut rgba, width, height);
+        // The window's buffer reads back bottom row first; the frame's
+        // target, like the renderer's images, top row first.
+        if !from_target {
+            flip_rgba_rows(&mut rgba, width, height);
+        }
         Some(CapturedFrame {
             rgba,
             width,
@@ -1427,14 +1472,22 @@ impl Renderer for GlRenderer {
                 let y1 = (y.saturating_add(height as i32)).clamp(y0, self.height as i32);
                 let sx = self.viewport.physical_width as f64 / self.width as f64;
                 let sy = self.viewport.physical_height as f64 / self.height as f64;
-                let (px0, py0, px1, py1) = (
-                    self.viewport.x + (x0 as f64 * sx).floor() as i32,
-                    self.viewport.y + self.viewport.physical_height as i32
-                        - (y1 as f64 * sy).ceil() as i32,
-                    self.viewport.x + (x1 as f64 * sx).ceil() as i32,
-                    self.viewport.y + self.viewport.physical_height as i32
-                        - (y0 as f64 * sy).floor() as i32,
-                );
+                let vy = self.target_viewport_y();
+                let (px0, py0, px1, py1) = if self.frame_target.is_some() {
+                    (
+                        self.viewport.x + (x0 as f64 * sx).floor() as i32,
+                        vy + (y0 as f64 * sy).floor() as i32,
+                        self.viewport.x + (x1 as f64 * sx).ceil() as i32,
+                        vy + (y1 as f64 * sy).ceil() as i32,
+                    )
+                } else {
+                    (
+                        self.viewport.x + (x0 as f64 * sx).floor() as i32,
+                        vy + self.viewport.physical_height as i32 - (y1 as f64 * sy).ceil() as i32,
+                        self.viewport.x + (x1 as f64 * sx).ceil() as i32,
+                        vy + self.viewport.physical_height as i32 - (y0 as f64 * sy).floor() as i32,
+                    )
+                };
                 crate::gl::Enable(crate::gl::SCISSOR_TEST);
                 crate::gl::Scissor(px0, py0, px1 - px0, py1 - py0);
             } else {
@@ -1523,7 +1576,8 @@ impl Renderer for GlRenderer {
             crate::gl::MatrixMode(crate::gl::PROJECTION);
             crate::gl::PushMatrix();
             crate::gl::LoadIdentity();
-            crate::gl::Ortho(0.0, 1.0, 1.0, 0.0, -1.0, 1.0);
+            let (bottom, top) = self.ortho_rows(1.0);
+            crate::gl::Ortho(0.0, 1.0, bottom, top, -1.0, 1.0);
             crate::gl::MatrixMode(crate::gl::MODELVIEW);
             crate::gl::PushMatrix();
             crate::gl::LoadIdentity();
@@ -1579,7 +1633,8 @@ impl Renderer for GlRenderer {
             crate::gl::MatrixMode(crate::gl::PROJECTION);
             crate::gl::PushMatrix();
             crate::gl::LoadIdentity();
-            crate::gl::Ortho(0.0, 1.0, 1.0, 0.0, -1.0, 1.0);
+            let (bottom, top) = self.ortho_rows(1.0);
+            crate::gl::Ortho(0.0, 1.0, bottom, top, -1.0, 1.0);
             crate::gl::MatrixMode(crate::gl::MODELVIEW);
             crate::gl::PushMatrix();
             crate::gl::LoadIdentity();
