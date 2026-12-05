@@ -208,8 +208,12 @@ fn admit_slot(
         }
         return Ok(SlotAdmission::Null);
     }
-    if matches!(task, ActorTaskRuntime::TumbleOutOfSky(_)) {
-        // 04360/Class11 retains 05FF0's null task+18.
+    if matches!(
+        task,
+        ActorTaskRuntime::TumbleOutOfSky(_) | ActorTaskRuntime::Intro2Type57Tumble(_)
+    ) {
+        // 04360/Class11 retains 05FF0's null task+18; a Type57's tumble is
+        // the same 404360 task.
         if !native_insect_allocation_authenticates(entities, id)
             || !completed_contact_owner(entities, tasks, id)
         {
@@ -915,6 +919,7 @@ fn task_keeps_null_contact(task: &ActorTaskRuntime) -> bool {
                 | ActorTaskRuntime::TrailingFire(_)
                 | ActorTaskRuntime::Intro2GunTurret(_)
                 | ActorTaskRuntime::TumbleOutOfSky(_)
+                | ActorTaskRuntime::Intro2Type57Tumble(_)
                 | ActorTaskRuntime::Queen
                 | ActorTaskRuntime::WorkingFactory(_)
                 | ActorTaskRuntime::MainBase(_)

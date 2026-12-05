@@ -160,6 +160,48 @@ fn type57_tumble_ticks_and_advances_kinematics() {
     assert_ne!(initial_ypr, updated_ypr, "tumble advances rotation");
 }
 
+/// 411AD0's A900 for a tumbling Type57: 404360 builds the task through
+/// 405FF0, whose contact hook stays null, so the slot is a null visit.
+#[v2k_test_support::retail_test]
+fn type57_tumble_slot_is_a_null_pair_contact() {
+    let Some((mut session, mut manager, _)) = native_intro2_fixture() else {
+        return;
+    };
+    let mut scheduler = SpecializedActorTaskScheduler::new();
+    scheduler.adopt_intro2_type57(&manager);
+    let id = prepare(&mut manager);
+    let mut fx = WorldFx::new();
+    let owner = crate::intro2_type57::death::publish_intro2_type57_standard_death(
+        &mut manager,
+        id,
+        &mut fx,
+    )
+    .expect("standard death publishes")
+    .expect("owner returned");
+    scheduler.register_intro2_type57_tumble(owner);
+    let opposite = manager.iter_all().find(|e| e.id != id).unwrap().id;
+    let mut notifications = GameplayNotifications::new();
+    let mut static_damage = StaticDamageScheduler::new();
+    let result = crate::native_actor_descriptor_contact::resolve_native_actor_descriptor_contact(
+        &mut Intro2ContactFrame {
+            entities: &mut manager,
+            resources: &mut session.cache,
+            world_fx: &mut fx,
+            static_damage: &mut static_damage,
+            notifications: &mut notifications,
+            retail_tick: 2202,
+            actor_tasks: &mut scheduler,
+        },
+        id,
+        opposite,
+        ActorTaskSlot::Primary,
+    );
+    assert_eq!(
+        result,
+        Ok(crate::native_actor_descriptor_contact::NativeDescriptorContactOutcome::Null)
+    );
+}
+
 #[v2k_test_support::retail_test]
 fn type57_tumble_terrain_contact_triggers_terminal_explosion() {
     let Some((mut session, mut manager, _)) = native_intro2_fixture() else {
