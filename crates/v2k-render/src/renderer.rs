@@ -1033,7 +1033,8 @@ pub trait Renderer {
     /// fallback used when those assets cannot be resolved. `lights` is the
     /// original world-anchored scrolling 32×32 signed shade-delta field.
     /// `elapsed_micros` advances the recovered process-global infected-vertex
-    /// motion only on frames that actually execute the terrain draw callback.
+    /// motion only on frames that actually execute the terrain draw callback;
+    /// its selector refill draws from `random_u16`, the shared retail stream.
     fn draw_terrain(
         &mut self,
         terrain: &TerrainGrid,
@@ -1041,6 +1042,7 @@ pub trait Renderer {
         frames: Option<&crate::terrain_tiles::TerrainFrames>,
         lights: Option<&crate::terrain_light::TerrainLightWindow>,
         elapsed_micros: u32,
+        random_u16: &mut dyn FnMut() -> u16,
     );
 
     /// Queue the water of a level that has any

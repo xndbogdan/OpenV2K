@@ -1218,7 +1218,8 @@ the frontend's init follows one pass later, again with no Klaus leg.
     port's other construction words (its Type111s and Type61s) come to 11
     against the lab's 8 lone `FUN_00425680` words.
   - The first tick (3034) draws 249 words in the lab, 128 of them from
-    `FUN_00433530` at its end; the port draws 122 and has no such block.
+    `FUN_00433530` at its end; the port drew 122 and had no such block (it
+    now takes those 128 from the shared stream at its terrain draw).
   - Every later tick in the lab opens with `FUN_00412DA0`'s random gate, two
     words for each of 45 to 47 actors (`00412E44`, `00412E9D`), and the
     actors' own visits follow; the port's demo world draws from its owners

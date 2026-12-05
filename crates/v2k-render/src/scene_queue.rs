@@ -246,9 +246,10 @@ impl SceneQueue {
         frames: Option<&crate::terrain_tiles::TerrainFrames>,
         lights: Option<&crate::terrain_light::TerrainLightWindow>,
         elapsed_micros: u32,
+        random_u16: &mut dyn FnMut() -> u16,
     ) {
         self.settle_models();
-        self.infection.advance(elapsed_micros);
+        self.infection.advance(elapsed_micros, random_u16);
         let (Some(frames), Some(viewport), SceneProjectionAuthority::Native(lens)) =
             (frames, self.native_viewport, self.authority)
         else {

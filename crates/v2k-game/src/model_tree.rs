@@ -2601,6 +2601,7 @@ mod tests {
             _frames: Option<&TerrainFrames>,
             _lights: Option<&TerrainLightWindow>,
             _elapsed_micros: u32,
+            _random_u16: &mut dyn FnMut() -> u16,
         ) {
         }
 

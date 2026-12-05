@@ -95,9 +95,6 @@ pub(crate) struct InfectionTerrainAnimation {
     direction: i8,
     offsets: [i8; 16],
     selectors: [u8; 256],
-    selector_rng_state: u32,
-    #[cfg(test)]
-    selector_refreshes: u32,
 }
 
 impl Default for InfectionTerrainAnimation {
@@ -111,15 +108,14 @@ impl Default for InfectionTerrainAnimation {
             direction: -1,
             offsets: [0; 16],
             selectors: [0; 256],
-            selector_rng_state: 0,
-            #[cfg(test)]
-            selector_refreshes: 0,
         }
     }
 }
 
 impl InfectionTerrainAnimation {
-    pub(crate) fn advance(&mut self, elapsed_micros: u32) {
+    /// `random_u16` is the process-global retail stream; a selector refill
+    /// takes 0x80 words from it.
+    pub(crate) fn advance(&mut self, elapsed_micros: u32, random_u16: &mut dyn FnMut() -> u16) {
         let amplitude_step = (elapsed_micros >> 6).min(i32::MAX as u32) as i32;
         self.phase_a = self.phase_a.wrapping_add(elapsed_micros >> 6);
         self.phase_b = self.phase_b.wrapping_add(elapsed_micros / 0x12);
@@ -129,7 +125,7 @@ impl InfectionTerrainAnimation {
             if self.amplitude < 0 {
                 self.amplitude = 0;
                 self.direction = 1;
-                self.refresh_selectors();
+                self.refresh_selectors(random_u16);
             }
         } else {
             self.amplitude = self.amplitude.wrapping_add(amplitude_step);
@@ -150,22 +146,11 @@ impl InfectionTerrainAnimation {
         }
     }
 
-    fn refresh_selectors(&mut self) {
-        // Retail consumes 0x80 consecutive 16-bit Random_Next samples into
-        // this little-endian byte table. This subsystem-local stream preserves
-        // the exact recurrence and sequence between refreshes; its initial
-        // state remains a deterministic stand-in until all port systems share
-        // the recovered process-global call order.
+    fn refresh_selectors(&mut self, random_u16: &mut dyn FnMut() -> u16) {
+        // Retail stores 0x80 consecutive 16-bit Random_Next samples into this
+        // little-endian byte table.
         for pair in self.selectors.chunks_exact_mut(2) {
-            self.selector_rng_state = self
-                .selector_rng_state
-                .wrapping_mul(214_013)
-                .wrapping_add(2_531_011);
-            pair.copy_from_slice(&((self.selector_rng_state >> 16) as u16).to_le_bytes());
-        }
-        #[cfg(test)]
-        {
-            self.selector_refreshes = self.selector_refreshes.wrapping_add(1);
+            pair.copy_from_slice(&random_u16().to_le_bytes());
         }
     }
 }
@@ -414,36 +399,48 @@ mod tests {
 
     #[test]
     fn infection_motion_reproduces_retail_triangle_envelope() {
+        let draws = std::cell::Cell::new(0u16);
+        let mut random = || {
+            draws.set(draws.get() + 1);
+            draws.get()
+        };
         let mut animation = InfectionTerrainAnimation::default();
-        animation.advance(20_000);
+        animation.advance(20_000, &mut random);
         assert_eq!(animation.amplitude, 0);
         assert_eq!(animation.direction, 1);
-        assert_eq!(animation.selector_refreshes, 1);
+        assert_eq!(draws.get(), 0x80);
+        // Each word lands little-endian in the selector bytes.
+        assert_eq!(animation.selectors[..4], [1, 0, 2, 0]);
 
         for _ in 0..210 {
-            animation.advance(20_000);
+            animation.advance(20_000, &mut random);
         }
         assert_eq!(animation.amplitude, 65_520);
-        animation.advance(20_000);
+        animation.advance(20_000, &mut random);
         assert_eq!(animation.amplitude, 0xffff);
         assert_eq!(animation.direction, -1);
 
         for _ in 0..210 {
-            animation.advance(20_000);
+            animation.advance(20_000, &mut random);
         }
         assert_eq!(animation.amplitude, 15);
-        animation.advance(20_000);
+        animation.advance(20_000, &mut random);
         assert_eq!(animation.amplitude, 0);
         assert_eq!(animation.direction, 1);
-        assert_eq!(animation.selector_refreshes, 2);
+        assert_eq!(draws.get(), 0x100);
     }
 
     #[test]
     fn infection_animation_freezes_without_a_terrain_draw() {
+        let draws = std::cell::Cell::new(0u16);
+        let mut random = || {
+            draws.set(draws.get() + 1);
+            draws.get()
+        };
         let mut animation = InfectionTerrainAnimation::default();
-        animation.advance(20_000);
+        animation.advance(20_000, &mut random);
         for _ in 0..40 {
-            animation.advance(20_000);
+            animation.advance(20_000, &mut random);
         }
         let before = animation.frame();
 
@@ -452,9 +449,9 @@ mod tests {
         let after_gap = animation.frame();
         assert_eq!(before.offsets, after_gap.offsets);
         assert_eq!(before.selectors, after_gap.selectors);
-        assert_eq!(animation.selector_refreshes, 1);
+        assert_eq!(draws.get(), 0x80);
 
-        animation.advance(20_000);
+        animation.advance(20_000, &mut random);
         assert_ne!(before.offsets, animation.frame().offsets);
     }
 }

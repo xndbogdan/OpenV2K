@@ -410,9 +410,10 @@ impl Renderer for SoftwareRenderer {
         frames: Option<&crate::terrain_tiles::TerrainFrames>,
         lights: Option<&crate::terrain_light::TerrainLightWindow>,
         elapsed_micros: u32,
+        random_u16: &mut dyn FnMut() -> u16,
     ) {
         self.scene
-            .draw_terrain(terrain, colors, frames, lights, elapsed_micros);
+            .draw_terrain(terrain, colors, frames, lights, elapsed_micros, random_u16);
     }
 
     fn draw_water(&mut self, terrain: &TerrainGrid, retail_tick: i32) {

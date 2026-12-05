@@ -192,8 +192,9 @@ not the owner of the ground mark. The GL terrain path now reproduces the
 fixed-shade overlay, live terrain-grid invalidation, and `FUN_00433530`'s
 two-phase triangle-envelope X/Z displacement on the shared base and overlay
 vertices. It retains the 16x16 selector layout and zero-amplitude refresh
-boundary, with a deterministic selector realization until the port owns
-retail's single process-global RNG call order. The overlay uses a depth-read-only
+boundary. The refill takes its 0x80 words from the shared retail stream at
+the terrain draw, after the frame's model draws (`40A980`) and static-object
+particle gates (`42F650`), the order the retail lab logs. The overlay uses a depth-read-only
 raster bias to prevent backend coplanar flicker without becoming an occluder.
 Do not replace this terrain pass with a permanent generic particle decal.
 

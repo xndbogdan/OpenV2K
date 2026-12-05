@@ -14526,6 +14526,8 @@ fn draw_gameplay_world(
             renderer.set_scene_projection_authority(if lent { ground } else { free });
         }
     };
+    let static_objects =
+        emit_static_terrain_object_particles(cache, camera, camera_mode, terrain_frames, world_fx);
     if let Some(terrain) = cache.terrain() {
         let colors = cache.color_palettes().map(|c| c.as_slice()).unwrap_or(&[]);
         lend(renderer, true);
@@ -14535,6 +14537,7 @@ fn draw_gameplay_world(
             terrain_frames,
             Some(terrain_lights),
             elapsed_micros,
+            &mut || world_fx.next_shared_retail_random_u16(),
         );
         lend(renderer, false);
     }
@@ -14544,8 +14547,7 @@ fn draw_gameplay_world(
         cache,
         face_colors,
         camera,
-        camera_mode,
-        terrain_frames,
+        static_objects,
         Some(terrain_lights),
         retail_tick,
         world_fx,
@@ -15063,6 +15065,13 @@ fn render_opening_cinematic(
     if let Some(terrain) = cache.terrain() {
         accumulate_particle_terrain_lights(terrain_lights, terrain, &particle_presentation.shown);
     }
+    let static_objects = emit_static_terrain_object_particles(
+        cache,
+        camera,
+        GameplayWorldCameraMode::RetailChase,
+        terrain_frames,
+        world_fx,
+    );
     if let Some(terrain) = cache.terrain() {
         let colors = cache
             .color_palettes()
@@ -15074,6 +15083,7 @@ fn render_opening_cinematic(
             terrain_frames,
             Some(terrain_lights),
             elapsed_micros,
+            &mut || world_fx.next_shared_retail_random_u16(),
         );
     }
 
@@ -15082,8 +15092,7 @@ fn render_opening_cinematic(
         cache,
         face_colors,
         camera,
-        GameplayWorldCameraMode::RetailChase,
-        terrain_frames,
+        static_objects,
         Some(terrain_lights),
         retail_tick,
         world_fx,
@@ -18408,36 +18417,22 @@ fn world_model_shade_shift(
     )
 }
 
-/// Submit the authored Section-10 static-object layer over the same wrapped
-/// footprint as opaque terrain. `FUN_0042F650` uses an identity root basis,
-/// raw cell centre `+0x80`, and exposes only the global 50 Hz tick on dynamic
-/// animation channel zero (the static draw context's channel callback,
-/// FUN_00427030).
-#[allow(clippy::too_many_arguments)]
-fn draw_static_terrain_objects(
-    renderer: &mut dyn v2k_render::Renderer,
+/// `FUN_0042F530`'s visible Section-10 cells, after `FUN_0042F650`'s particle
+/// gates ran on them. Retail walks them before the terrain draw, so these
+/// draws precede the ground's infection refill on the shared stream.
+fn emit_static_terrain_object_particles(
     cache: &v2k_game::resource_cache::ResourceCache,
-    colors: &v2k_game::model_color::ModelMaterialCache,
     camera: &Camera,
     camera_mode: GameplayWorldCameraMode,
     terrain_frames: Option<&v2k_render::TerrainFrames>,
-    terrain_lights: Option<&v2k_render::TerrainLightWindow>,
-    retail_tick: u32,
     world_fx: &mut WorldFx,
-    native_viewport: Option<v2k_game::native_model_frame::NativeWorldViewport>,
-    authored_lens: Option<[i32; 6]>,
-    root_lens: Option<[i32; 6]>,
-) {
+) -> Vec<v2k_game::static_objects::StaticTerrainObjectInstance> {
     let (Some(terrain), Some(objects)) = (cache.terrain(), cache.terrain_objects()) else {
-        return;
+        return Vec::new();
     };
     let scan_dimensions = terrain_frames
         .map(|frames| (frames.scan_columns, frames.scan_rows))
         .unwrap_or((52, 30));
-    let mut vars = AnimVars::default();
-    vars.dynamic[0] = (retail_tick & 0xFFFF) as i32;
-    let orientation = orientation_from_ypr(0.0, 0.0, 0.0);
-
     let visible_objects = match camera_mode {
         // FUN_0042F530 walks whole cell words on the world axes.
         GameplayWorldCameraMode::RetailChase => collect_retail_static_terrain_objects(
@@ -18459,6 +18454,31 @@ fn draw_static_terrain_objects(
     world_fx.emit_static_terrain_object_particles(&visible_objects, sea_level);
     // Retail allocates these records directly from the static-object draw
     // traversal, so they are visible at age zero in the same frame.
+    visible_objects
+}
+
+/// Submit the authored Section-10 static-object layer over the same wrapped
+/// footprint as opaque terrain. `FUN_0042F650` uses an identity root basis,
+/// raw cell centre `+0x80`, and exposes only the global 50 Hz tick on dynamic
+/// animation channel zero (the static draw context's channel callback,
+/// FUN_00427030).
+#[allow(clippy::too_many_arguments)]
+fn draw_static_terrain_objects(
+    renderer: &mut dyn v2k_render::Renderer,
+    cache: &v2k_game::resource_cache::ResourceCache,
+    colors: &v2k_game::model_color::ModelMaterialCache,
+    camera: &Camera,
+    visible_objects: Vec<v2k_game::static_objects::StaticTerrainObjectInstance>,
+    terrain_lights: Option<&v2k_render::TerrainLightWindow>,
+    retail_tick: u32,
+    world_fx: &mut WorldFx,
+    native_viewport: Option<v2k_game::native_model_frame::NativeWorldViewport>,
+    authored_lens: Option<[i32; 6]>,
+    root_lens: Option<[i32; 6]>,
+) {
+    let mut vars = AnimVars::default();
+    vars.dynamic[0] = (retail_tick & 0xFFFF) as i32;
+    let orientation = orientation_from_ypr(0.0, 0.0, 0.0);
 
     for object in visible_objects {
         // Retail draws static terrain objects with the identity root

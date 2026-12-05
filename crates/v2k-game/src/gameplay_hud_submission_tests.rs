@@ -71,6 +71,7 @@ impl Renderer for ModelRecorder {
         _: Option<&v2k_render::terrain_tiles::TerrainFrames>,
         _: Option<&v2k_render::terrain_light::TerrainLightWindow>,
         _: u32,
+        _: &mut dyn FnMut() -> u16,
     ) {
     }
     fn draw_model_body(&mut self, draw: ModelDraw<'_>) {
