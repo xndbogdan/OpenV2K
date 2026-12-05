@@ -1151,6 +1151,7 @@ fn possessed_bodies_fly_release_and_die_under_their_own_owners() {
         (20, 57, Family::Intro2Type57),
         (20, 87, Family::Intro2FlyerScheduler),
         (39, 10, Family::Intro2Type10),
+        (17, 11, Family::Intro2Type10),
         (42, 43, Family::NativeType43),
     ] {
         let (mut session, mut manager, mut fx) = fixture(level);
@@ -1334,7 +1335,7 @@ fn possessed_bodies_fly_release_and_die_under_their_own_owners() {
             }
         } else if entity_type == 57 {
             assert_eq!(tasks.family_for(body), Some(Family::Intro2Type57Tumble));
-        } else if matches!(entity_type, 5 | 10 | 29 | 55) {
+        } else if matches!(entity_type, 5 | 10 | 11 | 29 | 55) {
             // Class11's tumble out of the sky.
             assert_eq!(tasks.family_for(body), Some(Family::Intro2Type10Tumble));
         } else if matches!(entity_type, 15 | 87 | 108) {
