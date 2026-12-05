@@ -180,6 +180,19 @@ fn admit_slot(
         }
         return Ok(SlotAdmission::Null);
     }
+    if entity.entity_type == crate::intro2_meteors::INTRO2_METEOR_TYPE
+        && matches!(
+            task,
+            ActorTaskRuntime::BoulderRolling(_) | ActorTaskRuntime::TrailingFire(_)
+        )
+    {
+        // B910's 04580 and 069E0 keep 05FF0's null +18; only the authored
+        // meteor's class19 owner lends custody.
+        if !completed_contact_owner(entities, tasks, id) {
+            return Err(Error::Runtime("completed Intro2 meteor contact owner"));
+        }
+        return Ok(SlotAdmission::Null);
+    }
     if entity.rolling_boulder_runtime.is_some()
         && matches!(
             task,
@@ -788,6 +801,15 @@ pub(crate) fn completed_contact_owner(
             !tasks.intro2_type57_has_pending_prefix(id)
                 && (tasks.intro2_type57_completed_owner(manager, id)
                     || tasks.intro2_type57_tumble_completed_owner(manager, id))
+        }
+        // An authored Intro2 meteor: its class19 owner holds the exact
+        // Primary/Tertiary pair.
+        crate::intro2_meteors::INTRO2_METEOR_TYPE
+            if entity.native_entity_weapon_runtime.is_none() =>
+        {
+            tasks.intro2_meteor_owner(id).is_some_and(|owner| {
+                crate::intro2_meteors::Intro2MeteorOwner::adopt_published(entity) == Ok(owner)
+            })
         }
         // A class0-host body: its own owner, or the Change Sea Level task
         // that took it over at death.

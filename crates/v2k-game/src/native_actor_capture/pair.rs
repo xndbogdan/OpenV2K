@@ -80,6 +80,8 @@ pub enum NativeCaptorPairBlock {
     Delivery(String),
     /// A Hive this contact killed stopped in its own burst and radial.
     HiveDeath(Box<crate::hive_death::HiveDeathBlastReport>),
+    /// An authored meteor's death inside a pair hit did not finish.
+    MeteorDeath(Box<crate::intro2_radial::Intro2MeteorDeathReport>),
     /// The possessed body's checked collision damage or its death stopped.
     PossessedDamage(String),
     /// The Autobot's checked hit or its class11 death stopped.
@@ -2794,6 +2796,14 @@ fn owned_materialiser(entities: &EntityManager, id: u32) -> bool {
 fn general_body_custody(entity: &Entity) -> bool {
     requires_body_custody(entity)
         || crate::rolling_boulder::rolling_boulder_allocation_authenticates(entity)
+        || authored_intro2_meteor(entity)
+}
+
+/// An authored Intro2 meteor (Type34, class19): its owner holds the body, so
+/// 12760 may move it, and its 15040 runs its own class1 death.
+fn authored_intro2_meteor(entity: &Entity) -> bool {
+    entity.native_entity_weapon_runtime.is_none()
+        && crate::intro2_meteors::Intro2MeteorOwner::adopt_published(entity).is_ok()
 }
 
 fn requires_body_custody(entity: &Entity) -> bool {
@@ -2857,6 +2867,86 @@ fn is_class0_pair_body(entity: &Entity) -> bool {
     )
 }
 
+/// An authored meteor's 15040 (threshold 2000, multiplier 256). A lethal hit
+/// runs its 10C10 death inside this hit, as retail's Intro2 lab run shows:
+/// class1's BAF0 effects and sound 62, the radial (which reaches the meteor
+/// and the body it hit), then BAC0's deferred destroy.
+fn apply_intro2_meteor_pair_damage(
+    frame: &mut Intro2ContactFrame<'_>,
+    target: u32,
+    delivery: crate::damage::DamageDeliveryRecord,
+    committed: &mut bool,
+) -> Result<(), NativeCaptorPairBlock> {
+    let owner = frame
+        .actor_tasks
+        .intro2_meteor_owner(target)
+        .filter(|owner| {
+            actor(frame.entities, target).is_ok_and(|entity| {
+                crate::intro2_meteors::Intro2MeteorOwner::adopt_published(entity) == Ok(*owner)
+            })
+        })
+        .ok_or(NativeCaptorPairBlock::Runtime("Intro2 meteor owner"))?;
+    let resources = &*frame.resources;
+    let outcome = crate::live_actor_checked_damage::apply_live_actor_checked_damage(
+        frame.entities,
+        frame.world_fx,
+        crate::live_actor_checked_damage::LiveActorDamageRequest {
+            ratio_numerator: 0,
+            ratio_denominator: 0,
+            entity_id: target,
+            delivery,
+            entry: crate::live_actor_checked_damage::LiveActorDamageEntry::Checked,
+            feedback: Some(crate::live_actor_checked_damage::LiveActorDamageFeedback {
+                notifications: &mut *frame.notifications,
+                retail_tick: frame.retail_tick,
+            }),
+        },
+        |manager, world_fx, _| -> Result<_, NativeCaptorPairBlock> {
+            let entity = manager
+                .entity_mut(target)
+                .ok_or(NativeCaptorPairBlock::Runtime("Intro2 meteor"))?;
+            Ok(crate::live_actor_checked_damage::LiveActorDeathResult {
+                returned_nonzero: true,
+                publication: Some(crate::intro2_meteors::begin_meteor_death(
+                    entity, resources, world_fx, None,
+                )),
+            })
+        },
+    )
+    .map_err(|error| {
+        *committed |= error.committed_prefix;
+        NativeCaptorPairBlock::Runtime("Intro2 meteor checked damage")
+    })?;
+    let Some(receipt) = outcome.death_publication else {
+        return Ok(());
+    };
+    *committed = true;
+    let report = crate::intro2_radial::complete_intro2_meteor_death(
+        crate::intro2_radial::Intro2RadialFrame {
+            active_terminal_calls: Vec::new(),
+            entities: &mut *frame.entities,
+            resources: &mut *frame.resources,
+            world_fx: &mut *frame.world_fx,
+            static_damage: &mut *frame.static_damage,
+            notifications: &mut *frame.notifications,
+            retail_tick: frame.retail_tick,
+            actor_tasks: &mut *frame.actor_tasks,
+        },
+        receipt,
+    );
+    if !matches!(
+        report,
+        crate::intro2_radial::Intro2MeteorDeathReport::Applied {
+            finalized: true,
+            ..
+        }
+    ) {
+        return Err(NativeCaptorPairBlock::MeteorDeath(Box::new(report)));
+    }
+    frame.actor_tasks.retire_intro2_meteor(owner);
+    Ok(())
+}
+
 pub(crate) fn apply_pair_checked_damage(
     frame: &mut Intro2ContactFrame<'_>,
     target: u32,
@@ -2865,6 +2955,11 @@ pub(crate) fn apply_pair_checked_damage(
     committed: &mut bool,
 ) -> Result<(), NativeCaptorPairBlock> {
     let kind = actor(frame.entities, target)?.entity_type;
+    if kind == crate::intro2_meteors::INTRO2_METEOR_TYPE
+        && authored_intro2_meteor(actor(frame.entities, target)?)
+    {
+        return apply_intro2_meteor_pair_damage(frame, target, delivery, committed);
+    }
     // A boulder's 15040 is the player pair's: class1 for a Type3, class18's
     // split for a Type27. Both deaths need the Playing world's craft.
     if let Some(runtime) = actor(frame.entities, target)?

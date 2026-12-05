@@ -712,7 +712,7 @@ pub(crate) fn emit_4061a0_trail(
     attempts
 }
 
-fn begin_meteor_death(
+pub(crate) fn begin_meteor_death(
     entity: &mut Entity,
     resources: &ResourceCache,
     fx: &mut WorldFx,
