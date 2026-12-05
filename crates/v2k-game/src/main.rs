@@ -20586,9 +20586,9 @@ const MENU_SCREEN_FADE_RAW: f32 = 0x1E00 as f32;
 /// `+0x7C`. Both retail menu tiers author RGB555 `0x7C00` there.
 const MENU_DEPTH_FADE_COLOR_INDEX: usize = 55;
 const MENU_DEPTH_FADE_COLOR_FALLBACK: [f32; 3] = [248.0 / 255.0, 0.0, 0.0];
-/// Pause overlays do not run the frontend initializer that installs S7[55].
-/// Retain their existing neutral terminal color until their live world-context
-/// color is recovered independently.
+/// Pause overlays do not run the frontend initializer that installs S7[55];
+/// they fade to the world's colour. This is for a world that installed none
+/// (no Section 13 planes).
 const MENU_PAUSE_DEPTH_FADE_COLOR: [f32; 3] = [0.0; 3];
 /// Retail's frontend model renderer presents local +X opposite the port's
 /// canonical model basis. Keep that conversion at the two menu hierarchy
@@ -21681,7 +21681,11 @@ fn render_list(
         let depth_fade_color = if frontend {
             menu_depth_fade_color(cache)
         } else {
-            MENU_PAUSE_DEPTH_FADE_COLOR
+            // AA40 and B130 copy world context +0x7C, the colour the world's
+            // models fade to (0x0414 under the lab's save menu).
+            renderer
+                .retained_world_model_fog()
+                .map_or(MENU_PAUSE_DEPTH_FADE_COLOR, |fog| fog.color)
         };
         renderer.set_camera(&menu_camera(vw as f32 / vh as f32));
         if frontend {
@@ -21709,11 +21713,13 @@ fn render_list(
         // Screen flag 0x10: full-screen `optionsh` backdrop model (global
         // id 73) at fixed angle 0. FUN_0043B130 passes ring input y=0x1004
         // into FUN_0043B410; angle 0 applies the ring offsets y=-320 raw and
-        // z=0x1004-0x4B0 = 2900 raw.
+        // z=0x1004 less the Q31 cosine's 0x4AF = 2901 raw.
         if menu.has_backdrop_panel {
+            let panel_view_point = v2k_game::game_state::ring_prop_view_point(0, 0x1004);
             // B130 overwrites AA40's local pair before invoking B410 for the
-            // panel. The following flag-0x02 decoration resets independently.
-            let panel_fade_raw = MENU_SCREEN_FADE_RAW + 2900.0;
+            // panel, which adds the root's depth (0x2955 in the lab). The
+            // following flag-0x02 decoration resets independently.
+            let panel_fade_raw = MENU_SCREEN_FADE_RAW + panel_view_point[2] as f32;
             let panel_depth_fade =
                 menu_depth_fade_from_raw(panel_fade_raw, panel_fade_raw, depth_fade_color);
             if cache.global_model(73).is_some() {
@@ -21732,7 +21738,7 @@ fn render_list(
                         colors,
                         &lens,
                         73,
-                        v2k_game::game_state::ring_prop_view_point(0, 0x1004),
+                        panel_view_point,
                         // `optionsh` is a wrapper around two mirrored `anim`
                         // halves. Its authored front points down local -Z, which
                         // the record's identity rows turn toward the eye; that
@@ -24016,14 +24022,16 @@ mod menu_visual_tests {
         assert_eq!(near_raw, 1876);
         assert_eq!(far_raw, 3412);
 
-        let panel_raw = MENU_SCREEN_FADE_RAW + 2900.0;
+        let panel_raw =
+            MENU_SCREEN_FADE_RAW + v2k_game::game_state::ring_prop_view_point(0, 0x1004)[2] as f32;
         let ModelDepthFade::FrontendFixedPointLinear {
             near_raw, far_raw, ..
         } = menu_depth_fade_from_raw(panel_raw, panel_raw, MENU_DEPTH_FADE_COLOR_FALLBACK)
         else {
             panic!("optionsh must install its authored equal-plane step");
         };
-        assert_eq!(near_raw, 10580);
+        // FUN_0043B410 left 0x2955 in both words at the lab's save menu.
+        assert_eq!(near_raw, 0x2955);
         assert_eq!(near_raw, far_raw);
 
         let ModelDepthFade::FrontendFixedPointLinear {

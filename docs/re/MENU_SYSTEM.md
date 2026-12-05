@@ -1737,7 +1737,14 @@ Three presentation details, from lab snapshots at 640x480:
   menu (1673) and the save menu's return to the map (1801) present nothing;
   the next pass, with the new descriptor's entry and first tick, presents.
   The save menu's first pass shows Klaus over black (the menu is still far
-  out on its fly-in). Every exit leg (`4D0A30`) switches this way: its
+  out on its fly-in). `FUN_004557D0` pushes `0x4D1090` with `FUN_0043A960`
+  from an empty stack on the switch pass, which only marks the push
+  (`DAT_004DCED0`); the first `FUN_004558A0`'s `FUN_0043C7F0` finds the clock
+  at zero, pushes the screen and arms `0x7000` after its step, so that pass
+  draws the full clock (the lab: `0x7000` at 1674, zero at 1706). Escape's
+  pass in a world runs a `FUN_0043C7F0` after the push, so the pause menu's
+  first drawn pass already shows `0x6C6D` (the lab: Escape at 1100, `0x6C6D`
+  drawn at 1101). Every exit leg (`4D0A30`) switches this way: its
   update `FUN_00453E00` runs after the world callbacks' Klaus visit
   (`FUN_00450C00`) in the same pass, so it switches on the pass whose visit
   closes him. After Intro2 the lab's leg switches at 853 (no snapshot), the

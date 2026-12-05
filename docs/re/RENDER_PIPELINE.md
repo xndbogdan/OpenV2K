@@ -1847,9 +1847,13 @@ post-suffix, root-relative bands; and `optionsh` uses its fixed equal step. The
 draw restores the scene fog enable, planes, and colour before later geometry,
 leaving the separately sorted additive frontend billboard and 2-D overlays
 untouched. Gameplay-pause overlays do not run frontend initializer
-`FUN_0042B230`; the port therefore retains their neutral terminal color and a
-capped non-pulsing prop-row band until that outer world context is recovered
-independently.
+`FUN_0042B230`: their props fade to world context `+0x7C`, the colour the
+world's models fade to. Under the lab's progress-map save menu `FUN_0043B130`
+reads `0x0414` there (and in `0x004D04E8`), the RGB565 form of the master
+palette entry the port's world fog carries, `(0, 128, 160)`. `FUN_0043B410`
+then leaves `0x2955` in both of the panel's planes: `0x1E00` plus the root's
+depth 2901 (`0x1004` less the Q31 cosine's `0x4AF`). Their prop-row band stays
+capped: any world near plane from `0xB00` up gives the same `0x200` step.
 
 Three 20-second passive captures from the supported retail executable
 (`20260714-202113-fog-distance`, `20260714-202201-fog-over-water`, and

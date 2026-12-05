@@ -916,6 +916,10 @@ pub struct MenuShell {
     frontend_actor_active: bool,
     /// True when the menu was entered from gameplay (enables saving).
     pub from_gameplay: bool,
+    /// `FUN_0043A960` from an empty stack only marks the root's push
+    /// (`DAT_004DCED0`); the next `FUN_0043C7F0` pushes it and arms 0x7000
+    /// after its clock step, so that tick's draw shows the full clock.
+    root_push_pending: bool,
 }
 
 /// `FUN_0043A8E0`: whether a push or pop from the screen on top (`flags`,
@@ -1003,7 +1007,12 @@ impl MenuShell {
             SinglePlayerMenuKind::CampaignSave => PAUSE_SIMPLE,
         };
         let engine = MenuEngine::new(root, VIS_INGAME | VIS_INGAME_SP);
-        Self::new_with_engine(ctx, engine, MenuPhase::FlyIn { clock: FLY_CLOCK }, true)
+        let mut shell =
+            Self::new_with_engine(ctx, engine, MenuPhase::FlyIn { clock: FLY_CLOCK }, true);
+        // 4557D0 pushes 4D1090 on the switch pass, which runs no FUN_0043C7F0
+        // after it; Escape's pass does run one.
+        shell.root_push_pending = kind == SinglePlayerMenuKind::CampaignSave;
+        shell
     }
 
     /// `FUN_00455D60` in a network game: 4D1190 under `FUN_0043CBA0`'s
@@ -1126,6 +1135,7 @@ impl MenuShell {
             continue_chosen: false,
             frontend_actor_active: !from_gameplay,
             from_gameplay,
+            root_push_pending: false,
         };
         shell.rebuild_view(ctx);
         shell
@@ -1557,6 +1567,13 @@ impl MenuShell {
                 } else {
                     MenuPhase::FlyOut { clock: r }
                 }
+            }
+            MenuPhase::FlyIn { clock } if self.root_push_pending => {
+                // The step found the clock at zero, so DCEC8 counted this
+                // tick; the push restarts DCEC4 and arms the clock.
+                self.root_push_pending = false;
+                self.ms_since_list_scroll += ms;
+                MenuPhase::FlyIn { clock }
             }
             MenuPhase::FlyIn { clock } => {
                 let r = fly_clock_step(clock, frame_delta_micros);
@@ -2826,6 +2843,7 @@ mod tests {
             continue_chosen: false,
             frontend_actor_active: true,
             from_gameplay: false,
+            root_push_pending: false,
         }
     }
 
@@ -2956,6 +2974,30 @@ mod tests {
                 "Quit",
             ]
         );
+    }
+
+    #[test]
+    fn campaign_save_root_flies_from_the_full_clock_on_its_first_tick() {
+        let cache = ResourceCache::new(Vec::new());
+        let config = GameConfig::default();
+        let ctx = MenuCtx {
+            cache: &cache,
+            config: &config,
+            saves: None,
+            display_modes: &v2k_render::DisplayModes::default(),
+        };
+        // The lab: 0x7000 drawn at 1674, the save menu's first pass, then
+        // 0x393 less a pass; Escape's first drawn pass already shows 0x6C6D.
+        let mut save =
+            MenuShell::new_single_player_menu(&ctx, super::SinglePlayerMenuKind::CampaignSave);
+        let mut pause = MenuShell::new_single_player_menu(&ctx, super::SinglePlayerMenuKind::Pause);
+        for shell in [&mut save, &mut pause] {
+            shell.update(20_000, &mut test_effects(|| 1));
+        }
+        assert_eq!(save.phase, MenuPhase::FlyIn { clock: FLY_CLOCK });
+        assert_eq!(pause.phase, MenuPhase::FlyIn { clock: 0x6C6D });
+        save.update(20_000, &mut test_effects(|| 1));
+        assert_eq!(save.phase, MenuPhase::FlyIn { clock: 0x6C6D });
     }
 
     #[test]
