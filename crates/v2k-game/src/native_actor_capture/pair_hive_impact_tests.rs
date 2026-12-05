@@ -62,10 +62,10 @@ fn a_fast_boulder_latches_the_hives_forced_death() {
         );
         assert_eq!(result, Ok(NativeCaptorPairBehaviorResult::Null));
         assert!(committed);
-        assert_eq!(
+        assert!(matches!(
             entities.hive_walk_death_due(hive),
-            Some(crate::entity::HiveWalkDeath::Forced)
-        );
+            Some(crate::entity::HiveWalkDeath::Branch { forced: true, .. })
+        ));
     }
 }
 

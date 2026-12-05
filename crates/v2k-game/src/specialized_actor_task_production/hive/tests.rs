@@ -1191,3 +1191,160 @@ fn a_forced_hive_death_blasts_then_dies_on_the_next_walk() {
         f.scheduler.hive_diagnostics
     );
 }
+
+/// Keep the fixture's inactive, ownerless Type47s out of the Hive's blasts.
+fn isolate_type47s(f: &mut Fixture) {
+    let at = f.manager.entity_mut(f.hive).unwrap().position_raw();
+    let far = [at[0].wrapping_add(0x4000), at[1], at[2]];
+    let type47s: Vec<u32> = f
+        .manager
+        .iter_all()
+        .filter(|entity| entity.entity_type == 47)
+        .map(|entity| entity.id)
+        .collect();
+    for id in type47s {
+        f.manager
+            .entity_mut(id)
+            .unwrap()
+            .set_motion_raw(far, [0; 3]);
+    }
+}
+
+fn hive_controller(f: &mut Fixture) -> (u32, bool, i32) {
+    let emitter = f
+        .manager
+        .entity_mut(f.hive)
+        .unwrap()
+        .authored_radial_emitter
+        .as_ref()
+        .unwrap();
+    (
+        emitter.controller_state(),
+        emitter.wreck_contact_enabled(),
+        emitter.suction_timer_us(),
+    )
+}
+
+/// Lab (World 14, 2026-12-05): a kill runs 425F60's burst and radial only;
+/// the Hive's next 1BEB0 sees health 0 under a nonzero word and runs its death
+/// branch: hint 3, 41D050, completion, a burst and radial from the mouth and
+/// the suction delay.
+#[v2k_test_support::retail_test]
+fn a_hit_killed_hive_runs_its_death_branch_on_its_next_walk() {
+    let mut f = Fixture::new();
+    f.aborted = false;
+    isolate_type47s(&mut f);
+    assert_eq!(
+        f.manager
+            .iter_all()
+            .filter(|entity| entity.capability_flags & 0x10 != 0)
+            .count(),
+        1,
+        "World 13 has one Hive"
+    );
+    f.tick_playing(20_000);
+    let emitter = f
+        .manager
+        .entity_mut(f.hive)
+        .unwrap()
+        .authored_radial_emitter
+        .as_mut()
+        .unwrap();
+    emitter.release_lock();
+    f.manager
+        .apply_hive_generic_death(f.hive, &mut f.fx)
+        .unwrap()
+        .expect("a live Hive dies");
+    assert_eq!(hive_controller(&mut f), (2, false, 0));
+    assert_eq!(f.notifications.save_tail_seen_mask() & (1 << 3), 0);
+
+    f.fx.take_positional_sounds();
+    let pass = f.tick_playing(20_000);
+    assert!(pass.hive_completion, "41D050 finds no Hive locked");
+    assert_ne!(f.notifications.save_tail_seen_mask() & (1 << 3), 0);
+    assert!(!f.fx.take_positional_sounds().is_empty());
+    let mouth = f.manager.hive_has_mouth(f.hive);
+    assert_eq!(
+        hive_controller(&mut f),
+        (
+            0,
+            mouth,
+            if mouth {
+                crate::entity_emitters::HIVE_DEATH_SUCTION_DELAY_US
+            } else {
+                0
+            }
+        )
+    );
+
+    let pass = f.tick_playing(20_000);
+    assert!(!pass.hive_completion, "the branch runs once");
+    if mouth {
+        assert_eq!(
+            hive_controller(&mut f).2,
+            crate::entity_emitters::HIVE_DEATH_SUCTION_DELAY_US + 20_000
+        );
+    }
+    assert!(
+        f.scheduler.hive_diagnostics.is_empty(),
+        "{:?}",
+        f.scheduler.hive_diagnostics
+    );
+}
+
+/// Lab (World 18 revisited, 2026-12-05): a completed world's Hive dies at
+/// load still locked; its first walk queues hint 3, but with a hostile left
+/// 41D050 counts the Hive itself as locked and the world stays open.
+#[v2k_test_support::retail_test]
+fn a_hive_killed_while_locked_leaves_the_world_open_while_a_hostile_lives() {
+    let mut f = Fixture::new();
+    f.aborted = false;
+    isolate_type47s(&mut f);
+    // An objective enemy, by a state edit as in the World 14 lab run (World
+    // 13 has none).
+    let enemy = f
+        .manager
+        .iter_all()
+        .find(|entity| {
+            entity.active
+                && entity.capability_flags & 0x10 == 0
+                && entity
+                    .collision
+                    .state_flags_at_0x08
+                    .masked(crate::entity_collision_state::ACTIVE_MODEL_SLOT_LOW_STATE_BIT)
+                    == RetailRuntimeValue::Known(0)
+        })
+        .expect("a live body")
+        .id;
+    let objective = crate::hive_controller::OBJECTIVE_STATE_BIT;
+    let enemy = f.manager.entity_mut(enemy).unwrap();
+    enemy.capability_flags |= crate::hive_controller::OBJECTIVE_CAPABILITY_BIT;
+    enemy
+        .collision
+        .state_flags_at_0x08
+        .overwrite(objective, objective);
+    f.tick_playing(20_000);
+    assert!(objective_hostile_present(f.manager.iter_all()).unwrap());
+    assert_eq!(hive_controller(&mut f).0, 1);
+    f.manager
+        .apply_hive_generic_death(f.hive, &mut f.fx)
+        .unwrap()
+        .expect("a live Hive dies");
+    let pass = f.tick_playing(20_000);
+    assert!(!pass.hive_completion);
+    assert_ne!(f.notifications.save_tail_seen_mask() & (1 << 3), 0);
+    assert_eq!(hive_controller(&mut f).0, 0);
+}
+
+/// 41D050: with no hostile every locked Hive unlocks; with one, it reports a
+/// locked Hive and changes nothing.
+#[v2k_test_support::retail_test]
+fn the_completion_check_unlocks_locked_hives_only_with_no_hostile() {
+    let mut f = Fixture::new();
+    assert_eq!(hive_controller(&mut f).0, 1);
+    assert!(f.manager.release_locked_hives(true));
+    assert_eq!(hive_controller(&mut f).0, 1);
+    assert!(!f.manager.release_locked_hives(false));
+    assert_eq!(hive_controller(&mut f).0, 2);
+    assert!(!f.manager.release_locked_hives(true));
+}

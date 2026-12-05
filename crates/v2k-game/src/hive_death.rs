@@ -141,11 +141,29 @@ pub const HIVE_DEATH_RADIAL_TEMPLATE_BASE: RadialDamageTemplate = RadialDamageTe
     outer_radius_raw: 0x0400,
     impulse_raw: 200,
     packet: DamagePacket {
-        channels: [1, 4],
-        amounts_raw: [10_000, 8_000],
+        channels: [1, 3],
+        amounts_raw: [8_000, 8_000],
     },
     trailing_raw: [0, 0],
 };
+
+/// `FUN_0041BEB0`'s death branch builds its own template on the stack (lab:
+/// channels 1 and 4, where `0x004C9748` has 1 and 3).
+pub const HIVE_WALK_DEATH_RADIAL_TEMPLATE_BASE: RadialDamageTemplate = RadialDamageTemplate {
+    packet: DamagePacket {
+        channels: [1, 4],
+        amounts_raw: [10_000, 8_000],
+    },
+    ..HIVE_DEATH_RADIAL_TEMPLATE_BASE
+};
+
+/// The death branch's template with the Hive's type and handle.
+pub fn hive_walk_death_radial_template(hive_entity_id: u32) -> RadialDamageTemplate {
+    RadialDamageTemplate {
+        trailing_raw: [HIVE_ENTITY_TYPE as i32, hive_entity_id as i32],
+        ..HIVE_WALK_DEATH_RADIAL_TEMPLATE_BASE
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HiveDeathComponentProgram {
@@ -367,8 +385,8 @@ mod tests {
         assert_eq!(plan.radial.inner_radius_raw, 0x0200);
         assert_eq!(plan.radial.outer_radius_raw, 0x0400);
         assert_eq!(plan.radial.impulse_raw, 200);
-        assert_eq!(plan.radial.packet.channels, [1, 4]);
-        assert_eq!(plan.radial.packet.amounts_raw, [10_000, 8_000]);
+        assert_eq!(plan.radial.packet.channels, [1, 3]);
+        assert_eq!(plan.radial.packet.amounts_raw, [8_000, 8_000]);
         assert_eq!(
             plan.radial.trailing_raw,
             [HIVE_ENTITY_TYPE as i32, 0x04A3_0001]
@@ -486,6 +504,27 @@ pub(crate) fn apply_hive_death_burst_and_radial(
     frame: HiveDeathBlastFrame<'_>,
     blast: HiveDeathBlast,
 ) -> HiveDeathBlastReport {
+    apply_burst_and_radial(frame, blast, hive_death_radial_template(blast.target_id))
+}
+
+/// The walk's death branch: the same burst and radial, from the mouth with
+/// its own template.
+pub(crate) fn apply_hive_walk_death_burst_and_radial(
+    frame: HiveDeathBlastFrame<'_>,
+    blast: HiveDeathBlast,
+) -> HiveDeathBlastReport {
+    apply_burst_and_radial(
+        frame,
+        blast,
+        hive_walk_death_radial_template(blast.target_id),
+    )
+}
+
+fn apply_burst_and_radial(
+    frame: HiveDeathBlastFrame<'_>,
+    blast: HiveDeathBlast,
+    template: RadialDamageTemplate,
+) -> HiveDeathBlastReport {
     let HiveDeathBlastFrame {
         entities,
         cache,
@@ -511,7 +550,6 @@ pub(crate) fn apply_hive_death_burst_and_radial(
         blast.target_id,
         HIVE_ENTITY_TYPE as u8,
     );
-    let template = hive_death_radial_template(blast.target_id);
     let static_outcomes = crate::intro2_radial::apply_static_radial_damage(
         cache,
         static_damage,

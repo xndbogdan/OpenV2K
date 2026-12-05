@@ -102,12 +102,28 @@ controls retain both boulder types, the consume boundary and a null native
 gunner callback. This is a guarded source foundation, not accepted ram play.
 
 The following live `1BEB0` visit bypasses locked health when `+0x44` is
-nonzero. After infection, its component death branch conditionally calls
+nonzero. The same death branch runs on any visit that finds a nonzero
+controller word and health at or below zero: a Hive killed since its last
+visit (a hit, a radial, or `42E440` killing a completed world's Hive at load).
+`10C10`'s `425F60` installs the dying slot 0 and runs its own burst and
+`0x004C9748` radial at the hit, but leaves the controller word, so that visit
+runs the branch a second time. The retail lab shows both: World 14, a kill
+through `414E90`, then hint 3 at `41C090`, a burst at `41C177` and a radial at
+`41C199` on the Hive's next visit, and the completion word stamped only then;
+World 18 revisited after Complete All Worlds, the same pair at load and on
+the first tick (2026-12-05). After infection, the branch conditionally calls
 `4568B0(3) -> 0041D050(objective_hostile) -> 4567B0`: forced death while objective
-actors remain skips this completion prefix. It then writes controller0 and
+actors remain skips this completion prefix. `0041D050` walks every
+capability-`0x10` body: with no hostile it turns each controller word 1 into
+2 (each such Hive announces its unlock on its next visit) and returns 0; with
+one it returns 1 if any word is still 1. It runs before the branch clears
+this Hive's word, so a Hive killed while still locked (the revisit) keeps the
+world open while a hostile lives. It then writes controller0 and
 health0, plays the authored Sub-N cue at the current entity position, emits
 `40950` scatter and `4566E0` radial at the retained `+0x54` anchor using the
 currently selected model extent, and arms marker-backed `+0x48=-6_000_000`.
+The branch's radial template is built on the stack: channels `[1,4]`, amounts
+`[10000,8000]`, where `0x004C9748` has `[1,3]`, `[8000,8000]`.
 Spit resets and no state1 creature row is visited. `425EA0` ignores the
 callback's health-zero return; this visit does not publish a dying model or
 task. The next state-zero visit requests `10C10` only for a resolved entity
@@ -342,8 +358,8 @@ An absent marker does not enable the wreck's suction/contact walk. Sub-N does
 not store the marker subtype or destination; normal routes use the actual
 static-model contact stamp described below.
 
-Marker-backed death writes Sub-N `+0x48` (controller word `0x12`) to
-`-6_000_000`. Each admitted dead callback adds its elapsed microseconds before
+The death branch writes marker-backed Sub-N `+0x48` (controller word `0x12`)
+to `-6_000_000` after its radial. Each admitted state-zero callback adds its elapsed microseconds before
 walking potential contacts, even if no eligible player exists. The signed
 dword addition wraps; if the result is strictly greater than `600_000_000`,
 one subtraction of `600_000_000` follows. Suction and the abort-only interior request require the result

@@ -2070,12 +2070,8 @@ impl Entity {
         debug_assert_eq!(selected, Some(dying_model));
         self.current_behavior_context = RetailRuntimeValue::Known(Some(dying_context));
         self.publish_hive_radial_slot0(HiveRadialTaskState::dying());
-        let wreck_contact = hive_wreck_contact_origin(self).is_some();
         if let Some(emitter) = self.authored_radial_emitter.as_mut() {
             emitter.enter_dying_slot0();
-            if wreck_contact {
-                emitter.arm_wreck_suction();
-            }
         }
         Some(dying_model)
     }

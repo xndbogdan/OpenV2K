@@ -319,6 +319,12 @@ impl AuthoredRadialEmitterController {
         self.accumulator_us = 0;
     }
 
+    /// Explicit fixture setup: the walk's death branch cleared the word.
+    #[cfg(test)]
+    pub fn enter_dead(&mut self) {
+        self.controller_state = HIVE_CONTROLLER_DEAD;
+    }
+
     /// Publish the Sub-K LFO through the one-based `FUN_0040a950` selector.
     ///
     /// `FUN_00424450` writes `FUN_0040a950(entity, authored[0])` at Sub-K `+0`
@@ -338,25 +344,31 @@ impl AuthoredRadialEmitterController {
     }
 
     /// `FUN_00425790` replaces slot 0 with tick `FUN_004260F0` and sets state 0.
+    /// `FUN_00425F60` installs the dying slot 0 only: the controller word stays
+    /// for the Hive's next `FUN_0041BEB0`, whose death branch clears it.
     pub fn enter_dying_slot0(&mut self) {
         self.dying_slot0 = true;
-        self.controller_state = HIVE_CONTROLLER_DEAD;
-        self.accumulator_us = 0;
     }
 
-    /// Sub-N `+0x4C` was set by `FUN_0041BC20`; death writes word `0x12 = -6_000_000`.
+    /// `FUN_0041D050` on a locked Hive: word 1 becomes 2, nothing else.
+    pub(crate) fn release_lock(&mut self) {
+        self.controller_state = HIVE_CONTROLLER_VULNERABLE;
+    }
+
+    /// Sub-N `+0x4C` was set by `FUN_0041BC20`; the walk's death branch writes
+    /// word `0x12 = -6_000_000` after its burst and radial.
     pub fn arm_wreck_suction(&mut self) {
-        if !self.dying_slot0 {
-            return;
-        }
         self.wreck_contact_enabled = true;
         self.suction_timer_us = HIVE_DEATH_SUCTION_DELAY_US;
     }
 
-    /// `FUN_0041BEB0` advances the dead-state word before the entity contact
-    /// walk, including frames with no eligible player near the wreck.
+    /// `FUN_0041BEB0`'s state-zero branch advances the word before the entity
+    /// contact walk, including frames with no eligible player near the wreck.
     pub fn advance_wreck_timer(&mut self, elapsed_us: u32) {
-        if !self.behavior_enabled || !self.dying_slot0 || !self.wreck_contact_enabled {
+        if !self.behavior_enabled
+            || self.controller_state != HIVE_CONTROLLER_DEAD
+            || !self.wreck_contact_enabled
+        {
             return;
         }
         self.suction_timer_us = self.suction_timer_us.wrapping_add(elapsed_us as i32);
@@ -711,7 +723,8 @@ mod tests {
         assert_eq!(controller.birth_runtime(), Some(&retained));
         controller.enter_dying_slot0();
         assert_eq!(controller.birth_runtime(), Some(&retained));
-        assert_eq!(controller.controller_state(), 0);
+        // 25F60 leaves the controller word for the walk's death branch.
+        assert_eq!(controller.controller_state(), HIVE_CONTROLLER_VULNERABLE);
     }
 
     #[test]
@@ -1004,7 +1017,9 @@ mod tests {
         assert!(emissions.is_empty());
 
         controller.enter_dying_slot0();
-        assert_eq!(controller.controller_state(), HIVE_CONTROLLER_DEAD);
+        assert_eq!(controller.controller_state(), HIVE_CONTROLLER_VULNERABLE);
+        // The next walk's death branch.
+        controller.enter_dead();
         controller.advance_radial(
             50_001,
             ComponentUpdateMode::Detailed,
@@ -1020,6 +1035,7 @@ mod tests {
         assert_eq!(fun_0041beb0_q31_delta(20_000, 11, 0x5dc), 28);
         let mut controller = controller();
         controller.enter_dying_slot0();
+        controller.enter_dead();
         controller.arm_wreck_suction();
         assert_eq!(controller.suction_timer_us(), HIVE_DEATH_SUCTION_DELAY_US);
         assert!(!controller.wreck_suction_ready());
@@ -1114,6 +1130,7 @@ mod tests {
     fn wreck_timer_is_independent_of_contacts_and_respects_callback_admission() {
         let mut controller = controller();
         controller.enter_dying_slot0();
+        controller.enter_dead();
         assert!(
             !controller.wreck_suction_ready(),
             "an unmarked wreck is not an exit"
@@ -1142,6 +1159,7 @@ mod tests {
     fn coarse_wreck_callback_advances_timer_without_advancing_sub_k() {
         let mut controller = controller();
         controller.enter_dying_slot0();
+        controller.enter_dead();
         controller.arm_wreck_suction();
         let terrain = infection_terrain();
         let mut terrain = InfectionTerrainSnapshot::from_terrain(&terrain);

@@ -71,6 +71,7 @@ fn hive(id: u32, dying: bool, terrain: &TerrainGrid, objects: &TerrainObjectTabl
     .unwrap();
     if dying {
         emitter.enter_dying_slot0();
+        emitter.enter_dead();
         emitter.arm_wreck_suction();
         emitter.advance_wreck_timer(6_000_000);
     }

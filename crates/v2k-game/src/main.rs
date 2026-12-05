@@ -408,9 +408,10 @@ fn campaign_saved_world_count(progress: &PlayerCampaignProgress) -> i32 {
         .count() as i32
 }
 
-/// Hive lethal records completion and event 3 / `0xE4` in the active HUD.
-/// The progress map is owned by the later dead-hive exit transition.
-/// `0xC2` snapshots `FUN_004366F0` from the current level's infection census.
+/// A Hive's death branch completed the world (`FUN_004567B0`); its hint 3
+/// was queued in the walk. The progress map is owned by the later dead-hive
+/// exit transition. `0xC2` snapshots `FUN_004366F0` from the current level's
+/// infection census.
 fn record_world_complete_after_hive_death(
     notifications: &mut GameplayNotifications,
     results: &mut WorldCompleteResultsRuntime,
@@ -422,7 +423,6 @@ fn record_world_complete_after_hive_death(
     retail_tick: i32,
     world_fx: &mut WorldFx,
 ) {
-    notifications.queue_hive_destroyed_hint(retail_tick);
     // 4567B0 gates both the time stamp and 2EE70 campaign write on session 28F
     // and the retained timestamp. A failed Hive kill only opens its retry.
     if tally.stamp_fun_004567b0(abort.abort_flag_0x28f(), retail_tick) {
@@ -10039,7 +10039,7 @@ fn run_game(
                 {
                     main_base_level_abort.outer_frame_sequence.request();
                 }
-                // A Hive's forced death (a hard pair hit) with no objective left.
+                // A Hive's death branch left no Hive locked (FUN_0041D050).
                 if specialized_pass.hive_completion {
                     record_world_complete_after_hive_death(
                         &mut gameplay_notifications,
@@ -11042,20 +11042,11 @@ fn run_game(
                                     retail_tick as i32,
                                     &mut gameplay_notifications,
                                 );
+                                // The Hive's next walk runs its death branch:
+                                // hint 3 and the world's completion.
                                 if let CheckedProjectileDamageOutcome::HiveDeathStarted(started) =
                                     outcome
                                 {
-                                    record_world_complete_after_hive_death(
-                                        &mut gameplay_notifications,
-                                        &mut world_complete_results,
-                                        &mut main_base_level_abort,
-                                        &mut player_campaign_progress,
-                                        em,
-                                        &mut world_complete_tally,
-                                        cache.level_terrain(),
-                                        retail_tick as i32,
-                                        world_fx,
-                                    );
                                     apply_ordinary_hive_death_burst_and_radial(
                                         OrdinaryHiveDeathFrame {
                                             extra_lives: RetailRuntimeValue::Known(

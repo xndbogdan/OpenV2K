@@ -1018,8 +1018,10 @@ ten scatter attempts whose two particle class bytes are both `0x10`, the usual
 class-18 above-sea tail (or class 45/46 underwater tail), and one randomized
 sound 62; unlike the player-wreck caller it has no second fixed-rate sound.
 The radial template is inner radius `0x200`, outer radius `0x400`, impulse
-`200`, damage channels `[1,4]`, amounts `[10000,8000]`, followed by source
-type 67 and the live Hive handle. These values are exposed as a pure plan for
+`200`, damage channels `[1,3]`, amounts `[8000,8000]` (the exe's bytes and the
+2026-12-05 lab run), followed by source type 67 and the live Hive handle. The
+Hive's next `FUN_0041BEB0` visit runs its death branch with its own
+`[1,4]`/`[10000,8000]` template ([hive wreck](HIVE_WRECK.md)). These values are exposed as a pure plan for
 an already-admitted Hive allocation; allocation identity and publication stay
 with the external live transaction. The generic `FUN_00440950` presentation
 helper is now reusable without the player-only cue.

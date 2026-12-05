@@ -151,6 +151,7 @@ fn missing_actor_resources_keep_native_custody_while_hive_final_ejection_restore
         let emitter = parent.authored_radial_emitter.as_mut().unwrap();
         emitter.restore_birth_runtime(runtime);
         emitter.enter_dying_slot0();
+        emitter.enter_dead();
         emitter.arm_wreck_suction();
         emitter.advance_wreck_timer(6_000_000);
         let mut scheduler = SpecializedActorTaskScheduler::new();

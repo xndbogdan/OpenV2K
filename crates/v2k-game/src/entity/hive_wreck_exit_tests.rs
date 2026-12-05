@@ -160,6 +160,10 @@ fn native_hive_models_route_through_their_actual_static_marker_subtypes() {
             None
         );
         let emitter = hive.authored_radial_emitter.as_mut().unwrap();
+        assert!(!emitter.wreck_contact_enabled());
+        // The next walk's death branch clears the word and arms the suction.
+        emitter.enter_dead();
+        emitter.arm_wreck_suction();
         assert!(!emitter.wreck_suction_ready());
         emitter.advance_wreck_timer(6_000_001);
         assert!(emitter.wreck_suction_ready());

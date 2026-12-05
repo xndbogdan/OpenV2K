@@ -109,8 +109,10 @@ impl EntityManager {
 /// `1BEB0`'s two death branches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum HiveWalkDeath {
-    /// Sub-N `+44` (a hard pair hit): the walk's own burst and radial.
-    Forced,
+    /// A nonzero controller word with Sub-N `+44` latched (a hard pair hit)
+    /// or health at or below zero (a kill since the last walk): the walk's own
+    /// burst and radial. `locked`: the word was 1, which `FUN_0041D050` counts.
+    Branch { forced: bool, locked: bool },
     /// A controller word already zero on a body not yet dying: `10C10`.
     Wreck,
 }
@@ -120,15 +122,39 @@ impl EntityManager {
     pub(crate) fn hive_walk_death_due(&self, entity_id: u32) -> Option<HiveWalkDeath> {
         let entity = self.entities.iter().find(|entity| entity.id == entity_id)?;
         let emitter = entity.authored_radial_emitter.as_ref()?;
-        if !emitter.behavior_enabled() || emitter.dying_slot0() {
-            None
-        } else if emitter.controller_state() == 0 {
-            Some(HiveWalkDeath::Wreck)
-        } else {
-            matches!(entity.sub_n_runtime,
-                RetailRuntimeValue::Known(Some(runtime)) if runtime.forced_death_requested())
-            .then_some(HiveWalkDeath::Forced)
+        if !emitter.behavior_enabled() {
+            return None;
         }
+        if emitter.controller_state() == crate::entity_emitters::HIVE_CONTROLLER_DEAD {
+            return (!emitter.dying_slot0()).then_some(HiveWalkDeath::Wreck);
+        }
+        let forced = matches!(entity.sub_n_runtime,
+            RetailRuntimeValue::Known(Some(runtime)) if runtime.forced_death_requested());
+        let dead =
+            matches!(entity.collision.health_raw, RetailRuntimeValue::Known(health) if health <= 0);
+        (forced || dead).then_some(HiveWalkDeath::Branch {
+            forced,
+            locked: emitter.controller_state() == crate::entity_emitters::HIVE_CONTROLLER_LOCKED,
+        })
+    }
+
+    /// `FUN_0041D050`: with no objective hostile, every Hive still locked
+    /// unlocks (its next walk announces it); with one, whether any is locked.
+    pub(crate) fn release_locked_hives(&mut self, hostile: bool) -> bool {
+        for emitter in self
+            .entities
+            .iter_mut()
+            .filter(|entity| entity.capability_flags & 0x10 != 0)
+            .filter_map(|entity| entity.authored_radial_emitter.as_mut())
+        {
+            if emitter.controller_state() == crate::entity_emitters::HIVE_CONTROLLER_LOCKED {
+                if hostile {
+                    return true;
+                }
+                emitter.release_lock();
+            }
+        }
+        false
     }
 
     /// One live-list callback prefix over the caller's terrain view; each
@@ -160,7 +186,10 @@ impl EntityManager {
         }) else {
             return Ok(());
         };
-        let forced = self.hive_walk_death_due(entity_id) == Some(HiveWalkDeath::Forced);
+        let branch = matches!(
+            self.hive_walk_death_due(entity_id),
+            Some(HiveWalkDeath::Branch { .. })
+        );
         if !self.entities[index]
             .authored_radial_emitter
             .as_ref()
@@ -205,11 +234,11 @@ impl EntityManager {
                             mode,
                             source_position_raw: position_raw,
                             source_id,
-                            health: if dying {
-                                HiveComponentHealth::Dying
-                            } else if forced {
+                            health: if branch {
                                 health_raw = 0;
                                 HiveComponentHealth::Forced
+                            } else if dying {
+                                HiveComponentHealth::Dying
                             } else {
                                 let RetailRuntimeValue::Known(Some(sub_n)) =
                                     &mut entity.sub_n_runtime
@@ -569,12 +598,8 @@ impl EntityManager {
                 RetailRuntimeValue::Known(None);
         }
         entity.publish_hive_radial_slot0(HiveRadialTaskState::dying());
-        let wreck_contact = hive_wreck_contact_origin(entity).is_some();
         if let Some(emitter) = entity.authored_radial_emitter.as_mut() {
             emitter.enter_dying_slot0();
-            if wreck_contact {
-                emitter.arm_wreck_suction();
-            }
         }
         Ok(Some(HiveGenericDeath {
             blast: crate::hive_death::HiveDeathBlast {

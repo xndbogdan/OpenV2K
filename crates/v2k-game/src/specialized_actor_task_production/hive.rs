@@ -89,7 +89,7 @@ pub(super) type HiveVisitHost<'a> = dyn FnMut(
 #[derive(Debug, Default, Clone, Copy)]
 pub(super) struct HiveWalkDeathOutcome {
     pub terrain_changed: bool,
-    /// `4568B0(3)`/`4567B0`: the world is complete.
+    /// `4567B0`: `FUN_0041D050` left no Hive locked, so the world is complete.
     pub completion: bool,
 }
 
@@ -101,12 +101,12 @@ pub(super) fn run_hive_walk_death(
     frame: crate::main_base_abort_production::GenericDeathFrame<'_>,
 ) -> Result<HiveWalkDeathOutcome, String> {
     let mut outcome = HiveWalkDeathOutcome::default();
-    if due == HiveWalkDeath::Wreck {
+    let HiveWalkDeath::Branch { forced, locked } = due else {
         outcome.terrain_changed =
             crate::main_base_abort_production::run_generic_death(hive_id, frame)
                 .map_err(|block| format!("{block:?}"))?;
         return Ok(outcome);
-    }
+    };
     let crate::main_base_abort_production::GenericDeathFrame {
         entities,
         resources,
@@ -118,9 +118,14 @@ pub(super) fn run_hive_walk_death(
         retail_tick,
         extra_lives,
     } = frame;
-    // A forced death completes the world only with no objective left.
-    outcome.completion =
-        crate::hive_controller::objective_hostile_present(entities.iter_all()) == Ok(false);
+    let hostile = crate::hive_controller::objective_hostile_present(entities.iter_all())
+        .map_err(|block| format!("{block:?}"))?;
+    if !forced || !hostile {
+        notifications.queue_hive_destroyed_hint(retail_tick as i32);
+        // FUN_0041D050 runs before the branch clears this Hive's word, so a
+        // Hive still locked (a completed world's, killed at load) counts.
+        outcome.completion = !(hostile && locked) && !entities.release_locked_hives(hostile);
+    }
     let hive = entities
         .iter_all()
         .find(|entity| entity.id == hive_id)
@@ -144,9 +149,9 @@ pub(super) fn run_hive_walk_death(
         .model_in_slot(crate::entity_collision_state::active_model_slot_from_state_flags(slot_bits))
         .ok_or("active model")?;
     world_fx.queue_networked_positional_sound_raw(sound.into(), hive.position_raw());
-    let radial = crate::hive_death::apply_hive_death_burst_and_radial(
+    let radial = crate::hive_death::apply_hive_walk_death_burst_and_radial(
         crate::hive_death::HiveDeathBlastFrame {
-            entities,
+            entities: &mut *entities,
             cache: resources,
             world_fx,
             static_damage,
@@ -163,6 +168,14 @@ pub(super) fn run_hive_walk_death(
             model_after: model,
         },
     );
+    if entities.hive_has_mouth(hive_id) {
+        if let Some(emitter) = entities
+            .entity_mut(hive_id)
+            .and_then(|hive| hive.authored_radial_emitter.as_mut())
+        {
+            emitter.arm_wreck_suction();
+        }
+    }
     radial
         .static_outcomes
         .map_err(|block| format!("{block:?}"))?;
