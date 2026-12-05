@@ -1450,6 +1450,11 @@ impl Renderer for GlRenderer {
         }
     }
 
+    fn queue_native_sprite_quad(&mut self, id: u32, corners: [(i32, i32); 4], key: i32) {
+        let corners = corners.map(|corner| self.physical(corner));
+        self.scene.queue_native_sprite_quad(id, corners, key);
+    }
+
     fn create_texture(&mut self, rgba: &[u8], width: u32, height: u32) -> Option<TextureId> {
         self.scene.create_texture(rgba, width, height)
     }

@@ -1169,6 +1169,15 @@ pub trait Renderer {
     /// stretched over the four corners.
     fn draw_native_sprite_quad(&mut self, _id: u32, _corners: [(i32, i32); 4]) {}
 
+    /// [`Self::draw_native_sprite_quad`] as a record keyed `key` in the
+    /// scene's sorted queue, which frees the record once drained. Backends
+    /// without that queue draw it now.
+    fn queue_native_sprite_quad(&mut self, id: u32, corners: [(i32, i32); 4], key: i32) {
+        let _ = key;
+        self.draw_native_sprite_quad(id, corners);
+        self.destroy_texture(TextureId(id));
+    }
+
     /// Publish the retained world viewport words for producers that
     /// transform natively. Scene boundaries do not clear it; callers pass
     /// `None` when the scene has no native viewport.

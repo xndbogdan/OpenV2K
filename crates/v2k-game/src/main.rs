@@ -243,7 +243,7 @@ use v2k_render::{
     ControllerLayout, ExternalFrameMode, FrameCaptureSource, GameConfig, GameEvent, GameWindow,
     ModelDepthFade, ModelNearClip, MusicPlayer, NativePalette, NativeSprite, NativeTexels,
     PointerMode, ProjectionEffect, RenderScene, Renderer, RendererChoice, SoundManager, SpriteFog,
-    TextureId, ViewPinMode, WindowMode, WorldSprite, WorldSpriteBlend, HALF_ADDITIVE_ALPHA,
+    ViewPinMode, WindowMode, WorldSprite, WorldSpriteBlend, HALF_ADDITIVE_ALPHA,
 };
 
 /// Sea-plane tint for the translucent water pass. A flat sea blue stands in
@@ -1052,8 +1052,9 @@ fn draw_prepared_full_frame_sprite_command(
         },
     });
     if let Some(id) = native {
-        renderer.draw_native_sprite_quad(id, corners);
-        renderer.destroy_texture(TextureId(id));
+        // Key zero in the scene's sorted queue: after the world's positive
+        // keys, before Klaus's group at -2561.
+        renderer.queue_native_sprite_quad(id, corners, 0);
     } else {
         renderer.draw_material_sprite_quad(
             &sprite.rgba,
@@ -7563,8 +7564,8 @@ fn run_game(
                     .expect("closing leg world entity manager");
                 if !leg_done {
                     // The world stays drawn under the closing morph. Klaus is
-                    // queued geometry, so the exit's flash sequence (key zero)
-                    // covers him too.
+                    // queued geometry: the exit's flash sequence (key zero)
+                    // sorts before his group (-2561), so he covers it.
                     let prepared_full_frame_sprite = prepare_full_frame_sprite_command(
                         &*renderer,
                         &session.cache,
@@ -7606,8 +7607,6 @@ fn run_game(
                         },
                     );
                     if let Some(command) = prepared_full_frame_sprite.as_ref() {
-                        // Klaus's queued geometry drains before the flash's key zero.
-                        renderer.begin_scene(RenderScene::Menu);
                         draw_prepared_full_frame_sprite_command(renderer.as_mut(), command);
                     }
                 }
@@ -15735,8 +15734,8 @@ fn finish_opening_cinematic_frame(
     presentation: OpeningCinematicPresentation<'_>,
     full_frame_sprite: Option<&PreparedFullFrameSpriteCommand>,
 ) {
-    // Klaus is geometry in the world's sorted queue: his positive outer
-    // key drains before 53410's key zero. Captions/emblem are later overlays.
+    // 53410's key zero sorts before Klaus's outer group (-2561) in the
+    // world's queue. Captions/emblem are later overlays.
     let closing_leg = matches!(
         presentation,
         OpeningCinematicPresentation::ClosingLeg { .. }

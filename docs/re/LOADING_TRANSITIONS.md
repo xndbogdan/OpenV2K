@@ -595,8 +595,11 @@ has flags `0x04` (masked); `0x228..=0x22C` have flags `0x14` (additive).
 
 The mode pump's `493FA0 -> 493F50` order places this presentation consumer
 after simulation, so a simulation producer first appears in that same frame.
-Its signed queue key zero sorts after positive-depth world geometry/effects
-and Klaus, while captions and gameplay HUD belong to later passes. Intro2
+Its signed queue key zero sorts after positive-depth world geometry and
+effects and before Klaus's group (`-2561`), so he covers it: after an
+Intro2 skip the lab's pass 807 shows his first cover polygons black over
+the flash's last entry. Captions and gameplay HUD belong to later passes.
+The port queues the flash at key zero in the same queue. Intro2
 preserves this boundary and composition. The legacy Playing adapter still
 prepares before simulation, delaying its producers by one frame; that host
 timing remains open. Both backends implement the masked/additive operations;

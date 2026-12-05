@@ -572,6 +572,10 @@ impl Renderer for SoftwareRenderer {
         self.draw_now(FillSlot::TexturedQuad, &quad_packet(corners, id), None);
     }
 
+    fn queue_native_sprite_quad(&mut self, id: u32, corners: [(i32, i32); 4], key: i32) {
+        self.scene.queue_native_sprite_quad(id, corners, key);
+    }
+
     fn destroy_texture(&mut self, id: TextureId) {
         self.flush();
         self.scene.destroy_material(id.0 as MaterialId);

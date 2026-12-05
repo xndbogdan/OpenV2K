@@ -586,6 +586,24 @@ impl SceneQueue {
         self.queued = true;
     }
 
+    /// A registered record queued as one textured quad keyed `key`; the
+    /// queue frees it once drained.
+    pub(crate) fn queue_native_sprite_quad(
+        &mut self,
+        id: MaterialId,
+        corners: [(i32, i32); 4],
+        key: i32,
+    ) {
+        self.settle_models();
+        self.transient.push(id);
+        let packet = quad_packet(corners, id);
+        match self.queue.push(key, FillSlot::TexturedQuad, packet.len()) {
+            Ok(payload) => payload[..packet.len()].copy_from_slice(&packet),
+            Err(error) => self.report_model_error(Err(error)),
+        }
+        self.queued = true;
+    }
+
     /// Finish every running painter program and close an ordered run:
     /// another producer queues next, or the queue drains.
     pub(crate) fn settle_models(&mut self) {
@@ -784,6 +802,30 @@ mod tests {
 
     fn pixel(rgba: [u8; 4]) -> OwnedMaterial {
         OwnedMaterial::raw_from_rgba(&rgba, 1, 1, 0)
+    }
+
+    #[test]
+    fn the_full_frame_flash_at_key_zero_drains_before_klaus() {
+        // FUN_00453410's flash (key 0) and Klaus's outer group (-2561)
+        // share the world's sorted queue: he is painted over the flash.
+        let mut scene = SceneQueue::new([640, 480], crate::software::WORLD_ARENA_BYTES);
+        scene.begin_scene(RenderScene::World);
+        let klaus = scene.materials.insert(pixel([0, 0, 0, 255]));
+        let flash = scene.materials.insert(pixel([255, 255, 255, 255]));
+        let corners = rect_corners(0, 0, 640, 480);
+        scene.queue_native_sprite_quad(klaus, corners, -2561);
+        scene.queue_native_sprite_quad(flash, corners, 0);
+        let mut drawn = Vec::new();
+        scene.drain(|_, payload, _, _| {
+            drawn.push(MaterialId::from_le_bytes(
+                payload[0x10..0x14].try_into().unwrap(),
+            ))
+        });
+        assert_eq!(drawn, [flash, klaus]);
+        assert!(
+            scene.materials.get(flash).is_none(),
+            "the queue frees its records"
+        );
     }
 
     #[test]
