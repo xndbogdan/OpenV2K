@@ -1582,6 +1582,9 @@ fn general_pair_hold(
                 || current.velocity_raw() != body.velocity_raw)
             && !general_body_custody(current)
             && !owned_materialiser(frame.entities, current.id)
+            // Killed earlier in the walk (a meteor by an earlier pair's hit):
+            // 11AD0 has no dying test, so 12760 still moves the corpse.
+            && !is_cleared_corpse(current)?
             && Some(current.id) != possessed
             && Some(current.id) != craft
             // A copy needs no owner, and a peer pair lends the craft.

@@ -332,11 +332,98 @@ fn late_meteor_contact_keeps_scheduler_custody_when_radial_suffix_is_blocked() {
 /// (sound 62, its radial, then BAC0's deferred destroy).
 #[v2k_test_support::retail_test]
 fn peasant_meteor_pair_kills_the_meteor_inside_the_hit() {
-    use crate::common_mover::type9_attitude::Type9BodyBasis;
+    let Some(mut fixture) = ContactFixture::new() else {
+        return;
+    };
+    peasant_kills_meteor(&mut fixture);
+}
+
+/// G114: the meteor killed above still has its own walk later in the frame.
+/// Its death leaves 11AD0's eligibility bits alone, so the walk visits the
+/// Factory it touches, and 12760 pushes the ownerless corpse.
+#[v2k_test_support::retail_test]
+fn a_meteor_killed_earlier_in_the_frame_still_meets_a_factory() {
     use crate::intro2_type17::pair::{Type17PairOutcome, Type17PairStage};
     let Some(mut fixture) = ContactFixture::new() else {
         return;
     };
+    let meteor = peasant_kills_meteor(&mut fixture);
+    assert_eq!(fixture.scheduler.adopt_intro2_type66(&fixture.manager), 2);
+    let factory = fixture
+        .manager
+        .iter_all()
+        .find(|entity| entity.authored_spawn_index == Some(36))
+        .unwrap()
+        .id;
+    let order = fixture.manager.retail_live_order_ids().collect::<Vec<_>>();
+    let at = |id| order.iter().position(|&x| x == id).unwrap();
+    assert!(at(meteor) < at(factory), "the corpse is the subject");
+    let corpse = fixture.manager.entity_mut(meteor).unwrap();
+    corpse.collision.subject_scan_gate_at_0x70 = RetailRuntimeValue::Known(0);
+    let center = corpse.position_raw();
+    let entity = fixture.manager.entity_mut(factory).unwrap();
+    // The constructed Factory's word: pair-eligible.
+    entity.collision.state_flags_at_0x08 = RetailStateWord::exact(0x0f02_8805);
+    let touching = (0..4000i16).step_by(50).any(|dx| {
+        fixture
+            .manager
+            .entity_mut(factory)
+            .unwrap()
+            .set_position_raw([center[0].wrapping_add(dx), center[1], center[2]]);
+        let find = |id| fixture.manager.iter_all().find(|e| e.id == id).unwrap();
+        let (subject, candidate) = (find(meteor), find(factory));
+        let entry = crate::player_active_contact::active_pair_body_from_entity(
+            subject,
+            &fixture.session.cache,
+        );
+        crate::player_active_contact::classify_oriented_active_pair_contact(
+            crate::player_active_contact::OrientedActivePairContactRequest {
+                subject,
+                candidate,
+                subject_entry: &entry,
+                retail_tick: 145,
+            },
+            &fixture.session.cache,
+        )
+        .is_ok_and(|contact| contact.is_some_and(|c| c.penetration_raw >= 16))
+    });
+    assert!(touching, "the Factory never touches the corpse");
+    let result = crate::intro2_type17::pair::resolve_type17_active_contacts(
+        &mut Intro2ContactFrame {
+            entities: &mut fixture.manager,
+            resources: &mut fixture.session.cache,
+            world_fx: &mut fixture.fx,
+            static_damage: &mut fixture.damage,
+            notifications: &mut fixture.notifications,
+            retail_tick: 146,
+            actor_tasks: &mut fixture.scheduler,
+        },
+        meteor,
+        crate::intro2_type17::pair::CaptureFeedbackPolicy::Cinematic,
+    );
+    assert!(result.general_stop_lines().is_empty(), "{result:?}");
+    let Type17PairOutcome::Resolved { visits } = &result else {
+        panic!("{result:?}")
+    };
+    let visit = visits
+        .iter()
+        .find(|visit| visit.candidate_id == factory)
+        .unwrap_or_else(|| panic!("{result:?}"));
+    assert!(
+        matches!(visit.stages.last(), Some(Type17PairStage::Physical { .. })),
+        "{result:?}"
+    );
+    // The corpse's 15040 finds it already dying: no second death.
+    assert_eq!(
+        fixture.manager.pending_actor_deferred_destroy_ids(),
+        [meteor]
+    );
+}
+
+/// The peasant's hit above; returns the dead meteor's id.
+fn peasant_kills_meteor(fixture: &mut ContactFixture) -> u32 {
+    use crate::common_mover::type9_attitude::Type9BodyBasis;
+    use crate::intro2_type17::pair::{Type17PairOutcome, Type17PairStage};
     assert!(fixture.scheduler.adopt_intro2_type9(&mut fixture.manager) > 0);
     let owners = fixture.scheduler.registered_len();
     let meteor = fixture
@@ -465,4 +552,5 @@ fn peasant_meteor_pair_kills_the_meteor_inside_the_hit() {
         fixture.manager.pending_actor_deferred_destroy_ids(),
         [meteor]
     );
+    meteor
 }
