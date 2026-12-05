@@ -2306,6 +2306,10 @@ impl Entity {
                 if let Some(aim) = &self.intro2_flyer_aim_runtime {
                     vars.dynamic[4] = i32::from(aim.weapon_var_raw());
                 }
+                // The wreck model's word 7, which 447280 zeroed.
+                if let Some(wreck) = flyer.craft_wreck {
+                    vars.dynamic[7] = i32::from(wreck.death.control_output_7_raw());
+                }
             }
             if let Some(selectors) = crate::intro2_flyers_live::flyer_sub_k(flyer.entity_type) {
                 for (selector, value) in selectors.into_iter().zip(flyer.sub_k_output_raw) {

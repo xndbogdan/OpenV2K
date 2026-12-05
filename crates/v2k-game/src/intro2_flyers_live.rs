@@ -477,6 +477,17 @@ pub struct Intro2FlyerFrameOwner {
     pub fan_var_raw: i16,
     /// The type's shared Sub-G `+0x1C` once `FUN_00401BB0` wrote it.
     pub sub_g_target_limit_raw: Option<i32>,
+    /// Phase 4's craft once dead: what `FUN_00447280` left it.
+    pub craft_wreck: Option<CraftWreck>,
+}
+
+/// `FUN_00447280` on phase 4's craft: slot 0's 3000 ms timed object with
+/// word 7 (`FUN_004476F0`), and the controller's `+208` burst clock, which
+/// only the Dying bounce's contacts (`FUN_00447AF0`) read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CraftWreck {
+    pub death: crate::player_hull::PlayerDeathLifecycle,
+    pub next_burst_retail_tick: i32,
 }
 
 /// The authored Intro2 subset and a native zero-record flyer keep distinct
@@ -695,6 +706,7 @@ fn publish_flyer_behavior_phase(
         anchor_raw: entity.position_raw(),
         fan_var_raw: 0,
         sub_g_target_limit_raw: None,
+        craft_wreck: None,
     });
     // Native birth policy for retail's unwritten heap word +B2:
     // initialize the transient callback-mass offset deterministically once.
@@ -1152,6 +1164,12 @@ pub enum Intro2FlyerSchedulerProductionOutcome {
         entity_id: u32,
         reason: Intro2FlyerSchedulerProductionDrop,
     },
+    /// The dead craft's slot-0 timed object; `expired` when it ran out and
+    /// the Dying bounce's next frame retired the body (`FUN_004478E0`).
+    CraftWreckVisit {
+        entity_id: u32,
+        expired: bool,
+    },
 }
 
 impl Intro2FlyerSchedulerProductionOutcome {
@@ -1165,7 +1183,8 @@ impl Intro2FlyerSchedulerProductionOutcome {
             | Self::Type14Visit { entity_id, .. }
             | Self::Type41Visit { entity_id, .. }
             | Self::Blocked { entity_id, .. }
-            | Self::Dropped { entity_id, .. } => *entity_id,
+            | Self::Dropped { entity_id, .. }
+            | Self::CraftWreckVisit { entity_id, .. } => *entity_id,
         }
     }
 }
@@ -1266,7 +1285,13 @@ pub(crate) fn flyer_identity_authenticates(entity: &Entity) -> bool {
         // A peer's copy shows the models its owner's records name.
         && (entity.is_network_remote()
             || entity.model_slots == expected.1.map(|model| Some(usize::from(model)))
-                && entity.model_index == Some(usize::from(expected.1[0])))
+                // The craft's wreck shows slot 1 or 3; every other flyer
+                // has one model in all four.
+                && entity.model_index
+                    == match entity.collision.active_model_slot() {
+                        RetailRuntimeValue::Known(slot) => Some(usize::from(expected.1[slot])),
+                        RetailRuntimeValue::Unresolved => Some(usize::from(expected.1[0])),
+                    })
         && owner.entity_type == entity.entity_type
         && matches!(
             entity.sub_g_06070_runtime,

@@ -13084,6 +13084,18 @@ fn run_game(
                             .camera
                             .follow_subject(subject, gameplay_chase_terrain(&session.cache));
                     }
+                    // FUN_0044FFA0's controller check: a row with a player
+                    // (FUN_00450390) whose craft is gone, its wreck retired,
+                    // leaves through FUN_00450980 and FUN_0044FEB0.
+                    if scene
+                        .attract
+                        .as_ref()
+                        .and_then(|attract| attract.row())
+                        .is_some_and(|row| row.has_player())
+                        && em.attract_craft_id().is_none()
+                    {
+                        attract_exit = true;
+                    }
                 }
                 // FUN_00450CC0, after the gameplay frame.
                 if let Some(net) = network_game.as_mut() {

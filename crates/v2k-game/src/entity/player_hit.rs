@@ -220,7 +220,7 @@ pub(super) struct PlayerDyingPlan {
     sea_level_raw: Option<i16>,
 }
 
-fn known<T>(
+pub(super) fn known<T>(
     value: RetailRuntimeValue<T>,
     name: &'static str,
 ) -> Result<T, PlayerCheckedDamageBlock> {

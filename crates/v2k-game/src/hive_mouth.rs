@@ -3,7 +3,8 @@
 //! ([`EntityManager::body_in_hive_mouth`]) is swallowed by a dying Hive
 //! ([`EntityManager::apply_hive_mouth_swallows`]); on a live Hive it dies
 //! first if it lacks capability bit 3 (`FUN_00410C10`: the player's craft
-//! among them, which starts the player's death), and then every one of them
+//! among them, which starts the player's death, and phase 4's, which dies
+//! the same way), and then every one of them
 //! is thrown back out of the mouth (`FUN_0041C830`, the ejection a newborn
 //! takes): recorded in one of the Hive's two slots for half a second without
 //! `0x8000`, set beside the mouth on the terrain and launched upward. The
@@ -149,19 +150,23 @@ pub fn apply_hive_mouth(hive: u32, frame: HiveMouthFrame<'_>) -> HiveMouthPass {
                         .push(blocked(LiveHiveMouthBlock::StateUnresolved)),
                     // FUN_00410C10's entry: nothing for a remote or dying body.
                     RetailRuntimeValue::Known(0) => {
-                        let killed = if entities.player().is_some_and(|p| p.id == body) {
-                            kill_craft(
-                                entities,
-                                PlayerCheckedDamageFrame {
-                                    tasks: &mut *scheduler,
-                                    hull: &mut *player_hull,
-                                    resources: &*resources,
-                                    world_fx: &mut *world_fx,
-                                    retail_tick,
-                                    notifications: &mut *notifications,
-                                    extra_lives,
-                                },
-                            )
+                        let player = entities.player().is_some_and(|p| p.id == body);
+                        let killed = if player || entities.attract_craft_id() == Some(body) {
+                            let frame = PlayerCheckedDamageFrame {
+                                tasks: &mut *scheduler,
+                                hull: &mut *player_hull,
+                                resources: &*resources,
+                                world_fx: &mut *world_fx,
+                                retail_tick,
+                                notifications: &mut *notifications,
+                                extra_lives,
+                            };
+                            // Phase 4's craft dies the same death.
+                            if player {
+                                kill_craft(entities, frame)
+                            } else {
+                                entities.kill_attract_craft(body, frame)
+                            }
                             .map_err(LiveHiveMouthBlock::PlayerDeath)
                         } else {
                             run_generic_death(

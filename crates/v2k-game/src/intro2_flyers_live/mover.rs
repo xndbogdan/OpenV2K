@@ -519,6 +519,7 @@ mod tests {
                 anchor_raw: [0; 3],
                 fan_var_raw: 0,
                 sub_g_target_limit_raw: None,
+                craft_wreck: None,
             },
             sub_g_runtime: sub_g,
             target_private,

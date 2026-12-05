@@ -430,3 +430,127 @@ fn a_hives_mouth_takes_its_placed_height() {
     assert_eq!(entity.position_raw(), [23552, -3072, -22016]);
     assert_eq!(manager.live_hive_mouth(hive), Some(MOUTH24));
 }
+
+/// Retail's lab, attract row 10 (world 24) pass 45403: the demo craft moved
+/// `0x100` below the live Hive's mouth dies on the Hive's visit as the
+/// player's craft does (`FUN_00410C10`, `FUN_0040DB80`, `FUN_00447280`: the
+/// burst and the controller's seed take two words, then D9, which
+/// `FUN_00456900` refuses) and is thrown out (`FUN_0041C830`: three words).
+/// Its slot-0 timed object then runs out on the visit 151 ticks later
+/// (`FUN_004478E0` stages it), and the walk's sweep frees it.
+#[v2k_test_support::retail_test]
+fn a_live_hives_mouth_kills_the_attract_craft_as_the_players() {
+    use crate::intro2_flyers_live::{
+        tick_intro2_flyer_scheduler_owner, Intro2FlyerFrame, Intro2FlyerSchedulerOwner,
+        Intro2FlyerSchedulerProductionOutcome,
+    };
+    let (mut session, mut manager, mut world_fx, craft, hive) = world24();
+    let owner = Intro2FlyerSchedulerOwner::adopt_published(
+        manager
+            .iter_all()
+            .find(|entity| entity.id == craft)
+            .unwrap(),
+    )
+    .unwrap();
+    manager
+        .entity_mut(craft)
+        .unwrap()
+        .set_motion_raw([MOUTH24[0], MOUTH24[1] - 0x100, MOUTH24[2]], [0; 3]);
+    world_fx.set_shared_retail_random_state(0x691B_6DF9);
+    let mut hull = PlayerHull::default();
+    let pass = apply_hive_mouth(
+        hive,
+        HiveMouthFrame {
+            entities: &mut manager,
+            resources: &mut session.cache,
+            static_damage: &mut StaticDamageScheduler::new(),
+            player_hull: &mut hull,
+            world_fx: &mut world_fx,
+            scheduler: &mut SpecializedActorTaskScheduler::new(),
+            notifications: &mut GameplayNotifications::new(),
+            retail_tick: 35820,
+            elapsed_us: 40_000,
+            extra_lives: 0,
+            session_aborted: false,
+        },
+    );
+    assert_eq!(
+        pass.events,
+        [
+            HiveMouthEvent::Killed { hive, body: craft },
+            HiveMouthEvent::Ejected {
+                hive,
+                body: craft,
+                outcome: HiveEjectionOutcome::Launched { slot_index: 0 }
+            }
+        ]
+    );
+    // 410C10's entry, then 41C830's exit.
+    assert_eq!(world_fx.shared_retail_random_state(), 0x6B1B_DD1C);
+    assert_eq!(
+        motion(&manager, craft),
+        (
+            [23808, -2672, -21148].map(|word: i16| word as u16),
+            [-151, 850, 27],
+            [0x8000, 0, 0]
+        )
+    );
+    // Retail's state word 0x00278825 -> 0x00274825.
+    assert_eq!(
+        state(&manager, craft, 0xC000),
+        RetailRuntimeValue::Known(DYING_STATE_BIT)
+    );
+    let entity = manager
+        .iter_all()
+        .find(|entity| entity.id == craft)
+        .unwrap();
+    assert_eq!(entity.collision.health_raw, RetailRuntimeValue::Known(0));
+    let RetailRuntimeValue::Known(Some(context)) = entity.current_behavior_context else {
+        panic!("style");
+    };
+    assert_eq!(context.active_style().style_address(), 0x004C_DAA8);
+    assert_eq!(entity.model_index, entity.model_in_slot(1));
+    assert!(!hull.dying);
+
+    // The wreck's visits: slot 0's 3000 ms run out, then 4478E0 stages it.
+    let mut owner = Some(owner);
+    let mut visits = 0;
+    let mut tick = 35820;
+    let mut expired = false;
+    while let Some(current) = owner.take() {
+        tick += 1;
+        visits += 1;
+        assert!(visits < 200, "the wreck never expired");
+        let result = tick_intro2_flyer_scheduler_owner(
+            &mut manager,
+            current,
+            Intro2FlyerFrame {
+                resources: &session.cache,
+                elapsed_micros: 20_000,
+                global_elapsed_micros: 20_000,
+                retail_tick: tick,
+            },
+            &mut world_fx,
+        );
+        match result.outcome {
+            Intro2FlyerSchedulerProductionOutcome::CraftWreckVisit { expired: now, .. } => {
+                expired = now
+            }
+            Intro2FlyerSchedulerProductionOutcome::SchedulerWaiting { .. } => {}
+            other => panic!("visit {visits}: {other:?}"),
+        }
+        owner = result.retained_owner;
+    }
+    assert!(expired);
+    // Retail's demo went to the frontend 151 ticks after this death.
+    assert_eq!(visits, 151);
+    let entity = manager
+        .iter_all()
+        .find(|entity| entity.id == craft)
+        .unwrap();
+    assert_eq!(entity.rotation_heading_pitch_roll_raw(), [-0x8000, 0, 0]);
+    assert!(manager
+        .cleanup_pending_actor_deferred_destroys()
+        .contains(&craft));
+    assert_eq!(manager.attract_craft_id(), None);
+}
