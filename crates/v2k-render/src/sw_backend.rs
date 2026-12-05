@@ -43,14 +43,14 @@ use crate::software::{
 
 /// ESP at a fill-slot handler's first instruction while the world queue
 /// drains. Only its high sixteen bits reach pixels (the `00478510` dither
-/// seed). A TTD-recorded launch entered every handler at `0x001AFDEC`; the
-/// recorder raises the main thread's stack by one 64 KiB page, so an
-/// ordinary launch is taken to be one page lower. That page is inferred,
-/// not measured.
-const HANDLER_ESP: u32 = 0x0019_FDEC;
+/// seed). A TTD-recorded launch entered every handler at `0x001AFDEC`, and an
+/// ordinary launch (the scenario lab's, a plain process start) draws on the
+/// same page: its New Game frame at pass 6000 matches the port's on this
+/// page and differs in a quarter of the near ground's pixels on `0x0019`.
+const HANDLER_ESP: u32 = 0x001A_FDEC;
 
 /// `V2K_SOFTWARE_HANDLER_ESP` (hexadecimal) replaces [`HANDLER_ESP`], for
-/// comparing frames with a recorded launch (`0x001AFDEC`).
+/// comparing frames with a launch on another stack page.
 fn handler_esp(value: Option<&str>) -> u32 {
     value
         .map(|text| text.trim())
@@ -722,11 +722,11 @@ mod tests {
     #[test]
     fn the_handler_stack_override_reads_hexadecimal() {
         assert_eq!(handler_esp(None), HANDLER_ESP);
-        assert_eq!(handler_esp(Some("0x001AFDEC")), 0x001A_FDEC);
-        assert_eq!(handler_esp(Some(" 001afdec ")), 0x001A_FDEC);
+        assert_eq!(handler_esp(Some("0x0019FDEC")), 0x0019_FDEC);
+        assert_eq!(handler_esp(Some(" 0019fdec ")), 0x0019_FDEC);
         assert_eq!(handler_esp(Some("not a number")), HANDLER_ESP);
-        // Only the high half reaches pixels; the default keeps the page
-        // the port has always used.
-        assert_eq!(HANDLER_ESP >> 16, 0x0019);
+        // Only the high half reaches pixels: the page both measured
+        // launches (TTD's and the lab's ordinary one) drew on.
+        assert_eq!(HANDLER_ESP >> 16, 0x001A);
     }
 }

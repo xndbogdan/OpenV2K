@@ -115,9 +115,14 @@ length sees the previous primitive's entry, and the port keeps that.
   launch (Intro2) every fill handler entered at `0x001AFDEC`; with that value
   the port's terrain in Intro2's opening shot matches the recorded frames
   byte for byte, and with the previous page about a quarter of bare-terrain
-  pixels landed one shade step off. The recorder raises the main thread's
-  stack by one 64 KiB page, so the default assumes an ordinary launch at
-  `0x0019FDEC`.
+  pixels landed one shade step off. An ordinary launch draws on the same
+  page: the scenario lab starts `V2000.EXE` as a plain process, and its New
+  Game frame at Level 1 pass 6000 differs from the port's in 29,706 pixels
+  with the page `0x0019` and 5,766 with `0x001A` (the near ground's balanced
+  one-step grid goes, and most of the orb's and the radar globe's noise; the
+  rest is the foam and the radar cells, both drawn from the process random
+  stream, which parts from retail's at Intro2 tick 2). The port defaults to
+  `0x001AFDEC`.
 
 ## Scan conversion
 
@@ -475,10 +480,10 @@ span-reciprocal overrun; and the zero fog-mask state.
 ## Frame captures
 
 `V2K_SOFTWARE_FRAME_DUMP=<dir>` writes every presented software frame as a
-BMP. With the SDL dummy video driver this runs headless. When comparing with
-frames from a TTD-recorded retail launch, set
-`V2K_SOFTWARE_HANDLER_ESP=0x001AFDEC` so the dither seed uses the recorded
-stack page (see [Fixed point](#fixed-point)). To compare Intro2
+BMP. With the SDL dummy video driver this runs headless. The dither seed
+follows the handler stack page both measured launches used; a launch on
+another page can be matched with `V2K_SOFTWARE_HANDLER_ESP=<hex>` (see
+[Fixed point](#fixed-point)). To compare Intro2
 with retail, also set `V2K_NEW_GAME_AFTER_TICKS=<n>` and start from the menu
 (`--skip-intro`): the frontend confirms its default New Game after `n` ticks
 and Intro2 loads through the production Begin-Intro construction. `--level
@@ -488,8 +493,9 @@ ribbons are skipped and its lid is drawn.
 
 ## Open
 
-- An ordinary launch's stack page is inferred from the recorded one, not
-  measured; receipts use a fixed synthetic stack.
+- The stack page is measured on this machine's launches (TTD and the lab);
+  another Windows build may place the main thread's stack elsewhere.
+  Receipts use a fixed synthetic stack.
 - Particle positions come from the port's floating-point particle state,
   rounded to world words; world sprites without particle inputs still use
   an approximate quad.
