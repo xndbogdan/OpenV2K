@@ -146,7 +146,9 @@ fn native_and_replay_entries_publish_all_flags_before_the_first_actor_pass() {
         assert_eq!(
             manager.next_common_body_ordinal(),
             match entry {
-                Entry::Native => RetailRuntimeValue::Known((level.entities.len() + 1) as u16),
+                // The player's reserved ordinal (451797), the warp-marker
+                // helper's (42E570 reaches 4104B0), then one per record.
+                Entry::Native => RetailRuntimeValue::Known((level.entities.len() + 2) as u16),
                 _ => RetailRuntimeValue::Unresolved,
             }
         );
@@ -256,7 +258,13 @@ fn native_and_replay_entries_publish_all_flags_before_the_first_actor_pass() {
         // adoption precede the first Intro2 simulation, even under Klaus.
         manager.disable_authored_behavior_components();
         let mut scheduler = SpecializedActorTaskScheduler::new();
-        assert_eq!(scheduler.adopt_class0_actors(&manager), 12);
+        // The twelve flags, and the native build's warp-marker helper.
+        let class0_owners = if matches!(entry, Entry::Native) {
+            13
+        } else {
+            12
+        };
+        assert_eq!(scheduler.adopt_class0_actors(&manager), class0_owners);
         assert_eq!(scheduler.adopt_class0_actors(&manager), 0);
         let mut static_damage = StaticDamageScheduler::new();
         let mut notifications = GameplayNotifications::new();
@@ -279,7 +287,7 @@ fn native_and_replay_entries_publish_all_flags_before_the_first_actor_pass() {
                 &mut notifications,
             );
             assert!(pass.block.is_none(), "{entry:?}: {:?}", pass.block);
-            assert_eq!(pass.outcomes.len(), 12);
+            assert_eq!(pass.outcomes.len(), class0_owners);
             for outcome in pass.outcomes {
                 assert!(
                     matches!(
