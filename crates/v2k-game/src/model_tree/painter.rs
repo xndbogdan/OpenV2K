@@ -468,7 +468,9 @@ fn scene_depth_policy(
     match composition {
         ModelTreePainterComposition::Isolated => Ok(ModelDepthPolicy::Painter),
         ModelTreePainterComposition::OpaqueSceneGroup => match root.items.as_slice() {
-            [(key, PainterItem::Group(_))] if *key > 0 => Ok(ModelDepthPolicy::PainterGroup {
+            // Over a world Klaus's key point takes the world's slot
+            // handlers: retail queues his group at -2561 (lab pass 840).
+            [(key, PainterItem::Group(_))] => Ok(ModelDepthPolicy::PainterGroup {
                 view_depth_raw: *key,
             }),
             _ => Err(PainterError::ExpectedSingleOuterGroup),
@@ -770,7 +772,7 @@ mod tests {
     }
 
     #[test]
-    fn scene_group_keeps_the_outer_key_and_rejects_loose_or_multiple_groups() {
+    fn scene_group_keeps_the_signed_outer_key_and_rejects_loose_or_multiple_groups() {
         let group = |key| {
             (
                 key,
@@ -803,10 +805,12 @@ mod tests {
             scene_depth_policy(&root, policy),
             Err(PainterError::ExpectedSingleOuterGroup)
         );
-        root.items = vec![group(-2560)];
+        root.items = vec![group(-2561)];
         assert_eq!(
             scene_depth_policy(&root, policy),
-            Err(PainterError::ExpectedSingleOuterGroup)
+            Ok(ModelDepthPolicy::PainterGroup {
+                view_depth_raw: -2561
+            })
         );
         assert_eq!(
             scene_depth_policy(&root, ModelTreePainterComposition::Isolated),

@@ -149,6 +149,7 @@ impl PausedGameplayScene {
                         runtime: &mut targetter,
                         enabled: draw.targetter_enabled,
                     },
+                    klaus: draw.handoff,
                 },
             );
         });
@@ -178,17 +179,6 @@ impl PausedGameplayScene {
                 fonts,
                 &draw.overlay.notifications,
                 GameplayTextContext::WorldOverlay,
-            );
-        }
-        if let Some(shell) = draw.handoff {
-            draw_klaus_handoff_overlay(
-                renderer,
-                KlausHandoffFrame {
-                    shell,
-                    cache: draw.cache,
-                    colors: draw.colors,
-                    retail_tick: self.retail_tick,
-                },
             );
         }
     }

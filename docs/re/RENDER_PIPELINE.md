@@ -303,9 +303,8 @@ crosshair's third row keeps retail's low product
 words; models 235 to 239 have zero Z everywhere, so it cannot show.
 
 The model tree keeps the port's floating scene pose where no record frame
-is owned: an actor whose body basis is unresolved, Klaus over a resident
-world (the handoff, model state 0), and the Free camera and widescreen
-adapter, which have no retail frame at all. (The frontend's V2000 emblem is
+is owned: an actor whose body basis is unresolved, and the Free camera and
+widescreen adapter, which have no retail frame at all. (The frontend's V2000 emblem is
 no model: `FUN_0042D030` queues a screen quad whose corners are integer
 words from the display block's focal Y and the pose, which
 `MenuBillboardLayout` reproduces, and the scan converter stretches the
@@ -339,8 +338,37 @@ record's integer frame (VIEW origin `(0, 62, 2556)` at rest, one short of
 the private pose after the two roundings), integer VIEW vertices, the
 display block's lens with its own centre words, the frontend light, and
 his painter program with all of its children. His outer group's key is
-slot 12 through those rows, `0x13F9`. Klaus over a resident world (the
-handoff) still draws in private view space with the widescreen matte.
+slot 12 through those rows, `0x13F9`.
+
+Over a loaded world (Intro2's close, a world's opening and closing iris,
+the final card) Klaus is a world actor in the world context `0x004D04E8`.
+`FUN_00453760` walks the actors through `FUN_00411720`; `FUN_00411400`'s
+window test admits him (flag `0x800`), and his class draw `FUN_004138F0`
+queues his record (wrapped position, the actor rows at `+0x0C`, the light
+table shifted by the terrain light grid less the underwater darkness) to
+`FUN_00465840`/`FUN_00465870`. He is the first record of each pass. ED10
+still names him (`DAT_004DAF94` through `FUN_0040F9C0`), so his origin is
+the world camera's eye plus its rows over his private pose
+`(0, Y + 0x40, Z)`, and his rows are the camera's. His group's key point
+goes through the world's slot handlers: the lab's queue at pass 840 holds
+it at `-2561`, which the sorted drain takes last. On the black final card
+`FUN_004113E0` draws him alone through the same camera and context.
+
+The port does the same. `MenuShell::klaus_origin_in` gives his record from
+the world viewport, and `submit_world_klaus` applies the world's view
+detail and window tests, the terrain light shift, his integer frame and
+his painter program, into the world's submission queue ahead of the live
+actors; `OpaqueSceneGroup` takes the negative key. The final card draws
+him alone over black. In software against the lab, the close at passes
+816 to 850, Intro2's first frames at 440 to 480 and the final card at
+4440, 4600 and 4735 match exactly (passes 806 and 812 differ by 28 and 15
+world pixels at the top). In Level 1's opening (872 to 890) Klaus matches
+and the rest is the world's own difference after he has gone (the HUD
+orbs and a particle patch). The loading card between Intro2 and Level 1
+(`FUN_0042AF00`) ticks Klaus, resets the camera springs
+(`FUN_0040F390`), runs ED10 over the card's own anchor and draws him with
+`FUN_004113E0`; the port's card still draws him through the handoff
+overlay, 34,000 pixels apart at pass 853.
 
 The frontend's props draw in the same kind of context. `FUN_0043B410`'s
 record sits at its integer VIEW point (`ring_prop_view_point`: 800,
@@ -503,8 +531,9 @@ Flush is two stages in `bulk/game_logic.c`:
 **Port:** there is no z-buffer in the original. Hardware depth is not generally
 equivalent even for opaque faces: Klaus's black cover polygons are physically
 nearer than parts of his body but belong to deferred groups behind it. Ordinary
-world submissions retain the existing geometric-depth path; Klaus's isolated
-handoff explicitly uses the authored nested painter program below. Billboards
+world submissions retain the existing geometric-depth path; Klaus explicitly
+uses the authored nested painter program below, in the frontend and over a
+world. Billboards
 and translucency also require their recovered keys rather than geometric
 depth alone.
 
@@ -681,8 +710,9 @@ measurements, not a matched retail frame. Frontend model state 1 reaches no
 palette-32 matte faces, so this clipping was not the handoff matte defect.
 
 The frontend now requests `ModelTreePainterComposition::OpaqueSceneGroup`.
-Before submission, traversal requires exactly one positive outer group and
-checks all reached materials are `Masked`. The normal-tier Klaus hierarchy
+Before submission, traversal requires exactly one outer group, of either
+sign (over a world its key is negative), and checks all reached materials
+are `Masked`. The normal-tier Klaus hierarchy
 uses only sprite flags `0x04`/`0x05`, with no additive or half-additive faces;
 handoff state 0 additionally reaches opaque palette 32. Nested groups drain
 in authored order, while `ModelDepthPolicy::PainterGroup` writes the outer
@@ -690,9 +720,10 @@ key as constant GL depth for every covered pixel. Keyed holes retain prior
 depth; geometry, projection and fade coordinates remain unchanged. The GL
 boundary restores depth range, function, test and write state afterward.
 This is a bounded opaque-group adapter: ring submissions retain their current
-geometric depth approximation, not a full retail shared-scene queue. The
-isolated handoff is unchanged. Unsupported group shapes, translucent materials,
-billboards or edges are rejected before visible submission. The lab's
+geometric depth approximation, not a full retail shared-scene queue. Over a
+world Klaus takes the same composition in the world's queue. Unsupported
+group shapes, translucent materials, billboards or edges are rejected before
+visible submission. The lab's
 frontend frames match it in software (the measurement above).
 
 ### Klaus widescreen matte
@@ -706,7 +737,11 @@ through the body and head to head/jaw palette-32 cover polygons only.
 widescreen policy; source records, child attachments, mouth aperture, textured
 body, camera and model size remain authored. Descendants use ordinary link
 exports. FourThree/Stretched logical viewports remain 4:3, including Classic
-Framebuffer, so their supports are unchanged.
+Framebuffer, so their supports are unchanged. Through an integer frame (Klaus
+over a world) a widened support also moves its VIEW point by the same amount
+along the node's X row, so the black cover alone widens
+(`klaus_matte_widens_native_view_points_of_the_black_cover_only`). Hidden
+probes snapshot a 4:3 frame, so this is checked by that test, not a frame.
 The local corpus confirms identical Klaus models 1–12 (records, normals,
 command words and render headers) across system tiers 0–3; this nonvisual
 linkage policy therefore applies to every selected presentation tier.
@@ -1694,8 +1729,10 @@ The mode pump calls simulation `493FA0` before presentation `493F50`.
 Descriptor `4D0918` uses presentation array `4D07A8`, whose first callbacks
 are `42AA40,53570,53410,53760`. A simulation setter can therefore supply
 the first entry in that same frame. The command carries signed queue key
-zero: positive-depth world effects and Klaus's enclosing model group drain
-first, then this full-viewport material, with captions and HUD in later passes.
+zero: positive-depth world effects drain first, then this full-viewport
+material, with captions and HUD in later passes. Klaus's enclosing group over
+a world has a negative key (`-2561` at lab pass 840), so it drains after the
+material; whether the flash and the iris ever share a frame is unchecked.
 Intro2 stages after contact/follow and before actor presentation, then draws
 above world/Klaus and below its overlays. The legacy Playing adapter still
 stages before simulation, delaying its producers by one frame; correcting

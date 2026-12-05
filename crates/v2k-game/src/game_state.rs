@@ -1388,17 +1388,23 @@ impl MenuShell {
         &self,
     ) -> Option<(crate::native_model_frame::NativeWorldViewport, [i16; 3])> {
         let viewport = self.frontend_camera.native_viewport()?;
+        Some((viewport, self.klaus_origin_in(viewport)))
+    }
+
+    /// Klaus's position words after `FUN_0040ED10` ran `viewport`'s camera:
+    /// the eye plus its rows over his private pose.
+    pub fn klaus_origin_in(
+        &self,
+        viewport: crate::native_model_frame::NativeWorldViewport,
+    ) -> [i16; 3] {
         let private = [
             0,
             i32::from(self.klaus_position_y_offset_raw.wrapping_add(0x40)),
             i32::from(self.klaus_position_z_raw),
         ];
-        Some((
-            viewport,
-            viewport
-                .view_point_to_world(private)
-                .map(|word| word as i16),
-        ))
+        viewport
+            .view_point_to_world(private)
+            .map(|word| word as i16)
     }
 
     /// Primary click-driven pose phase and secondary random-twitch inputs for

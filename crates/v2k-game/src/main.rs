@@ -3198,6 +3198,7 @@ fn run_game(
                 saves: Some(&save_manager),
                 display_modes: &display_modes,
             };
+            raise_closing_fade_planes(&mut *renderer);
             // 453BA0 selects world[4]; 44FE20 resets the 50-Hz clock.
             retail_clock.reset();
             keys_down.clear();
@@ -3679,19 +3680,9 @@ fn run_game(
                     colors: &face_colors,
                     retail_tick,
                 };
-                if intro2_final_card {
-                    // The final card's flag (+28A) keeps 53760 on Klaus alone
-                    // until 453EE0 clears it: the black card stays resident.
-                    renderer.begin_scene(RenderScene::World);
-                    renderer.clear(0.0, 0.0, 0.0);
-                    draw_klaus_handoff_overlay(&mut *renderer, klaus);
-                    if let Some(command) = prepared_full_frame_sprite.as_ref() {
-                        draw_prepared_full_frame_sprite_command(&mut *renderer, command);
-                    }
-                    renderer.present();
-                } else {
+                {
                     // A skipped Intro2: the world, as it stood, under Klaus
-                    // and the skip's flash.
+                    // and the skip's flash, or the final card's black.
                     render_opening_cinematic(
                         &mut *renderer,
                         &session.cache,
@@ -3715,7 +3706,10 @@ fn run_game(
                         0,
                         retail_tick,
                         elapsed_micros,
-                        OpeningCinematicPresentation::ClosingLeg(klaus),
+                        OpeningCinematicPresentation::ClosingLeg {
+                            klaus,
+                            final_card: intro2_final_card,
+                        },
                     );
                 }
             }};
@@ -3768,21 +3762,10 @@ fn run_game(
                             runtime: &mut targetter,
                             enabled: config.targetter,
                         },
+                        klaus: post_intro_world_cover.as_ref(),
                     },
                 );
                 if let Some(shell) = post_intro_world_cover.as_mut() {
-                    draw_klaus_handoff_overlay(
-                        &mut *renderer,
-                        KlausHandoffFrame {
-                            shell,
-                            cache: &session.cache,
-                            colors: &face_colors,
-                            retail_tick,
-                        },
-                    );
-                    if $sprite.is_some() {
-                        renderer.begin_scene(RenderScene::Menu);
-                    }
                     if shell.take_transition_ready() {
                         post_intro_world_cover = None;
                     }
@@ -6748,6 +6731,7 @@ fn run_game(
                     if let Some(ref mut sm) = sound_manager {
                         sm.stop_all();
                     }
+                    raise_closing_fade_planes(&mut *renderer);
                     // Retail keeps Intro2 resident throughout the first
                     // closing morph. The typed Loading state replaces the
                     // level and destroys its cached render resources only
@@ -6796,15 +6780,8 @@ fn run_game(
                     ),
                 );
                 intro_camera.advance_proxy(elapsed_micros);
-                let terrain_scan_dimensions = terrain_frames
-                    .as_ref()
-                    .map(|frames| (frames.scan_columns, frames.scan_rows))
-                    .or_else(|| {
-                        session.cache.level_desc().map(|desc| {
-                            v2k_render::terrain_tiles::scan_dimensions(desc.terrain_draw_depth)
-                        })
-                    })
-                    .unwrap_or((52, 30));
+                let terrain_scan_dimensions =
+                    terrain_scan_dimensions(&session.cache, terrain_frames.as_ref());
                 let actor_animation_claims = specialized_actor_tasks
                     .actor_animation_claims()
                     .collect::<Vec<_>>();
@@ -13317,6 +13294,7 @@ fn run_game(
                             runtime: &mut targetter,
                             enabled: config.targetter,
                         },
+                        klaus: post_intro_world_cover.as_ref(),
                     },
                 ));
 
@@ -13327,19 +13305,6 @@ fn run_game(
                 // Klaus is geometry in the world's sorted queue: the HUD and
                 // captions, submitted later, draw over his opening morph.
                 if let Some(shell) = post_intro_world_cover.as_mut() {
-                    draw_klaus_handoff_overlay(
-                        &mut *renderer,
-                        KlausHandoffFrame {
-                            shell,
-                            cache: &session.cache,
-                            colors: &face_colors,
-                            retail_tick,
-                        },
-                    );
-                    if prepared_full_frame_sprite.is_some() {
-                        // Klaus's queued geometry drains before the flash's key zero.
-                        renderer.begin_scene(RenderScene::Menu);
-                    }
                     if shell.take_transition_ready() {
                         post_intro_world_cover = None;
                     }
@@ -14045,6 +14010,8 @@ struct GameplayWorldFrame<'a> {
     retail_tick: u32,
     elapsed_micros: u32,
     targetter: GameplayWorldTargetter<'a>,
+    /// Klaus over the world, while his morph covers it.
+    klaus: Option<&'a MenuShell>,
 }
 
 /// 11720 visits attached allocations too: 11400 tests body bit800, not
@@ -14143,6 +14110,7 @@ fn draw_gameplay_world(
         retail_tick,
         elapsed_micros,
         targetter,
+        klaus,
     } = frame;
     let cache = state.cache();
 
@@ -14217,14 +14185,7 @@ fn draw_gameplay_world(
     // player craft is drawn separately below (per-frame materialized
     // hull + oriented body + spinning fan sub-models).
     let player_entity_id = em.player().map(|p| p.id);
-    let terrain_scan_dimensions = terrain_frames
-        .map(|frames| (frames.scan_columns, frames.scan_rows))
-        .or_else(|| {
-            cache
-                .level_desc()
-                .map(|desc| v2k_render::terrain_tiles::scan_dimensions(desc.terrain_draw_depth))
-        })
-        .unwrap_or((52, 30));
+    let terrain_scan_dimensions = terrain_scan_dimensions(cache, terrain_frames);
     // Retail's presentation traversal (FUN_00411720, every live body)
     // publishes FUN_00411400's detail bits after the current FUN_00413500 simulation pass.
     // Registered actor owners therefore consume this
@@ -14257,6 +14218,25 @@ fn draw_gameplay_world(
     let mut actor_cursor = em.retail_live_order_ids().next();
     let mut player_shield = Some(player_shield);
     let mut model_submissions = v2k_game::model_tree::ModelTreeSubmissionBuffer::default();
+    if let Some(shell) = klaus {
+        submit_world_klaus(
+            renderer,
+            KlausHandoffFrame {
+                shell,
+                cache,
+                colors: face_colors,
+                retail_tick,
+            },
+            KlausWorldView {
+                camera,
+                viewport: native_viewport,
+                lenses: [authored_lens, root_lens],
+                terrain_frames,
+            },
+            Some(terrain_lights),
+            Some(&mut model_submissions),
+        );
+    }
     let mut wreck_ids = Vec::new();
     let player_shade_shift = em.player().map(|player| {
         world_model_shade_shift(player.position, cache.terrain(), Some(terrain_lights))
@@ -14992,8 +14972,12 @@ enum OpeningCinematicPresentation<'a> {
     Story,
     KlausCover(KlausHandoffFrame<'a>),
     /// Descriptor `4D0A30`'s leg: Klaus and the flash over the world, with
-    /// no captions or emblem.
-    ClosingLeg(KlausHandoffFrame<'a>),
+    /// no captions or emblem. The final card's flag (`+28A`) keeps 53760 on
+    /// Klaus alone until 453EE0 clears it: the black card stays resident.
+    ClosingLeg {
+        klaus: KlausHandoffFrame<'a>,
+        final_card: bool,
+    },
 }
 
 struct OpeningWorldEffects<'a> {
@@ -15032,20 +15016,19 @@ fn render_opening_cinematic(
     } = effects;
     // FUN_00453760: once the final card is up the model pass submits Klaus alone
     // (FUN_004113E0) instead of the world's entity list.
-    if matches!(intro2_backdrop(retail_tick), Intro2Backdrop::BlackCard) {
-        renderer.begin_scene(RenderScene::World);
-        renderer.clear(0.0, 0.0, 0.0);
-        finish_opening_cinematic_frame(
-            renderer,
-            cache,
-            fonts,
-            billboard_sprite_id,
-            retail_tick,
+    let black_card = matches!(intro2_backdrop(retail_tick), Intro2Backdrop::BlackCard)
+        || matches!(
             presentation,
-            full_frame_sprite,
+            OpeningCinematicPresentation::ClosingLeg {
+                final_card: true,
+                ..
+            }
         );
-        return;
-    }
+    let klaus = match presentation {
+        OpeningCinematicPresentation::KlausCover(klaus)
+        | OpeningCinematicPresentation::ClosingLeg { klaus, .. } => Some(klaus),
+        OpeningCinematicPresentation::Story => None,
+    };
 
     renderer.begin_scene(RenderScene::World);
     let projection_effect = world_projection_effect(
@@ -15054,7 +15037,11 @@ fn render_opening_cinematic(
         retail_tick,
     );
     renderer.set_projection_effect(projection_effect);
-    let clear_color = sky.map(|sky| sky.color).unwrap_or([0.06, 0.08, 0.12]);
+    let clear_color = match (black_card, sky) {
+        (true, _) => [0.0; 3],
+        (false, Some(sky)) => sky.color,
+        (false, None) => [0.06, 0.08, 0.12],
+    };
     renderer.clear(clear_color[0], clear_color[1], clear_color[2]);
     renderer.set_camera(camera);
     renderer.set_scene_projection_authority(
@@ -15075,16 +15062,18 @@ fn render_opening_cinematic(
     // The game's root test is always the authored frame's, whatever the frame shown.
     let authored_lens = world_projection.map(WorldProjection::authored_words);
     renderer.set_native_world_viewport(native_viewport.map(|viewport| viewport.words()));
-    draw_authored_sky_model(
-        renderer,
-        cache,
-        None,
-        face_colors,
-        camera,
-        retail_tick,
-        native_viewport,
-        root_lens,
-    );
+    if !black_card {
+        draw_authored_sky_model(
+            renderer,
+            cache,
+            None,
+            face_colors,
+            camera,
+            retail_tick,
+            native_viewport,
+            root_lens,
+        );
+    }
 
     // 530D0/53570 and pre-actor light writers precede 53760. Actor
     // commands capture this field; 53A60 adds particle light before terrain.
@@ -15096,9 +15085,39 @@ fn render_opening_cinematic(
             i32::from(light.radius_raw),
         );
     }
+    let klaus_view = KlausWorldView {
+        camera,
+        viewport: native_viewport,
+        lenses: [authored_lens, root_lens],
+        terrain_frames,
+    };
+    if black_card {
+        if let Some(frame) = klaus {
+            submit_world_klaus(renderer, frame, klaus_view, Some(terrain_lights), None);
+        }
+        finish_opening_cinematic_frame(
+            renderer,
+            cache,
+            fonts,
+            billboard_sprite_id,
+            retail_tick,
+            presentation,
+            full_frame_sprite,
+        );
+        return;
+    }
 
     let actor_ids: Vec<_> = entities.iter_all().map(|entity| entity.id).collect();
     let mut model_submissions = v2k_game::model_tree::ModelTreeSubmissionBuffer::default();
+    if let Some(frame) = klaus {
+        submit_world_klaus(
+            renderer,
+            frame,
+            klaus_view,
+            Some(terrain_lights),
+            Some(&mut model_submissions),
+        );
+    }
     let mut wreck_ids = Vec::new();
     for entity_id in actor_ids {
         let relation_origin_raw = entities
@@ -15496,18 +15515,12 @@ fn finish_opening_cinematic_frame(
     presentation: OpeningCinematicPresentation<'_>,
     full_frame_sprite: Option<&PreparedFullFrameSpriteCommand>,
 ) {
-    // Klaus remains geometry in the first sorted queue: his positive outer
+    // Klaus is geometry in the world's sorted queue: his positive outer
     // key drains before 53410's key zero. Captions/emblem are later overlays.
-    let closing_leg = matches!(presentation, OpeningCinematicPresentation::ClosingLeg(_));
-    if let OpeningCinematicPresentation::KlausCover(frame)
-    | OpeningCinematicPresentation::ClosingLeg(frame) = presentation
-    {
-        draw_klaus_handoff_overlay(renderer, frame);
-        if full_frame_sprite.is_some() {
-            // Klaus's queued geometry drains before the flash's key zero.
-            renderer.begin_scene(RenderScene::Menu);
-        }
-    }
+    let closing_leg = matches!(
+        presentation,
+        OpeningCinematicPresentation::ClosingLeg { .. }
+    );
     if let Some(command) = full_frame_sprite {
         draw_prepared_full_frame_sprite_command(renderer, command);
     }
@@ -18273,6 +18286,133 @@ fn draw_klaus_handoff_overlay(
             depth_fade: klaus_handoff_depth_fade(frame.cache),
         },
         MenuSceneLight::NEUTRAL,
+    );
+}
+
+/// `FUN_00453C20` keeps the world context's fade planes (`0x004D055C`,
+/// `0x004D0560`) at least `0xF00`/`0x1400` for the close; the lab reads the
+/// Intro2 world's `0xC00`/`0x1800` before the skip and `0xF00`/`0x1800`
+/// after it. The next world's load installs its own.
+fn raise_closing_fade_planes(renderer: &mut dyn v2k_render::Renderer) {
+    if let Some(mut fog) = renderer.retained_world_model_fog() {
+        fog.planes.near_raw = fog.planes.near_raw.max(0xF00);
+        fog.planes.far_raw = fog.planes.far_raw.max(0x1400);
+        renderer.set_world_model_fog(Some(fog));
+    }
+}
+
+/// The terrain scan's columns and rows (`FUN_00433110`), which 411400's
+/// actor window reads.
+fn terrain_scan_dimensions(
+    cache: &v2k_game::resource_cache::ResourceCache,
+    terrain_frames: Option<&v2k_render::TerrainFrames>,
+) -> (u32, u32) {
+    terrain_frames
+        .map(|frames| (frames.scan_columns, frames.scan_rows))
+        .or_else(|| {
+            cache
+                .level_desc()
+                .map(|desc| v2k_render::terrain_tiles::scan_dimensions(desc.terrain_draw_depth))
+        })
+        .unwrap_or((52, 30))
+}
+
+/// The world camera Klaus draws through over a world: `FUN_0040ED10` has
+/// written his position words and rows from it, and his draw takes the
+/// world context's lenses.
+#[derive(Clone, Copy)]
+struct KlausWorldView<'a> {
+    camera: &'a Camera,
+    viewport: Option<v2k_game::native_model_frame::NativeWorldViewport>,
+    /// The authored lens (the root test's) and the one shown.
+    lenses: [Option<[i32; 6]>; 2],
+    terrain_frames: Option<&'a v2k_render::TerrainFrames>,
+}
+
+/// Klaus over a world. `FUN_00453760` visits him first in the live list (the
+/// lab's first record every pass), and `FUN_00411400`'s window,
+/// `FUN_004138F0`'s light shift and integer frame and `FUN_00465870`'s root
+/// test take him as any actor in world context `0x004D04E8`: his world
+/// light, fade planes and near plane. His outer painter group sorts him
+/// into the world's queue. Without ED10's words (no world camera has run)
+/// he has no position to draw at.
+fn submit_world_klaus(
+    renderer: &mut dyn v2k_render::Renderer,
+    frame: KlausHandoffFrame<'_>,
+    view: KlausWorldView<'_>,
+    terrain_lights: Option<&v2k_render::TerrainLightWindow>,
+    submissions: Option<&mut v2k_game::model_tree::ModelTreeSubmissionBuffer>,
+) {
+    let anim_state = frame.shell.menu_backdrop_anim_state();
+    let Some(viewport) = view.viewport else {
+        return;
+    };
+    if !anim_state.visible || frame.cache.global_model(MENU_BACKDROP_MODEL_ID).is_none() {
+        return;
+    }
+    let origin = frame.shell.klaus_origin_in(viewport);
+    let window = RetailViewDetailContext::from_world(
+        view.camera.position,
+        view.camera.view_matrix()[9],
+        terrain_scan_dimensions(frame.cache, view.terrain_frames),
+    );
+    let [authored_lens, root_lens] = view.lenses;
+    if window.classify(origin) != RetailViewDetail::Full
+        || world_model_walk(
+            frame.cache,
+            MENU_BACKDROP_MODEL_ID,
+            viewport.actor_origin_view(origin),
+            authored_lens,
+            root_lens,
+        ) == ModelWalk::Skipped
+    {
+        return;
+    }
+    // ED10 copies the camera's rows into his own.
+    let axes = viewport.axes_q31;
+    let orientation = std::array::from_fn(|world| {
+        std::array::from_fn(|model| axes[model][world] as f32 / 2_147_483_648.0)
+    });
+    let position = v2k_game::entity::raw_position_world(origin);
+    // The port's widescreen matte widens his cover polygons past 4:3.
+    let viewport_size = renderer.viewport_size();
+    let mut tree = ModelTreeRenderer::new_world(
+        renderer,
+        frame.cache,
+        frame.colors,
+        GAMEPLAY_MODEL_SCALE,
+        Some(MenuSceneLight::NEUTRAL),
+        frame.retail_tick as i32,
+    );
+    if let Some(buffer) = submissions {
+        tree = tree.with_submission_buffer(buffer);
+    }
+    tree.with_root_link_policy(ModelTreeRootLinkPolicy::KlausMatte {
+        viewport: viewport_size,
+    })
+    .with_shade_shift(world_model_shade_shift(
+        position,
+        frame.cache.terrain(),
+        terrain_lights,
+    ))
+    .with_native_external_frame(
+        ExternalFrameMode::Raw,
+        Some((
+            v2k_game::native_model_frame::NativeModelFrame::from_actor(viewport, origin, axes),
+            viewport,
+        )),
+    )
+    .with_painter_view(
+        view.camera.into(),
+        ModelTreePainterComposition::OpaqueSceneGroup,
+    )
+    .draw_linked(
+        MENU_BACKDROP_MODEL_ID,
+        orientation,
+        camera_relative(view.camera, position),
+        MENU_BACKDROP_DEPTH,
+        None,
+        &menu_backdrop_anim_vars(frame.retail_tick, anim_state),
     );
 }
 

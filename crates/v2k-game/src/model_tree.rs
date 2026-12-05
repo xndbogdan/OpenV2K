@@ -2468,6 +2468,26 @@ pub(crate) fn build_child_linked_slots(
 ) -> LinkedModelSlots {
     let child_origin = instance.attach_pos.unwrap_or([0.0; 3]);
     let child_basis = instance.orientation;
+    let link_slot = |slot: u16, resolved: ResolvedModelSlot| {
+        let local = policy.point(slot, resolved.position_raw);
+        // A widened support moves its VIEW point along the node's own X.
+        let widened = local[0] - resolved.position_raw[0];
+        let native_view_point = match (resolved.native_view_point, vertex_resolver) {
+            (Some(view), Some(resolver)) if widened != 0.0 => {
+                let axes = resolver.view_axes_raw();
+                Some(std::array::from_fn(|axis| {
+                    view[axis].wrapping_add((axes[axis][0] * widened).round() as i32)
+                }))
+            }
+            (view, _) => view,
+        };
+        ResolvedModelSlot {
+            world_point: resolved.world_point,
+            position_raw: child_local_from_parent(local, child_origin, child_basis),
+            native_view_point,
+            ..resolved
+        }
+    };
     let mut instance_vars = vars.clone();
     instance_vars.registers = instance.registers;
     instance
@@ -2484,15 +2504,7 @@ pub(crate) fn build_child_linked_slots(
                         view_selection: ModelViewSelection::IntrinsicAllBranches,
                     },
                 )
-                .map(|resolved| ResolvedModelSlot {
-                    world_point: resolved.world_point,
-                    position_raw: child_local_from_parent(
-                        policy.point(slot, resolved.position_raw),
-                        child_origin,
-                        child_basis,
-                    ),
-                    ..resolved
-                });
+                .map(|resolved| link_slot(slot, resolved));
             let odd = parent_model
                 .resolve_slot_with_context(
                     slot ^ 1,
@@ -2503,15 +2515,7 @@ pub(crate) fn build_child_linked_slots(
                         view_selection: ModelViewSelection::IntrinsicAllBranches,
                     },
                 )
-                .map(|resolved| ResolvedModelSlot {
-                    world_point: resolved.world_point,
-                    position_raw: child_local_from_parent(
-                        policy.point(slot ^ 1, resolved.position_raw),
-                        child_origin,
-                        child_basis,
-                    ),
-                    ..resolved
-                });
+                .map(|resolved| link_slot(slot ^ 1, resolved));
             [even, odd]
         })
         .collect()
@@ -3929,6 +3933,97 @@ mod tests {
                 }
             );
         }
+    }
+
+    #[test]
+    fn klaus_matte_widens_native_view_points_of_the_black_cover_only() {
+        use crate::native_model_frame::NativeModelFrame;
+        use v2k_render::projection::{NativeScreenProjection, SceneProjectionAuthority};
+        use v2k_render::ProjectionEffect;
+        let dir = v2k_test_support::retail_dir();
+        let mut session = crate::session::GameSession::init(&dir).unwrap();
+        session.load_auxiliary_ovl(2, 1).unwrap();
+        let colors = ModelMaterialCache::new();
+        let viewport =
+            crate::chase_camera::native_viewport_from_spring_points([0, 0, -2048], [0, 0, 249]);
+        let frame = NativeModelFrame::from_actor(viewport, [0, 63, 510], viewport.axes_q31);
+        let origin = frame.origin_view_raw;
+        // Iris mode: the head and jaw export the matte supports.
+        let vars = AnimVars::default();
+        let draw = |policy| {
+            let mut renderer = RecordingRenderer::default();
+            ModelTreeRenderer::new(
+                &mut renderer,
+                &session.cache,
+                &colors,
+                100.0 / 256.0,
+                None,
+                ViewPinMode::WorldSurface,
+            )
+            .with_scene_projection_authority(SceneProjectionAuthority::Native(
+                NativeScreenProjection::new(
+                    [512, 512],
+                    [320, 240],
+                    [640, 480],
+                    ProjectionEffect::None,
+                )
+                .unwrap(),
+            ))
+            .with_native_external_frame(ExternalFrameMode::Raw, Some((frame.clone(), viewport)))
+            .with_root_link_policy(policy)
+            .with_painter_view(
+                ModelTreeView {
+                    position: [0.0; 3],
+                    forward: [0.0, 0.0, -1.0],
+                    right: [1.0, 0.0, 0.0],
+                    up: [0.0, 1.0, 0.0],
+                },
+                ModelTreePainterComposition::OpaqueSceneGroup,
+            )
+            .draw_linked(
+                1,
+                crate::gameplay_hud::hud_camera_orientation(frame.axes_view_q31),
+                [
+                    origin[0] as f32 / 256.0,
+                    origin[1] as f32 / 256.0,
+                    -origin[2] as f32 / 256.0,
+                ],
+                8,
+                None,
+                &vars,
+            );
+            renderer
+        };
+        let authored = draw(ModelTreeRootLinkPolicy::Authored);
+        let wide = draw(ModelTreeRootLinkPolicy::KlausMatte {
+            viewport: (2560, 1080),
+        });
+        assert_eq!(authored.bodies.len(), wide.bodies.len());
+        let mut widened = 0;
+        for (before, after) in authored.bodies.iter().zip(&wide.bodies) {
+            assert_eq!(before.triangles, after.triangles);
+            for (face, triangle) in before.triangles.iter().enumerate() {
+                for &vertex in triangle {
+                    let (Some(a), Some(b)) = (
+                        before.vertex_view_raw[vertex as usize],
+                        after.vertex_view_raw[vertex as usize],
+                    ) else {
+                        panic!("native VIEW points on every vertex");
+                    };
+                    if a != b {
+                        assert_eq!(
+                            before.materials[face].unlit_color(),
+                            [0.0; 3],
+                            "only the black matte may move"
+                        );
+                        assert_eq!(a[1..], b[1..], "the matte moves along X only");
+                        assert!((b[0] - origin[0]).abs() > (a[0] - origin[0]).abs());
+                        widened += 1;
+                    }
+                }
+            }
+        }
+        assert!(widened > 0, "a wide viewport widens the cover");
     }
 
     #[test]

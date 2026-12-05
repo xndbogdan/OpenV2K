@@ -833,8 +833,13 @@ both mouth handoffs. Their black cover polygons must use the
 otherwise geometric depth hides parts of Klaus in both directions.
 
 `4515E0` sets the game fade planes to `0x1E00/0x2800`; `453C20` preserves
-them while enforcing minima `0xF00/0x1400`. `453570` installs those planes
-and selects terminal colour through `2E8D0` (runtime level `+0xB0`, initialized
+them while enforcing minima `0xF00/0x1400`. In the lab, Intro2's planes
+`0xC00/0x1800` read `0xF00/0x1800` from pass 801, when its close begins;
+Level 1's own `0xD00/0x1500` stand after its load. The port raises the
+world's fog planes to those minima when Intro2's close or a world's closing
+leg begins (`raise_closing_fade_planes`), and draws Klaus there in the
+world's queue ([Klaus over a world](RENDER_PIPELINE.md)). `453570` installs
+those planes and selects terminal colour through `2E8D0` (runtime level `+0xB0`, initialized
 by `2E570` from Section 13 `+0x54`, the sky palette index). Handoff rendering
 therefore stops using the evolving frontend planes and red terminal colour.
 `453BA0` additionally sets world `+0x274=1` and selects world callback
