@@ -407,10 +407,13 @@ fn real_level_one_arrivals_complete_delivery_and_both_finite_worker_ejections() 
             RetailRuntimeValue::Known(DEFERRED_DESTROY_PENDING_STATE_BIT)
         );
     }
-    // The next walk's closing FUN_00414990 sweep frees them.
+    // The next walk's closing FUN_00414990 sweep frees every mark in list
+    // order: the two natives Main Base converted, then the scientists.
+    let converted = entities.pending_main_base_conversion_destroy_ids().to_vec();
+    assert_eq!(converted.len(), 2);
     assert_eq!(
         entities.cleanup_pending_actor_deferred_destroys(),
-        [first_scientist, second_scientist]
+        [converted, vec![first_scientist, second_scientist]].concat()
     );
     assert!(entities.pending_factory_scientist_destroy_ids().is_empty());
     assert!(entities
