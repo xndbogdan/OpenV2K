@@ -131,8 +131,10 @@ gain/rate `0x10000`.
 Enqueue (`FUN_00428720`) does not itself execute time-zero records. The main
 update enqueues direct collision hits before its scheduler pass, so they run
 their initial records in that frame and inherit its delta. Radial child hits
-are enqueued from inside the pass; its saved next pointer excludes them until
-the following update. A terminating parent remains in the active-cell list
+are appended from inside the pass. `4281B5` reads each node's successor as the
+node begins, so children appended while an earlier node runs are reached in
+the same pass with its delta; only the last node's children (its saved
+successor was null) wait for the following update. A terminating parent remains in the active-cell list
 while its opcode-12 radial scan runs, preventing its own blast from restarting
 the same cell. The following opcode 0 removes that parent before the next FIFO
 program's radial returns, so two parents terminating in one update retain their
@@ -366,7 +368,7 @@ and Y is that cell's current signed height byte times 32. This differs from
 the FIFO's ordinary effect/radial origin: `281A0` already cached that origin
 before the same-deadline action sequence, so opcode 12 retains its pre-crater
 position. Keep the parent registered through the callback and subsequent radial;
-new crater-enqueued programs enter the next scheduler pass.
+new crater-enqueued programs follow the same successor rule.
 
 After the crater, `427760` also submits descriptor `+0x10 / 100` scatter
 attempts of particle type `+0x14` through `440950`, with known null owner and
