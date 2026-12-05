@@ -1,0 +1,124 @@
+//! A walk stopped at a body for the frame's own visit, then resumed, visits
+//! every owner once in live order, as one uninterrupted `FUN_00413500` does.
+
+use super::*;
+use crate::{
+    gameplay_notifications::GameplayNotificationPhase, static_damage::StaticDamageScheduler,
+};
+
+fn frame<'a>(
+    resources: &'a mut ResourceCache,
+    fx: &'a mut WorldFx,
+    static_damage: &'a mut StaticDamageScheduler,
+    t: u32,
+) -> SpecializedActorTaskProductionFrame<'a> {
+    SpecializedActorTaskProductionFrame {
+        world: SpecializedActorTaskWorld::Cinematic,
+        hive_components: None,
+        notification_phase: GameplayNotificationPhase::Playing,
+        resources,
+        world_fx: fx,
+        static_damage,
+        elapsed_micros: 20_000,
+        global_elapsed_micros: t * 20_000,
+        retail_tick: t,
+        main_base_abort_active: false,
+    }
+}
+
+#[v2k_test_support::retail_test]
+fn a_walk_stopped_mid_list_and_resumed_matches_one_pass() {
+    let world = || {
+        let (session, mut manager, fx) = crate::native_type28::tests::fixture(30);
+        let tasks = crate::native_type28::tests::adopt_world(&mut manager);
+        (session, manager, fx, tasks)
+    };
+    let (mut whole_session, mut whole, mut whole_fx, mut whole_tasks) = world();
+    let (mut split_session, mut split, mut split_fx, mut split_tasks) = world();
+    // As the craft, the stopped body has no owner: its visit is the frame's.
+    let live: Vec<u32> = split
+        .retail_live_order_ids()
+        .filter(|&id| {
+            !split_tasks
+                .owners
+                .iter()
+                .any(|owner| owner.entity_id() == id)
+        })
+        .collect();
+    let stop_at = live[live.len() / 2];
+    let owned_before = split
+        .retail_live_order_ids()
+        .take_while(|&id| id != stop_at)
+        .filter(|&id| {
+            split_tasks
+                .owners
+                .iter()
+                .any(|owner| owner.entity_id() == id)
+        })
+        .count();
+    assert!(owned_before > 3, "owners run on both sides of the stop");
+    let mut whole_damage = StaticDamageScheduler::new();
+    let mut split_damage = StaticDamageScheduler::new();
+    let mut visited = 0;
+    for t in 1..=60 {
+        let one = whole_tasks.tick(
+            &mut whole,
+            frame(
+                &mut whole_session.cache,
+                &mut whole_fx,
+                &mut whole_damage,
+                t,
+            ),
+            &mut GameplayNotifications::new(),
+        );
+        let (mut first, stop) = split_tasks.tick_span(
+            &mut split,
+            frame(
+                &mut split_session.cache,
+                &mut split_fx,
+                &mut split_damage,
+                t,
+            ),
+            &mut GameplayNotifications::new(),
+            None,
+            &[stop_at],
+        );
+        let stop = stop.expect("the walk reaches the middle body");
+        assert_eq!(stop.entity_id, stop_at);
+        let (rest, none) = split_tasks.tick_span(
+            &mut split,
+            frame(
+                &mut split_session.cache,
+                &mut split_fx,
+                &mut split_damage,
+                t,
+            ),
+            &mut GameplayNotifications::new(),
+            Some(stop),
+            &[stop_at],
+        );
+        assert_eq!(none, None, "a resumed walk does not stop at its own body");
+        first.absorb(rest);
+        let order = |pass: &SpecializedActorTaskProductionPass| {
+            pass.outcomes
+                .iter()
+                .map(SpecializedActorTaskProductionOutcome::entity_id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(order(&first), order(&one), "tick {t}");
+        visited += one.outcomes.len();
+        assert_eq!(
+            split_fx.next_shared_retail_random_u16(),
+            whole_fx.next_shared_retail_random_u16(),
+            "tick {t}: the shared stream"
+        );
+        let poses = |manager: &EntityManager| {
+            manager
+                .iter_all()
+                .map(|entity| (entity.id, entity.position_raw()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(poses(&split), poses(&whole), "tick {t}");
+    }
+    assert!(visited > 60, "the world's owners ran");
+}

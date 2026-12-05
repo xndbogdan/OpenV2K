@@ -1632,11 +1632,13 @@ the takeover. The event log's `player` line carries the record while it runs
 (`mind_control_lock`: mode, mode time, target id, locked time, reticle,
 angle).
 
-The lock advances at the craft's place in the frame, before the actor pass,
-as the craft leads retail's live list: it reads the other bodies before their
-visits and the craft's previous matrix, and a takeover replaces the target's
-behavior before the target's own visit, so on the takeover frame the target's
-only visit is its first Player Control one.
+The lock advances at the tail of the craft's visit (`FUN_00446640`), which
+runs at the craft's place in `FUN_00413500`'s walk, after the integrator,
+the surface bursts (`FUN_00440E80`) and before the fire (`FUN_00444FA0`): it
+reads the craft's new matrix, the bodies before the craft after their visits
+and those after it before theirs. A takeover replaces the target's behavior;
+a target further on has its first Player Control visit at its own place in the
+same walk, one the walk already passed has it on the next frame.
 
 The takeover (`FUN_004480E0`) draws one word for each behavior source it
 installs (`FUN_00425680`: the target's, then the craft's), installs Player

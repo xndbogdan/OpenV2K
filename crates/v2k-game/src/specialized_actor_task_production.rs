@@ -1309,6 +1309,33 @@ pub struct SpecializedActorTaskProductionPass {
     pub hive_completion: bool,
 }
 
+impl SpecializedActorTaskProductionPass {
+    /// Join the walk's later span, after a controlled body's visit, to this one.
+    pub fn absorb(&mut self, later: Self) {
+        self.block = self.block.or(later.block);
+        self.outcomes.extend(later.outcomes);
+        self.surface_bubbles_materialized += later.surface_bubbles_materialized;
+        self.surface_bubbles_dropped += later.surface_bubbles_dropped;
+        self.sea_level_changed |= later.sea_level_changed;
+        self.explosion_lights.extend(later.explosion_lights);
+        self.progressive_death_presentation_requested |=
+            later.progressive_death_presentation_requested;
+        self.terrain_changed |= later.terrain_changed;
+        self.closing_scene = self.closing_scene.take().or(later.closing_scene);
+        self.terrain_flash |= later.terrain_flash;
+        self.full_frame_flash |= later.full_frame_flash;
+        self.hive_completion |= later.hive_completion;
+    }
+}
+
+/// The body `FUN_00413500` reached and the frame visits itself (the craft's
+/// `FUN_00446640`, a possessed body's), and its place when the walk stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ActorWalkStop {
+    pub entity_id: u32,
+    live_index: usize,
+}
+
 /// Receipt scheduler whose storage order is never execution order.
 #[derive(Debug, Default)]
 pub struct SpecializedActorTaskScheduler {
@@ -5128,9 +5155,28 @@ impl SpecializedActorTaskScheduler {
         frame: SpecializedActorTaskProductionFrame<'_>,
         notifications: &mut GameplayNotifications,
     ) -> SpecializedActorTaskProductionPass {
-        self.tick_with_random(manager, frame, notifications, |world_fx| {
-            u32::from(world_fx.next_shared_retail_random_u16())
-        })
+        self.tick_span(manager, frame, notifications, None, &[]).0
+    }
+
+    /// One span of the walk: from the head, or after `resume`, up to the first
+    /// body in `stop_before`, whose visit the frame runs itself before resuming.
+    /// Every owner stays in the scheduler while the walk is stopped.
+    pub fn tick_span(
+        &mut self,
+        manager: &mut EntityManager,
+        frame: SpecializedActorTaskProductionFrame<'_>,
+        notifications: &mut GameplayNotifications,
+        resume: Option<ActorWalkStop>,
+        stop_before: &[u32],
+    ) -> (SpecializedActorTaskProductionPass, Option<ActorWalkStop>) {
+        self.tick_with_random(
+            manager,
+            frame,
+            notifications,
+            |world_fx| u32::from(world_fx.next_shared_retail_random_u16()),
+            resume,
+            stop_before,
+        )
     }
 
     #[cfg(test)]
@@ -5144,7 +5190,15 @@ impl SpecializedActorTaskScheduler {
         next_shared_random: &mut impl FnMut() -> u32,
     ) -> SpecializedActorTaskProductionPass {
         let mut notifications = GameplayNotifications::new();
-        self.tick_with_random(manager, frame, &mut notifications, |_| next_shared_random())
+        self.tick_with_random(
+            manager,
+            frame,
+            &mut notifications,
+            |_| next_shared_random(),
+            None,
+            &[],
+        )
+        .0
     }
 
     fn tick_with_random(
@@ -5153,7 +5207,9 @@ impl SpecializedActorTaskScheduler {
         frame: SpecializedActorTaskProductionFrame<'_>,
         notifications: &mut GameplayNotifications,
         mut next_shared_random: impl FnMut(&mut WorldFx) -> u32,
-    ) -> SpecializedActorTaskProductionPass {
+        resume: Option<ActorWalkStop>,
+        stop_before: &[u32],
+    ) -> (SpecializedActorTaskProductionPass, Option<ActorWalkStop>) {
         let SpecializedActorTaskProductionFrame {
             mut world,
             mut hive_components,
@@ -5179,21 +5235,24 @@ impl SpecializedActorTaskScheduler {
                 );
             }
         }
-        if self.owners.is_empty() && hive_components.is_none() {
-            return SpecializedActorTaskProductionPass {
-                block: None,
-                outcomes: Vec::new(),
-                surface_bubbles_materialized: 0,
-                surface_bubbles_dropped: 0,
-                sea_level_changed: false,
-                explosion_lights: Vec::new(),
-                progressive_death_presentation_requested: false,
-                terrain_changed: false,
-                closing_scene: None,
-                terrain_flash: false,
-                full_frame_flash: false,
-                hive_completion: false,
-            };
+        if self.owners.is_empty() && hive_components.is_none() && stop_before.is_empty() {
+            return (
+                SpecializedActorTaskProductionPass {
+                    block: None,
+                    outcomes: Vec::new(),
+                    surface_bubbles_materialized: 0,
+                    surface_bubbles_dropped: 0,
+                    sea_level_changed: false,
+                    explosion_lights: Vec::new(),
+                    progressive_death_presentation_requested: false,
+                    terrain_changed: false,
+                    closing_scene: None,
+                    terrain_flash: false,
+                    full_frame_flash: false,
+                    hive_completion: false,
+                },
+                None,
+            );
         }
         let actor_resource_block = if resources.level_terrain().is_none() {
             Some(SpecializedActorTaskProductionBlock::CurrentLevelTerrainUnavailable)
@@ -5237,11 +5296,37 @@ impl SpecializedActorTaskScheduler {
                     );
                 }
             }
-            return pass;
+            return (pass, None);
         }
 
-        let mut pending = std::mem::take(&mut self.owners);
-        let mut retained = Vec::with_capacity(pending.len());
+        let mut pending = Vec::with_capacity(self.owners.len());
+        let mut retained = Vec::with_capacity(self.owners.len());
+        // 13500 reloads current->next after 12DA0 returns, including new tails.
+        let mut previous_id = None;
+        match resume {
+            None => pending = std::mem::take(&mut self.owners),
+            Some(stop) => {
+                // The stopped body's own visit may have freed it; the walk then
+                // reads next from the body before it.
+                previous_id = if manager
+                    .retail_live_order_ids()
+                    .any(|id| id == stop.entity_id)
+                {
+                    Some(stop.entity_id)
+                } else {
+                    stop.live_index
+                        .checked_sub(1)
+                        .and_then(|index| manager.retail_live_order_ids().nth(index))
+                };
+                match previous_id {
+                    Some(visited) => {
+                        self.return_lent_owners(manager, visited, &mut pending, &mut retained)
+                    }
+                    None => pending = std::mem::take(&mut self.owners),
+                }
+            }
+        }
+        let mut stopped = None;
         let mut outcomes = Vec::with_capacity(pending.len());
         let mut surface_bubbles_materialized = 0;
         let mut surface_bubbles_dropped = 0;
@@ -5254,8 +5339,6 @@ impl SpecializedActorTaskScheduler {
         let mut closing_scene = None;
         let mut hive_completion = false;
 
-        // 13500 reloads current->next after 12DA0 returns, including new tails.
-        let mut previous_id = None;
         loop {
             let entity_id = match previous_id {
                 None => manager.retail_live_order_ids().next(),
@@ -5270,6 +5353,17 @@ impl SpecializedActorTaskScheduler {
             let Some(entity_id) = entity_id else {
                 break;
             };
+            if stop_before.contains(&entity_id) {
+                let live_index = manager
+                    .retail_live_order_ids()
+                    .position(|id| id == entity_id)
+                    .expect("the successor read returned a live body");
+                stopped = Some(ActorWalkStop {
+                    entity_id,
+                    live_index,
+                });
+                break;
+            }
             previous_id = Some(entity_id);
             // FUN_00412DA0 runs none of a peer's body's callbacks (state bit 31).
             if manager
@@ -7277,447 +7371,456 @@ impl SpecializedActorTaskScheduler {
             }
         }
 
-        // A delivered child missing from the live list has already been freed.
-        pending.retain(|owner| !owner.is_delivered_type9_contact());
-        outcomes.extend(pending.into_iter().map(|owner| match owner {
-            SpecializedActorTaskOwner::DeliveredType9Contact { .. } => {
-                unreachable!("missing contact-only receipt was discarded")
-            }
-            owner @ SpecializedActorTaskOwner::NativeContactPrefix { .. } => {
-                let outcome = owner.native_contact_prefix_outcome();
-                retained.push(owner);
-                outcome
-            }
-            SpecializedActorTaskOwner::OrdinaryType9Carried(owner) => {
-                SpecializedActorTaskProductionOutcome::OrdinaryType9Carried(
-                    Type9CarriedProductionOutcome::Dropped {
-                        entity_id: owner.entity_id(),
-                        reason: Type9CarriedProductionDrop::EntityUnavailable,
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::MainBaseType54SeaLevel(receipt) => {
-                SpecializedActorTaskProductionOutcome::MainBaseType54SeaLevel(
-                    MainBaseType54SeaLevelProductionOutcome::Dropped {
-                        entity_id: receipt.lease().actor().entity_id,
-                        reason: MainBaseType54SeaLevelTickBlock::EntityMissing,
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::MainBaseType9Exploding(owner) => {
-                SpecializedActorTaskProductionOutcome::MainBaseType9Exploding(
-                    MainBaseType9ExplodingProductionOutcome::Dropped {
-                        entity_id: owner.entity_id(),
-                        reason: MainBaseType9ExplodingProductionDrop::EntityUnavailable,
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::MainBaseType66Production(owner) => {
-                SpecializedActorTaskProductionOutcome::MainBaseType66Production(
-                    MainBaseType66ProductionOutcome::Dropped {
-                        entity_id: owner.entity_id(),
-                        reason: MainBaseType66ProductionDrop::EntityUnavailable,
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::OrdinaryType9GoToJob(owner) => {
-                SpecializedActorTaskProductionOutcome::OrdinaryType9GoToJob(
-                    OrdinaryType9GoToJobProductionOutcome::Dropped {
-                        entity_id: owner.entity_id(),
-                        reason: OrdinaryType9GoToJobProductionDrop::EntityUnavailable,
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::OrdinaryType9RunAway(owner) => {
-                SpecializedActorTaskProductionOutcome::OrdinaryType9RunAway(
-                    OrdinaryType9RunAwayProductionOutcome::Dropped {
-                        entity_id: owner.entity_id(),
-                        reason: OrdinaryType9RunAwayProductionDrop::EntityUnavailable,
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::OrdinaryType9AttractAttention(owner) => {
-                SpecializedActorTaskProductionOutcome::OrdinaryType9AttractAttention(
-                    OrdinaryType9AttractAttentionProductionOutcome::Dropped {
-                        entity_id: owner.entity_id(),
-                        reason: OrdinaryType9AttractAttentionProductionDrop::EntityUnavailable,
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::OrdinaryType9Class14(owner) => {
-                SpecializedActorTaskProductionOutcome::OrdinaryType9Class14(
-                    MainBaseType9ExplodingProductionOutcome::Dropped {
-                        entity_id: owner.entity_id(),
-                        reason: MainBaseType9ExplodingProductionDrop::EntityUnavailable,
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::OrdinaryType9Wander(owner) => {
-                SpecializedActorTaskProductionOutcome::OrdinaryType9Wander(
-                    OrdinaryType9WanderProductionOutcome::Dropped {
-                        entity_id: owner.entity_id(),
-                        reason: OrdinaryType9WanderProductionDrop::EntityUnavailable,
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::Type17CommonDying(owner) => {
-                SpecializedActorTaskProductionOutcome::Type17CommonDying(
-                    Type17CommonDyingProductionOutcome::Dropped {
-                        entity_id: owner.entity_id(),
-                        reason: Type17CommonDyingProductionDrop::EntityUnavailable,
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::Type17FollowBeacons(owner) => {
-                SpecializedActorTaskProductionOutcome::Type17FollowBeacons(
-                    Type17FollowBeaconsSchedulerProductionOutcome::Dropped {
-                        entity_id: owner.entity_id(),
-                        reason: Type17FollowBeaconsSchedulerProductionDrop::EntityUnavailable,
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::Type8GoToJob(owner) => {
-                SpecializedActorTaskProductionOutcome::Type8GoToJob(
-                    Type8GoToJobSchedulerProductionOutcome::Dropped {
-                        entity_id: owner.entity_id(),
-                        reason: Type8GoToJobSchedulerProductionDrop::EntityUnavailable,
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::LevelOneFactoryArrival(owner) => {
-                SpecializedActorTaskProductionOutcome::LevelOneFactoryArrival(
-                    LevelOneFactoryArrivalProductionOutcome::Dropped {
-                        factory_id: owner.entity_id(),
-                        reason: LevelOneFactoryArrivalProductionDrop::EntityUnavailable,
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::Type47CommonDying(owner) => {
-                SpecializedActorTaskProductionOutcome::Type47CommonDying(
-                    Type47CommonDyingProductionOutcome::Dropped {
-                        entity_id: owner.entity_id(),
-                        reason: Type47CommonDyingProductionDrop::EntityUnavailable,
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::OrdinaryType47Scheduler(owner) => {
-                SpecializedActorTaskProductionOutcome::OrdinaryType47Scheduler(
-                    OrdinaryType47SchedulerProductionOutcome::Dropped {
-                        entity_id: owner.entity_id(),
-                        reason: OrdinaryType47SchedulerProductionDrop::EntityUnavailable,
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::Intro2Type13SearchAttack(owner) => {
-                SpecializedActorTaskProductionOutcome::Intro2Type13SearchAttack(
-                    Intro2Type13WorldOutcome::Dropped {
-                        entity_id: owner.entity_id(),
-                        reason: Intro2Type13WorldDrop::EntityUnavailable,
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::Intro2Type26(owner) => {
-                SpecializedActorTaskProductionOutcome::Intro2Type26(
-                    Intro2Type26WorldOutcome::Dropped {
-                        entity_id: owner.entity_id(),
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::Intro2Type47Scheduler(owner) => {
-                SpecializedActorTaskProductionOutcome::Intro2Type47Scheduler(
-                    Intro2Type47WorldOutcome::Dropped {
-                        entity_id: owner.entity_id(),
-                        reason: Intro2Type47WorldDrop::EntityUnavailable,
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::Intro2FlyerScheduler(owner) => {
-                SpecializedActorTaskProductionOutcome::Intro2FlyerScheduler(
-                    Intro2FlyerSchedulerProductionOutcome::Dropped {
-                        entity_id: owner.entity_id(),
-                        reason: Intro2FlyerSchedulerProductionDrop::EntityUnavailable,
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::Intro2Type8(owner) => {
-                SpecializedActorTaskProductionOutcome::Intro2Type8(
-                    crate::intro2_type8::Intro2Type8Outcome::Dropped {
-                        entity_id: owner.entity_id(),
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::Intro2Type53(owner) => {
-                SpecializedActorTaskProductionOutcome::Intro2Type53(
-                    crate::intro2_type53::Intro2Type53Outcome::Dropped {
-                        entity_id: owner.entity_id(),
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::NativeType122(owner) => {
-                SpecializedActorTaskProductionOutcome::NativeType122(
-                    crate::native_type122::Type122Outcome::Dropped {
-                        entity_id: owner.entity_id(),
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::NativeType18(owner) => {
-                SpecializedActorTaskProductionOutcome::NativeType18(
-                    crate::native_type18::Type18Outcome::Dropped {
-                        entity_id: owner.entity_id(),
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::NativeType28(owner) => {
-                SpecializedActorTaskProductionOutcome::NativeType28(
-                    crate::native_type28::Type28Outcome::Dropped {
-                        entity_id: owner.entity_id(),
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::NativeType76Family(owner) => {
-                SpecializedActorTaskProductionOutcome::NativeType76Family(
-                    crate::native_type76::Type76Outcome::Dropped {
-                        entity_id: owner.entity_id(),
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::NativeType30(owner) => {
-                SpecializedActorTaskProductionOutcome::NativeType30(
-                    crate::native_type30::Type30Outcome::Dropped {
-                        entity_id: owner.entity_id(),
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::RollingBoulder(owner) => {
-                SpecializedActorTaskProductionOutcome::RollingBoulder(
-                    crate::rolling_boulder::RollingBoulderOutcome::Dropped {
-                        entity_id: owner.entity_id(),
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::NativeType40(owner) => {
-                SpecializedActorTaskProductionOutcome::NativeType40(
-                    crate::native_type40::Type40Outcome::Dropped {
-                        entity_id: owner.entity_id(),
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::NativeType56(owner) => {
-                SpecializedActorTaskProductionOutcome::NativeType56(
-                    crate::native_type56::Type56Outcome::Dropped {
-                        entity_id: owner.entity_id(),
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::NativeType43(owner) => {
-                SpecializedActorTaskProductionOutcome::NativeType43(
-                    crate::native_type43::Type43Outcome::Dropped {
-                        entity_id: owner.entity_id(),
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::NativeType38Family(owner) => {
-                SpecializedActorTaskProductionOutcome::NativeType38Family(
-                    crate::native_type38::Type38Outcome::Dropped {
-                        entity_id: owner.entity_id(),
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::NativeType12Family(owner) => {
-                SpecializedActorTaskProductionOutcome::NativeType12Family(
-                    crate::native_type12::Type12Outcome::Dropped {
-                        entity_id: owner.entity_id(),
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::NativeType31Family(owner) => {
-                SpecializedActorTaskProductionOutcome::NativeType31Family(
-                    crate::native_type31::Type31Outcome::Dropped {
-                        entity_id: owner.entity_id(),
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::NativeType69(owner) => {
-                SpecializedActorTaskProductionOutcome::NativeType69(
-                    crate::native_type69::Type69Outcome::Dropped {
-                        entity_id: owner.entity_id(),
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::NativeType123(owner) => {
-                SpecializedActorTaskProductionOutcome::NativeType123(
-                    crate::native_type123::Type123Outcome::Dropped {
-                        entity_id: owner.entity_id(),
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::NativeType86(owner) => {
-                SpecializedActorTaskProductionOutcome::NativeType86(
-                    crate::native_type86::Type86Outcome::Dropped {
-                        entity_id: owner.entity_id(),
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::SharedFish(owner) => {
-                SpecializedActorTaskProductionOutcome::SharedFish(
-                    crate::shared_fish::SharedFishOutcome::Dropped {
-                        entity_id: owner.entity_id(),
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::CleansingVehicle(owner) => {
-                SpecializedActorTaskProductionOutcome::CleansingVehicle(
-                    crate::cleansing_vehicle::CleansingVehicleOutcome::Dropped {
-                        entity_id: owner.entity_id(),
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::Intro2Type16(owner) => {
-                SpecializedActorTaskProductionOutcome::Intro2Type16(
-                    crate::intro2_type16::Intro2Type16Outcome::Dropped {
-                        entity_id: owner.entity_id(),
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::Intro2Type58(owner) => {
-                SpecializedActorTaskProductionOutcome::Intro2Type58(
-                    crate::intro2_type58::Intro2Type58Outcome::Dropped {
-                        entity_id: owner.entity_id(),
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::Intro2Type94(owner) => {
-                SpecializedActorTaskProductionOutcome::Intro2Type94(
-                    crate::intro2_type94::Intro2Type94Outcome::Dropped {
-                        entity_id: owner.entity_id(),
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::Intro2Type66(owner) => {
-                SpecializedActorTaskProductionOutcome::Intro2Type66(
-                    crate::intro2_type66::Intro2Type66Outcome::Dropped {
-                        entity_id: owner.entity_id(),
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::MainBase(owner) => {
-                SpecializedActorTaskProductionOutcome::MainBase(
-                    crate::main_base_runtime::MainBaseOutcome::Dropped {
-                        entity_id: owner.entity_id(),
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::Class0Actor(owner) => {
-                SpecializedActorTaskProductionOutcome::Class0Actor(
-                    crate::entity::Class0ActorOutcome::Dropped {
-                        entity_id: owner.entity_id(),
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::PortableRadar(owner) => {
-                SpecializedActorTaskProductionOutcome::PortableRadar(
-                    crate::portable_radar::PortableRadarActorOutcome::Dropped {
-                        entity_id: owner.entity_id(),
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::Intro2Type10(owner) => {
-                SpecializedActorTaskProductionOutcome::Intro2Type10(
-                    crate::intro2_type10::Intro2Type10Outcome::Dropped {
-                        entity_id: owner.entity_id(),
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::Intro2Type57(owner) => {
-                SpecializedActorTaskProductionOutcome::Intro2Type57(
-                    crate::intro2_type57::Intro2Type57Outcome::Dropped {
-                        entity_id: owner.entity_id(),
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::Intro2GunTurret(owner) => {
-                SpecializedActorTaskProductionOutcome::Intro2GunTurret(
-                    crate::intro2_gun_turret::Intro2GunTurretOutcome::Dropped {
-                        entity_id: owner.entity_id(),
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::Intro2Type10Tumble(owner) => {
-                SpecializedActorTaskProductionOutcome::Intro2Type10Tumble(
-                    crate::intro2_type10::Intro2Type10TumbleOutcome::Dropped {
-                        entity_id: owner.entity_id(),
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::Intro2Type57Tumble(owner) => {
-                SpecializedActorTaskProductionOutcome::Intro2Type57Tumble(
-                    crate::intro2_type57::Intro2Type57TumbleOutcome::Dropped {
-                        entity_id: owner.entity_id(),
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::Intro2Type17(owner) => {
-                SpecializedActorTaskProductionOutcome::Intro2Type17(
-                    crate::intro2_type17::Intro2Type17Outcome::Dropped {
-                        entity_id: owner.entity_id(),
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::Intro2CommonDying(owner) => {
-                SpecializedActorTaskProductionOutcome::Intro2CommonDying(
-                    crate::intro2_common_dying::Intro2CommonDyingOutcome::Dropped {
-                        entity_id: owner.entity_id(),
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::Intro2Type9Class14(owner) => {
-                SpecializedActorTaskProductionOutcome::Intro2Type9Class14(
-                    crate::intro2_type9_class14::Intro2Type9Class14Outcome::Dropped {
-                        entity_id: owner.entity_id(),
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::Intro2Meteor(owner) => {
-                SpecializedActorTaskProductionOutcome::Intro2Meteor {
-                    outcome: Intro2MeteorOutcome::Dropped {
-                        entity_id: owner.entity_id(),
-                    },
-                    death: None,
+        if stopped.is_some() {
+            // The unvisited owners wait for the resumed span.
+            self.owners.append(&mut pending);
+            self.owners.append(&mut retained);
+        } else {
+            // A delivered child missing from the live list has already been freed.
+            pending.retain(|owner| !owner.is_delivered_type9_contact());
+            outcomes.extend(pending.into_iter().map(|owner| match owner {
+                SpecializedActorTaskOwner::DeliveredType9Contact { .. } => {
+                    unreachable!("missing contact-only receipt was discarded")
                 }
-            }
-            SpecializedActorTaskOwner::Type60ExplodingRing(owner) => {
-                SpecializedActorTaskProductionOutcome::Type60ExplodingRing(
-                    Type60ExplodingRingProductionOutcome::Dropped {
-                        entity_id: owner.entity_id(),
-                        reason: Type60ExplodingRingProductionDrop::EntityUnavailable,
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::NativeWeapon(owner) => {
-                SpecializedActorTaskProductionOutcome::NativeWeapon(
-                    NativeWeaponProductionOutcome::Dropped {
-                        entity_id: owner.entity_id(),
-                        kind: owner.kind(),
-                    },
-                )
-            }
-        }));
-        self.owners = retained;
-
-        SpecializedActorTaskProductionPass {
-            block: None,
-            outcomes,
-            surface_bubbles_materialized,
-            surface_bubbles_dropped,
-            sea_level_changed,
-            explosion_lights,
-            progressive_death_presentation_requested,
-            terrain_flash,
-            full_frame_flash,
-            hive_completion,
-            terrain_changed,
-            closing_scene,
+                owner @ SpecializedActorTaskOwner::NativeContactPrefix { .. } => {
+                    let outcome = owner.native_contact_prefix_outcome();
+                    retained.push(owner);
+                    outcome
+                }
+                SpecializedActorTaskOwner::OrdinaryType9Carried(owner) => {
+                    SpecializedActorTaskProductionOutcome::OrdinaryType9Carried(
+                        Type9CarriedProductionOutcome::Dropped {
+                            entity_id: owner.entity_id(),
+                            reason: Type9CarriedProductionDrop::EntityUnavailable,
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::MainBaseType54SeaLevel(receipt) => {
+                    SpecializedActorTaskProductionOutcome::MainBaseType54SeaLevel(
+                        MainBaseType54SeaLevelProductionOutcome::Dropped {
+                            entity_id: receipt.lease().actor().entity_id,
+                            reason: MainBaseType54SeaLevelTickBlock::EntityMissing,
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::MainBaseType9Exploding(owner) => {
+                    SpecializedActorTaskProductionOutcome::MainBaseType9Exploding(
+                        MainBaseType9ExplodingProductionOutcome::Dropped {
+                            entity_id: owner.entity_id(),
+                            reason: MainBaseType9ExplodingProductionDrop::EntityUnavailable,
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::MainBaseType66Production(owner) => {
+                    SpecializedActorTaskProductionOutcome::MainBaseType66Production(
+                        MainBaseType66ProductionOutcome::Dropped {
+                            entity_id: owner.entity_id(),
+                            reason: MainBaseType66ProductionDrop::EntityUnavailable,
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::OrdinaryType9GoToJob(owner) => {
+                    SpecializedActorTaskProductionOutcome::OrdinaryType9GoToJob(
+                        OrdinaryType9GoToJobProductionOutcome::Dropped {
+                            entity_id: owner.entity_id(),
+                            reason: OrdinaryType9GoToJobProductionDrop::EntityUnavailable,
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::OrdinaryType9RunAway(owner) => {
+                    SpecializedActorTaskProductionOutcome::OrdinaryType9RunAway(
+                        OrdinaryType9RunAwayProductionOutcome::Dropped {
+                            entity_id: owner.entity_id(),
+                            reason: OrdinaryType9RunAwayProductionDrop::EntityUnavailable,
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::OrdinaryType9AttractAttention(owner) => {
+                    SpecializedActorTaskProductionOutcome::OrdinaryType9AttractAttention(
+                        OrdinaryType9AttractAttentionProductionOutcome::Dropped {
+                            entity_id: owner.entity_id(),
+                            reason: OrdinaryType9AttractAttentionProductionDrop::EntityUnavailable,
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::OrdinaryType9Class14(owner) => {
+                    SpecializedActorTaskProductionOutcome::OrdinaryType9Class14(
+                        MainBaseType9ExplodingProductionOutcome::Dropped {
+                            entity_id: owner.entity_id(),
+                            reason: MainBaseType9ExplodingProductionDrop::EntityUnavailable,
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::OrdinaryType9Wander(owner) => {
+                    SpecializedActorTaskProductionOutcome::OrdinaryType9Wander(
+                        OrdinaryType9WanderProductionOutcome::Dropped {
+                            entity_id: owner.entity_id(),
+                            reason: OrdinaryType9WanderProductionDrop::EntityUnavailable,
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::Type17CommonDying(owner) => {
+                    SpecializedActorTaskProductionOutcome::Type17CommonDying(
+                        Type17CommonDyingProductionOutcome::Dropped {
+                            entity_id: owner.entity_id(),
+                            reason: Type17CommonDyingProductionDrop::EntityUnavailable,
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::Type17FollowBeacons(owner) => {
+                    SpecializedActorTaskProductionOutcome::Type17FollowBeacons(
+                        Type17FollowBeaconsSchedulerProductionOutcome::Dropped {
+                            entity_id: owner.entity_id(),
+                            reason: Type17FollowBeaconsSchedulerProductionDrop::EntityUnavailable,
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::Type8GoToJob(owner) => {
+                    SpecializedActorTaskProductionOutcome::Type8GoToJob(
+                        Type8GoToJobSchedulerProductionOutcome::Dropped {
+                            entity_id: owner.entity_id(),
+                            reason: Type8GoToJobSchedulerProductionDrop::EntityUnavailable,
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::LevelOneFactoryArrival(owner) => {
+                    SpecializedActorTaskProductionOutcome::LevelOneFactoryArrival(
+                        LevelOneFactoryArrivalProductionOutcome::Dropped {
+                            factory_id: owner.entity_id(),
+                            reason: LevelOneFactoryArrivalProductionDrop::EntityUnavailable,
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::Type47CommonDying(owner) => {
+                    SpecializedActorTaskProductionOutcome::Type47CommonDying(
+                        Type47CommonDyingProductionOutcome::Dropped {
+                            entity_id: owner.entity_id(),
+                            reason: Type47CommonDyingProductionDrop::EntityUnavailable,
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::OrdinaryType47Scheduler(owner) => {
+                    SpecializedActorTaskProductionOutcome::OrdinaryType47Scheduler(
+                        OrdinaryType47SchedulerProductionOutcome::Dropped {
+                            entity_id: owner.entity_id(),
+                            reason: OrdinaryType47SchedulerProductionDrop::EntityUnavailable,
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::Intro2Type13SearchAttack(owner) => {
+                    SpecializedActorTaskProductionOutcome::Intro2Type13SearchAttack(
+                        Intro2Type13WorldOutcome::Dropped {
+                            entity_id: owner.entity_id(),
+                            reason: Intro2Type13WorldDrop::EntityUnavailable,
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::Intro2Type26(owner) => {
+                    SpecializedActorTaskProductionOutcome::Intro2Type26(
+                        Intro2Type26WorldOutcome::Dropped {
+                            entity_id: owner.entity_id(),
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::Intro2Type47Scheduler(owner) => {
+                    SpecializedActorTaskProductionOutcome::Intro2Type47Scheduler(
+                        Intro2Type47WorldOutcome::Dropped {
+                            entity_id: owner.entity_id(),
+                            reason: Intro2Type47WorldDrop::EntityUnavailable,
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::Intro2FlyerScheduler(owner) => {
+                    SpecializedActorTaskProductionOutcome::Intro2FlyerScheduler(
+                        Intro2FlyerSchedulerProductionOutcome::Dropped {
+                            entity_id: owner.entity_id(),
+                            reason: Intro2FlyerSchedulerProductionDrop::EntityUnavailable,
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::Intro2Type8(owner) => {
+                    SpecializedActorTaskProductionOutcome::Intro2Type8(
+                        crate::intro2_type8::Intro2Type8Outcome::Dropped {
+                            entity_id: owner.entity_id(),
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::Intro2Type53(owner) => {
+                    SpecializedActorTaskProductionOutcome::Intro2Type53(
+                        crate::intro2_type53::Intro2Type53Outcome::Dropped {
+                            entity_id: owner.entity_id(),
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::NativeType122(owner) => {
+                    SpecializedActorTaskProductionOutcome::NativeType122(
+                        crate::native_type122::Type122Outcome::Dropped {
+                            entity_id: owner.entity_id(),
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::NativeType18(owner) => {
+                    SpecializedActorTaskProductionOutcome::NativeType18(
+                        crate::native_type18::Type18Outcome::Dropped {
+                            entity_id: owner.entity_id(),
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::NativeType28(owner) => {
+                    SpecializedActorTaskProductionOutcome::NativeType28(
+                        crate::native_type28::Type28Outcome::Dropped {
+                            entity_id: owner.entity_id(),
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::NativeType76Family(owner) => {
+                    SpecializedActorTaskProductionOutcome::NativeType76Family(
+                        crate::native_type76::Type76Outcome::Dropped {
+                            entity_id: owner.entity_id(),
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::NativeType30(owner) => {
+                    SpecializedActorTaskProductionOutcome::NativeType30(
+                        crate::native_type30::Type30Outcome::Dropped {
+                            entity_id: owner.entity_id(),
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::RollingBoulder(owner) => {
+                    SpecializedActorTaskProductionOutcome::RollingBoulder(
+                        crate::rolling_boulder::RollingBoulderOutcome::Dropped {
+                            entity_id: owner.entity_id(),
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::NativeType40(owner) => {
+                    SpecializedActorTaskProductionOutcome::NativeType40(
+                        crate::native_type40::Type40Outcome::Dropped {
+                            entity_id: owner.entity_id(),
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::NativeType56(owner) => {
+                    SpecializedActorTaskProductionOutcome::NativeType56(
+                        crate::native_type56::Type56Outcome::Dropped {
+                            entity_id: owner.entity_id(),
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::NativeType43(owner) => {
+                    SpecializedActorTaskProductionOutcome::NativeType43(
+                        crate::native_type43::Type43Outcome::Dropped {
+                            entity_id: owner.entity_id(),
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::NativeType38Family(owner) => {
+                    SpecializedActorTaskProductionOutcome::NativeType38Family(
+                        crate::native_type38::Type38Outcome::Dropped {
+                            entity_id: owner.entity_id(),
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::NativeType12Family(owner) => {
+                    SpecializedActorTaskProductionOutcome::NativeType12Family(
+                        crate::native_type12::Type12Outcome::Dropped {
+                            entity_id: owner.entity_id(),
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::NativeType31Family(owner) => {
+                    SpecializedActorTaskProductionOutcome::NativeType31Family(
+                        crate::native_type31::Type31Outcome::Dropped {
+                            entity_id: owner.entity_id(),
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::NativeType69(owner) => {
+                    SpecializedActorTaskProductionOutcome::NativeType69(
+                        crate::native_type69::Type69Outcome::Dropped {
+                            entity_id: owner.entity_id(),
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::NativeType123(owner) => {
+                    SpecializedActorTaskProductionOutcome::NativeType123(
+                        crate::native_type123::Type123Outcome::Dropped {
+                            entity_id: owner.entity_id(),
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::NativeType86(owner) => {
+                    SpecializedActorTaskProductionOutcome::NativeType86(
+                        crate::native_type86::Type86Outcome::Dropped {
+                            entity_id: owner.entity_id(),
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::SharedFish(owner) => {
+                    SpecializedActorTaskProductionOutcome::SharedFish(
+                        crate::shared_fish::SharedFishOutcome::Dropped {
+                            entity_id: owner.entity_id(),
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::CleansingVehicle(owner) => {
+                    SpecializedActorTaskProductionOutcome::CleansingVehicle(
+                        crate::cleansing_vehicle::CleansingVehicleOutcome::Dropped {
+                            entity_id: owner.entity_id(),
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::Intro2Type16(owner) => {
+                    SpecializedActorTaskProductionOutcome::Intro2Type16(
+                        crate::intro2_type16::Intro2Type16Outcome::Dropped {
+                            entity_id: owner.entity_id(),
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::Intro2Type58(owner) => {
+                    SpecializedActorTaskProductionOutcome::Intro2Type58(
+                        crate::intro2_type58::Intro2Type58Outcome::Dropped {
+                            entity_id: owner.entity_id(),
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::Intro2Type94(owner) => {
+                    SpecializedActorTaskProductionOutcome::Intro2Type94(
+                        crate::intro2_type94::Intro2Type94Outcome::Dropped {
+                            entity_id: owner.entity_id(),
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::Intro2Type66(owner) => {
+                    SpecializedActorTaskProductionOutcome::Intro2Type66(
+                        crate::intro2_type66::Intro2Type66Outcome::Dropped {
+                            entity_id: owner.entity_id(),
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::MainBase(owner) => {
+                    SpecializedActorTaskProductionOutcome::MainBase(
+                        crate::main_base_runtime::MainBaseOutcome::Dropped {
+                            entity_id: owner.entity_id(),
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::Class0Actor(owner) => {
+                    SpecializedActorTaskProductionOutcome::Class0Actor(
+                        crate::entity::Class0ActorOutcome::Dropped {
+                            entity_id: owner.entity_id(),
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::PortableRadar(owner) => {
+                    SpecializedActorTaskProductionOutcome::PortableRadar(
+                        crate::portable_radar::PortableRadarActorOutcome::Dropped {
+                            entity_id: owner.entity_id(),
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::Intro2Type10(owner) => {
+                    SpecializedActorTaskProductionOutcome::Intro2Type10(
+                        crate::intro2_type10::Intro2Type10Outcome::Dropped {
+                            entity_id: owner.entity_id(),
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::Intro2Type57(owner) => {
+                    SpecializedActorTaskProductionOutcome::Intro2Type57(
+                        crate::intro2_type57::Intro2Type57Outcome::Dropped {
+                            entity_id: owner.entity_id(),
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::Intro2GunTurret(owner) => {
+                    SpecializedActorTaskProductionOutcome::Intro2GunTurret(
+                        crate::intro2_gun_turret::Intro2GunTurretOutcome::Dropped {
+                            entity_id: owner.entity_id(),
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::Intro2Type10Tumble(owner) => {
+                    SpecializedActorTaskProductionOutcome::Intro2Type10Tumble(
+                        crate::intro2_type10::Intro2Type10TumbleOutcome::Dropped {
+                            entity_id: owner.entity_id(),
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::Intro2Type57Tumble(owner) => {
+                    SpecializedActorTaskProductionOutcome::Intro2Type57Tumble(
+                        crate::intro2_type57::Intro2Type57TumbleOutcome::Dropped {
+                            entity_id: owner.entity_id(),
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::Intro2Type17(owner) => {
+                    SpecializedActorTaskProductionOutcome::Intro2Type17(
+                        crate::intro2_type17::Intro2Type17Outcome::Dropped {
+                            entity_id: owner.entity_id(),
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::Intro2CommonDying(owner) => {
+                    SpecializedActorTaskProductionOutcome::Intro2CommonDying(
+                        crate::intro2_common_dying::Intro2CommonDyingOutcome::Dropped {
+                            entity_id: owner.entity_id(),
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::Intro2Type9Class14(owner) => {
+                    SpecializedActorTaskProductionOutcome::Intro2Type9Class14(
+                        crate::intro2_type9_class14::Intro2Type9Class14Outcome::Dropped {
+                            entity_id: owner.entity_id(),
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::Intro2Meteor(owner) => {
+                    SpecializedActorTaskProductionOutcome::Intro2Meteor {
+                        outcome: Intro2MeteorOutcome::Dropped {
+                            entity_id: owner.entity_id(),
+                        },
+                        death: None,
+                    }
+                }
+                SpecializedActorTaskOwner::Type60ExplodingRing(owner) => {
+                    SpecializedActorTaskProductionOutcome::Type60ExplodingRing(
+                        Type60ExplodingRingProductionOutcome::Dropped {
+                            entity_id: owner.entity_id(),
+                            reason: Type60ExplodingRingProductionDrop::EntityUnavailable,
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::NativeWeapon(owner) => {
+                    SpecializedActorTaskProductionOutcome::NativeWeapon(
+                        NativeWeaponProductionOutcome::Dropped {
+                            entity_id: owner.entity_id(),
+                            kind: owner.kind(),
+                        },
+                    )
+                }
+            }));
+            self.owners = retained;
         }
+
+        (
+            SpecializedActorTaskProductionPass {
+                block: None,
+                outcomes,
+                surface_bubbles_materialized,
+                surface_bubbles_dropped,
+                sea_level_changed,
+                explosion_lights,
+                progressive_death_presentation_requested,
+                terrain_flash,
+                full_frame_flash,
+                hive_completion,
+                terrain_changed,
+                closing_scene,
+            },
+            stopped,
+        )
     }
 }
 
@@ -8836,6 +8939,9 @@ mod intro2_type13_tests;
 
 #[cfg(test)]
 mod native_type9_hit_tests;
+
+#[cfg(test)]
+mod walk_span_tests;
 
 #[cfg(test)]
 mod tests {

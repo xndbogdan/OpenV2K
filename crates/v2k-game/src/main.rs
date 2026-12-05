@@ -8911,65 +8911,6 @@ fn run_game(
 
                 // The craft ran Player Control this frame, or Passive Player.
                 let possessed_at_entry = specialized_actor_tasks.possession.is_some();
-                // FUN_00444F60 -> FUN_00420A50 ends the craft's mode controller
-                // with the lock's advance outside network play. The craft
-                // leads the live list, so the lock reads the other bodies
-                // before their visits and the craft's previous matrix, and a
-                // takeover (FUN_004480E0) replaces the target's behavior
-                // before the target's own visit this frame.
-                if chase_mode
-                    && has_player
-                    && !player_hull.dying
-                    && network_game.is_none()
-                    && !possessed_at_entry
-                {
-                    let mut takeover_target = None;
-                    if let Some(player) = em.player() {
-                        let lock = mind_control_lock.for_body(player.id);
-                        let shooter = LockShooter {
-                            body: player,
-                            basis: player_body_basis(&player_craft, player),
-                        };
-                        let elapsed =
-                            elapsed_micros.min(v2k_game::hover::RETAIL_FRAME_DELTA_MAX_US) as i32;
-                        let bodies: Vec<_> = em.iter_all().collect();
-                        match lock.advance(shooter, bodies.iter().copied(), elapsed) {
-                            Ok(LockAdvance::Continue) => {}
-                            Ok(LockAdvance::TakeOver { target }) => takeover_target = Some(target),
-                            Err(block) => {
-                                eprintln!("Possession Ray lock stopped: {block:?}");
-                                lock.stop();
-                            }
-                        }
-                    }
-                    if let (Some(target), Some(craft)) =
-                        (takeover_target, em.player().map(|player| player.id))
-                    {
-                        match take_over_possession_target(
-                            em,
-                            &mut specialized_actor_tasks,
-                            &mut world_fx,
-                            craft,
-                            target,
-                        ) {
-                            Ok(custody) => {
-                                specialized_actor_tasks.possession = Some(custody);
-                                possession_tab_pressed = false;
-                                // FUN_00456770: the takeover records the target
-                                // in the session's followed body (+2A8).
-                                followed_body = Some(target);
-                                log!("Possession Ray: body {target} taken over");
-                            }
-                            Err(held) => {
-                                if !std::mem::replace(&mut mind_control_takeover_reported, true) {
-                                    eprintln!(
-                                        "{POSSESSION_TAKEOVER_HELD} (body {target}: {held:?})"
-                                    );
-                                }
-                            }
-                        }
-                    }
-                }
 
                 // FUN_0044FFA0 runs the complete FUN_00413500 actor-task pass
                 // before its later FUN_00411A80 entity/contact walker. This
@@ -9005,37 +8946,958 @@ fn run_game(
                     // before any authored body.
                     scene.camera.advance_proxy(elapsed_micros);
                 }
-                let specialized_pass = specialized_actor_tasks.tick(
-                    em,
-                    SpecializedActorTaskProductionFrame {
-                        world: v2k_game::specialized_actor_task_production::SpecializedActorTaskWorld::Playing {
-                            player_hull: &mut player_hull,
-                            extra_lives: RetailRuntimeValue::Known(player_campaign_progress.extra_lives()),
-                        },
-                        hive_components: Some(v2k_game::specialized_actor_task_production::HiveComponentProductionContext {
-                            world_complete_tally: &mut world_complete_tally,
-                            view_detail: RetailViewDetailContext::from_world(camera.position,
-                                camera.view_matrix()[9], terrain_frames.as_ref()
-                                    .map(|frames| (frames.scan_columns, frames.scan_rows))
-                                    .or_else(|| session.cache.level_desc().map(|level|
-                                        v2k_render::terrain_tiles::scan_dimensions(level.terrain_draw_depth)))
-                                    .unwrap_or((52, 30))),
-                        }),
-                        resources: &mut session.cache,
-                        world_fx: &mut world_fx,
-                        static_damage: &mut static_damage,
-                        elapsed_micros,
-                        global_elapsed_micros: elapsed_micros,
-                        retail_tick,
-                        notification_phase: if closing_scene.is_some() {
-                            v2k_game::gameplay_notifications::GameplayNotificationPhase::NonGameplay
+
+                // The keys and the pad's held craft descriptors, each as the
+                // key bound to the same descriptor (a pad's throttle as Space).
+                let craft_keys: HashSet<Keycode> = keys_down
+                    .iter()
+                    .copied()
+                    .chain(pad_bindings.held_keys())
+                    .collect();
+                // This frame's key events against the keys down at its end;
+                // the pad's keys count as held all frame.
+                let craft_frame = v2k_game::key_hold::FrameKeyEvents {
+                    dt_us: elapsed_micros,
+                    keys_after: craft_keys.clone(),
+                    events: frame_key_events.clone(),
+                };
+                let mut emitter_angle_words = None;
+                POSSESSED.store(possessed_at_entry, std::sync::atomic::Ordering::Relaxed);
+                let sensitivity = (config.sensitivity * 15.0).round().clamp(0.0, 15.0) as u8;
+                // FUN_00446640's reader: the held keys and the analog input
+                // collapsed into the motion channels.
+                macro_rules! read_motion_channels {
+                    () => {
+                        MotionChannels::from_frame(
+                            &craft_frame,
+                            AnalogInput {
+                                mouse_dx: mouse_motion.0,
+                                mouse_dy: mouse_motion.1,
+                                mouse_thrust: mouse_buttons_down.contains(&MouseButton::Left),
+                                joystick,
+                            },
+                            ReaderSettings {
+                                sensitivity,
+                                joystick_mode: JoystickMode::from_setting(config.joystick_mode),
+                                full_absolute: config.absolute_mode,
+                            },
+                        )
+                    };
+                }
+                // FUN_00413500's walk in live order, with the craft's visit
+                // (FUN_00446640) at the craft's place and a possessed body's at
+                // that body's; a visit the walk does not reach runs at its end.
+                let mut craft_visited = false;
+                let mut possession_visited = false;
+                let mut player_death_tick = PlayerDeathTick::Inactive;
+                let mut player_static_contact = None;
+                let mut specialized_pass: Option<
+                    v2k_game::specialized_actor_task_production::SpecializedActorTaskProductionPass,
+                > = None;
+                let mut walk_resume = None;
+                let mut walk_done = false;
+                loop {
+                    let craft_stop = em
+                        .player()
+                        .map(|player| player.id)
+                        .filter(|_| !craft_visited);
+                    let possession_due = !possession_visited
+                        && chase_mode
+                        && (specialized_actor_tasks.possession.is_some()
+                            || specialized_actor_tasks.possession_released.is_some()
+                            || mind_ball.is_some());
+                    let possession_stop = specialized_actor_tasks
+                        .possession
+                        .map(|custody| custody.state.body)
+                        .or(mind_ball.as_ref().map(|(id, _)| *id))
+                        .filter(|_| possession_due);
+                    let mut reached = None;
+                    if !walk_done {
+                        let stops: Vec<u32> =
+                            craft_stop.into_iter().chain(possession_stop).collect();
+                        let (span, stop) = specialized_actor_tasks.tick_span(
+                            em,
+                            SpecializedActorTaskProductionFrame {
+                                world: v2k_game::specialized_actor_task_production::SpecializedActorTaskWorld::Playing {
+                                    player_hull: &mut player_hull,
+                                    extra_lives: RetailRuntimeValue::Known(player_campaign_progress.extra_lives()),
+                                },
+                                hive_components: Some(v2k_game::specialized_actor_task_production::HiveComponentProductionContext {
+                                    world_complete_tally: &mut world_complete_tally,
+                                    view_detail: RetailViewDetailContext::from_world(camera.position,
+                                        camera.view_matrix()[9], terrain_frames.as_ref()
+                                            .map(|frames| (frames.scan_columns, frames.scan_rows))
+                                            .or_else(|| session.cache.level_desc().map(|level|
+                                                v2k_render::terrain_tiles::scan_dimensions(level.terrain_draw_depth)))
+                                            .unwrap_or((52, 30))),
+                                }),
+                                resources: &mut session.cache,
+                                world_fx: &mut world_fx,
+                                static_damage: &mut static_damage,
+                                elapsed_micros,
+                                global_elapsed_micros: elapsed_micros,
+                                retail_tick,
+                                notification_phase: if closing_scene.is_some() {
+                                    v2k_game::gameplay_notifications::GameplayNotificationPhase::NonGameplay
+                                } else {
+                                    v2k_game::gameplay_notifications::GameplayNotificationPhase::Playing
+                                },
+                                main_base_abort_active: main_base_level_abort.active,
+                            },
+                            &mut gameplay_notifications,
+                            walk_resume,
+                            &stops,
+                        );
+                        match specialized_pass.as_mut() {
+                            Some(pass) => pass.absorb(span),
+                            None => specialized_pass = Some(span),
+                        }
+                        walk_done = stop.is_none();
+                        walk_resume = stop;
+                        reached = stop.map(|stop| stop.entity_id);
+                    }
+                    let craft_now = !craft_visited
+                        && match reached {
+                            Some(id) => Some(id) == craft_stop,
+                            None => walk_done,
+                        };
+                    let possession_now = !craft_now
+                        && possession_due
+                        && match reached {
+                            Some(id) => Some(id) == possession_stop,
+                            None => walk_done,
+                        };
+                    if craft_now {
+                        craft_visited = true;
+                        'craft_visit: {
+                            // E870 visits the already-published timed object before
+                            // A800 moves the body. A death created later in this frame
+                            // begins at the final entry boundary and receives its first
+                            // dt here on the following visit. The expired wreck's end
+                            // waits for FUN_00450980 after the walk.
+                            if player_death.is_active() {
+                                player_death_tick = player_death.advance_micros(elapsed_micros);
+                            }
+                            if matches!(player_death_tick, PlayerDeathTick::ExpiredNow { .. }) {
+                                break 'craft_visit;
+                            }
+
+                            // FUN_00446640 0x446847: a fully submerged craft recharges
+                            // weapon 0x1A.
+                            if em.player().is_some_and(|player| {
+                                player
+                                    .collision
+                                    .state_flags_at_0x08
+                                    .masked(FULLY_BELOW_SURFACE_STATE_BIT)
+                                    == RetailRuntimeValue::Known(FULLY_BELOW_SURFACE_STATE_BIT)
+                            }) {
+                                weapon_inventory.recharge_underwater(elapsed_micros);
+                            }
+                            let craft_controller = if chase_mode {
+                                // FUN_00446640 snapshots entity +0x30 at callback entry;
+                                // the later solid-contact pass cannot affect its warning
+                                // decision until the following controlled-player tick.
+                                let hull_health_at_controller_entry_raw = player_hull.health_raw;
+                                // V2000 vehicle controls: one reader collapses the held keys
+                                // into the motion channels; the per-mode integrator (hover
+                                // gun-aim + throttle propulsion / fly tilt-to-fly + ascent)
+                                // turns them into velocity/heading. See v2k_game::player.
+                                let channels = if player_hull.dying {
+                                    MotionChannels::default()
+                                } else {
+                                    // The reader steps the weapon once for any wheel
+                                    // motion since its previous call, only on a body with
+                                    // a weapon (a possessed Type17 has none).
+                                    if !possessed_at_entry {
+                                        apply_gameplay_input_edges(
+                                            GameplayInputEdges {
+                                                weapon_cycle: wheel_weapon_step(wheel_away),
+                                                ..GameplayInputEdges::default()
+                                            },
+                                            has_player,
+                                            player_hull.dying,
+                                            em,
+                                            &mut weapon_inventory,
+                                            &mut player_craft,
+                                        );
+                                    }
+                                    read_motion_channels!()
+                                };
+                                let frame_forces = em.player_mut().map(|player| {
+                                    if player_hull.dying {
+                                        return VehicleFrameForces::DyingCommon;
+                                    }
+                                    if possessed_at_entry {
+                                        return player_craft.passive_forces(elapsed_micros, player);
+                                    }
+                                    player_craft.integrate_configured_micros_forces(
+                                        elapsed_micros,
+                                        &channels,
+                                        player,
+                                        config.self_righting,
+                                    )
+                                });
+                                // FUN_00444F60 fires at the end of the mode controller, so
+                                // FUN_00424650 reads the heading it turned and the pitch
+                                // and roll the environment phase has not yet changed.
+                                emitter_angle_words = em.player().map(|player| {
+                                    player_emitter_angle_words(&player_craft, player)
+                                });
+                                // 12DA0 zeroes +B2 after the controlled player's callbacks,
+                                // as for every scheduled actor; attached particles add their
+                                // mass to it later in the frame.
+                                if let Some(player) = em.player_mut() {
+                                    player.collision.animation_offset_at_0xb2 =
+                                        RetailRuntimeValue::Known(0);
+                                }
+                                // FUN_00420920 creates and retunes both persistent fan
+                                // layers inside the controlled-player callback, before
+                                // entity force/contact integration moves the emitter.
+                                if let (Some(sound_manager), Some(player)) = (
+                                    // Pause reason 4 (an inactive window) masks the
+                                    // fan's positional rows too.
+                                    sound_manager
+                                        .as_mut()
+                                        .filter(|_| !player_hull.dying && !window_suspended),
+                                    em.player(),
+                                ) {
+                                    player_fan_audio.update(
+                                        sound_manager,
+                                        player_craft.fan_sound_frame(),
+                                        player.position_raw(),
+                                        world_sound_listener(&camera),
+                                    );
+                                }
+                                // The empty-fuel cue is sourced at callback entry, before
+                                // common gravity/contact can move the craft. Retain that
+                                // signed-word position until the callback's delayed mode
+                                // request is consumed below.
+                                let fuel_exhaustion_position_raw = if frame_forces
+                                    .as_ref()
+                                    .is_some_and(|frame| frame.vtol_started_without_fuel())
+                                {
+                                    em.player().map(|player| player.position_raw())
+                                } else {
+                                    None
+                                };
+
+                                // 11AD0 retains the entry model and eligibility through all
+                                // terrain/water/static suffixes, even if a callback changes
+                                // the live allocation to its wreck model and Dying style.
+                                let player_contact_model_id = em
+                                    .player()
+                                    .and_then(|player| player.model_index.or(player_model_id));
+                                let mut player_contact_anim_vars = player_craft.anim_vars();
+                                if player_hull.dying {
+                                    player_contact_anim_vars.dynamic[7] =
+                                        i32::from(player_death.control_output_7_raw());
+                                }
+                                let player_static_entry_eligible =
+                                    em.player().is_some_and(|player| {
+                                        let radius = player_contact_model_id
+                                            .and_then(|id| session.cache.global_model(id))
+                                            .map_or(0, |model| model.collision_radius_raw);
+                                        v2k_game::static_contact::static_contact_subject_eligible(
+                                            &player.collision,
+                                            radius,
+                                        ) == RetailRuntimeValue::Known(true)
+                                    });
+                                if let (Some(terrain), Some(frame)) =
+                                    (session.cache.terrain(), frame_forces)
+                                {
+                                    let level_desc = session.cache.level_desc().expect(
+                                        "active gameplay has a Section-13 level descriptor",
+                                    );
+                                    let water_response_selectors =
+                                        level_desc.water_response_selectors();
+                                    let ground_response_selectors =
+                                        level_desc.ground_response_selectors();
+                                    let controlled_entity_handle =
+                                        em.player().map(|player| player.id);
+                                    // The active model's ordinary +0x08 radius—not its
+                                    // distinct +0x0A collision radius—defines the VTOL
+                                    // underside used by both assist and ceiling policy.
+                                    let active_model = em
+                                        .player()
+                                        // Use the same resolved hull as presentation and
+                                        // collision. Retail traces keep type 46 on active
+                                        // slot zero/model 41 across both movement styles;
+                                        // the fallback preserves data-driven level loads.
+                                        .and_then(|player| player.model_index.or(player_model_id))
+                                        .and_then(|model_id| session.cache.global_model(model_id));
+                                    let active_model_extent_raw =
+                                        active_model.map_or(0, |model| model.radius);
+                                    let active_model_half_radius_raw = active_model_extent_raw >> 1;
+                                    let active_model_collision_radius_raw =
+                                        active_model.map_or(0, |model| model.collision_radius_raw);
+                                    let terrain_contact_enabled =
+                                        em.player().is_some_and(|player| {
+                                            terrain_collision_subject_eligible(
+                                                &player.collision,
+                                                active_model_collision_radius_raw,
+                                            ) == RetailRuntimeValue::Known(true)
+                                        });
+                                    let terrain_contact_model =
+                                        active_model.filter(|_| terrain_contact_enabled);
+                                    let sea = terrain
+                                        .water_enabled()
+                                        .then(|| terrain.sea_level_world_y());
+                                    let RetailRuntimeValue::Known(attached_cargo_mass) =
+                                        em.attached_cargo_mass_state()
+                                    else {
+                                        // Attachment mass is a physics input, so an
+                                        // unauthenticated player Sub-J runtime cannot be
+                                        // approximated as an empty cargo list.
+                                        continue 'main_loop;
+                                    };
+                                    if let Some(player) = em.player().filter(|_| !player_hull.dying)
+                                    {
+                                        player_craft.apply_hover_common_terrain_attitude(
+                                            PlayerHoverAttitudeRequest {
+                                                terrain,
+                                                player,
+                                                active_model_extent_raw,
+                                                attached_cargo_mass,
+                                                water_enabled: level_desc
+                                                    .raw_u32(0x84)
+                                                    .unwrap_or(0)
+                                                    != 0,
+                                                retail_tick,
+                                                elapsed_micros,
+                                            },
+                                        );
+                                    }
+                                    let active_anim_vars = player_contact_anim_vars.clone();
+                                    let (update, terrain_contact_result) = {
+                                        let mut contacts = PlayerSurfaceContactFrame {
+                                            tasks: &mut specialized_actor_tasks,
+                                            request: PlayerSurfaceContactRequest {
+                                                resources: &session.cache,
+                                                terrain,
+                                                entry_model: terrain_contact_model,
+                                                entry_anim_vars: &active_anim_vars,
+                                                vehicle_mode: player_craft.mode,
+                                                controlled_entity_handle,
+                                                ground_response_selectors,
+                                                haptic_scale_raw:
+                                                    DEFAULT_PLAYER_TERRAIN_HAPTIC_SCALE_RAW,
+                                                retail_tick,
+                                                extra_lives: player_campaign_progress.extra_lives(),
+                                            },
+                                            hull: &mut player_hull,
+                                            world_fx: &mut world_fx,
+                                            notifications: &mut gameplay_notifications,
+                                            dying_runtime: em.player_dying_contact_runtime(),
+                                            water_style_outcome: None,
+                                        };
+                                        let result = em.update_with_player_surface_contacts(
+                                            PlayerUpdateRequest {
+                                                body_pitch_roll_raw: player_craft
+                                                    .body_angle_words(),
+                                                elapsed_micros,
+                                                terrain,
+                                                sea_level: sea,
+                                                retail_tick,
+                                                water_response_selectors,
+                                                attached_cargo_mass,
+                                                active_model_half_radius_raw,
+                                                active_model_collision_radius_raw,
+                                                frame,
+                                                // Selector 0x3E's campaign-owned capability
+                                                // drives both retail Turbo consumers: 1.5x
+                                                // manual lift and the 0xC00 height threshold.
+                                                vtol_boost: player_vtol_boost(&player_capabilities),
+                                                vtol_height_policy:
+                                                    VtolHeightPolicy::RetailAttenuation,
+                                            },
+                                            terrain_contact_enabled,
+                                            |manager, phase| contacts.dispatch(manager, phase),
+                                        );
+                                        if !contacts.commit_runtime(em) {
+                                            eprintln!("Player dying contact runtime lost its controlled allocation before commit");
+                                        }
+                                        result
+                                    };
+                                    if let Some(angles) = update.body_angle_words_after_environment
+                                    {
+                                        player_craft.restore_body_angle_words(angles);
+                                    }
+                                    if let Some(commit) = update.hard_water_entry_commit {
+                                        world_fx.note_hard_entry();
+                                        match em.commit_player_hard_water_entry(
+                                            commit,
+                                            terrain,
+                                            &mut world_fx,
+                                        ) {
+                                            Ok(construction) => {
+                                                if let Some(task_lease) =
+                                                    construction.primary_task_lease()
+                                                {
+                                                    let entity_id = task_lease.actor().entity_id;
+                                                    match specialized_actor_tasks
+                                                        .register_type60_exploding_ring(task_lease)
+                                                    {
+                                                        Ok(None) => {}
+                                                        Ok(Some(_displaced)) => {
+                                                            eprintln!(
+                                                    "Hard-water Type-60 task for entity {entity_id} unexpectedly replaced existing scheduler custody"
+                                                );
+                                                        }
+                                                        Err(failure) => {
+                                                            eprintln!(
+                                                    "Hard-water Type-60 task for entity {entity_id} was rejected by the specialized scheduler: {:?}",
+                                                    failure.conflict
+                                                );
+                                                        }
+                                                    }
+                                                } else {
+                                                    world_fx.note_ring_rejection();
+                                                }
+                                            }
+                                            Err(block) => {
+                                                eprintln!(
+                                        "Hard-water Type-60 player commit stopped before constructor order could complete: {block:?}"
+                                    );
+                                            }
+                                        }
+                                    }
+                                    let traced_terrain_contact = terrain_contact_result
+                                        .as_ref()
+                                        .and_then(Option::as_ref)
+                                        .and_then(|result| result.as_ref().ok())
+                                        .and_then(Option::as_ref);
+                                    if let (Some(callback), Some(player)) =
+                                        (update.vtol_diagnostics.as_ref(), em.player())
+                                    {
+                                        append_port_vtol_trace(
+                                            &mut vtol_trace,
+                                            &mut vtol_trace_sequence,
+                                            PortVtolTraceContext {
+                                                level_id: current_level_id,
+                                                sensitivity,
+                                                self_righting: config.self_righting,
+                                                keys: &craft_keys,
+                                                channels,
+                                                craft: &player_craft,
+                                                player,
+                                                terrain_contact: traced_terrain_contact,
+                                                hull: &player_hull,
+                                                callback,
+                                            },
+                                        )?;
+                                    }
+                                    if let Some(result) = terrain_contact_result.flatten() {
+                                        match result {
+                                            Ok(Some(outcome)) => {
+                                                if outcome.hull_damage.health_lost_raw > 0 {
+                                                    log!(
+                                            "Hull: terrain impact {} damage {} health {}",
+                                            outcome.hull_damage.requested_damage_raw,
+                                            outcome.hull_damage.health_lost_raw,
+                                            player_hull.health_raw
+                                        );
+                                                }
+                                            }
+                                            Ok(None) => {}
+                                            Err(error) => {
+                                                log!("Terrain contact unresolved: {error:?}")
+                                            }
+                                        }
+                                    }
+                                    // Dispatch the returned whole-body SurfaceBurst before
+                                    // the returned class-19 presentation because both can
+                                    // consume the shared direction cursor. Hard entries
+                                    // are constructor-owned and were committed above. The
+                                    // class-19 payload itself remains the callback-entry
+                                    // pose captured before forces and contact.
+                                    if let Some(water_entry) = update.water_entry {
+                                        if let PlayerWaterEntryResponse::SurfaceBurst {
+                                            response_selector,
+                                        } = water_entry.response
+                                        {
+                                            world_fx.emit_whole_body_water_entry_burst_raw(
+                                                water_entry.position_raw,
+                                                water_entry.surface_y_raw,
+                                                response_selector,
+                                                water_entry.owner_entity_id,
+                                            );
+                                        }
+                                    }
+                                    if let Some(surface_effect) = update.surface_effect {
+                                        // FUN_00440E80 runs synchronously inside the
+                                        // type-46 callback from the pre-force craft pose.
+                                        // The emitted class-19 probe then participates in
+                                        // this frame's ordinary particle traversal below.
+                                        world_fx.emit_player_surface_effect_raw(
+                                            surface_effect,
+                                            terrain.sea_level_raw(),
+                                        );
+                                    }
+                                    player_craft.consume_fuel_raw(update.fuel_burn_raw);
+                                    // g_default_param is a wrapping signed 50-Hz word.
+                                    if fuel_warning_cadence.poll(
+                                        frame,
+                                        player_craft.fuel_raw,
+                                        retail_tick as i32,
+                                    ) {
+                                        gameplay_notifications.queue_fuel_low(retail_tick as i32);
+                                        GlobalSoundRuntime::new(
+                                            &session.cache,
+                                            &mut world_fx,
+                                            sound_manager.as_mut(),
+                                        )
+                                        .play_global_sound(FUEL_LOW_SOUND_ID);
+                                        log!("Fuel low: {}", player_craft.fuel_raw);
+                                    }
+                                }
+                                Some((
+                                    hull_health_at_controller_entry_raw,
+                                    frame_forces,
+                                    fuel_exhaustion_position_raw,
+                                    player_contact_model_id,
+                                    player_contact_anim_vars,
+                                    player_static_entry_eligible,
+                                ))
+                            } else {
+                                None
+                            };
+                            // FUN_00420A50: each live scientist in the hold repairs the
+                            // hull of a craft that is not dying.
+                            if !player_hull.dying
+                                && !player_death.is_active()
+                                && em.player().is_some()
+                            {
+                                let scientist = v2k_game::cheats::scientist_cargo_type(
+                                    session
+                                        .cache
+                                        .level_desc()
+                                        .map_or(0, |level| level.world_style),
+                                );
+                                let carried = em.player_carried_count_of_type(scientist);
+                                let before = player_hull.health_raw;
+                                player_hull.repair_from_carried(elapsed_micros, carried);
+                                if player_hull.health_raw != before {
+                                    em.sync_player_hull_collision_state(&player_hull);
+                                }
+                            }
+                            // FUN_00444F60 -> FUN_00420A50 ends the craft's mode controller
+                            // with the lock's advance outside network play, after the
+                            // integrator: the lock reads the craft's new matrix, and a
+                            // takeover (FUN_004480E0) replaces the target's behavior
+                            // before the target's own visit when it lies further on.
+                            if chase_mode
+                                && has_player
+                                && !player_hull.dying
+                                && network_game.is_none()
+                                && !possessed_at_entry
+                            {
+                                let mut takeover_target = None;
+                                if let Some(player) = em.player() {
+                                    let lock = mind_control_lock.for_body(player.id);
+                                    let shooter = LockShooter {
+                                        body: player,
+                                        basis: player_body_basis(&player_craft, player),
+                                    };
+                                    let elapsed = elapsed_micros
+                                        .min(v2k_game::hover::RETAIL_FRAME_DELTA_MAX_US)
+                                        as i32;
+                                    let bodies: Vec<_> = em.iter_all().collect();
+                                    match lock.advance(shooter, bodies.iter().copied(), elapsed) {
+                                        Ok(LockAdvance::Continue) => {}
+                                        Ok(LockAdvance::TakeOver { target }) => {
+                                            takeover_target = Some(target)
+                                        }
+                                        Err(block) => {
+                                            eprintln!("Possession Ray lock stopped: {block:?}");
+                                            lock.stop();
+                                        }
+                                    }
+                                }
+                                if let (Some(target), Some(craft)) =
+                                    (takeover_target, em.player().map(|player| player.id))
+                                {
+                                    match take_over_possession_target(
+                                        em,
+                                        &mut specialized_actor_tasks,
+                                        &mut world_fx,
+                                        craft,
+                                        target,
+                                    ) {
+                                        Ok(custody) => {
+                                            specialized_actor_tasks.possession = Some(custody);
+                                            // A target the walk already passed has its
+                                            // first Player Control visit next frame.
+                                            let place = |id| {
+                                                em.retail_live_order_ids()
+                                                    .position(|body| body == id)
+                                            };
+                                            possession_visited = place(target) < place(craft);
+                                            possession_tab_pressed = false;
+                                            // FUN_00456770: the takeover records the target
+                                            // in the session's followed body (+2A8).
+                                            followed_body = Some(target);
+                                            log!("Possession Ray: body {target} taken over");
+                                        }
+                                        Err(held) => {
+                                            if !std::mem::replace(
+                                                &mut mind_control_takeover_reported,
+                                                true,
+                                            ) {
+                                                eprintln!(
+                                        "{POSSESSION_TAKEOVER_HELD} (body {target}: {held:?})"
+                                    );
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Enter, joystick button 1 and a pad's fire share the fire
+                            // descriptor. The reader's fire word stays zero while the
+                            // resume's lockout runs (FUN_00456C90).
+                            let fire_allowed = !player_hull.dying && pause_fire_lockout_micros == 0;
+                            let primary_trigger = PrimaryTriggerInput {
+                                // The reader tests the fire record's on-time for nonzero,
+                                // so a tap inside the frame fires.
+                                source_a: fire_allowed
+                                    && (craft_frame.on_time_us(keyboard_fire_held) > 0
+                                        || joystick.is_some_and(JoystickSample::fire)),
+                                source_b: fire_allowed
+                                    && mouse_buttons_down.contains(&MouseButton::Right),
+                            };
+                            // Passive Player runs no weapon (FUN_00424E70 is Player Control's).
+                            if em.player().is_some() && !possessed_at_entry {
+                                // FUN_00444FA0: a held trigger moves the selected weapon to
+                                // the list's tail once per selection change.
+                                if primary_trigger.held()
+                                    && weapon_inventory.relocate_selected_to_tail_on_fire()
+                                {
+                                    sync_player_weapon_callback(
+                                        &mut player_craft,
+                                        &weapon_inventory,
+                                    );
+                                }
+                            }
+                            if let Some(player) = em.player().filter(|_| !possessed_at_entry) {
+                                let origin = player.position;
+                                let descriptor = *weapon_inventory.selected_descriptor();
+                                let direction_q31 = launch_direction_q31(
+                                    descriptor.selector(),
+                                    emitter_basis_q31(emitter_angle_words.unwrap_or_else(|| {
+                                        player_emitter_angle_words(&player_craft, player)
+                                    })),
+                                    player_craft.gun_barrel as i16,
+                                );
+                                let geometry = PrimaryFireGeometry {
+                                    launch_basis: PrimaryLaunchBasis {
+                                        origin_world: origin,
+                                        direction_unit: player_primary_fire_direction(
+                                            &player_craft,
+                                            player,
+                                        ),
+                                    },
+                                    shooter_origin_world: origin,
+                                    shooter_id: player.id,
+                                    shooter_entity_type_at_birth: u8::try_from(player.entity_type)
+                                        .ok(),
+                                    direction_q31,
+                                    shooter_velocity_raw: player.velocity_raw(),
+                                    sound_origin_world: origin,
+                                };
+                                let simulation_delta =
+                                    Duration::from_micros(u64::from(elapsed_micros));
+                                let fire_slot = weapon_inventory.selected_slot();
+                                let mut shots_fired = 0;
+                                // FUN_00424650 refuses row 0x1F unless the craft is fully
+                                // below the surface (state bit 0x200000).
+                                let refused_above_water = descriptor.selector() == 0x1f
+                                    && player
+                                        .collision
+                                        .state_flags_at_0x08
+                                        .masked(FULLY_BELOW_SURFACE_STATE_BIT)
+                                        == RetailRuntimeValue::Known(0);
+                                let profile = fire_profile_from_descriptor(&descriptor);
+                                if let Some(profile) = profile.filter(|_| refused_above_water) {
+                                    let position_raw = player.position_raw();
+                                    for _ in 0..primary_weapon.update_refused(
+                                        simulation_delta,
+                                        primary_trigger,
+                                        profile,
+                                    ) {
+                                        world_fx.queue_networked_positional_sound_raw(
+                                            0x1c,
+                                            position_raw,
+                                        );
+                                    }
+                                } else if let Some(profile) = profile {
+                                    let shot_budget = match descriptor.ammunition() {
+                                        Ammunition::Infinite => PrimaryShotBudget::Unlimited,
+                                        Ammunition::Finite(rounds) => {
+                                            PrimaryShotBudget::Limited(rounds)
+                                        }
+                                    };
+                                    let fire_events = primary_weapon.update_with_profile(
+                                        simulation_delta,
+                                        primary_trigger,
+                                        geometry,
+                                        profile,
+                                        shot_budget,
+                                    );
+                                    shots_fired = fire_events.len();
+                                    // Retain the selected descriptor and launch words before
+                                    // a final round can automatically select another weapon.
+                                    let kind =
+                                        EntityWeaponKind::from_selector(descriptor.selector());
+                                    pending_player_shots.extend(fire_events.iter().map(|event| {
+                                        PendingPlayerShot {
+                                            event: *event,
+                                            kind,
+                                            direction_q31,
+                                            emitter_index: match event.gun_channel {
+                                                PrimaryGunChannel::A => 1,
+                                                PrimaryGunChannel::B => 0,
+                                            },
+                                            time_offset_us: primary_weapon
+                                                .elapsed()
+                                                .saturating_sub(event.fired_at)
+                                                .as_micros()
+                                                .min(u128::from(u32::MAX))
+                                                as u32,
+                                        }
+                                    }));
+                                    for _ in &fire_events {
+                                        let commit = weapon_inventory.commit_selected_round();
+                                        debug_assert!(matches!(commit, AmmoCommit::Fired { .. }));
+                                        sync_player_weapon_after_ammo_commit(
+                                            commit,
+                                            &mut player_craft,
+                                            &weapon_inventory,
+                                        );
+                                    }
+                                    // The shots wait for the player's draw (publish_player_shots).
+                                    world_fx.queue_primary_fire_sound(&fire_events);
+                                } else {
+                                    let selector = descriptor.selector();
+                                    if primary_trigger.held()
+                                        && held_weapon_selectors_reported.insert(selector)
+                                    {
+                                        eprintln!(
+                                "Weapon selector {selector:#04x} held: it has no firing profile in the port (docs/re/PLAYER_CRAFT.md#special-weapons)"
+                            );
+                                    }
+                                    // Unrecovered selectors still visit FUN_00444FA0.
+                                    // Keep A/B phase instead of resetting the scheduler.
+                                    primary_weapon.idle(
+                                        simulation_delta,
+                                        descriptor.joint_decay_rate(),
+                                        primary_trigger.held(),
+                                    );
+                                }
+                                if !player_hull.dying {
+                                    weapon_inventory.store_infinite_budget(fire_slot, shots_fired);
+                                }
+                            } else {
+                                primary_weapon = PrimaryWeapon::new();
+                            }
+                            player_craft
+                                .set_primary_joint_pulses(primary_weapon.joint_pulse_words());
+                            player_craft.set_turbo(player_capabilities.has_turbo());
+                            if let Some((
+                                hull_health_at_controller_entry_raw,
+                                frame_forces,
+                                fuel_exhaustion_position_raw,
+                                player_contact_model_id,
+                                player_contact_anim_vars,
+                                player_static_entry_eligible,
+                            )) = craft_controller
+                            {
+                                // Retail additionally requires the resolved controlled
+                                // entity's type flags at +0x64 to contain bit 0. The port
+                                // enters this branch only for its authored type-46 player
+                                // (flags = 5), so a resolved frame is the corresponding
+                                // controller/entity-presence gate. It deliberately stays
+                                // true during the three-second dying dwell: retail does
+                                // not test the dying bit here and the controller remains
+                                // bound until the player allocation is removed.
+                                let controlled_player_callback_active =
+                                    frame_forces.is_some() && !possessed_at_entry;
+                                // FUN_00446FC0's tail: a craft (capability bit 0) under
+                                // 20000 health at entry smokes behind itself at random.
+                                if possessed_at_entry && !player_hull.dying {
+                                    let source = em
+                                        .player()
+                                        .filter(|player| player.capability_flags & 1 != 0)
+                                        .map(|player| {
+                                            (
+                                                player.position_raw(),
+                                                player_body_basis(&player_craft, player).forward,
+                                                player.id,
+                                            )
+                                        });
+                                    if let Some((position_raw, body_forward_q31, source_id)) =
+                                        source
+                                    {
+                                        if v2k_game::possession::passive_player_smokes(
+                                            hull_health_at_controller_entry_raw,
+                                            || world_fx.next_shared_retail_random_u16(),
+                                        ) {
+                                            let sea_level_raw = session
+                                                .cache
+                                                .terrain()
+                                                .map(|terrain| terrain.sea_level_raw());
+                                            world_fx.emit_player_low_hull_smoke_raw(
+                                                position_raw,
+                                                body_forward_q31,
+                                                source_id,
+                                                sea_level_raw,
+                                            );
+                                        }
+                                    }
+                                }
+                                if controlled_player_callback_active
+                                    && hull_warning_cadence.poll(
+                                        hull_health_at_controller_entry_raw,
+                                        retail_tick as i32,
+                                    )
+                                {
+                                    gameplay_notifications.queue_hull_low(retail_tick as i32);
+                                    if let Some(sound_manager) = sound_manager.as_mut() {
+                                        sound_manager.play_centered_sound_with_gain(
+                                            HULL_LOW_SOUND_ID,
+                                            HULL_LOW_SOUND_GAIN,
+                                        );
+                                    }
+                                    log!("Hull low: {hull_health_at_controller_entry_raw}");
+                                }
+
+                                // The recurring plume is adjacent to the warning in
+                                // FUN_00446640 but has no warning throttle or clock latch.
+                                // Every successful controlled-player callback whose
+                                // entry-snapshotted hull is strictly below 0x1389 consumes
+                                // placement RNG and attempts a synchronous allocation.
+                                // Retail then ORs entity +0x84 bit 3 after the attempt; its
+                                // separate generic bit-31 consumer is not active for the
+                                // bound type-46 controller, so that persistent internal
+                                // latch does not create another port-side emission path.
+                                if controlled_player_callback_active
+                                    && hull_health_at_controller_entry_raw
+                                        < HULL_LOW_WARNING_BELOW_RAW
+                                {
+                                    let plume_source = em.player().map(|player| {
+                                        (
+                                            player.position_raw(),
+                                            player_body_basis(&player_craft, player).forward,
+                                            player.id,
+                                        )
+                                    });
+                                    if let Some((position_raw, body_forward_q31, source_id)) =
+                                        plume_source
+                                    {
+                                        // FUN_00441670 compares the loaded Section-10 sea
+                                        // word unconditionally. `water_enabled` controls
+                                        // presentation/other water behavior, not this
+                                        // particle classifier; only absent terrain lacks a
+                                        // comparison plane.
+                                        let sea_level_raw = session
+                                            .cache
+                                            .terrain()
+                                            .map(|terrain| terrain.sea_level_raw());
+                                        world_fx.emit_player_low_hull_smoke_raw(
+                                            position_raw,
+                                            body_forward_q31,
+                                            source_id,
+                                            sea_level_raw,
+                                        );
+                                    }
+                                }
+
+                                // FUN_00445310 tests fuel at callback entry. A positive
+                                // tank that reaches zero from this frame's exact burn does
+                                // not request Hover until the following VTOL callback.
+                                if frame_forces
+                                    .is_some_and(|frame| player_craft.finish_fuel_frame(frame))
+                                {
+                                    gameplay_notifications.queue_fuel_empty(retail_tick as i32);
+                                    if let Some(position_raw) = fuel_exhaustion_position_raw {
+                                        world_fx.queue_fixed_positional_sound_raw(
+                                            FUEL_EXHAUSTED_SOUND_ID,
+                                            position_raw,
+                                        );
+                                    }
+                                    log!("Out of fuel — forced back to Hover");
+                                }
+                                // FUN_00411A80 resolves the craft's static objects later.
+                                player_static_contact = Some((
+                                    player_contact_model_id,
+                                    player_contact_anim_vars,
+                                    player_static_entry_eligible,
+                                ));
+                            }
+                        }
+                    } else if possession_now {
+                        possession_visited = true;
+                        let channels = if player_hull.dying {
+                            MotionChannels::default()
                         } else {
-                            v2k_game::gameplay_notifications::GameplayNotificationPhase::Playing
-                        },
-                        main_base_abort_active: main_base_level_abort.active,
-                    },
-                    &mut gameplay_notifications,
-                );
+                            read_motion_channels!()
+                        };
+                        // The possessed body's Player Control, then the MindBall's.
+                        if specialized_actor_tasks.possession.is_some()
+                            || specialized_actor_tasks.possession_released.is_some()
+                            || mind_ball.is_some()
+                        {
+                            let fuel_cue = advance_possession(PossessionFrame {
+                                em,
+                                tasks: &mut specialized_actor_tasks,
+                                cache: &mut session.cache,
+                                notifications: &mut gameplay_notifications,
+                                world_fx: &mut world_fx,
+                                mind_ball: &mut mind_ball,
+                                followed_body: &mut followed_body,
+                                chase_camera: &mut chase_camera,
+                                stops: &mut possession_stops_reported,
+                                channels: &channels,
+                                craft_live: !player_hull.dying,
+                                tab_pressed: std::mem::take(&mut possession_tab_pressed),
+                                beam_expiry,
+                                // The reader's fire word, zero in the resume lockout.
+                                fire_micros: match craft_frame.on_time_us(keyboard_fire_held) {
+                                    _ if player_hull.dying || pause_fire_lockout_micros != 0 => 0,
+                                    0 if joystick.is_some_and(JoystickSample::fire)
+                                        || mouse_buttons_down.contains(&MouseButton::Right) =>
+                                    {
+                                        elapsed_micros
+                                    }
+                                    held => held,
+                                },
+                                weapons: &mut weapon_inventory,
+                                elapsed_micros,
+                                retail_tick,
+                                fuel_raw: &mut player_craft.fuel_raw,
+                                fuel_warning: &mut fuel_warning_cadence,
+                                self_righting: config.self_righting,
+                            });
+                            match fuel_cue {
+                                Some(v2k_game::entity::PossessedFuelCue::Low) => {
+                                    gameplay_notifications.queue_fuel_low(retail_tick as i32);
+                                    GlobalSoundRuntime::new(
+                                        &session.cache,
+                                        &mut world_fx,
+                                        sound_manager.as_mut(),
+                                    )
+                                    .play_global_sound(FUEL_LOW_SOUND_ID);
+                                }
+                                Some(v2k_game::entity::PossessedFuelCue::Empty) => {
+                                    gameplay_notifications.queue_fuel_empty(retail_tick as i32);
+                                }
+                                None => {}
+                            }
+                        }
+                    } else if walk_done {
+                        break;
+                    }
+                }
+                let specialized_pass = specialized_pass.expect("the walk's first span always runs");
 
                 // Live world uses V2000's +Z-forward, +X-screen-right camera.
                 // Free-fly only detaches the chase spring; it keeps the same
@@ -9043,10 +9905,6 @@ fn run_game(
                 // never reach this write.
                 camera.left_handed = true;
 
-                // E870 visits the already-published timed object before A800
-                // moves the body. A death created later in this frame begins
-                // at the final entry boundary and receives its first dt here
-                // on the following controlled visit.
                 // FUN_0044FFA0's controller check ends the previous frame: a
                 // possessed body gone without its death (which would have
                 // released it) leaves the controller bodiless, and
@@ -9063,8 +9921,9 @@ fn run_game(
                     return_to_frontend_pending = true;
                     continue 'main_loop;
                 }
-                if player_death.is_active() {
-                    match player_death.advance_micros(elapsed_micros) {
+                // FUN_00450980: the wreck's dwell ran out in its visit above.
+                if matches!(player_death_tick, PlayerDeathTick::ExpiredNow { .. }) {
+                    match player_death_tick {
                         PlayerDeathTick::ExpiredNow { .. } if network_game.is_some() => {
                             // FUN_00450980 then FUN_00451AF0: a network player
                             // re-enters the same world at a random point.
@@ -9197,49 +10056,6 @@ fn run_game(
                         PlayerDeathTick::Inactive | PlayerDeathTick::Dying { .. } => {}
                     }
                 }
-
-                // FUN_00446640 0x446847: a fully submerged craft recharges
-                // weapon 0x1A.
-                if em.player().is_some_and(|player| {
-                    player
-                        .collision
-                        .state_flags_at_0x08
-                        .masked(FULLY_BELOW_SURFACE_STATE_BIT)
-                        == RetailRuntimeValue::Known(FULLY_BELOW_SURFACE_STATE_BIT)
-                }) {
-                    weapon_inventory.recharge_underwater(elapsed_micros);
-                }
-                // FUN_00420A50: each live scientist in the hold repairs the
-                // hull of a craft that is not dying.
-                if !player_hull.dying && !player_death.is_active() && em.player().is_some() {
-                    let scientist = v2k_game::cheats::scientist_cargo_type(
-                        session
-                            .cache
-                            .level_desc()
-                            .map_or(0, |level| level.world_style),
-                    );
-                    let carried = em.player_carried_count_of_type(scientist);
-                    let before = player_hull.health_raw;
-                    player_hull.repair_from_carried(elapsed_micros, carried);
-                    if player_hull.health_raw != before {
-                        em.sync_player_hull_collision_state(&player_hull);
-                    }
-                }
-
-                // The keys and the pad's held craft descriptors, each as the
-                // key bound to the same descriptor (a pad's throttle as Space).
-                let craft_keys: HashSet<Keycode> = keys_down
-                    .iter()
-                    .copied()
-                    .chain(pad_bindings.held_keys())
-                    .collect();
-                // This frame's key events against the keys down at its end;
-                // the pad's keys count as held all frame.
-                let craft_frame = v2k_game::key_hold::FrameKeyEvents {
-                    dt_us: elapsed_micros,
-                    keys_after: craft_keys.clone(),
-                    events: frame_key_events.clone(),
-                };
                 // 12DA0 visits every power-up this frame, whatever the camera.
                 em.clear_power_up_b2();
                 // FUN_004374B0, the static damage programs, with the eye's
@@ -9322,501 +10138,12 @@ fn run_game(
                         }
                     };
                 }
-                let mut emitter_angle_words = None;
-                POSSESSED.store(possessed_at_entry, std::sync::atomic::Ordering::Relaxed);
                 if chase_mode {
-                    // FUN_00446640 snapshots entity +0x30 at callback entry;
-                    // the later solid-contact pass cannot affect its warning
-                    // decision until the following controlled-player tick.
-                    let hull_health_at_controller_entry_raw = player_hull.health_raw;
-                    // V2000 vehicle controls: one reader collapses the held keys
-                    // into the motion channels; the per-mode integrator (hover
-                    // gun-aim + throttle propulsion / fly tilt-to-fly + ascent)
-                    // turns them into velocity/heading. See v2k_game::player.
-                    let sensitivity = (config.sensitivity * 15.0).round().clamp(0.0, 15.0) as u8;
-                    let channels = if player_hull.dying {
-                        MotionChannels::default()
-                    } else {
-                        // The reader steps the weapon once for any wheel
-                        // motion since its previous call, only on a body with
-                        // a weapon (a possessed Type17 has none).
-                        if !possessed_at_entry {
-                            apply_gameplay_input_edges(
-                                GameplayInputEdges {
-                                    weapon_cycle: wheel_weapon_step(wheel_away),
-                                    ..GameplayInputEdges::default()
-                                },
-                                has_player,
-                                player_hull.dying,
-                                em,
-                                &mut weapon_inventory,
-                                &mut player_craft,
-                            );
-                        }
-                        MotionChannels::from_frame(
-                            &craft_frame,
-                            AnalogInput {
-                                mouse_dx: mouse_motion.0,
-                                mouse_dy: mouse_motion.1,
-                                mouse_thrust: mouse_buttons_down.contains(&MouseButton::Left),
-                                joystick,
-                            },
-                            ReaderSettings {
-                                sensitivity,
-                                joystick_mode: JoystickMode::from_setting(config.joystick_mode),
-                                full_absolute: config.absolute_mode,
-                            },
-                        )
-                    };
-                    let frame_forces = em.player_mut().map(|player| {
-                        if player_hull.dying {
-                            return VehicleFrameForces::DyingCommon;
-                        }
-                        if possessed_at_entry {
-                            return player_craft.passive_forces(elapsed_micros, player);
-                        }
-                        player_craft.integrate_configured_micros_forces(
-                            elapsed_micros,
-                            &channels,
-                            player,
-                            config.self_righting,
-                        )
-                    });
-                    // The lock advanced, and any takeover ran, at the craft's
-                    // place before the actor pass.
-                    // FUN_00444F60 fires at the end of the mode controller, so
-                    // FUN_00424650 reads the heading it turned and the pitch
-                    // and roll the environment phase has not yet changed.
-                    emitter_angle_words = em
-                        .player()
-                        .map(|player| player_emitter_angle_words(&player_craft, player));
-                    // 12DA0 zeroes +B2 after the controlled player's callbacks,
-                    // as for every scheduled actor; attached particles add their
-                    // mass to it later in the frame.
-                    if let Some(player) = em.player_mut() {
-                        player.collision.animation_offset_at_0xb2 = RetailRuntimeValue::Known(0);
-                    }
-                    // FUN_00420920 creates and retunes both persistent fan
-                    // layers inside the controlled-player callback, before
-                    // entity force/contact integration moves the emitter.
-                    if let (Some(sound_manager), Some(player)) = (
-                        // Pause reason 4 (an inactive window) masks the
-                        // fan's positional rows too.
-                        sound_manager
-                            .as_mut()
-                            .filter(|_| !player_hull.dying && !window_suspended),
-                        em.player(),
-                    ) {
-                        player_fan_audio.update(
-                            sound_manager,
-                            player_craft.fan_sound_frame(),
-                            player.position_raw(),
-                            world_sound_listener(&camera),
-                        );
-                    }
-                    // The empty-fuel cue is sourced at callback entry, before
-                    // common gravity/contact can move the craft. Retain that
-                    // signed-word position until the callback's delayed mode
-                    // request is consumed below.
-                    let fuel_exhaustion_position_raw = if frame_forces
-                        .as_ref()
-                        .is_some_and(|frame| frame.vtol_started_without_fuel())
-                    {
-                        em.player().map(|player| player.position_raw())
-                    } else {
-                        None
-                    };
-
-                    // 11AD0 retains the entry model and eligibility through all
-                    // terrain/water/static suffixes, even if a callback changes
-                    // the live allocation to its wreck model and Dying style.
-                    let player_contact_model_id = em
-                        .player()
-                        .and_then(|player| player.model_index.or(player_model_id));
-                    let mut player_contact_anim_vars = player_craft.anim_vars();
-                    if player_hull.dying {
-                        player_contact_anim_vars.dynamic[7] =
-                            i32::from(player_death.control_output_7_raw());
-                    }
-                    let player_static_entry_eligible = em.player().is_some_and(|player| {
-                        let radius = player_contact_model_id
-                            .and_then(|id| session.cache.global_model(id))
-                            .map_or(0, |model| model.collision_radius_raw);
-                        v2k_game::static_contact::static_contact_subject_eligible(
-                            &player.collision,
-                            radius,
-                        ) == RetailRuntimeValue::Known(true)
-                    });
-                    if let (Some(terrain), Some(frame)) = (session.cache.terrain(), frame_forces) {
-                        let level_desc = session
-                            .cache
-                            .level_desc()
-                            .expect("active gameplay has a Section-13 level descriptor");
-                        let water_response_selectors = level_desc.water_response_selectors();
-                        let ground_response_selectors = level_desc.ground_response_selectors();
-                        let controlled_entity_handle = em.player().map(|player| player.id);
-                        // The active model's ordinary +0x08 radius—not its
-                        // distinct +0x0A collision radius—defines the VTOL
-                        // underside used by both assist and ceiling policy.
-                        let active_model = em
-                            .player()
-                            // Use the same resolved hull as presentation and
-                            // collision. Retail traces keep type 46 on active
-                            // slot zero/model 41 across both movement styles;
-                            // the fallback preserves data-driven level loads.
-                            .and_then(|player| player.model_index.or(player_model_id))
-                            .and_then(|model_id| session.cache.global_model(model_id));
-                        let active_model_extent_raw = active_model.map_or(0, |model| model.radius);
-                        let active_model_half_radius_raw = active_model_extent_raw >> 1;
-                        let active_model_collision_radius_raw =
-                            active_model.map_or(0, |model| model.collision_radius_raw);
-                        let terrain_contact_enabled = em.player().is_some_and(|player| {
-                            terrain_collision_subject_eligible(
-                                &player.collision,
-                                active_model_collision_radius_raw,
-                            ) == RetailRuntimeValue::Known(true)
-                        });
-                        let terrain_contact_model =
-                            active_model.filter(|_| terrain_contact_enabled);
-                        let sea = terrain.water_enabled().then(|| terrain.sea_level_world_y());
-                        let RetailRuntimeValue::Known(attached_cargo_mass) =
-                            em.attached_cargo_mass_state()
-                        else {
-                            // Attachment mass is a physics input, so an
-                            // unauthenticated player Sub-J runtime cannot be
-                            // approximated as an empty cargo list.
-                            continue;
-                        };
-                        if let Some(player) = em.player().filter(|_| !player_hull.dying) {
-                            player_craft.apply_hover_common_terrain_attitude(
-                                PlayerHoverAttitudeRequest {
-                                    terrain,
-                                    player,
-                                    active_model_extent_raw,
-                                    attached_cargo_mass,
-                                    water_enabled: level_desc.raw_u32(0x84).unwrap_or(0) != 0,
-                                    retail_tick,
-                                    elapsed_micros,
-                                },
-                            );
-                        }
-                        let active_anim_vars = player_contact_anim_vars.clone();
-                        let (update, terrain_contact_result) = {
-                            let mut contacts = PlayerSurfaceContactFrame {
-                                tasks: &mut specialized_actor_tasks,
-                                request: PlayerSurfaceContactRequest {
-                                    resources: &session.cache,
-                                    terrain,
-                                    entry_model: terrain_contact_model,
-                                    entry_anim_vars: &active_anim_vars,
-                                    vehicle_mode: player_craft.mode,
-                                    controlled_entity_handle,
-                                    ground_response_selectors,
-                                    haptic_scale_raw: DEFAULT_PLAYER_TERRAIN_HAPTIC_SCALE_RAW,
-                                    retail_tick,
-                                    extra_lives: player_campaign_progress.extra_lives(),
-                                },
-                                hull: &mut player_hull,
-                                world_fx: &mut world_fx,
-                                notifications: &mut gameplay_notifications,
-                                dying_runtime: em.player_dying_contact_runtime(),
-                                water_style_outcome: None,
-                            };
-                            let result = em.update_with_player_surface_contacts(
-                                PlayerUpdateRequest {
-                                    body_pitch_roll_raw: player_craft.body_angle_words(),
-                                    elapsed_micros,
-                                    terrain,
-                                    sea_level: sea,
-                                    retail_tick,
-                                    water_response_selectors,
-                                    attached_cargo_mass,
-                                    active_model_half_radius_raw,
-                                    active_model_collision_radius_raw,
-                                    frame,
-                                    // Selector 0x3E's campaign-owned capability
-                                    // drives both retail Turbo consumers: 1.5x
-                                    // manual lift and the 0xC00 height threshold.
-                                    vtol_boost: player_vtol_boost(&player_capabilities),
-                                    vtol_height_policy: VtolHeightPolicy::RetailAttenuation,
-                                },
-                                terrain_contact_enabled,
-                                |manager, phase| contacts.dispatch(manager, phase),
-                            );
-                            if !contacts.commit_runtime(em) {
-                                eprintln!("Player dying contact runtime lost its controlled allocation before commit");
-                            }
-                            result
-                        };
-                        if let Some(angles) = update.body_angle_words_after_environment {
-                            player_craft.restore_body_angle_words(angles);
-                        }
-                        if let Some(commit) = update.hard_water_entry_commit {
-                            world_fx.note_hard_entry();
-                            match em.commit_player_hard_water_entry(commit, terrain, &mut world_fx)
-                            {
-                                Ok(construction) => {
-                                    if let Some(task_lease) = construction.primary_task_lease() {
-                                        let entity_id = task_lease.actor().entity_id;
-                                        match specialized_actor_tasks
-                                            .register_type60_exploding_ring(task_lease)
-                                        {
-                                            Ok(None) => {}
-                                            Ok(Some(_displaced)) => {
-                                                eprintln!(
-                                                    "Hard-water Type-60 task for entity {entity_id} unexpectedly replaced existing scheduler custody"
-                                                );
-                                            }
-                                            Err(failure) => {
-                                                eprintln!(
-                                                    "Hard-water Type-60 task for entity {entity_id} was rejected by the specialized scheduler: {:?}",
-                                                    failure.conflict
-                                                );
-                                            }
-                                        }
-                                    } else {
-                                        world_fx.note_ring_rejection();
-                                    }
-                                }
-                                Err(block) => {
-                                    eprintln!(
-                                        "Hard-water Type-60 player commit stopped before constructor order could complete: {block:?}"
-                                    );
-                                }
-                            }
-                        }
-                        let traced_terrain_contact = terrain_contact_result
-                            .as_ref()
-                            .and_then(Option::as_ref)
-                            .and_then(|result| result.as_ref().ok())
-                            .and_then(Option::as_ref);
-                        if let (Some(callback), Some(player)) =
-                            (update.vtol_diagnostics.as_ref(), em.player())
-                        {
-                            append_port_vtol_trace(
-                                &mut vtol_trace,
-                                &mut vtol_trace_sequence,
-                                PortVtolTraceContext {
-                                    level_id: current_level_id,
-                                    sensitivity,
-                                    self_righting: config.self_righting,
-                                    keys: &craft_keys,
-                                    channels,
-                                    craft: &player_craft,
-                                    player,
-                                    terrain_contact: traced_terrain_contact,
-                                    hull: &player_hull,
-                                    callback,
-                                },
-                            )?;
-                        }
-                        if let Some(result) = terrain_contact_result.flatten() {
-                            match result {
-                                Ok(Some(outcome)) => {
-                                    if outcome.hull_damage.health_lost_raw > 0 {
-                                        log!(
-                                            "Hull: terrain impact {} damage {} health {}",
-                                            outcome.hull_damage.requested_damage_raw,
-                                            outcome.hull_damage.health_lost_raw,
-                                            player_hull.health_raw
-                                        );
-                                    }
-                                }
-                                Ok(None) => {}
-                                Err(error) => log!("Terrain contact unresolved: {error:?}"),
-                            }
-                        }
-                        // Dispatch the returned whole-body SurfaceBurst before
-                        // the returned class-19 presentation because both can
-                        // consume the shared direction cursor. Hard entries
-                        // are constructor-owned and were committed above. The
-                        // class-19 payload itself remains the callback-entry
-                        // pose captured before forces and contact.
-                        if let Some(water_entry) = update.water_entry {
-                            if let PlayerWaterEntryResponse::SurfaceBurst { response_selector } =
-                                water_entry.response
-                            {
-                                world_fx.emit_whole_body_water_entry_burst_raw(
-                                    water_entry.position_raw,
-                                    water_entry.surface_y_raw,
-                                    response_selector,
-                                    water_entry.owner_entity_id,
-                                );
-                            }
-                        }
-                        if let Some(surface_effect) = update.surface_effect {
-                            // FUN_00440E80 runs synchronously inside the
-                            // type-46 callback from the pre-force craft pose.
-                            // The emitted class-19 probe then participates in
-                            // this frame's ordinary particle traversal below.
-                            world_fx.emit_player_surface_effect_raw(
-                                surface_effect,
-                                terrain.sea_level_raw(),
-                            );
-                        }
-                        player_craft.consume_fuel_raw(update.fuel_burn_raw);
-                        // g_default_param is a wrapping signed 50-Hz word.
-                        if fuel_warning_cadence.poll(
-                            frame,
-                            player_craft.fuel_raw,
-                            retail_tick as i32,
-                        ) {
-                            gameplay_notifications.queue_fuel_low(retail_tick as i32);
-                            GlobalSoundRuntime::new(
-                                &session.cache,
-                                &mut world_fx,
-                                sound_manager.as_mut(),
-                            )
-                            .play_global_sound(FUEL_LOW_SOUND_ID);
-                            log!("Fuel low: {}", player_craft.fuel_raw);
-                        }
-                    }
-
-                    // Retail additionally requires the resolved controlled
-                    // entity's type flags at +0x64 to contain bit 0. The port
-                    // enters this branch only for its authored type-46 player
-                    // (flags = 5), so a resolved frame is the corresponding
-                    // controller/entity-presence gate. It deliberately stays
-                    // true during the three-second dying dwell: retail does
-                    // not test the dying bit here and the controller remains
-                    // bound until the player allocation is removed.
-                    let controlled_player_callback_active =
-                        frame_forces.is_some() && !possessed_at_entry;
-                    // FUN_00446FC0's tail: a craft (capability bit 0) under
-                    // 20000 health at entry smokes behind itself at random.
-                    if possessed_at_entry && !player_hull.dying {
-                        let source = em
-                            .player()
-                            .filter(|player| player.capability_flags & 1 != 0)
-                            .map(|player| {
-                                (
-                                    player.position_raw(),
-                                    player_body_basis(&player_craft, player).forward,
-                                    player.id,
-                                )
-                            });
-                        if let Some((position_raw, body_forward_q31, source_id)) = source {
-                            if v2k_game::possession::passive_player_smokes(
-                                hull_health_at_controller_entry_raw,
-                                || world_fx.next_shared_retail_random_u16(),
-                            ) {
-                                let sea_level_raw = session
-                                    .cache
-                                    .terrain()
-                                    .map(|terrain| terrain.sea_level_raw());
-                                world_fx.emit_player_low_hull_smoke_raw(
-                                    position_raw,
-                                    body_forward_q31,
-                                    source_id,
-                                    sea_level_raw,
-                                );
-                            }
-                        }
-                    }
-                    // The possessed body's Player Control, then the MindBall,
-                    // at the tail of the live list.
-                    if specialized_actor_tasks.possession.is_some()
-                        || specialized_actor_tasks.possession_released.is_some()
-                        || mind_ball.is_some()
-                    {
-                        let fuel_cue = advance_possession(PossessionFrame {
-                            em,
-                            tasks: &mut specialized_actor_tasks,
-                            cache: &mut session.cache,
-                            notifications: &mut gameplay_notifications,
-                            world_fx: &mut world_fx,
-                            mind_ball: &mut mind_ball,
-                            followed_body: &mut followed_body,
-                            chase_camera: &mut chase_camera,
-                            stops: &mut possession_stops_reported,
-                            channels: &channels,
-                            craft_live: !player_hull.dying,
-                            tab_pressed: std::mem::take(&mut possession_tab_pressed),
-                            beam_expiry,
-                            // The reader's fire word, zero in the resume lockout.
-                            fire_micros: match craft_frame.on_time_us(keyboard_fire_held) {
-                                _ if player_hull.dying || pause_fire_lockout_micros != 0 => 0,
-                                0 if joystick.is_some_and(JoystickSample::fire)
-                                    || mouse_buttons_down.contains(&MouseButton::Right) =>
-                                {
-                                    elapsed_micros
-                                }
-                                held => held,
-                            },
-                            weapons: &mut weapon_inventory,
-                            elapsed_micros,
-                            retail_tick,
-                            fuel_raw: &mut player_craft.fuel_raw,
-                            fuel_warning: &mut fuel_warning_cadence,
-                            self_righting: config.self_righting,
-                        });
-                        match fuel_cue {
-                            Some(v2k_game::entity::PossessedFuelCue::Low) => {
-                                gameplay_notifications.queue_fuel_low(retail_tick as i32);
-                                GlobalSoundRuntime::new(
-                                    &session.cache,
-                                    &mut world_fx,
-                                    sound_manager.as_mut(),
-                                )
-                                .play_global_sound(FUEL_LOW_SOUND_ID);
-                            }
-                            Some(v2k_game::entity::PossessedFuelCue::Empty) => {
-                                gameplay_notifications.queue_fuel_empty(retail_tick as i32);
-                            }
-                            None => {}
-                        }
-                    }
-                    if controlled_player_callback_active
-                        && hull_warning_cadence
-                            .poll(hull_health_at_controller_entry_raw, retail_tick as i32)
-                    {
-                        gameplay_notifications.queue_hull_low(retail_tick as i32);
-                        if let Some(sound_manager) = sound_manager.as_mut() {
-                            sound_manager.play_centered_sound_with_gain(
-                                HULL_LOW_SOUND_ID,
-                                HULL_LOW_SOUND_GAIN,
-                            );
-                        }
-                        log!("Hull low: {hull_health_at_controller_entry_raw}");
-                    }
-
-                    // The recurring plume is adjacent to the warning in
-                    // FUN_00446640 but has no warning throttle or clock latch.
-                    // Every successful controlled-player callback whose
-                    // entry-snapshotted hull is strictly below 0x1389 consumes
-                    // placement RNG and attempts a synchronous allocation.
-                    // Retail then ORs entity +0x84 bit 3 after the attempt; its
-                    // separate generic bit-31 consumer is not active for the
-                    // bound type-46 controller, so that persistent internal
-                    // latch does not create another port-side emission path.
-                    if controlled_player_callback_active
-                        && hull_health_at_controller_entry_raw < HULL_LOW_WARNING_BELOW_RAW
-                    {
-                        let plume_source = em.player().map(|player| {
-                            (
-                                player.position_raw(),
-                                player_body_basis(&player_craft, player).forward,
-                                player.id,
-                            )
-                        });
-                        if let Some((position_raw, body_forward_q31, source_id)) = plume_source {
-                            // FUN_00441670 compares the loaded Section-10 sea
-                            // word unconditionally. `water_enabled` controls
-                            // presentation/other water behavior, not this
-                            // particle classifier; only absent terrain lacks a
-                            // comparison plane.
-                            let sea_level_raw = session
-                                .cache
-                                .terrain()
-                                .map(|terrain| terrain.sea_level_raw());
-                            world_fx.emit_player_low_hull_smoke_raw(
-                                position_raw,
-                                body_forward_q31,
-                                source_id,
-                                sea_level_raw,
-                            );
-                        }
-                    }
+                    let (
+                        player_contact_model_id,
+                        player_contact_anim_vars,
+                        player_static_entry_eligible,
+                    ) = player_static_contact.unwrap_or((None, player_craft.anim_vars(), false));
 
                     // Section-10 static objects run second. Type 46's detailed
                     // player4 spheres query the complete static-model collision
@@ -10034,20 +10361,6 @@ fn run_game(
                     // FUN_0044FFA0 updates that focus only later in the frame.
                     advance_static_damage_programs!(chase_camera.focus_position_raw());
 
-                    // FUN_00445310 tests fuel at callback entry. A positive
-                    // tank that reaches zero from this frame's exact burn does
-                    // not request Hover until the following VTOL callback.
-                    if frame_forces.is_some_and(|frame| player_craft.finish_fuel_frame(frame)) {
-                        gameplay_notifications.queue_fuel_empty(retail_tick as i32);
-                        if let Some(position_raw) = fuel_exhaustion_position_raw {
-                            world_fx.queue_fixed_positional_sound_raw(
-                                FUEL_EXHAUSTED_SOUND_ID,
-                                position_raw,
-                            );
-                        }
-                        log!("Out of fuel — forced back to Hover");
-                    }
-
                     // The session's followed body (+2A8): a possessed body or
                     // a MindBall's flight while one runs, else the craft
                     // (`None` is the craft).
@@ -10152,141 +10465,6 @@ fn run_game(
                     camera.position[0] = v2k_core::world::wrap(camera.position[0]);
                     camera.position[2] = v2k_core::world::wrap(camera.position[2]);
                 }
-
-                // Enter, joystick button 1 and a pad's fire share the fire
-                // descriptor. The reader's fire word stays zero while the
-                // resume's lockout runs (FUN_00456C90).
-                let fire_allowed = !player_hull.dying && pause_fire_lockout_micros == 0;
-                let primary_trigger = PrimaryTriggerInput {
-                    // The reader tests the fire record's on-time for nonzero,
-                    // so a tap inside the frame fires.
-                    source_a: fire_allowed
-                        && (craft_frame.on_time_us(keyboard_fire_held) > 0
-                            || joystick.is_some_and(JoystickSample::fire)),
-                    source_b: fire_allowed && mouse_buttons_down.contains(&MouseButton::Right),
-                };
-                // Passive Player runs no weapon (FUN_00424E70 is Player Control's).
-                if em.player().is_some() && !possessed_at_entry {
-                    // FUN_00444FA0: a held trigger moves the selected weapon to
-                    // the list's tail once per selection change.
-                    if primary_trigger.held()
-                        && weapon_inventory.relocate_selected_to_tail_on_fire()
-                    {
-                        sync_player_weapon_callback(&mut player_craft, &weapon_inventory);
-                    }
-                }
-                if let Some(player) = em.player().filter(|_| !possessed_at_entry) {
-                    let origin = player.position;
-                    let descriptor = *weapon_inventory.selected_descriptor();
-                    let direction_q31 =
-                        launch_direction_q31(
-                            descriptor.selector(),
-                            emitter_basis_q31(emitter_angle_words.unwrap_or_else(|| {
-                                player_emitter_angle_words(&player_craft, player)
-                            })),
-                            player_craft.gun_barrel as i16,
-                        );
-                    let geometry = PrimaryFireGeometry {
-                        launch_basis: PrimaryLaunchBasis {
-                            origin_world: origin,
-                            direction_unit: player_primary_fire_direction(&player_craft, player),
-                        },
-                        shooter_origin_world: origin,
-                        shooter_id: player.id,
-                        shooter_entity_type_at_birth: u8::try_from(player.entity_type).ok(),
-                        direction_q31,
-                        shooter_velocity_raw: player.velocity_raw(),
-                        sound_origin_world: origin,
-                    };
-                    let simulation_delta = Duration::from_micros(u64::from(elapsed_micros));
-                    let fire_slot = weapon_inventory.selected_slot();
-                    let mut shots_fired = 0;
-                    // FUN_00424650 refuses row 0x1F unless the craft is fully
-                    // below the surface (state bit 0x200000).
-                    let refused_above_water = descriptor.selector() == 0x1f
-                        && player
-                            .collision
-                            .state_flags_at_0x08
-                            .masked(FULLY_BELOW_SURFACE_STATE_BIT)
-                            == RetailRuntimeValue::Known(0);
-                    let profile = fire_profile_from_descriptor(&descriptor);
-                    if let Some(profile) = profile.filter(|_| refused_above_water) {
-                        let position_raw = player.position_raw();
-                        for _ in 0..primary_weapon.update_refused(
-                            simulation_delta,
-                            primary_trigger,
-                            profile,
-                        ) {
-                            world_fx.queue_networked_positional_sound_raw(0x1c, position_raw);
-                        }
-                    } else if let Some(profile) = profile {
-                        let shot_budget = match descriptor.ammunition() {
-                            Ammunition::Infinite => PrimaryShotBudget::Unlimited,
-                            Ammunition::Finite(rounds) => PrimaryShotBudget::Limited(rounds),
-                        };
-                        let fire_events = primary_weapon.update_with_profile(
-                            simulation_delta,
-                            primary_trigger,
-                            geometry,
-                            profile,
-                            shot_budget,
-                        );
-                        shots_fired = fire_events.len();
-                        // Retain the selected descriptor and launch words before
-                        // a final round can automatically select another weapon.
-                        let kind = EntityWeaponKind::from_selector(descriptor.selector());
-                        pending_player_shots.extend(fire_events.iter().map(|event| {
-                            PendingPlayerShot {
-                                event: *event,
-                                kind,
-                                direction_q31,
-                                emitter_index: match event.gun_channel {
-                                    PrimaryGunChannel::A => 1,
-                                    PrimaryGunChannel::B => 0,
-                                },
-                                time_offset_us: primary_weapon
-                                    .elapsed()
-                                    .saturating_sub(event.fired_at)
-                                    .as_micros()
-                                    .min(u128::from(u32::MAX))
-                                    as u32,
-                            }
-                        }));
-                        for _ in &fire_events {
-                            let commit = weapon_inventory.commit_selected_round();
-                            debug_assert!(matches!(commit, AmmoCommit::Fired { .. }));
-                            sync_player_weapon_after_ammo_commit(
-                                commit,
-                                &mut player_craft,
-                                &weapon_inventory,
-                            );
-                        }
-                        // The shots wait for the player's draw (publish_player_shots).
-                        world_fx.queue_primary_fire_sound(&fire_events);
-                    } else {
-                        let selector = descriptor.selector();
-                        if primary_trigger.held() && held_weapon_selectors_reported.insert(selector)
-                        {
-                            eprintln!(
-                                "Weapon selector {selector:#04x} held: it has no firing profile in the port (docs/re/PLAYER_CRAFT.md#special-weapons)"
-                            );
-                        }
-                        // Unrecovered selectors still visit FUN_00444FA0.
-                        // Keep A/B phase instead of resetting the scheduler.
-                        primary_weapon.idle(
-                            simulation_delta,
-                            descriptor.joint_decay_rate(),
-                            primary_trigger.held(),
-                        );
-                    }
-                    if !player_hull.dying {
-                        weapon_inventory.store_infinite_budget(fire_slot, shots_fired);
-                    }
-                } else {
-                    primary_weapon = PrimaryWeapon::new();
-                }
-                player_craft.set_primary_joint_pulses(primary_weapon.joint_pulse_words());
-                player_craft.set_turbo(player_capabilities.has_turbo());
 
                 update_targetter_runtime(
                     &mut targetter,
