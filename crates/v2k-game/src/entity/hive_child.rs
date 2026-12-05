@@ -893,6 +893,7 @@ impl EntityManager {
                 entity: &mut entity,
                 allocation,
                 metadata: &metadata,
+                preceding: &self.entities,
             },
             world_fx,
         )

@@ -513,7 +513,10 @@ fn reselect(
     if bits(entity, 0x1000)? != 0 {
         return Ok(());
     }
-    super::native::reselect_acquiring(entity, metadata, tick, &mut || {
+    let people_nearby = super::native::manager_people_nearby(manager, id)
+        .map_err(Intro2Type10Block::Constructor)?;
+    let entity = manager.entity_mut(id).unwrap();
+    super::native::reselect_acquiring(entity, metadata, tick, people_nearby, &mut || {
         u32::from(world_fx.next_shared_retail_random_u16())
     })
     .and_then(|publication| {

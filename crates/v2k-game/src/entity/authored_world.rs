@@ -626,6 +626,7 @@ impl EntityManager {
                         allocation,
                         metadata,
                         spawn,
+                        preceding: &self.entities,
                         constructor_surface_bits,
                         sub_d,
                     },

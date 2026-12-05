@@ -246,7 +246,8 @@ fn under_attack_reselection_weighs_search_beside_guard() {
     entity.collision.last_hit_presentation_tick_at_0x34 = RetailRuntimeValue::Known(500);
     let mut words = [0x0000, 0x1100, 0x2200].into_iter();
     let publication =
-        native::reselect_acquiring(entity, &metadata, 600, &mut || words.next().unwrap()).unwrap();
+        native::reselect_acquiring(entity, &metadata, 600, false, &mut || words.next().unwrap())
+            .unwrap();
     assert_eq!(publication.selection.program.class_id, 7);
     assert_eq!(words.next(), None, "selector then B6C0's two G words");
     assert_eq!(style(&manager, id), 0x004c_7a50);
@@ -258,7 +259,8 @@ fn under_attack_reselection_weighs_search_beside_guard() {
     // Two hundred and fifty ticks later the same word keeps Guard Location.
     let mut words = [0x0000, 0x1100, 0x2200].into_iter();
     let publication =
-        native::reselect_acquiring(entity, &metadata, 750, &mut || words.next().unwrap()).unwrap();
+        native::reselect_acquiring(entity, &metadata, 750, false, &mut || words.next().unwrap())
+            .unwrap();
     assert_eq!(publication.selection.program.class_id, 32);
     assert!(guard::acquiring_graph_authenticates(
         manager.entity_mut(id).unwrap()

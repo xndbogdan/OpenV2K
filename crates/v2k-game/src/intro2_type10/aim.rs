@@ -64,6 +64,7 @@ family_aim_profile!(Type126AimProfile, Type126, Type10Profile::Type126);
 family_aim_profile!(Type55AimProfile, Type55, Type10Profile::Type55);
 family_aim_profile!(Type81AimProfile, Type81, Type10Profile::Type81);
 family_aim_profile!(Type29AimProfile, Type29, Type10Profile::Type29);
+family_aim_profile!(Type11AimProfile, Type11, Type10Profile::Type11);
 
 fn manager_profile(manager: &EntityManager, entity_id: u32) -> Option<Type10Profile> {
     manager
@@ -100,6 +101,9 @@ pub(crate) fn fire_possessed_type10_family(
         Some(Type10Profile::Type29) => {
             shared::fire_possessed::<Type29AimProfile>(entity, metadata, fire)
         }
+        Some(Type10Profile::Type11) => {
+            shared::fire_possessed::<Type11AimProfile>(entity, metadata, fire)
+        }
         None => Err(Intro2Type10AimError::GraphMismatch),
     }
 }
@@ -126,6 +130,9 @@ pub fn ensure_intro2_type10_aim_runtime(
         }
         Some(Type10Profile::Type29) => {
             shared::ensure_native_aim_runtime::<Type29AimProfile>(entity, metadata)
+        }
+        Some(Type10Profile::Type11) => {
+            shared::ensure_native_aim_runtime::<Type11AimProfile>(entity, metadata)
         }
         _ => shared::ensure_native_aim_runtime::<Type10AimProfile>(entity, metadata),
     }
@@ -187,6 +194,14 @@ pub fn tick_intro2_type10_aim(
             elapsed_micros,
             metadata,
         ),
+        Some(Type10Profile::Type11) => shared::tick_native_aim::<Type11AimProfile>(
+            dispatch_mode,
+            manager,
+            world_fx,
+            entity_id,
+            elapsed_micros,
+            metadata,
+        ),
         _ => shared::tick_native_aim::<Type10AimProfile>(
             dispatch_mode,
             manager,
@@ -241,6 +256,13 @@ pub fn drain_intro2_type10_shots(
             retail_tick,
         ),
         Some(Type10Profile::Type29) => shared::drain_native_shots::<Type29AimProfile>(
+            manager,
+            world_fx,
+            source_entity_id,
+            environment,
+            retail_tick,
+        ),
+        Some(Type10Profile::Type11) => shared::drain_native_shots::<Type11AimProfile>(
             manager,
             world_fx,
             source_entity_id,

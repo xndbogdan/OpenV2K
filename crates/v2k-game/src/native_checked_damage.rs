@@ -187,7 +187,7 @@ fn dispatch_standard_death(
                 })
                 .map_err(DynamicRadialLiveBlockReason::Autobot)
         }
-        10 | 5 | 55 | 29
+        10 | 5 | 55 | 29 | 11
             if crate::intro2_type10::type10_manager_allocation_authenticates(manager, id) =>
         {
             crate::intro2_type10::death::publish_intro2_type10_standard_death(manager, id, world_fx)

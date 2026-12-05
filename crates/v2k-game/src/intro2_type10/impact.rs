@@ -91,12 +91,14 @@ fn callback_policy(style: ActiveBehaviorStyle, entry: HitEntry) -> Option<Impact
 /// chooses the copy's behavior again with shared draws. The copy runs no
 /// task, so nothing is registered. `Ok(false)`: the type is not this family.
 pub(crate) fn run_peer_copy_hook(
-    entity: &mut Entity,
+    manager: &mut EntityManager,
+    id: u32,
     metadata: &crate::entity_collision_state::EntityTypeRuntimeMetadata,
     hit_entry: crate::damage::EntityHitEntry,
     retail_tick: u32,
     next_random: &mut impl FnMut() -> u32,
 ) -> Result<bool, String> {
+    let entity = manager.entity_mut(id).ok_or("the copy")?;
     if super::type10_profile(entity).is_none() {
         return Ok(false);
     }
@@ -111,7 +113,16 @@ pub(crate) fn run_peer_copy_hook(
     match callback_policy(context.active_style(), entry).ok_or("unaudited style hit slot")? {
         ImpactCallbackPolicy::None => {}
         ImpactCallbackPolicy::ReselectBehavior => {
-            super::native::reselect_acquiring(entity, metadata, retail_tick, next_random)
+            super::native::manager_people_nearby(manager, id)
+                .and_then(|people| {
+                    super::native::reselect_acquiring(
+                        manager.entity_mut(id).unwrap(),
+                        metadata,
+                        retail_tick,
+                        people,
+                        next_random,
+                    )
+                })
                 .map_err(|reason| format!("C690 on the copy: {reason:?}"))?;
         }
         other => return Err(format!("the copy's hit callback {other:?}")),
@@ -324,19 +335,23 @@ fn run(
     {
         ImpactCallbackPolicy::None => {}
         ImpactCallbackPolicy::ReselectBehavior => {
-            let reselected = super::native::reselect_acquiring(
-                manager.entity_mut(id).unwrap(),
-                &metadata,
-                retail_tick,
-                &mut || u32::from(world_fx.next_shared_retail_random_u16()),
-            )
-            .and_then(|publication| {
-                if publication.initializer_fallback {
-                    Err(super::Intro2Type10Error::ComponentStorage)
-                } else {
-                    Ok(())
-                }
-            });
+            let reselected = super::native::manager_people_nearby(manager, id)
+                .and_then(|people| {
+                    super::native::reselect_acquiring(
+                        manager.entity_mut(id).unwrap(),
+                        &metadata,
+                        retail_tick,
+                        people,
+                        &mut || u32::from(world_fx.next_shared_retail_random_u16()),
+                    )
+                })
+                .and_then(|publication| {
+                    if publication.initializer_fallback {
+                        Err(super::Intro2Type10Error::ComponentStorage)
+                    } else {
+                        Ok(())
+                    }
+                });
             if let Err(reason) = reselected {
                 if let Ok(owner) = Intro2Type10Owner::adopt_blocked_prefix(manager, id) {
                     scheduler.register_intro2_type10(owner);

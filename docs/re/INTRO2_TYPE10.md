@@ -2,7 +2,7 @@
 
 This document owns the Type10 actors at authored spawns 55 and 56: native
 construction, Search and Attack, fire emission, and Tumble To Death. Ordinary
-Type5, Type80/126, Type55, Type81 and Type29 rows share the same owner through a row
+Type5, Type80/126, Type55, Type81 and Type29 rows, and the Hive-born Type11, share the same owner through a row
 profile (see the last sections). Shared
 task dispatch and component arithmetic remain in [ACTOR_RUNTIME.md](ACTOR_RUNTIME.md);
 damage ownership remains in [ENTITY_DAMAGE_AND_DEATH.md](ENTITY_DAMAGE_AND_DEATH.md).
@@ -469,3 +469,51 @@ Retail lab runs (`compare.py`, idle player after Skip to World):
   source -2), the second fall killing them. The port's mobbers reach Y -2231
   in world 24 without that response. This is the shared flyer surface lane,
   not Mobbing's code, and stays open.
+
+## Hive-born Type11 flyers
+
+No level places a Type11. Two Hives author one: world 17's Alpine Hive
+(spawn 18) in the normal session (120 s, one at most, flags 1), and world
+19's Hive (spawn 6) in the row that runs after a Main Base abort. The row
+flies model 1028 with Type5's Sub-D and G words and Type10's K/L, as Type55
+does:
+
+| Field | Type11 |
+|---|---|
+| Health | 32000 |
+| Damage thresholds | `[0, 2000, 200, 0, 0, 200, 0]` |
+| Multipliers (Q8) | `[0, 256, 256, 750, 0, 64, 0]` |
+| Accepted-hit / death sound | none |
+| Axis / `+04` | 5120 / 3 |
+| Emitter | Type55's, tolerance 7680 (method 10, sound 81) |
+| Choices | Always ×1, UnderAttack ×10 and PeopleNearby ×5, each class7 Search |
+| Alternate | class11 Tumble |
+
+- **Birth.** The child takes `09A80` from the Hive's zeroed record, as the
+  family's other Hive children do. `25680` weighs its three rules and draws
+  one word; every choice is Search, so the newborn always searches.
+- **Rule 10.** `FUN_00416590` is `164D0` with the people mask `0xC00` within
+  the live axis's strict limit, the body's `+60` relation as its attached
+  handle. Only Type11's list holds it on this owner, so the port reads it
+  only for a row that weighs it. `C690`'s reselections and a hit's
+  reselection weigh it again.
+- **Fire, death and possession** are the family's: method-10 Aim, the
+  class11 Tumble, and the flyer's Player Control
+  ([PLAYER_CRAFT.md](PLAYER_CRAFT.md)).
+
+A [Hive test](../../crates/v2k-game/src/specialized_actor_task_production/hive/tests.rs)
+checks world 17's birth, its row and its Search style, and the
+[possession tests](../../crates/v2k-game/src/possession/tests.rs) fly the
+retail lab's possessed Type11.
+
+Retail lab run (`compare.py`, idle player 7000 passes after Skip to World 17):
+
+- **Birth.** Retail's Hive births its Type11 on its 6001st visit after the
+  arrival (clock 6019), and so does the port's.
+- **Rule 10.** A hook on `00416590` read 0 for the Type11 at its birth and at
+  its twelve later reselections; the port reads false at the birth.
+- **Flight.** Both wander at about 29 units a tick. The tracks part with the
+  `25680` and wander words, as for the other ordinary flyers, so later
+  contacts are not compared.
+
+World 19's abort row is not lab-run.

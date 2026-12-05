@@ -59,7 +59,7 @@ pub(crate) fn publish_native_flying_standard_death(
         .ok_or(NativeFlyingSurfaceDeathBlock::Runtime("death allocation"))?
         .entity_type;
     let publication = match entity_type {
-        10 | 5 | 55 | 29 => {
+        10 | 5 | 55 | 29 | 11 => {
             crate::intro2_type10::death::publish_intro2_type10_standard_death(manager, id, world_fx)
                 .map(|owner| owner.map(NativeFlyingSurfaceDeathPublication::Type10))
                 .map_err(NativeFlyingSurfaceDeathBlock::Type10)?
@@ -303,7 +303,7 @@ fn resolve(
     if !entity.active
         || !matches!(
             entity.entity_type,
-            13 | 10 | 5 | 80 | 126 | 55 | 81 | 29 | 57
+            13 | 10 | 5 | 80 | 126 | 55 | 81 | 29 | 11 | 57
         )
     {
         return Ok(FlyingSurfaceContactOutcome::Ineligible);
@@ -369,7 +369,7 @@ fn resolve(
         .type_runtime_metadata(entity_type)
         .ok_or(Block::Runtime("metadata"))?;
     let (allocation, pending, completed) = match entity_type {
-        10 | 5 | 80 | 126 | 55 | 81 | 29 => {
+        10 | 5 | 80 | 126 | 55 | 81 | 29 | 11 => {
             let profile = crate::intro2_type10::Type10Profile::from_entity_type(entity_type)
                 .expect("matched Type10-family row");
             crate::intro2_type10::authenticate_metadata(profile, metadata)
@@ -443,7 +443,7 @@ fn resolve(
             }
             let mut playing = playing;
             match entity_type {
-                10 | 5 | 80 | 126 | 55 | 81 | 29 => {
+                10 | 5 | 80 | 126 | 55 | 81 | 29 | 11 => {
                     let owner = Intro2Type10TumbleOwner::adopt(frame.entities, id)
                         .map_err(NativeFlyingSurfaceDeathBlock::Type10)?;
                     crate::intro2_type10::contact::terminal_callback(

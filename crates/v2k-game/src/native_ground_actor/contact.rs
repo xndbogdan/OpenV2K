@@ -599,7 +599,7 @@ fn resolve_flying_static_contact_entry(
     let kind = entity.entity_type;
     if !matches!(
         kind,
-        13 | 14 | 15 | 39 | 41 | 87 | 108 | 10 | 5 | 80 | 126 | 55 | 81 | 29 | 57
+        13 | 14 | 15 | 39 | 41 | 87 | 108 | 10 | 5 | 80 | 126 | 55 | 81 | 29 | 11 | 57
     ) {
         return NativeGroundContactOutcome::Ineligible;
     }
@@ -636,7 +636,7 @@ fn resolve_flying_static_contact_entry(
                 .find(|entity| entity.id == id)
                 .is_some_and(|entity| match entity.entity_type {
                     13 => crate::intro2_type13_live::authenticate_intro2_type13(entity).is_ok(),
-                    10 | 5 | 80 | 126 | 55 | 81 | 29 => {
+                    10 | 5 | 80 | 126 | 55 | 81 | 29 | 11 => {
                         crate::intro2_type10::intro2_type10_allocation_authenticates(entity)
                     }
                     57 => crate::intro2_type57::intro2_type57_allocation_authenticates(entity),
@@ -663,7 +663,7 @@ fn resolve_flying_static_contact_entry(
                         || (!tasks.intro2_type13_has_pending_prefix(id)
                             && tasks.intro2_type13_completed_owner(manager, id))
                 }
-                10 | 5 | 55 | 29 => {
+                10 | 5 | 55 | 29 | 11 => {
                     !tasks.intro2_type10_has_pending_prefix(id)
                         && tasks.intro2_type10_completed_owner(manager, id)
                 }
@@ -878,6 +878,7 @@ fn resolve(
                 | 55
                 | 81
                 | 29
+                | 11
                 | 57
                 | 16
                 | 128

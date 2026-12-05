@@ -240,7 +240,8 @@ fn approach_fixture() -> (
         let entity = manager.entity_mut(id).unwrap();
         // Word zero takes Always x1 Mobbing with no hit on the clock.
         let mut words = [0x0000, 0, 0].into_iter();
-        native::reselect_acquiring(entity, &metadata, 600, &mut || words.next().unwrap()).unwrap();
+        native::reselect_acquiring(entity, &metadata, 600, false, &mut || words.next().unwrap())
+            .unwrap();
     }
     let entity = manager.entity_mut(id).unwrap();
     mobbing::switch_style_for_test(entity, 1, Some(player), &mut fx).unwrap();
@@ -382,9 +383,10 @@ fn under_attack_type29s_run_away_from_the_player() {
     entity_mut.collision.last_hit_presentation_tick_at_0x34 = RetailRuntimeValue::Known(500);
     // Weights 1/9/4: 0x3000 of 0x7FFF lands in Run Away's band.
     let mut words = [0x3000, 0x1100, 0x2200].into_iter();
-    let publication =
-        native::reselect_acquiring(entity_mut, &metadata, 600, &mut || words.next().unwrap())
-            .unwrap();
+    let publication = native::reselect_acquiring(entity_mut, &metadata, 600, false, &mut || {
+        words.next().unwrap()
+    })
+    .unwrap();
     assert_eq!(publication.selection.program.class_id, 10);
     assert_eq!(words.next(), None, "selector then B6C0's two G words");
     assert_eq!(style(&manager, id), 0x004c_7618);

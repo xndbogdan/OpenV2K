@@ -1141,6 +1141,35 @@ fn world32_hive_births_type81_through_the_type10_family_constructor() {
     ));
 }
 
+/// World17's Alpine Hive (spawn 18) authors a normal-session Type11 row
+/// (120 s, cap 1, flags 1). The child takes the Type10 family's 09A80 from the zeroed record
+/// and AC60 weighs Always, UnderAttack and PeopleNearby, each Search.
+#[v2k_test_support::retail_test]
+fn world17_hive_births_type11_through_the_type10_family_constructor() {
+    let (manager, scheduler, births) = hive_world_births(17, 6010);
+    let born: Vec<_> = births.iter().filter(|birth| birth.1 == 11).collect();
+    assert_eq!(born.len(), 1, "{births:?}");
+    assert_eq!(born[0].0, 6001);
+    let id = born[0].2;
+    assert_hive_child(
+        &manager,
+        &scheduler,
+        id,
+        crate::intro2_type10::type10_manager_allocation_authenticates,
+    );
+    let child = manager.iter_all().find(|entity| entity.id == id).unwrap();
+    assert_eq!(
+        crate::intro2_type10::type10_profile(child),
+        Some(crate::intro2_type10::Type10Profile::Type11)
+    );
+    assert_eq!(child.model_index, Some(crate::intro2_type10::TYPE55_MODEL));
+    assert!(matches!(
+        child.current_behavior_context,
+        RetailRuntimeValue::Known(Some(context))
+            if matches!(context.active_style().style_address(), 0x004c_7a50 | 0x004c_7a98)
+    ));
+}
+
 /// A latched Sub-N `+44`: the walk's own blast (which reaches the Hive too,
 /// killing it there with its own burst and blast), and the Hive dying by the
 /// next walk.

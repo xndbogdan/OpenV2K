@@ -300,9 +300,9 @@ fn run_copy_hook(
     retail_tick: u32,
     hit_entry: crate::damage::EntityHitEntry,
 ) -> Result<(), String> {
-    let entity = manager.entity_mut(id).ok_or("the copy")?;
     if crate::intro2_type10::impact::run_peer_copy_hook(
-        entity,
+        manager,
+        id,
         metadata,
         hit_entry,
         retail_tick,
