@@ -700,7 +700,9 @@ when the session closes. The port keeps that table for the whole run
 (`body_slots.rs`): each world's manager records its births and removals in
 order and takes the table over when it is installed; the teardown frees the
 world's bodies in list order, as `FUN_0042E980`'s sweep does; a peer's body
-sits under the handle its owner chose. The walk applies the test before any
+sits under the handle its owner chose. Network play sends each body under
+that handle (`+5C`), and `FUN_004149F0` sends kind 8 for each freed body
+without state bit `0x80000000` (not a peer's), in the sweep's order. The walk applies the test before any
 owner runs, a peer's body before its bit-31 step.
 
 Lab evidence (20-ms steps): a world 14 save load gives its 48 bodies entries

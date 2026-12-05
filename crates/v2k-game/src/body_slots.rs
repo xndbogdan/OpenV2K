@@ -72,10 +72,10 @@ impl BodySlots {
     }
 
     /// `FUN_004149F0` -> `FUN_0043A600`.
-    fn release(&mut self, id: u32) {
-        if let Some(handle) = self.handles.remove(&id) {
-            self.table.free(handle);
-        }
+    fn release(&mut self, id: u32) -> Option<u32> {
+        let handle = self.handles.remove(&id)?;
+        self.table.free(handle);
+        Some(handle)
     }
 
     pub fn handle(&self, id: u32) -> Option<u32> {
@@ -90,7 +90,7 @@ impl BodySlots {
     pub fn rehandle(&mut self, local: u8, world: impl IntoIterator<Item = u32>) {
         self.local = local;
         for id in MENU_BODIES.into_iter().chain(world) {
-            self.release(id);
+            let _ = self.release(id);
             self.birth(id);
         }
     }
@@ -114,6 +114,9 @@ pub(crate) struct ManagerSlots {
     log: Vec<SlotOp>,
     /// The next birth is a peer's body, which carries its own handle.
     peer_birth_next: bool,
+    /// Handles freed since the network game last read them; kept only once
+    /// it has asked.
+    released: Option<Vec<u32>>,
 }
 
 impl ManagerSlots {
@@ -122,7 +125,12 @@ impl ManagerSlots {
             Some(slots) => match op {
                 SlotOp::Birth(id) => slots.birth(id),
                 SlotOp::PeerBirth(id, handle) => slots.peer_birth(id, handle),
-                SlotOp::Release(id) => slots.release(id),
+                SlotOp::Release(id) => {
+                    if let (Some(handle), Some(released)) = (slots.release(id), &mut self.released)
+                    {
+                        released.push(handle);
+                    }
+                }
             },
             None => self.log.push(op),
         }
@@ -156,6 +164,12 @@ impl ManagerSlots {
         for op in std::mem::take(&mut self.log) {
             self.apply(op);
         }
+    }
+
+    /// The handles freed since the last call, in the order they were freed
+    /// (`FUN_00414990`'s list order); the first call starts the record.
+    pub(crate) fn take_released(&mut self) -> Vec<u32> {
+        std::mem::take(self.released.get_or_insert_with(Vec::new))
     }
 
     pub(crate) fn take(&mut self) -> Option<BodySlots> {
@@ -224,6 +238,22 @@ mod tests {
         slots.birth(2);
         assert_eq!(slots.handle(1), Some(0x08FF_0001));
         assert_eq!(slots.handle(2), Some(0x04FD_0001));
+    }
+
+    /// The network game reads the handles freed since it last asked, in the
+    /// order freed; none before its first ask.
+    #[test]
+    fn freed_handles_are_kept_once_asked() {
+        let mut slots = ManagerSlots::default();
+        slots.adopt(BodySlots::start());
+        for id in 1..=3 {
+            slots.birth(id);
+        }
+        slots.release(1);
+        assert!(slots.take_released().is_empty());
+        slots.release(3);
+        slots.release(2);
+        assert_eq!(slots.take_released(), [0x04FB_0001, 0x04FC_0001]);
     }
 
     /// `FUN_00410BB0` on hosting: the pair gives 255 and 254 back to the

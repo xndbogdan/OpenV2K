@@ -339,6 +339,8 @@ impl NetworkGame {
     /// `FUN_00450CC0`, after the gameplay frame.
     pub fn world_frame(&mut self, frame: &mut WorldFrame) {
         self.events.clear();
+        // The gameplay frame's sweep sent its removals before this step.
+        self.assign_handles(frame.entities);
         let world = frame.world;
         if self.slots.changed || self.stamp_world != Some(world) {
             self.slots.changed = false;
@@ -347,7 +349,6 @@ impl NetworkGame {
             self.refresh_stamp(world);
             self.begin_game_message();
         }
-        self.assign_handles(frame.entities);
         if self.record_names(Some(frame.entities), frame.profile) {
             // FUN_00414990: the departed bodies leave at once.
         }
@@ -466,44 +467,34 @@ impl NetworkGame {
         departed
     }
 
-    /// `FUN_00410BB0` for bodies born since: every local allocation without a
-    /// handle takes one under the local slot and sends its whole record
-    /// first; one gone sends its removal (`FUN_004149F0`, kind 8).
-    fn assign_handles(&mut self, entities: &EntityManager) {
+    /// The run's table names every body (`FUN_004104B0`): each local body
+    /// takes its handle from there, and a new one sends its whole record
+    /// first. Each handle the sweep freed since (`FUN_004149F0`) leaves, in
+    /// the order freed; a local body's sends its removal (kind 8), a peer's
+    /// nothing (a power-up picked up here).
+    fn assign_handles(&mut self, entities: &mut EntityManager) {
         let slot = self.slots.local;
         if slot == 0 {
             return;
         }
-        let live = entities.network_local_ids();
-        let gone: Vec<u32> = self
-            .local
-            .keys()
-            .copied()
-            .filter(|id| !live.contains(id))
-            .collect();
-        for id in gone {
-            let body = self.local.remove(&id).unwrap();
-            self.handles.free(body.handle);
-            self.send(GameRecord::Removed(body.handle));
-        }
-        // A peer's body destroyed here (a power-up picked up) frees its
-        // handle without a send (FUN_004149F0 -> FUN_0043A600).
-        let gone_peers: Vec<u32> = self
-            .peers
-            .keys()
-            .copied()
-            .filter(|id| entities.network_entity(*id).is_none())
-            .collect();
-        for id in gone_peers {
-            if let Some(handle) = self.peers.remove(&id) {
-                self.handles.free(handle);
+        for handle in entities.take_released_body_handles() {
+            if let Some(id) = self.handles.lookup(handle) {
+                self.local.remove(&id);
+                self.peers.remove(&id);
+            }
+            self.handles.free(handle);
+            if handles::slot_of(handle) == slot {
+                self.send(GameRecord::Removed(handle));
             }
         }
-        for id in live {
+        for id in entities.network_local_ids() {
+            let Some(handle) = entities.body_handle(id) else {
+                continue;
+            };
             if self.local.contains_key(&id) {
                 continue;
             }
-            if let Some(handle) = self.handles.allocate(slot, id) {
+            if self.handles.register(handle, id) {
                 self.local.insert(
                     id,
                     LocalBody {

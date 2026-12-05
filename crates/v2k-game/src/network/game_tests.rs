@@ -93,6 +93,13 @@ impl Pair {
         ] {
             game.poll(Instant::now());
             game.advance_timer(20_000);
+            // The world takes over the run's table once the slot is known,
+            // and `FUN_00410BB0` re-handles it under that slot (a test world
+            // records no births, so this gives its bodies their handles).
+            if entities.body_slots().is_none() && game.local_slot() != 0 {
+                entities.adopt_body_slots(crate::body_slots::BodySlots::start());
+                entities.rehandle_body_slots(game.local_slot());
+            }
             let mut fx = crate::world_fx::WorldFx::new();
             let resources = crate::resource_cache::ResourceCache::new(Vec::new());
             let mut frame = WorldFrame {
@@ -168,6 +175,24 @@ fn two_machines_see_each_others_craft_and_names() {
     assert_eq!(pair.host.scoring.names[2], "Bob");
     assert_eq!(pair.guest.scoring.names[1], "Ann");
     assert_eq!(pair.host.scoring.frag_limit, 50);
+}
+
+/// Each craft goes out under its run-table handle: the menu pair moved to
+/// 253 and 252 on the host and to slot 2's 255 and 254 on the guest, so the
+/// first world body is the next fresh entry of each block.
+#[test]
+fn a_craft_goes_out_under_its_run_table_handle() {
+    let mut pair = Pair::new();
+    pair.run_until(|p| {
+        peer_crafts(&p.guest_world).len() == 1 && peer_crafts(&p.host_world).len() == 1
+    });
+    assert_eq!(pair.host_world.body_handle(1), Some(0x04FB_0001));
+    assert_eq!(pair.guest_world.body_handle(1), Some(0x08FD_0001));
+    let host_copy = peer_crafts(&pair.guest_world)[0].id;
+    let guest_copy = peer_crafts(&pair.host_world)[0].id;
+    assert_eq!(pair.guest.handle_of(host_copy), Some(0x04FB_0001));
+    assert_eq!(pair.host.handle_of(guest_copy), Some(0x08FD_0001));
+    assert_eq!(pair.guest_world.body_handle(host_copy), Some(0x04FB_0001));
 }
 
 /// A copy takes its owner's four models, not its type row's: an arena's

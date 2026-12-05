@@ -161,7 +161,10 @@ pub fn advance_network_world(
     for send in world_fx.take_network_sends() {
         match send {
             NetworkSend::Particle(birth) => {
-                let owner = birth.owner_id.and_then(|id| net.handle_of(id)).unwrap_or(0);
+                let owner = birth
+                    .owner_id
+                    .and_then(|id| em.body_handle(id))
+                    .unwrap_or(0);
                 net.send(GameRecord::Particle(particle_request(birth, owner)));
             }
             NetworkSend::Burst(request) => {
@@ -181,7 +184,7 @@ pub fn advance_network_world(
                 gain: None,
             }),
             NetworkSend::Impact { entity_id, deltas } => {
-                if let Some(handle) = net.handle_of(entity_id) {
+                if let Some(handle) = em.body_handle(entity_id) {
                     verbose(format_args!(
                         "Network: peer body {entity_id} jolted by {deltas:?} (kind 10)"
                     ));
@@ -208,7 +211,7 @@ pub fn advance_network_world(
                 z_raw,
             } => {
                 if let (Some(parent), Some(cargo)) =
-                    (net.handle_of(parent_id), net.handle_of(cargo_id))
+                    (em.body_handle(parent_id), em.body_handle(cargo_id))
                 {
                     verbose(format_args!(
                         "Network: peer body {cargo_id} dropped at ({x_raw}, {z_raw}) (kind 15)"
@@ -224,9 +227,9 @@ pub fn advance_network_world(
     }
     // FUN_00418640 on the player: kind 13 asks the owner of each peer's body
     // in its cargo to attach it.
-    let player_handle = em.player().and_then(|player| net.handle_of(player.id));
+    let player_handle = em.player().and_then(|player| em.body_handle(player.id));
     for (cargo_id, flags) in em.network_player_cargo_rows() {
-        if let (Some(parent), Some(cargo)) = (player_handle, net.handle_of(cargo_id)) {
+        if let (Some(parent), Some(cargo)) = (player_handle, em.body_handle(cargo_id)) {
             verbose(format_args!(
                 "Network: peer body {cargo_id} in the cargo, flags {flags} (kind 13)"
             ));
@@ -236,7 +239,7 @@ pub fn advance_network_world(
     // FUN_00425AF0 sends kind 8 for each power-up the player picked up,
     // a peer's or this machine's, before it is destroyed.
     for id in removals.drain(..) {
-        if let Some(handle) = net.handle_of(id) {
+        if let Some(handle) = em.body_handle(id) {
             net.send(GameRecord::Removed(handle));
         }
     }

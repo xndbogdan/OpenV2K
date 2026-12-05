@@ -6563,6 +6563,11 @@ impl EntityManager {
         }
     }
 
+    /// The handles this world freed since the last call, in the order freed.
+    pub fn take_released_body_handles(&mut self) -> Vec<u32> {
+        self.body_slots.take_released()
+    }
+
     /// `FUN_004104B0` with a peer's handle: the body just born is the peer's.
     pub fn register_peer_body_handle(&mut self, entity_id: u32, handle: u32) {
         self.body_slots.peer_birth(entity_id, handle);
