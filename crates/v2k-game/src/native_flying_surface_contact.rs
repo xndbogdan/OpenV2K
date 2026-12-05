@@ -500,15 +500,14 @@ fn dive_returns_to_approach(
     id: u32,
     committed: &mut bool,
 ) -> Result<(), NativeFlyingSurfaceDeathBlock> {
-    let entity = frame
-        .entities
-        .entity_mut(id)
-        .ok_or(NativeFlyingSurfaceDeathBlock::Runtime(
-            "Mobbing dive allocation",
-        ))?;
     *committed = true;
-    crate::intro2_type10::mobbing::dive_contact_returns_to_approach(entity, frame.world_fx)
-        .map_err(|_| NativeFlyingSurfaceDeathBlock::Runtime("Mobbing dive C750"))
+    crate::intro2_type10::mobbing::dive_contact_returns_to_approach(
+        frame.entities,
+        frame.actor_tasks,
+        id,
+        frame.world_fx,
+    )
+    .map_err(|_| NativeFlyingSurfaceDeathBlock::Runtime("Mobbing dive C750"))
 }
 
 #[cfg(test)]

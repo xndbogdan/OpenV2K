@@ -579,16 +579,24 @@ fn tick_dive(
 }
 
 /// The dive style's `+10`/`+14`/`+1C` contact hooks: `C750`, `C6B0(1)`.
+/// The scheduler's owner then follows the approach's new task.
 pub(crate) fn dive_contact_returns_to_approach(
-    entity: &mut Entity,
+    manager: &mut EntityManager,
+    scheduler: &mut crate::specialized_actor_task_production::SpecializedActorTaskScheduler,
+    id: u32,
     world_fx: &mut WorldFx,
 ) -> Result<(), Intro2Type10Block> {
+    let entity = manager
+        .entity_mut(id)
+        .ok_or(Intro2Type10Block::Allocation)?;
     if !pursuing_graph_authenticates(entity)
         || context_style(entity) != Some((2, DIVE_STYLE_ADDRESS))
     {
         return Err(Intro2Type10Block::Graph);
     }
-    switch_style(entity, 1, None, world_fx)
+    switch_style(entity, 1, None, world_fx)?;
+    scheduler.register_intro2_type10(super::Intro2Type10Owner::adopt(manager, id)?);
+    Ok(())
 }
 
 /// Whether the row is Type29 on this owner (the only class21 row).

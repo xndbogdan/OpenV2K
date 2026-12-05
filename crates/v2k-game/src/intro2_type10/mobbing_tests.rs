@@ -406,6 +406,23 @@ fn under_attack_type29s_run_away_from_the_player() {
     assert!(fled, "the search hands the player to the flee");
 }
 
+/// A ground, water or scenery contact mid-dive runs `C750` back to the
+/// approach; the scheduler's owner follows the new task instead of dropping.
+#[v2k_test_support::retail_test]
+fn a_contact_mid_dive_hands_the_approach_to_the_scheduler() {
+    let (mut session, mut manager, mut fx, _, id, _) = approach_fixture();
+    let entity_mut = manager.entity_mut(id).unwrap();
+    mobbing::switch_style_for_test(entity_mut, 2, None, &mut fx).unwrap();
+    let mut tasks = SpecializedActorTaskScheduler::new();
+    tasks.adopt_intro2_type10(&manager);
+    mobbing::dive_contact_returns_to_approach(&mut manager, &mut tasks, id, &mut fx).unwrap();
+    assert_eq!(style(&manager, id), mobbing::APPROACH_STYLE_ADDRESS);
+    for t in 1..=5u32 {
+        let outcomes = tick(&mut tasks, &mut manager, &mut session, &mut fx, t);
+        assert_advanced(&outcomes, &format!("tick{t}"));
+    }
+}
+
 /// A lethal hit mid-dive publishes class11 Tumble; 06070 clears the dive mode.
 #[v2k_test_support::retail_test]
 fn a_lethal_hit_mid_dive_tumbles() {

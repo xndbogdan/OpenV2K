@@ -1184,12 +1184,13 @@ fn apply_contact(
     // Mobbing's dive holds C750 at +1C: C6B0(1) returns it to the approach.
     if style.active_style().style_address() == crate::intro2_type10::mobbing::DIVE_STYLE_ADDRESS {
         *committed = true;
-        let entity = frame
-            .entities
-            .entity_mut(id)
-            .ok_or(Block::Runtime("Mobbing dive static allocation"))?;
-        crate::intro2_type10::mobbing::dive_contact_returns_to_approach(entity, frame.world_fx)
-            .map_err(|_| Block::Runtime("Mobbing dive static C750"))?;
+        crate::intro2_type10::mobbing::dive_contact_returns_to_approach(
+            frame.entities,
+            frame.actor_tasks,
+            id,
+            frame.world_fx,
+        )
+        .map_err(|_| Block::Runtime("Mobbing dive static C750"))?;
     }
     // C890 has completed above; all other admitted style+1C hooks are null.
     // Re-resolve the survivor after D9B0,

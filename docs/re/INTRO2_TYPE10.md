@@ -427,7 +427,8 @@ ticks of a hit.
   checked `{1, 6000}` packet of kind 29 through `15040`. The craft's channel-1
   threshold is 6000, so the filter leaves the player's hull untouched. The
   dive holds `C750` at `+10`, `+14` and `+1C`, so terrain, water and static
-  contacts return it to the approach before their responses.
+  contacts return it to the approach before their responses. The port's
+  scheduler then takes the approach's new task, as after its own switch.
 
 **Run Away (class10).** Style `4C7618` runs Search's `B6C0` with a zero
 `+44`. `02080`'s target reaches `C7D0`, and style `4C7660`'s `FUN_0040B3F0`
