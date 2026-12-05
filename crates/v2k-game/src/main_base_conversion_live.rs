@@ -59,22 +59,43 @@ mod native_admission_tests;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FirstWorldMainBaseConversionUnresolved {
     MainBaseRuntimeUnavailable,
-    CandidateRuntimeUnavailable { entity_id: u32 },
-    UnsupportedSourceFamily { entity_id: u32, entity_type: u32 },
-    SourceTaskCustodyUnavailable { entity_id: u32 },
-    SourceAllocationUnavailable { entity_id: u32 },
+    CandidateRuntimeUnavailable {
+        entity_id: u32,
+    },
+    UnsupportedSourceFamily {
+        entity_id: u32,
+        entity_type: u32,
+    },
+    SourceTaskCustodyUnavailable {
+        entity_id: u32,
+    },
+    SourceAllocationUnavailable {
+        entity_id: u32,
+    },
     MainBaseBehaviorUnavailable,
     MainBaseBehaviorMismatch,
-    CandidateBehaviorUnavailable { entity_id: u32 },
-    CandidateBehaviorMismatch { entity_id: u32 },
-    CandidateComponentUnavailable { entity_id: u32 },
-    CandidateComponentMismatch { entity_id: u32 },
-    CallbackStateUnavailable { entity_id: u32 },
+    CandidateBehaviorUnavailable {
+        entity_id: u32,
+    },
+    CandidateBehaviorMismatch {
+        entity_id: u32,
+    },
+    CandidateComponentUnavailable {
+        entity_id: u32,
+    },
+    CandidateComponentMismatch {
+        entity_id: u32,
+    },
+    CallbackStateUnavailable {
+        entity_id: u32,
+    },
     ActivePair(ActivePairUnresolved),
     Replacement(MainBaseReplacementPreflightError),
     Component(Type9MainBaseComponentPlanError),
     NativeComponent(NativePersonMainBaseComponentError),
     Physical(MainBaseType9PhysicalPlanError),
+    /// The callback's own plan stopped in the pair walk.
+    Callback(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -161,6 +182,93 @@ pub fn resolve_first_world_main_base_conversions<P: CollisionModelPool + ?Sized>
         },
     )
     .map(FirstWorldMainBaseConversionPass::Resolved)
+}
+
+/// `FUN_004258A0` in the pair walk: the Main Base `main_base_id` touching the
+/// 0x800 body `person`, in whichever order the walk visits them. `Ok(None)`
+/// when it converts nothing (a peer's body); otherwise the replacement,
+/// `None` when its spawn failed. The walk runs the components and response.
+pub(crate) fn convert_in_pair_walk(
+    frame: &mut crate::intro2_contacts::Intro2ContactFrame<'_>,
+    main_base_id: u32,
+    person: u32,
+) -> Result<Option<Option<u32>>, FirstWorldMainBaseConversionUnresolved> {
+    let candidate = frame
+        .entities
+        .iter_all()
+        .find(|entity| entity.id == person)
+        .ok_or(
+            FirstWorldMainBaseConversionUnresolved::CandidateRuntimeUnavailable {
+                entity_id: person,
+            },
+        )?;
+    let native = native_person_allocation_authenticates(frame.entities, person);
+    let captured_type9 = candidate.entity_type == FIRST_WORLD_MAIN_BASE_SOURCE_ENTITY_TYPE
+        && candidate.ordinary_type9_native_receipt.is_none()
+        && frame.entities.has_captured_first_world_construction();
+    if !native && !captured_type9 {
+        return Err(
+            if matches!(candidate.entity_type, 9 | 123)
+                || NativePersonProfile::from_entity_type(candidate.entity_type).is_some()
+            {
+                FirstWorldMainBaseConversionUnresolved::SourceAllocationUnavailable {
+                    entity_id: person,
+                }
+            } else {
+                FirstWorldMainBaseConversionUnresolved::UnsupportedSourceFamily {
+                    entity_id: person,
+                    entity_type: candidate.entity_type,
+                }
+            },
+        );
+    }
+    if native
+        && !frame
+            .actor_tasks
+            .main_base_person_completed_owner(frame.entities, person)
+    {
+        return Err(
+            FirstWorldMainBaseConversionUnresolved::SourceTaskCustodyUnavailable {
+                entity_id: person,
+            },
+        );
+    }
+    let world_style = frame
+        .resources
+        .level_desc()
+        .map_or(RetailRuntimeValue::Unresolved, |level| {
+            RetailRuntimeValue::Known(level.world_style)
+        });
+    let resources = &*frame.resources;
+    let mut host = FirstWorldMainBaseConversionHost {
+        entities: frame.entities,
+        actor_tasks: frame.actor_tasks,
+        model_pool: resources,
+        terrain: resources.terrain(),
+        world_fx: frame.world_fx,
+        notifications: frame.notifications,
+        retail_tick: frame.retail_tick,
+    };
+    let outcomes = crate::main_base_conversion::run_conversion_callback(
+        &mut host,
+        MainBaseConversionRequest {
+            main_base_entity_id: main_base_id,
+            world_style,
+        },
+        person,
+    )
+    .map_err(|error| match error {
+        crate::main_base_conversion::MainBaseConversionUnresolved::Host { source, .. } => source,
+        other => FirstWorldMainBaseConversionUnresolved::Callback(format!("{other:?}")),
+    })?;
+    Ok(outcomes.map(|outcomes| {
+        outcomes.into_iter().find_map(|outcome| match outcome {
+            crate::main_base_conversion::MainBaseConversionActionOutcome::ReplacementSpawned {
+                replacement_entity_id,
+            } => Some(replacement_entity_id),
+            _ => None,
+        })
+    }))
 }
 
 fn main_base_id(entities: &EntityManager) -> Option<u32> {

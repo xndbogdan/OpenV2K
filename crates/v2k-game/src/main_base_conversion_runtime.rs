@@ -588,8 +588,8 @@ mod tests {
             diver.actor_task_state(ActorTaskSlot::Primary),
             Some(crate::actor_task_dispatcher::ActorTaskRuntime::OrdinaryType9Wander(_))
         ));
-        // A working factory takes this wanderer in on touch, as 425850 does.
-        assert!(crate::factory_pair_live::scientist_is_factory_arrival_candidate(&entities, diver));
+        // A working factory's 425850 takes this wanderer in on touch.
+        assert_ne!(diver.capability_flags & 0x400, 0);
         assert_eq!(fx.next_sub_d_allocation_seed(), 1);
         assert_eq!(
             fx.pending_event_count(),

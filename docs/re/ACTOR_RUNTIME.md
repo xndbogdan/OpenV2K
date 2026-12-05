@@ -709,12 +709,23 @@ the build before stopped. The retail lab's world 22 run died the same way
 (a Type25, about 2,400 ticks after arrival) and logged no pair damage to
 the wreck, which `14D30` skips when the capped damage is zero.
 
-Pairs still out of retail's order: the Main Base's conversion of `0x800`
-bodies, its push of Type93 materialisers and the factory's intake of
-`0x400` workers run after the whole walk, where retail runs each at the
-earlier body's place in it; and a Power-Up pickup runs at its subject's
-place but after that subject's other pairs, where retail runs it at the
-Power-Up's place among the successors.
+The Main Base's conversion of `0x800` bodies (`4258A0`), the factory's
+intake of `0x400` workers (`425850`) and the Main Base's push of a Type93
+run at the pair's place in the walk, visited from whichever body comes
+first, as retail does. A conversion returns null, so the candidate's hook
+and the response still run, with no damage. `418D30` takes a worker into a
+factory with room (operation `0x33`, event 5, staffing, deferred destroy),
+and `425850` then returns `0x004BEAA0`'s A300, which cancels the response;
+it refuses a worker when the factory's production count has reached its
+capacity (or either body is dying, stateless or a peer's), and the response
+pushes the worker. The retail lab's world 21 and 19 runs give the contact
+normals, penetrations, replacement positions and hook results the port's
+tests check (`converted_worker_runtime.rs`, `factory_pair_live.rs`). A
+Power-Up pair pauses the walk at its place: the player's pickup runs, then
+the pair's A900s and the subject's next candidate, as the retail lab's
+world 19 run orders them. On Level 1's captured world (a fresh New Game's
+first world) the three still run after the walk, which skips them there:
+the walk does not yet hold those captured bodies' task owners.
 
 ### Inventory
 

@@ -184,6 +184,8 @@ fn beam_to_the_main_base(wreck: bool) {
                 .unwrap(),
         ));
     }
+    // The walk's Base visit runs through its completed owner, as in the game.
+    tasks.adopt_main_base(&entities);
     // Type93's settled release lets the person go where it stands.
     let mut released = None;
     let mut last = [0; 3];
@@ -199,14 +201,25 @@ fn beam_to_the_main_base(wreck: bool) {
                 retail_tick: t,
             });
         assert!(blocked.is_empty(), "{blocked:?}");
-        // The Main Base's own pass then pushes the Type93 out of its body.
+        // The Main Base's walk visit then pushes the Type93 out of its body.
         if entities.iter_all().any(|e| e.id == proxy) {
-            crate::main_base_conversion_live::resolve_main_base_materialiser_contacts(
-                &mut entities,
-                &session.cache,
-                t,
-            )
-            .unwrap();
+            let outcome = resolve_native_captor_active_contacts(
+                &mut Intro2ContactFrame {
+                    entities: &mut entities,
+                    resources: &mut session.cache,
+                    world_fx: &mut fx,
+                    static_damage: &mut StaticDamageScheduler::new(),
+                    notifications: &mut notifications,
+                    retail_tick: t,
+                    actor_tasks: &mut tasks,
+                },
+                main_base,
+                CaptureFeedbackPolicy::Gameplay,
+            );
+            assert!(
+                matches!(outcome, NativeCaptorPairOutcome::Resolved { .. }),
+                "{outcome:?}"
+            );
             last = actor(&entities, proxy).unwrap().position_raw();
         }
         if actor(&entities, person).unwrap().attached_to.is_none() {

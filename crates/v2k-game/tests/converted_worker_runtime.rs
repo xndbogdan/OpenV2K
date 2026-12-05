@@ -952,3 +952,221 @@ fn remote_native_type86_contact_skips_conversion_before_local_task_custody() {
         .pending_main_base_conversion_destroy_ids()
         .is_empty());
 }
+
+fn adopt_world_owners(world: &mut World) {
+    let natives: Vec<_> = world
+        .entities
+        .iter_all()
+        .filter(|e| matches!(e.entity_type, 78 | 79 | 86 | 90 | 95))
+        .map(|e| e.id)
+        .collect();
+    for id in natives {
+        detailed(world.entities.entity_mut(id).unwrap());
+    }
+    world.tasks.adopt_intro2_type66(&world.entities);
+    world.tasks.adopt_class0_actors(&world.entities);
+    world.tasks.adopt_main_base(&world.entities);
+    world.tasks.adopt_intro2_type8(&mut world.entities);
+    world.tasks.adopt_native_type86(&mut world.entities);
+}
+
+/// The world's bodies in walk order, checked against the types of retail's
+/// first walk in the lab run, so a lab handle maps to the body at its place.
+/// Menu bodies and the craft are left out (a loaded world holds neither), and
+/// so are the Type111 markers, which the two walks don't hold alike.
+fn lab_walk(world: &World, retail_types: &[u32]) -> Vec<u32> {
+    let ids: Vec<_> = world
+        .entities
+        .retail_live_order_ids()
+        .filter(|id| world.entity(*id).entity_type != 111)
+        .collect();
+    let types: Vec<_> = ids.iter().map(|id| world.entity(*id).entity_type).collect();
+    assert_eq!(types, retail_types, "world{} walk order", world.level);
+    ids
+}
+
+/// One subject's pairs, as the late walk visits them.
+fn walk_subject(
+    world: &mut World,
+    subject: u32,
+) -> Vec<v2k_game::native_actor_capture::pair::NativeCaptorPairVisit> {
+    use v2k_game::native_actor_capture::pair::{
+        resolve_native_captor_active_contacts, CaptureFeedbackPolicy, NativeCaptorPairOutcome,
+    };
+    let mut frame = v2k_game::intro2_contacts::Intro2ContactFrame {
+        entities: &mut world.entities,
+        resources: &mut world.session.cache,
+        world_fx: &mut world.fx,
+        static_damage: &mut world.static_damage,
+        notifications: &mut world.notifications,
+        retail_tick: 20,
+        actor_tasks: &mut world.tasks,
+    };
+    match resolve_native_captor_active_contacts(
+        &mut frame,
+        subject,
+        CaptureFeedbackPolicy::Gameplay,
+    ) {
+        NativeCaptorPairOutcome::Resolved { visits } => visits,
+        other => panic!("world{}: subject {subject}: {other:?}", world.level),
+    }
+}
+
+fn hook_result(
+    visit: &v2k_game::native_actor_capture::pair::NativeCaptorPairVisit,
+    owner: u32,
+) -> v2k_game::native_actor_capture::pair::NativeCaptorPairBehaviorResult {
+    visit
+        .stages
+        .iter()
+        .find_map(|stage| match stage {
+            v2k_game::native_actor_capture::pair::NativeCaptorPairStage::Behavior {
+                owner: hook,
+                result,
+                ..
+            } if *hook == owner => Some(*result),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no hook of {owner}: {visit:?}"))
+}
+
+fn responded(visit: &v2k_game::native_actor_capture::pair::NativeCaptorPairVisit) -> bool {
+    visit.stages.iter().any(|stage| {
+        matches!(
+            stage,
+            v2k_game::native_actor_capture::pair::NativeCaptorPairStage::Physical { .. }
+        )
+    })
+}
+
+/// World 21's first walk in retail (run `d20-w21-deliveries`).
+const WORLD21_WALK: [u32; 32] = [
+    86, 86, 18, 28, 89, 103, 74, 103, 103, 86, 86, 89, 86, 86, 86, 6, 86, 86, 86, 67, 16, 67, 68,
+    66, 52, 94, 94, 94, 94, 49, 49, 61,
+];
+
+/// World 21 in retail's lab: a native touching its Main Base converts at the
+/// pair's place in the walk, whichever body comes first. The native just
+/// ahead of the Base (04870001) converts in its own visit at tick 1: the
+/// Base's 4258A0 runs as the candidate's hook, the Type90 is born where the
+/// native stands, and the response still runs (normal [9, 2898, -2898],
+/// penetration 258). The native just behind it (04850001) converts in the
+/// Base's visit at tick 298, with normal [77, -2898, 2898] and penetration 258.
+#[v2k_test_support::retail_test]
+fn world21_natives_convert_at_their_place_in_the_walk() {
+    use v2k_game::native_actor_capture::pair::NativeCaptorPairBehaviorResult as Hook;
+    let mut world = World::load(21);
+    let walk = lab_walk(&world, &WORLD21_WALK);
+    let at = walk
+        .iter()
+        .position(|id| world.entity(*id).entity_type == 6)
+        .unwrap();
+    let (ahead, base, behind) = (walk[at - 1], walk[at], walk[at + 1]);
+    adopt_world_owners(&mut world);
+    assert_eq!(world.entity(base).position_raw(), [-14592, 3008, -31488]);
+    world
+        .entities
+        .entity_mut(ahead)
+        .unwrap()
+        .set_motion_raw([-14591, 3008, -31788], [53, 0, 1]);
+    let visits = walk_subject(&mut world, ahead);
+    let visit = visits.iter().find(|v| v.candidate_id == base).unwrap();
+    assert_eq!(visit.contact.normal_q12, [9, 2898, -2898]);
+    assert_eq!(visit.contact.penetration_raw, 258);
+    assert_eq!(hook_result(visit, ahead), Hook::Null);
+    let Hook::Converted {
+        replacement: Some(worker),
+    } = hook_result(visit, base)
+    else {
+        panic!("{visit:?}")
+    };
+    assert!(responded(visit), "{visit:?}");
+    let worker = world.entity(worker);
+    assert_eq!(worker.entity_type, 90);
+    assert_eq!(worker.position_raw(), [-14591, 3008, -31788]);
+    assert!(world
+        .entities
+        .pending_main_base_conversion_destroy_ids()
+        .contains(&ahead));
+
+    let mut world = World::load(21);
+    lab_walk(&world, &WORLD21_WALK);
+    adopt_world_owners(&mut world);
+    world
+        .entities
+        .entity_mut(behind)
+        .unwrap()
+        .set_motion_raw([-14600, 3008, -31788], [-102, 1, 5]);
+    let visits = walk_subject(&mut world, base);
+    let visit = visits.iter().find(|v| v.candidate_id == behind).unwrap();
+    assert_eq!(visit.contact.normal_q12, [77, -2898, 2898]);
+    assert_eq!(visit.contact.penetration_raw, 258);
+    let Hook::Converted {
+        replacement: Some(worker),
+    } = hook_result(visit, base)
+    else {
+        panic!("{visit:?}")
+    };
+    assert!(responded(visit), "{visit:?}");
+    assert_eq!(world.entity(worker).position_raw(), [-14600, 3008, -31788]);
+}
+
+/// World 19's first walk in retail (run `d20-w19-intake-pickup`).
+const WORLD19_WALK: [u32; 26] = [
+    40, 30, 55, 78, 78, 78, 67, 6, 66, 66, 66, 104, 104, 102, 40, 79, 79, 79, 79, 78, 78, 30, 61,
+    30, 78, 66,
+];
+
+/// World 19 in retail's lab: worker 04860001 placed in factory 047C0001
+/// (production capacity 3) is taken in its own visit at tick 198, the
+/// factory's 425850 returning its A300, so no response runs; worker 04830001
+/// placed in factory 048D0001 (capacity 0) is refused by 418D30 in the
+/// factory's visit at tick 395, and the response pushes it (normal
+/// [0, -4096, 0], penetration 287).
+#[v2k_test_support::retail_test]
+fn world19_factories_take_or_refuse_workers_at_their_place_in_the_walk() {
+    use v2k_game::native_actor_capture::pair::NativeCaptorPairBehaviorResult as Hook;
+    let mut world = World::load(19);
+    let walk = lab_walk(&world, &WORLD19_WALK);
+    let of = |ty| {
+        walk.iter()
+            .copied()
+            .filter(|id| world.entity(*id).entity_type == ty)
+            .collect::<Vec<_>>()
+    };
+    let (factories, workers) = (of(66), of(79));
+    let (full, taker, taken, refused) = (factories[0], factories[3], workers[0], workers[3]);
+    adopt_world_owners(&mut world);
+    assert_eq!(world.entity(taker).position_raw(), [19968, 960, -18176]);
+    assert_eq!(world.entity(full).position_raw(), [21760, -544, 21504]);
+    world
+        .entities
+        .entity_mut(taken)
+        .unwrap()
+        .set_motion_raw([19968, 960, -18176], [0, 0, 0]);
+    let visits = walk_subject(&mut world, taken);
+    let visit = visits.iter().find(|v| v.candidate_id == taker).unwrap();
+    assert_eq!(hook_result(visit, taken), Hook::Null);
+    assert_eq!(hook_result(visit, taker), Hook::FactoryDeliveryA300);
+    assert!(!responded(visit), "{visit:?}");
+    assert!(world
+        .entities
+        .pending_factory_scientist_destroy_ids()
+        .contains(&taken));
+
+    world
+        .entities
+        .entity_mut(refused)
+        .unwrap()
+        .set_motion_raw([21760, -544, 21504], [0, 0, 0]);
+    let visits = walk_subject(&mut world, full);
+    let visit = visits.iter().find(|v| v.candidate_id == refused).unwrap();
+    assert_eq!(visit.contact.normal_q12, [0, -4096, 0]);
+    assert_eq!(visit.contact.penetration_raw, 287);
+    assert_eq!(hook_result(visit, full), Hook::Null);
+    assert!(responded(visit), "{visit:?}");
+    assert!(!world
+        .entities
+        .pending_factory_scientist_destroy_ids()
+        .contains(&refused));
+}

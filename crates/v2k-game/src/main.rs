@@ -12336,109 +12336,138 @@ fn run_game(
                             }
                         }
                     }
-                    // Type 61's pair hook in this subject's pair walk, while the
-                    // craft lives; Intro2 and a world without a player keep them.
-                    // Type-61's proven callback delegates its inventory suffix to
-                    // the existing bounded transaction. It uses the same oriented
-                    // models, mutates cloned controller state, and queues accepted
-                    // allocations for the following update's live-list splice.
-                    // This suffix is atomic within its own subsystem; a malformed
-                    // pickup cannot roll back a solid pass already committed, so
-                    // it is attempted only after that earlier pass succeeds.
-                    let power_ups = em.power_up_pairs_visited_by(
-                        id,
-                        specialized_actor_tasks.possession.is_some(),
-                    );
-                    if !power_ups.is_empty()
-                        && has_player
-                        && (!player_active_solid_pass_required(current_level_id)
-                            || !player_hull.dying)
+                    // The walk stopped at the craft's pair with a Power-Up: its
+                    // 425AF0 gives the pickup here, at the pair's place in the
+                    // walk, before the subject's later pairs. Intro2 takes it
+                    // even from the wreck. The proven callback delegates its
+                    // inventory suffix to the bounded transaction, which uses
+                    // the same oriented models, mutates cloned controller
+                    // state and queues accepted allocations for the following
+                    // update's live-list splice.
+                    while let Some(pending) = specialized_actor_tasks.pending_power_up_pickup.take()
                     {
-                        match em.resolve_player_power_up_contacts(
-                            &session.cache,
-                            retail_tick,
-                            PlayerPowerUpRecipient {
-                                craft: &mut player_craft,
-                                weapon_inventory: &mut weapon_inventory,
-                                capabilities: &mut player_capabilities,
-                                hull: &mut player_hull,
-                                campaign_progress: &mut player_campaign_progress,
-                            },
-                            &power_ups,
-                        ) {
-                            Ok(pass) => {
-                                let feedback = apply_power_up_contact_feedback(
-                                    &pass,
-                                    &weapon_inventory,
-                                    &mut player_craft,
-                                    &mut gameplay_notifications,
-                                    &mut world_fx,
-                                    retail_tick,
-                                );
-                                if feedback.hull_state_changed {
-                                    em.sync_player_hull_collision_state(&player_hull);
-                                }
-                                power_up_hold_births(
-                                    &pass,
-                                    em,
-                                    &mut specialized_actor_tasks,
-                                    &session.cache,
-                                    &mut world_fx,
-                                    &mut gameplay_notifications,
-                                    retail_tick,
-                                );
-                                for _ in pass.accepted().filter(|contact| {
-                                    matches!(contact, AcceptedPowerUpContact::Megablast { .. })
-                                }) {
-                                    megablast_pickup(MegablastFrame {
-                                        entities: em,
-                                        scheduler: &mut specialized_actor_tasks,
-                                        cache: &session.cache,
-                                        world_fx: &mut world_fx,
-                                        notifications: &mut gameplay_notifications,
-                                        craft: &player_craft,
+                        let taken = has_player
+                            && (!player_active_solid_pass_required(current_level_id)
+                                || !player_hull.dying);
+                        if taken {
+                            match em.resolve_player_power_up_contacts(
+                                &session.cache,
+                                retail_tick,
+                                PlayerPowerUpRecipient {
+                                    craft: &mut player_craft,
+                                    weapon_inventory: &mut weapon_inventory,
+                                    capabilities: &mut player_capabilities,
+                                    hull: &mut player_hull,
+                                    campaign_progress: &mut player_campaign_progress,
+                                },
+                                &[pending.power_up],
+                            ) {
+                                Ok(pass) => {
+                                    let feedback = apply_power_up_contact_feedback(
+                                        &pass,
+                                        &weapon_inventory,
+                                        &mut player_craft,
+                                        &mut gameplay_notifications,
+                                        &mut world_fx,
                                         retail_tick,
-                                    });
+                                    );
+                                    if feedback.hull_state_changed {
+                                        em.sync_player_hull_collision_state(&player_hull);
+                                    }
+                                    power_up_hold_births(
+                                        &pass,
+                                        em,
+                                        &mut specialized_actor_tasks,
+                                        &session.cache,
+                                        &mut world_fx,
+                                        &mut gameplay_notifications,
+                                        retail_tick,
+                                    );
+                                    for _ in pass.accepted().filter(|contact| {
+                                        matches!(contact, AcceptedPowerUpContact::Megablast { .. })
+                                    }) {
+                                        megablast_pickup(MegablastFrame {
+                                            entities: em,
+                                            scheduler: &mut specialized_actor_tasks,
+                                            cache: &session.cache,
+                                            world_fx: &mut world_fx,
+                                            notifications: &mut gameplay_notifications,
+                                            craft: &player_craft,
+                                            retail_tick,
+                                        });
+                                    }
+                                    if pass.accepted().any(|contact| {
+                                        matches!(contact,
+                                            AcceptedPowerUpContact::Trophy { acquisition, .. }
+                                                if acquisition.restored_hull)
+                                    }) {
+                                        // Explicit requested clock policy. The native
+                                        // hidden trophy bit remains separate from bit8.
+                                        main_base_level_abort
+                                            .stop_time_trophy_countdown_for_hidden_pickup();
+                                    }
+                                    if feedback.targetter_acquired {
+                                        targetter.install();
+                                    }
+                                    if network_game.is_some() {
+                                        network_removals.extend(
+                                            pass.accepted().map(|contact| contact.entity_id()),
+                                        );
+                                    }
+                                    if !pass.contacts.is_empty() {
+                                        log!("Power Up contacts: {:?}", pass.contacts);
+                                    }
                                 }
-                                if pass.accepted().any(|contact| {
-                                    matches!(contact,
-                                        AcceptedPowerUpContact::Trophy { acquisition, .. }
-                                            if acquisition.restored_hull)
-                                }) {
-                                    // Explicit requested clock policy. The native
-                                    // hidden trophy bit remains separate from bit8.
-                                    main_base_level_abort
-                                        .stop_time_trophy_countdown_for_hidden_pickup();
+                                Err(error) if !power_up_contact_error_reported => {
+                                    eprintln!(
+                                        "Power Up contact disabled by unresolved data: {error:?}"
+                                    );
+                                    power_up_contact_error_reported = true;
                                 }
-                                if feedback.targetter_acquired {
-                                    targetter.install();
-                                }
-                                if network_game.is_some() {
-                                    network_removals
-                                        .extend(pass.accepted().map(|contact| contact.entity_id()));
-                                }
-                                if !pass.contacts.is_empty() {
-                                    log!("Power Up contacts: {:?}", pass.contacts);
-                                }
+                                Err(_) => {}
                             }
-                            Err(error) if !power_up_contact_error_reported => {
-                                eprintln!(
-                                    "Power Up contact disabled by unresolved data: {error:?}"
-                                );
-                                power_up_contact_error_reported = true;
-                            }
-                            Err(_) => {}
+                        }
+                        let mut contact_frame = v2k_game::intro2_contacts::Intro2ContactFrame {
+                            entities: em,
+                            resources: &mut session.cache,
+                            world_fx: &mut world_fx,
+                            static_damage: &mut static_damage,
+                            notifications: &mut gameplay_notifications,
+                            retail_tick,
+                            actor_tasks: &mut specialized_actor_tasks,
+                        };
+                        let pairs =
+                            v2k_game::native_actor_capture::pair::resume_after_power_up_pickup(
+                                &mut contact_frame,
+                                pending,
+                                taken,
+                                v2k_game::intro2_type17::pair::CaptureFeedbackPolicy::Gameplay,
+                                Some(v2k_game::native_actor_capture::pair::PlayingPlayerContact {
+                                    craft: Some(&player_craft),
+                                    hull: &mut player_hull,
+                                    extra_lives: RetailRuntimeValue::Known(
+                                        player_campaign_progress.extra_lives(),
+                                    ),
+                                }),
+                            );
+                        report_active_pair_stops(&pairs, &mut active_pair_stops_reported);
+                        if matches!(
+                            &pairs,
+                            v2k_game::intro2_type17::pair::Type17PairOutcome::Blocked { .. }
+                        ) || matches!(&pairs, v2k_game::intro2_type17::pair::Type17PairOutcome::Resolved { visits } if !visits.is_empty())
+                        {
+                            log!("Contacts after a Power-Up pickup at subject {id}: {pairs:?}");
                         }
                     }
                 }
 
-                // Retail walks every active entity pair after the particle
-                // pass. The bounded Main Base adapter owns the proven
-                // native-person conversion transaction before the player-subject
-                // subset below: saved-next traversal, event 1, deferred
-                // destruction, selected-worker tail append, target components,
-                // and the no-damage physical suffix.
-                if ordinary_world_pair_pass_required(current_level_id) {
+                // The walk runs 4258A0's conversions, 425850's intakes and the
+                // Main Base's push of a Type93 at their places. On Level 1's
+                // captured world (a fresh New Game's first world) the three
+                // still run here, after the walk.
+                if ordinary_world_pair_pass_required(current_level_id)
+                    && em.has_captured_first_world_construction()
+                {
                     match resolve_first_world_main_base_conversions(MainBaseConversionFrame {
                         entities: em,
                         actor_tasks: &mut specialized_actor_tasks,

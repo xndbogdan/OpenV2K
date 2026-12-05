@@ -18,13 +18,74 @@ use v2k_game::factory_pair_suffix::{
 };
 use v2k_game::factory_production::FactoryProductionPhase;
 use v2k_game::gameplay_notifications::GameplayNotifications;
+use v2k_game::intro2_contacts::Intro2ContactFrame;
 use v2k_game::main_base_conversion::MainBaseReplacementSpawn;
 use v2k_game::main_base_conversion_runtime::{
     apply_prepared_first_world_main_base_replacement, prepare_first_world_main_base_replacement,
 };
+use v2k_game::native_actor_capture::pair::{
+    resolve_native_captor_active_contacts, CaptureFeedbackPolicy,
+    NativeCaptorPairBehaviorResult as Hook, NativeCaptorPairOutcome, NativeCaptorPairStage,
+    NativeCaptorPairVisit,
+};
 use v2k_game::session::GameSession;
 use v2k_game::specialized_actor_task_production::SpecializedActorTaskScheduler;
 use v2k_game::world_fx::WorldFx;
+
+/// A factory/worker pair as the late walk visits it: from whichever body
+/// comes first in the list, the other being one of its candidates.
+fn walk_pair(
+    session: &mut GameSession,
+    entities: &mut EntityManager,
+    world_fx: &mut WorldFx,
+    notifications: &mut GameplayNotifications,
+    tasks: &mut SpecializedActorTaskScheduler,
+    [first, second]: [u32; 2],
+    retail_tick: u32,
+) -> NativeCaptorPairVisit {
+    let order: Vec<_> = entities.retail_live_order_ids().collect();
+    let place = |id| order.iter().position(|x| *x == id).unwrap();
+    let (subject, candidate) = if place(first) < place(second) {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    let outcome = resolve_native_captor_active_contacts(
+        &mut Intro2ContactFrame {
+            entities,
+            resources: &mut session.cache,
+            world_fx,
+            static_damage: &mut v2k_game::static_damage::StaticDamageScheduler::new(),
+            notifications,
+            retail_tick,
+            actor_tasks: tasks,
+        },
+        subject,
+        CaptureFeedbackPolicy::Gameplay,
+    );
+    let NativeCaptorPairOutcome::Resolved { visits } = outcome else {
+        panic!("{outcome:?}")
+    };
+    visits
+        .into_iter()
+        .find(|visit| visit.candidate_id == candidate)
+        .unwrap_or_else(|| panic!("no {subject} x {candidate} visit"))
+}
+
+fn hook(visit: &NativeCaptorPairVisit, owner: u32) -> Hook {
+    visit
+        .stages
+        .iter()
+        .find_map(|stage| match stage {
+            NativeCaptorPairStage::Behavior {
+                owner: hook,
+                result,
+                ..
+            } if *hook == owner => Some(*result),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no hook of {owner}: {visit:?}"))
+}
 
 const FACTORY_SPAWN_INDEX: usize = 23;
 const MAIN_BASE_SPAWN_INDEX: usize = 6;
@@ -455,23 +516,6 @@ fn native_authored_scientist_contact_commits_only_its_target_factory_intake() {
             .collect::<Vec<_>>();
         entities.entity_mut(scientist_id).unwrap().position =
             position.map(|word| f32::from(word) / 256.0);
-        let pass = resolve_factory_pair_arrivals(
-            &entities,
-            &session.cache,
-            FactoryPairRequest {
-                factory_id,
-                retail_tick,
-            },
-        )
-        .unwrap();
-        let FactoryPairPassResult::Resolved(pass) = pass else {
-            panic!("native factory present");
-        };
-        assert!(pass
-            .contacts
-            .iter()
-            .any(|contact| contact.scientist_id == scientist_id));
-
         let scientist = entities.entity_mut(scientist_id).unwrap();
         assert_eq!(scientist.model_slots, [Some(model_id); 4]);
         let native_runtime = scientist.intro2_type8_runtime;
@@ -499,7 +543,7 @@ fn native_authored_scientist_contact_commits_only_its_target_factory_intake() {
         assert!(factory_only.adopt_intro2_type66(&entities) > 0);
         let effects_before = world_fx.pending_event_count();
         assert!(factory_only
-            .apply_factory_pair_arrival(
+            .deliver_factory_pair_in_walk(
                 &mut entities,
                 &mut world_fx,
                 &mut notifications,
@@ -507,7 +551,7 @@ fn native_authored_scientist_contact_commits_only_its_target_factory_intake() {
                 scientist_id,
                 retail_tick,
             )
-            .is_none());
+            .is_err());
         assert_eq!(world_fx.pending_event_count(), effects_before);
         assert_eq!(
             entities.entity_mut(scientist_id).unwrap().collision,
@@ -524,33 +568,40 @@ fn native_authored_scientist_contact_commits_only_its_target_factory_intake() {
 
         assert!(scheduler.adopt_intro2_type66(&entities) > 0);
         let stale = prepare_factory_scientist_arrival(&entities, factory_id, scientist_id).unwrap();
-        let Some(LevelOneFactoryArrivalFrame::Applied {
-            delivery: outcome, ..
-        }) = scheduler.apply_factory_pair_arrival(
+        // The intake commits at the pair's place in the walk, through the
+        // worker's and the factory's actual task custody; the A300 cancels
+        // the response, and the worker's A900 turns it as before.
+        let visit = walk_pair(
+            &mut session,
             &mut entities,
             &mut world_fx,
             &mut notifications,
-            factory_id,
-            scientist_id,
+            &mut scheduler,
+            [factory_id, scientist_id],
             retail_tick,
-        )
+        );
+        assert_eq!(hook(&visit, factory_id), Hook::FactoryDeliveryA300);
+        assert!(
+            visit.physical_suppressed
+                && !visit
+                    .stages
+                    .iter()
+                    .any(|stage| matches!(stage, NativeCaptorPairStage::Physical { .. })),
+            "{visit:?}"
+        );
+        let RetailRuntimeValue::Known(Some(after)) = entities
+            .entity_mut(factory_id)
+            .unwrap()
+            .base_factory_runtime
         else {
-            panic!("native worker{worker_type} intake must commit through actual task custody");
+            panic!("native factory Sub-M");
         };
-        assert_eq!(outcome.factory_id, factory_id);
-        assert_eq!(outcome.scientist_id, scientist_id);
         assert_eq!(
-            outcome.factory_runtime.current_scientists_raw,
+            after.production.unwrap().current_scientists_raw,
             before.production.unwrap().current_scientists_raw + 1
         );
-        assert_eq!(
-            outcome.visit_suffix.physical,
-            FactoryPairPhysical::ClearedByA300
-        );
-        assert!(matches!(outcome.visit_suffix.candidate_components,
-        FactoryPairCandidateComponents::Applied { heading_raw_before, heading_raw_after, .. }
-        if heading_raw_before == heading_before && heading_raw_after == heading_before.wrapping_add(0x2000)));
         let scientist = entities.entity_mut(scientist_id).unwrap();
+        assert_eq!(scientist.heading_raw(), heading_before.wrapping_add(0x2000));
         assert_eq!(scientist.intro2_type8_runtime, native_runtime);
         assert_eq!(
             scientist.actor_animation_runtime, animation,

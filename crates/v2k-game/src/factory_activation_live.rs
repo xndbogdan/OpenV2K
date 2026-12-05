@@ -314,7 +314,8 @@ pub struct PreparedFactoryScientistArrival {
     factory: FactoryLease,
     scientist: ScientistLease,
     machine: FactoryDeliveryMachine,
-    pair_suffix: FactoryPairSuffixPlan,
+    /// `None` in the pair walk, which runs the visit's own components.
+    pair_suffix: Option<FactoryPairSuffixPlan>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -329,6 +330,56 @@ pub fn prepare_factory_scientist_arrival(
     entities: &EntityManager,
     factory_id: u32,
     scientist_id: u32,
+) -> Result<PreparedFactoryScientistArrival, FactoryActivationLiveError> {
+    prepare_arrival(entities, factory_id, scientist_id, true)
+}
+
+/// `FUN_00425850`'s writes inside the pair walk: `Ok(None)` when
+/// `FUN_00418D30` refuses (a full factory, say) and the callback returns
+/// null; otherwise the delivery's events, the callback having returned its
+/// A300. The walk runs the visit's components itself.
+pub(crate) fn deliver_in_pair_walk(
+    entities: &mut EntityManager,
+    world_fx: &mut WorldFx,
+    notifications: &mut GameplayNotifications,
+    retail_tick: u32,
+    factory_id: u32,
+    scientist_id: u32,
+) -> Result<Option<Vec<FactoryActivationLiveEvent>>, FactoryActivationLiveError> {
+    let prepared = match prepare_arrival(entities, factory_id, scientist_id, false) {
+        Err(FactoryActivationLiveError::DeliveryAdmission(
+            crate::factory_delivery::FactoryDeliveryAdmissionRejection::CallbackReturnedNull,
+        )) => return Ok(None),
+        prepared => prepared?,
+    };
+    let PreparedFactoryScientistArrival {
+        mut factory,
+        scientist,
+        mut machine,
+        ..
+    } = prepared;
+    validate_factory_lease(entities, &factory)?;
+    validate_scientist_lease(entities, &scientist)?;
+    let mut events = Vec::new();
+    let completion = run_delivery_machine(
+        entities,
+        world_fx,
+        notifications,
+        retail_tick,
+        &mut factory,
+        &scientist,
+        &mut machine,
+        &mut events,
+    )?;
+    finish_factory_transaction(entities, &factory, completion.factory_runtime, 1)?;
+    Ok(Some(events))
+}
+
+fn prepare_arrival(
+    entities: &EntityManager,
+    factory_id: u32,
+    scientist_id: u32,
+    with_suffix: bool,
 ) -> Result<PreparedFactoryScientistArrival, FactoryActivationLiveError> {
     let factory = snapshot_factory_for_delivery(entities, factory_id)?;
     let scientist = snapshot_arrived_scientist(entities, factory_id, scientist_id)?;
@@ -390,7 +441,9 @@ pub fn prepare_factory_scientist_arrival(
         .expect("fresh live owner retains a nonzero transaction id");
     let machine = FactoryDeliveryMachine::preflight(transaction_id, request)
         .map_err(FactoryActivationLiveError::DeliveryAdmission)?;
-    let pair_suffix = plan_factory_pair_suffix(entities, factory_id, scientist_id)
+    let pair_suffix = with_suffix
+        .then(|| plan_factory_pair_suffix(entities, factory_id, scientist_id))
+        .transpose()
         .map_err(FactoryActivationLiveError::PairSuffix)?;
     Ok(PreparedFactoryScientistArrival {
         factory,
@@ -416,6 +469,7 @@ pub fn apply_prepared_factory_scientist_arrival(
     } = prepared;
     validate_factory_lease(entities, &factory)?;
     validate_scientist_lease(entities, &scientist)?;
+    let pair_suffix = pair_suffix.expect("an arrival outside the walk plans its pair suffix");
     crate::factory_pair_suffix::validate_factory_pair_suffix_plan(entities, &pair_suffix).map_err(
         |error| match error {
             FactoryPairSuffixCommitError::FactoryChanged { factory_id } => {
@@ -427,12 +481,56 @@ pub fn apply_prepared_factory_scientist_arrival(
         },
     )?;
     let mut events = Vec::new();
+    let completion = run_delivery_machine(
+        entities,
+        world_fx,
+        notifications,
+        retail_tick,
+        &mut factory,
+        &scientist,
+        &mut machine,
+        &mut events,
+    )?;
+    let factory_id = completion.pair_version.factory.entity_id;
+    let scientist_id = completion.pair_version.scientist.entity_id;
+    finish_factory_transaction(entities, &factory, completion.factory_runtime, 1)?;
+    let visit_suffix =
+        apply_factory_pair_suffix(entities, pair_suffix).map_err(|error| match error {
+            FactoryPairSuffixCommitError::FactoryChanged { factory_id } => {
+                FactoryActivationLiveError::FactoryLeaseStale { factory_id }
+            }
+            FactoryPairSuffixCommitError::ScientistChanged { scientist_id } => {
+                FactoryActivationLiveError::ScientistLeaseStale { scientist_id }
+            }
+        })?;
+    return Ok(FactoryScientistDeliveryOutcome {
+        factory_id,
+        scientist_id,
+        factory_runtime: completion.factory_runtime,
+        callback_return: completion.callback_return,
+        pair_suffix: completion.pair_suffix,
+        visit_suffix,
+        events,
+    });
+}
 
+/// Issue and acknowledge each action of an admitted delivery, in order.
+#[allow(clippy::too_many_arguments)]
+fn run_delivery_machine(
+    entities: &mut EntityManager,
+    world_fx: &mut WorldFx,
+    notifications: &mut GameplayNotifications,
+    retail_tick: u32,
+    factory: &mut FactoryLease,
+    scientist: &ScientistLease,
+    machine: &mut FactoryDeliveryMachine,
+    events: &mut Vec<FactoryActivationLiveEvent>,
+) -> Result<crate::factory_delivery::FactoryDeliveryCompletion, FactoryActivationLiveError> {
     loop {
         match machine.poll() {
             FactoryDeliveryPoll::Action(issued) => {
-                validate_factory_lease(entities, &factory)?;
-                validate_scientist_lease(entities, &scientist)?;
+                validate_factory_lease(entities, factory)?;
+                validate_scientist_lease(entities, scientist)?;
                 let phase = issued.action.phase();
                 match issued.action {
                     FactoryDeliveryAction::EmitOperation33 {
@@ -457,8 +555,8 @@ pub fn apply_prepared_factory_scientist_arrival(
                     FactoryDeliveryAction::CommitStaffing { commit, .. } => {
                         let before = commit.before.current_scientists_raw;
                         let after = commit.after.current_scientists_raw;
-                        set_factory_production(entities, &factory, commit.after)?;
-                        factory =
+                        set_factory_production(entities, factory, commit.after)?;
+                        *factory =
                             snapshot_factory_for_delivery(entities, factory.version.entity_id)?;
                         events
                             .push(FactoryActivationLiveEvent::StaffingCommitted { before, after });
@@ -512,30 +610,7 @@ pub fn apply_prepared_factory_scientist_arrival(
                     )
                     .expect("the live bridge resumes the exact issued delivery receipt");
             }
-            FactoryDeliveryPoll::Complete(completion) => {
-                let factory_id = completion.pair_version.factory.entity_id;
-                let scientist_id = completion.pair_version.scientist.entity_id;
-                finish_factory_transaction(entities, &factory, completion.factory_runtime, 1)?;
-                let visit_suffix = apply_factory_pair_suffix(entities, pair_suffix).map_err(
-                    |error| match error {
-                        FactoryPairSuffixCommitError::FactoryChanged { factory_id } => {
-                            FactoryActivationLiveError::FactoryLeaseStale { factory_id }
-                        }
-                        FactoryPairSuffixCommitError::ScientistChanged { scientist_id } => {
-                            FactoryActivationLiveError::ScientistLeaseStale { scientist_id }
-                        }
-                    },
-                )?;
-                return Ok(FactoryScientistDeliveryOutcome {
-                    factory_id,
-                    scientist_id,
-                    factory_runtime: completion.factory_runtime,
-                    callback_return: completion.callback_return,
-                    pair_suffix: completion.pair_suffix,
-                    visit_suffix,
-                    events,
-                });
-            }
+            FactoryDeliveryPoll::Complete(completion) => return Ok(completion),
             FactoryDeliveryPoll::Awaiting(_) => {
                 unreachable!("the synchronous bridge resumes every issued delivery action")
             }

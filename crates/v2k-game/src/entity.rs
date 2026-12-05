@@ -7022,7 +7022,7 @@ impl EntityManager {
     }
 
     /// Captured-only paths may never be inferred from absent native receipts.
-    pub(crate) const fn has_captured_first_world_construction(&self) -> bool {
+    pub const fn has_captured_first_world_construction(&self) -> bool {
         self.fresh_new_game_first_world
             && matches!(
                 self.construction_provenance,

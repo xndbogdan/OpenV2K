@@ -274,6 +274,42 @@ fn plan_visit<H: MainBaseConversionHost>(
             suffix: None,
         });
     };
+    let planned_actions = plan_callback_actions(host, request, candidate_id)?;
+    // A geometrically contacting entity which lacks Main Base's target
+    // capability still reaches the behavior callback, but that callback
+    // returns null without converting it. Its ordinary component/physical
+    // handling remains owned by the general active-pair pass; this bounded
+    // transaction must not replay that suffix.
+    if planned_actions.is_empty() {
+        return Ok(FallibleLiveVisitPlan {
+            actions: Vec::new(),
+            suffix: None,
+        });
+    }
+    let suffix = host
+        .plan_contact_suffix(request.main_base_entity_id, candidate_id, &contact)
+        .map_err(|source| MainBaseConversionUnresolved::Host {
+            candidate_id,
+            phase: MainBaseConversionPhase::ContactSuffix,
+            source,
+        })?;
+
+    Ok(FallibleLiveVisitPlan {
+        actions: planned_actions,
+        suffix: Some(suffix),
+    })
+}
+
+/// Plan `FUN_004258A0`'s actions for one touching body, closing the
+/// replacement's prerequisites before any of them is applied.
+fn plan_callback_actions<H: MainBaseConversionHost>(
+    host: &H,
+    request: MainBaseConversionRequest,
+    candidate_id: u32,
+) -> Result<
+    Vec<PlannedMainBaseConversionAction<H::ReplacementPlan>>,
+    MainBaseConversionUnresolved<H::Unresolved>,
+> {
     let target = host.target_snapshot(candidate_id).map_err(|source| {
         MainBaseConversionUnresolved::Host {
             candidate_id,
@@ -292,17 +328,6 @@ fn plan_visit<H: MainBaseConversionHost>(
     })?;
     validate_bounded_journal(request.main_base_entity_id, candidate_id, &callback.actions)
         .map_err(|()| MainBaseConversionUnresolved::CallbackJournal { candidate_id })?;
-    // A geometrically contacting entity which lacks Main Base's target
-    // capability still reaches the behavior callback, but that callback
-    // returns null without converting it. Its ordinary component/physical
-    // handling remains owned by the general active-pair pass; this bounded
-    // transaction must not replay that suffix.
-    if callback.actions.is_empty() {
-        return Ok(FallibleLiveVisitPlan {
-            actions: Vec::new(),
-            suffix: None,
-        });
-    }
     let mut planned_actions = Vec::with_capacity(callback.actions.len());
     for action in callback.actions {
         let planned = match action {
@@ -335,18 +360,25 @@ fn plan_visit<H: MainBaseConversionHost>(
         };
         planned_actions.push(planned);
     }
-    let suffix = host
-        .plan_contact_suffix(request.main_base_entity_id, candidate_id, &contact)
-        .map_err(|source| MainBaseConversionUnresolved::Host {
-            candidate_id,
-            phase: MainBaseConversionPhase::ContactSuffix,
-            source,
-        })?;
+    Ok(planned_actions)
+}
 
-    Ok(FallibleLiveVisitPlan {
-        actions: planned_actions,
-        suffix: Some(suffix),
-    })
+/// `FUN_004258A0`'s own writes for one body touching the Main Base, in the
+/// pair walk, which runs the contact's components and response itself.
+/// Returns `None` when the callback converts nothing (a peer's body).
+pub(crate) fn run_conversion_callback<H: MainBaseConversionHost>(
+    host: &mut H,
+    request: MainBaseConversionRequest,
+    candidate_id: u32,
+) -> Result<Option<Vec<MainBaseConversionActionOutcome>>, MainBaseConversionUnresolved<H::Unresolved>>
+{
+    let actions = plan_callback_actions(host, request, candidate_id)?;
+    Ok((!actions.is_empty()).then(|| {
+        actions
+            .into_iter()
+            .map(|action| apply_action(host, candidate_id, action))
+            .collect()
+    }))
 }
 
 fn validate_bounded_journal(

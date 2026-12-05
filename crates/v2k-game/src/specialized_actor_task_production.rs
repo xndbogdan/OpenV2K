@@ -1374,6 +1374,9 @@ pub struct SpecializedActorTaskScheduler {
     /// The possessed craft's pair hook returned `0x4C20C0` this tick, which
     /// ends `FUN_00411A80`'s whole pair pass.
     pub possession_pair_pass_ended: bool,
+    /// The walk stopped at the craft's pair with a Power-Up: the caller runs
+    /// the pickup there and resumes the walk.
+    pub pending_power_up_pickup: Option<crate::native_actor_capture::pair::PendingPowerUpPickup>,
     /// Bodies a peer's live list named this frame (`FUN_00417F60`), which
     /// the next presentation puts in full detail.
     pub requested_detail: Vec<u32>,
@@ -1681,6 +1684,7 @@ impl SpecializedActorTaskScheduler {
             possession: None,
             possession_released: None,
             possession_pair_pass_ended: false,
+            pending_power_up_pickup: None,
             requested_detail: Vec::new(),
         }
     }
@@ -1705,6 +1709,7 @@ impl SpecializedActorTaskScheduler {
             possession: self.possession,
             possession_released: self.possession_released.clone(),
             possession_pair_pass_ended: self.possession_pair_pass_ended,
+            pending_power_up_pickup: self.pending_power_up_pickup.clone(),
             requested_detail: self.requested_detail.clone(),
         }
     }
@@ -2550,6 +2555,83 @@ impl SpecializedActorTaskScheduler {
                 retail_tick,
             )
         })
+    }
+
+    /// `FUN_00425850` in the pair walk, the factory touching a 0x400 worker:
+    /// `Ok(true)` when `FUN_00418D30` took the worker (its operation 0x33,
+    /// event 5, staffing and deferred destroy written), `Ok(false)` when it
+    /// refused. `Err` names a stop: a factory without its task owner here,
+    /// or a worker or factory state the delivery cannot read.
+    pub fn deliver_factory_pair_in_walk(
+        &mut self,
+        manager: &mut EntityManager,
+        world_fx: &mut WorldFx,
+        notifications: &mut GameplayNotifications,
+        factory_id: u32,
+        scientist_id: u32,
+        retail_tick: u32,
+    ) -> Result<bool, String> {
+        use crate::entity_collision_state::{DYING_STATE_BIT, REMOTE_OWNED_STATE_BIT};
+        let state = |id: u32| {
+            manager
+                .iter_all()
+                .find(|entity| entity.id == id)
+                .map(|entity| entity.collision.state_flags_at_0x08)
+        };
+        let (Some(factory), Some(scientist)) = (state(factory_id), state(scientist_id)) else {
+            return Err(format!(
+                "factory {factory_id} or worker {scientist_id} gone"
+            ));
+        };
+        // 418D30 refuses a remote, dying or stateless factory, and a dying or
+        // stateless worker, before reading the factory's staffing.
+        let refused = |state: crate::entity_collision_state::RetailStateWord, mask: u32| match state
+            .masked(mask)
+        {
+            RetailRuntimeValue::Known(bits) => Ok(bits != 0 || state.known_value_bits() == 0),
+            RetailRuntimeValue::Unresolved => Err(()),
+        };
+        match (
+            refused(factory, DYING_STATE_BIT | REMOTE_OWNED_STATE_BIT),
+            refused(scientist, DYING_STATE_BIT),
+        ) {
+            (Ok(false), Ok(false)) => {}
+            (Ok(_), Ok(_)) => return Ok(false),
+            _ => {
+                return Err(format!(
+                    "factory {factory_id} or worker {scientist_id} state unknown"
+                ))
+            }
+        }
+        let owns_factory = self.owners.iter().any(|owner| match owner {
+            SpecializedActorTaskOwner::Intro2Type66(owner) => {
+                owner.entity_id() == factory_id && owner.completed_pair_boundary(manager)
+            }
+            SpecializedActorTaskOwner::LevelOneFactoryArrival(owner) => {
+                owner.entity_id() == factory_id
+            }
+            _ => false,
+        });
+        if !owns_factory {
+            return Err(format!("factory {factory_id} has no task owner here"));
+        }
+        let native_worker = manager
+            .iter_all()
+            .find(|entity| entity.id == scientist_id)
+            .is_some_and(|entity| entity.intro2_type8_runtime.is_some());
+        if native_worker && !self.begin_intro2_type8_external_mutation(manager, scientist_id) {
+            return Err(format!("worker {scientist_id}'s task owner is not at rest"));
+        }
+        crate::factory_activation_live::deliver_in_pair_walk(
+            manager,
+            world_fx,
+            notifications,
+            retail_tick,
+            factory_id,
+            scientist_id,
+        )
+        .map(|delivered| delivered.is_some())
+        .map_err(|error| format!("{error:?}"))
     }
 
     /// Adopt Intro2 spawn0 and every ordinary Type13 receipt once.

@@ -1639,3 +1639,106 @@ fn a_quiet_corpse_takes_the_general_visit() {
     );
     assert!(outcome.general_stop_lines().is_empty());
 }
+
+/// D21: the walk stops at the craft's pair with a Power-Up, at the pair's
+/// place, and hands the pickup to the player's code; the resumed pair runs
+/// the pickup's A300 (no response), then the A900s, before the subject's
+/// later pairs, the order of the retail lab's world 19 run.
+#[v2k_test_support::retail_test]
+fn the_walk_pauses_at_a_power_up_pair_for_its_pickup() {
+    let (mut session, mut entities, mut fx) =
+        crate::native_type122::construction_tests::native_fixture_with_player(19);
+    let mut tasks = adopt_authored(&mut entities);
+    let craft = entities.player().unwrap().id;
+    let power_up = entities
+        .iter_all()
+        .find(|e| e.entity_type == 61)
+        .unwrap()
+        .id;
+    for id in [craft, power_up] {
+        let e = entities.entity_mut(id).unwrap();
+        if matches!(e.physical_body_basis_q31(), RetailRuntimeValue::Unresolved) {
+            e.physical_body_basis_q31 = RetailRuntimeValue::Known(
+                crate::common_mover::type9_attitude::Type9BodyBasis::from_angle_words(0, 0, 0),
+            );
+        }
+    }
+    let mut hull = player_hull(&session, &entities);
+    let pair = in_live_order(&entities, craft, power_up);
+    overlap(&mut entities, &session, pair);
+    let player_craft = crate::player::PlayerCraft::new();
+    let mut static_damage = StaticDamageScheduler::new();
+    let mut notifications = GameplayNotifications::new();
+    let mut frame = Intro2ContactFrame {
+        entities: &mut entities,
+        resources: &mut session.cache,
+        world_fx: &mut fx,
+        static_damage: &mut static_damage,
+        notifications: &mut notifications,
+        retail_tick: 4794,
+        actor_tasks: &mut tasks,
+    };
+    let outcome = resolve_native_captor_active_contacts_with_playing(
+        &mut frame,
+        pair[0],
+        CaptureFeedbackPolicy::Gameplay,
+        Some(PlayingPlayerContact {
+            craft: Some(&player_craft),
+            hull: &mut hull,
+            extra_lives: RetailRuntimeValue::Known(3),
+        }),
+    );
+    let NativeCaptorPairOutcome::Resolved { visits } = &outcome else {
+        panic!("{outcome:?}")
+    };
+    let pending = frame
+        .actor_tasks
+        .pending_power_up_pickup
+        .take()
+        .expect("the walk stops at the pickup");
+    assert_eq!((pending.subject, pending.power_up), (pair[0], power_up));
+    let paused = visits.last().unwrap();
+    assert_eq!(paused.candidate_id, pair[1]);
+    assert!(
+        !paused.stages.iter().any(|stage| matches!(
+            stage,
+            NativeCaptorPairStage::Component { .. } | NativeCaptorPairStage::DispatchPowerUpPickup
+        )),
+        "{paused:?}"
+    );
+    let outcome = resume_after_power_up_pickup(
+        &mut frame,
+        pending,
+        true,
+        CaptureFeedbackPolicy::Gameplay,
+        Some(PlayingPlayerContact {
+            craft: Some(&player_craft),
+            hull: &mut hull,
+            extra_lives: RetailRuntimeValue::Known(3),
+        }),
+    );
+    let NativeCaptorPairOutcome::Resolved { visits } = &outcome else {
+        panic!("{outcome:?}")
+    };
+    let visit = visits.iter().find(|v| v.candidate_id == pair[1]).unwrap();
+    assert!(visit.stages.iter().any(|stage| matches!(
+        stage,
+        NativeCaptorPairStage::Behavior {
+            owner,
+            result: NativeCaptorPairBehaviorResult::PowerUpPickupA300,
+            ..
+        } if *owner == power_up
+    )));
+    assert!(visit
+        .stages
+        .contains(&NativeCaptorPairStage::DispatchPowerUpPickup));
+    assert!(
+        visit.physical_suppressed
+            && !visit
+                .stages
+                .iter()
+                .any(|stage| matches!(stage, NativeCaptorPairStage::Physical { .. })),
+        "{visit:?}"
+    );
+    assert!(frame.actor_tasks.pending_power_up_pickup.is_none());
+}

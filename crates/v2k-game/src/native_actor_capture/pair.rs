@@ -76,6 +76,8 @@ impl PlayingPlayerContact<'_> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NativeCaptorPairBlock {
     Runtime(&'static str),
+    /// The Main Base's conversion or a factory's intake stopped.
+    Delivery(String),
     /// A Hive this contact killed stopped in its own burst and radial.
     HiveDeath(Box<crate::hive_death::HiveDeathBlastReport>),
     /// The possessed body's checked collision damage or its death stopped.
@@ -198,6 +200,16 @@ pub enum NativeCaptorPairBehaviorResult {
     },
     /// `FUN_0040C800` met another Type63: `0x004BE320`'s A300.
     DefenderBallPairA300,
+    /// `FUN_00425850` delivered the worker (`FUN_00418D30`): `0x004BEAA0`.
+    FactoryDeliveryA300,
+    /// `FUN_00425AF0` gave the craft its pickup (`FUN_00445A90`): `0x004BEAB0`.
+    PowerUpPickupA300,
+    /// `FUN_004258A0` converted the body (event 1, its deferred destroy and
+    /// the world style's replacement, `None` when the spawn failed), then
+    /// returned null.
+    Converted {
+        replacement: Option<u32>,
+    },
 }
 
 pub use crate::native_actor_descriptor_contact::NativeDescriptorContactOutcome as NativeCaptorPairComponentResult;
@@ -218,6 +230,10 @@ pub enum NativeCaptorPairStage {
     DispatchRemoteBeam,
     /// `0x004BE320`, the Defender Ball's A300, shares the same RET.
     DispatchDefenderBall,
+    /// `0x004BEAA0`, the factory's delivery A300, shares the same RET.
+    DispatchFactoryDelivery,
+    /// `0x004BEAB0`, the pickup's A300, shares the same RET.
+    DispatchPowerUpPickup,
     Component {
         owner: u32,
         slot: ActorTaskSlot,
@@ -368,9 +384,56 @@ pub(crate) struct NativeActorPairRequest<'a> {
     pub subject_entry: Option<&'a ActivePairBody>,
 }
 
+/// The craft's pair with a Power-Up, stopped at the Power-Up's `425AF0` so
+/// that the caller runs the pickup (`445A90`) at its place in the walk, then
+/// [`resume_after_power_up_pickup`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingPowerUpPickup {
+    pub subject: u32,
+    pub power_up: u32,
+    subject_entry: ActivePairBody,
+    contact: ActivePairContact,
+    /// 11AD0's successor of the Power-Up, cached before its callbacks.
+    next: Option<u32>,
+    /// The Power-Up is the subject: the craft's own hook runs after its.
+    craft_hook_after: bool,
+    /// A peer's Power-Up: its pair runs nothing else here.
+    peer: bool,
+}
+
+/// Finish the pair [`PendingPowerUpPickup`] stopped at (the pickup `taken`
+/// or not), then the subject's later pairs.
+pub fn resume_after_power_up_pickup(
+    frame: &mut Intro2ContactFrame<'_>,
+    pending: PendingPowerUpPickup,
+    taken: bool,
+    feedback: CaptureFeedbackPolicy,
+    playing_player: Option<PlayingPlayerContact<'_>>,
+) -> NativeCaptorPairOutcome {
+    let subject_entry = pending.subject_entry.clone();
+    resolve_at(
+        frame,
+        NativeActorPairRequest {
+            id: pending.subject,
+            feedback,
+            playing_player,
+            subject_entry: Some(&subject_entry),
+        },
+        Some((pending, taken)),
+    )
+}
+
 pub(crate) fn resolve_native_actor_active_contacts_at_entry(
     frame: &mut Intro2ContactFrame<'_>,
     request: NativeActorPairRequest<'_>,
+) -> NativeCaptorPairOutcome {
+    resolve_at(frame, request, None)
+}
+
+fn resolve_at(
+    frame: &mut Intro2ContactFrame<'_>,
+    request: NativeActorPairRequest<'_>,
+    resume: Option<(PendingPowerUpPickup, bool)>,
 ) -> NativeCaptorPairOutcome {
     let NativeActorPairRequest {
         id,
@@ -387,6 +450,7 @@ pub(crate) fn resolve_native_actor_active_contacts_at_entry(
         subject_entry,
         feedback,
         playing_player,
+        resume,
         &mut committed,
         &mut visits,
         &mut participants,
@@ -711,29 +775,44 @@ fn resolve(
     subject_entry: Option<&ActivePairBody>,
     feedback: CaptureFeedbackPolicy,
     mut playing_player: Option<PlayingPlayerContact<'_>>,
+    resume: Option<(PendingPowerUpPickup, bool)>,
     committed: &mut bool,
     visits: &mut Vec<NativeCaptorPairVisit>,
     participants: &mut Vec<u32>,
 ) -> Result<bool, NativeCaptorPairBlock> {
     let subject = actor(frame.entities, id)?;
-    if !subject.active {
+    if !subject.active && resume.is_none() {
         return Ok(false);
     }
     let subject_entry = subject_entry
         .filter(|entry| entry.id == id)
         .ok_or(NativeCaptorPairBlock::Runtime("subject entry admission"))?;
-    let mut candidate_cursor = frame
-        .entities
-        .retail_live_successor_id(id)
-        .map_err(|_| NativeCaptorPairBlock::Runtime("subject intrusive cursor"))?;
+    let mut candidate_cursor = match resume {
+        Some((pending, taken)) => {
+            let next = pending.next;
+            finish_power_up_pair(
+                frame,
+                pending,
+                taken,
+                feedback,
+                playing_player.as_mut().map(PlayingPlayerContact::reborrow),
+                committed,
+                visits,
+            )?;
+            next
+        }
+        None => frame
+            .entities
+            .retail_live_successor_id(id)
+            .map_err(|_| NativeCaptorPairBlock::Runtime("subject intrusive cursor"))?,
+    };
     let player = frame.entities.player().map(|entity| entity.id);
     // 11AD0 begins at *subject, the next node. Earlier nodes had their own pass.
     // This lane owns pairs containing a native captor, a native-gunner
     // versus bound-hive pair, native Type9 peers, or a native Type58 participant in either seat.
     // Player-as-subject visits native weapons here; its other pairs retain
     // the player adapter. Captor-as-subject still visits the player candidate.
-    // Every other pair takes the general visit, except those the Main Base
-    // conversion and factory intake passes deliver. The caller visits every
+    // Every other pair takes the general visit. The caller visits every
     // subject in the same live order, so each unordered pair is visited
     // exactly once from its earlier participant's pass.
     while let Some(candidate_id) = candidate_cursor {
@@ -755,6 +834,70 @@ fn resolve(
         // its types have.
         let peer = subject_peer || candidate_peer;
         let player_pair = player.is_some_and(|player| player == id || player == candidate_id);
+        // The craft's pair with a Power-Up: its `425AF0` gives the pickup
+        // here, in the walk's order, through the caller.
+        if player_pair
+            && frame.actor_tasks.possession.is_none()
+            && playing_player
+                .as_ref()
+                .is_some_and(|playing| playing.craft.is_some())
+        {
+            let craft_first = player == Some(id);
+            let power_up = if craft_first { candidate } else { subject };
+            if crate::player_active_contact::uses_dedicated_power_up_transaction(power_up) {
+                let power_up = power_up.id;
+                let contact = match classify_oriented_active_pair_contact(
+                    crate::player_active_contact::OrientedActivePairContactRequest {
+                        subject,
+                        candidate,
+                        subject_entry,
+                        retail_tick: frame.retail_tick,
+                    },
+                    frame.resources,
+                ) {
+                    Ok(Some(contact)) => contact,
+                    Ok(None) => continue,
+                    Err(error) => return Err(NativeCaptorPairBlock::Geometry(error)),
+                };
+                let mut stages = Vec::new();
+                if !peer {
+                    contact_sounds(frame, id, candidate_id, committed, &mut stages)?;
+                    if craft_first {
+                        let style = style_address(actor(frame.entities, id)?)?;
+                        let result = behavior(
+                            frame,
+                            id,
+                            candidate_id,
+                            feedback,
+                            playing_player.as_mut().map(PlayingPlayerContact::reborrow),
+                            committed,
+                        )?;
+                        stages.push(NativeCaptorPairStage::Behavior {
+                            owner: id,
+                            style,
+                            result,
+                        });
+                    }
+                }
+                visits.push(NativeCaptorPairVisit {
+                    candidate_id,
+                    contact,
+                    stages,
+                    physical_suppressed: true,
+                    general_types: None,
+                });
+                frame.actor_tasks.pending_power_up_pickup = Some(PendingPowerUpPickup {
+                    subject: id,
+                    power_up,
+                    subject_entry: subject_entry.clone(),
+                    contact,
+                    next: candidate_cursor,
+                    craft_hook_after: !craft_first,
+                    peer,
+                });
+                return Ok(true);
+            }
+        }
         if peer && player_pair {
             // A Type61's pickup is the Power-Up lane's, whoever owns the
             // Type61; a walk lent no player leaves the craft's pairs out.
@@ -883,13 +1026,12 @@ fn resolve(
             || hive_impact_counterpart(subject, candidate).is_some()
             || native_remote_beam_pair(frame.entities, subject, candidate).is_some();
         let listed = family && !peer;
-        // The player adapter owns the player's other pairs, and the Main Base
-        // conversion and factory intake passes their deliveries. A possessed
+        // The player adapter owns the player's other pairs. A possessed
         // craft's pairs belong to the general visit below instead.
         if !listed
             && !craft_pair
             && ((!peer && player == Some(candidate_id))
-                || delivery_pair_owned_elsewhere(subject, candidate))
+                || level_one_after_walk_pair(frame.entities, subject, candidate))
         {
             continue;
         }
@@ -1050,39 +1192,30 @@ fn resolve(
                         .push(NativeCaptorPairStage::DispatchDefenderBall);
                     visit.physical_suppressed = true;
                 }
-                NativeCaptorPairBehaviorResult::Null => {}
+                NativeCaptorPairBehaviorResult::FactoryDeliveryA300 => {
+                    visit
+                        .stages
+                        .push(NativeCaptorPairStage::DispatchFactoryDelivery);
+                    visit.physical_suppressed = true;
+                }
+                NativeCaptorPairBehaviorResult::PowerUpPickupA300 => {
+                    visit
+                        .stages
+                        .push(NativeCaptorPairStage::DispatchPowerUpPickup);
+                    visit.physical_suppressed = true;
+                }
+                NativeCaptorPairBehaviorResult::Null
+                | NativeCaptorPairBehaviorResult::Converted { .. } => {}
             }
         }
-        // A900 re-reads each slot after every prior callback. ADB0 may have
-        // replaced the victim by None, and C6B0 installed a new captor Primary.
-        for (owner, opposite) in [(id, candidate_id), (candidate_id, id)] {
-            for slot in ActorTaskSlot::IN_RETAIL_TICK_ORDER {
-                let result =
-                    if crate::shared_fish::shark_contact::owns_shark_hook(frame, owner, slot) {
-                        let result = crate::shared_fish::shark_contact::resolve_shark_pair_hook(
-                            frame,
-                            owner,
-                            opposite,
-                            slot,
-                            playing_player.as_mut().map(PlayingPlayerContact::reborrow),
-                        )
-                        .map_err(|error| {
-                            *committed |= error.committed_prefix;
-                            NativeCaptorPairBlock::Component(error)
-                        })?;
-                        *committed |=
-                            matches!(result, NativeCaptorPairComponentResult::Applied { .. });
-                        result
-                    } else {
-                        component(frame, owner, opposite, slot, committed)?
-                    };
-                visit.stages.push(NativeCaptorPairStage::Component {
-                    owner,
-                    slot,
-                    result,
-                });
-            }
-        }
+        pair_components(
+            frame,
+            id,
+            candidate_id,
+            playing_player.as_mut().map(PlayingPlayerContact::reborrow),
+            committed,
+            &mut visit.stages,
+        )?;
         let physical_suppressed = visit.physical_suppressed;
         if !physical_suppressed {
             physical(
@@ -1114,6 +1247,119 @@ fn resolve(
         }
     }
     Ok(true)
+}
+
+/// A900 for both bodies, in that order. It re-reads each slot after every
+/// prior callback: ADB0 may have replaced the victim by None, and C6B0
+/// installed a new captor Primary.
+fn pair_components(
+    frame: &mut Intro2ContactFrame<'_>,
+    id: u32,
+    candidate_id: u32,
+    mut playing_player: Option<PlayingPlayerContact<'_>>,
+    committed: &mut bool,
+    stages: &mut Vec<NativeCaptorPairStage>,
+) -> Result<(), NativeCaptorPairBlock> {
+    for (owner, opposite) in [(id, candidate_id), (candidate_id, id)] {
+        for slot in ActorTaskSlot::IN_RETAIL_TICK_ORDER {
+            let result = if crate::shared_fish::shark_contact::owns_shark_hook(frame, owner, slot) {
+                let result = crate::shared_fish::shark_contact::resolve_shark_pair_hook(
+                    frame,
+                    owner,
+                    opposite,
+                    slot,
+                    playing_player.as_mut().map(PlayingPlayerContact::reborrow),
+                )
+                .map_err(|error| {
+                    *committed |= error.committed_prefix;
+                    NativeCaptorPairBlock::Component(error)
+                })?;
+                *committed |= matches!(result, NativeCaptorPairComponentResult::Applied { .. });
+                result
+            } else {
+                component(frame, owner, opposite, slot, committed)?
+            };
+            stages.push(NativeCaptorPairStage::Component {
+                owner,
+                slot,
+                result,
+            });
+        }
+    }
+    Ok(())
+}
+
+/// The rest of [`PendingPowerUpPickup`]'s pair after the caller's pickup:
+/// the Power-Up's A300 (dispatched, no response), the craft's own hook when
+/// it is the candidate, and both A900s. A pickup the caller did not take
+/// (the craft's wreck in a campaign world) leaves the pair there, as before.
+fn finish_power_up_pair(
+    frame: &mut Intro2ContactFrame<'_>,
+    pending: PendingPowerUpPickup,
+    taken: bool,
+    feedback: CaptureFeedbackPolicy,
+    mut playing_player: Option<PlayingPlayerContact<'_>>,
+    committed: &mut bool,
+    visits: &mut Vec<NativeCaptorPairVisit>,
+) -> Result<(), NativeCaptorPairBlock> {
+    let PendingPowerUpPickup {
+        subject: id,
+        power_up,
+        contact,
+        craft_hook_after,
+        peer,
+        ..
+    } = pending;
+    let candidate_id = if craft_hook_after {
+        frame
+            .entities
+            .player()
+            .map(|player| player.id)
+            .ok_or(NativeCaptorPairBlock::Runtime("Power-Up pair craft"))?
+    } else {
+        power_up
+    };
+    let mut stages = Vec::new();
+    if taken && !peer {
+        stages.push(NativeCaptorPairStage::Behavior {
+            owner: power_up,
+            style: style_address(actor(frame.entities, power_up)?)?,
+            result: NativeCaptorPairBehaviorResult::PowerUpPickupA300,
+        });
+        stages.push(NativeCaptorPairStage::DispatchPowerUpPickup);
+        if craft_hook_after {
+            let style = style_address(actor(frame.entities, candidate_id)?)?;
+            let result = behavior(
+                frame,
+                candidate_id,
+                power_up,
+                feedback,
+                playing_player.as_mut().map(PlayingPlayerContact::reborrow),
+                committed,
+            )?;
+            stages.push(NativeCaptorPairStage::Behavior {
+                owner: candidate_id,
+                style,
+                result,
+            });
+        }
+        pair_components(
+            frame,
+            id,
+            candidate_id,
+            playing_player,
+            committed,
+            &mut stages,
+        )?;
+    }
+    visits.push(NativeCaptorPairVisit {
+        candidate_id,
+        contact,
+        stages,
+        physical_suppressed: true,
+        general_types: None,
+    });
+    Ok(())
 }
 
 /// The craft while a body is possessed: Passive Player's `447D70` fails
@@ -1338,6 +1584,7 @@ fn general_pair_hold(
             && (current.position_raw() != body.position_raw
                 || current.velocity_raw() != body.velocity_raw)
             && !general_body_custody(current)
+            && !owned_materialiser(frame.entities, current.id)
             && Some(current.id) != possessed
             && Some(current.id) != craft
             // A copy needs no owner, and a peer pair lends the craft.
@@ -1393,25 +1640,29 @@ fn general_pair_hold(
     Ok(None)
 }
 
-/// 4258A0's conversion of a 0x800 body and 425850's delivery of a 0x400 body
-/// belong to the Main Base conversion and factory intake passes.
-fn delivery_pair_owned_elsewhere(first: &Entity, second: &Entity) -> bool {
-    [(first, second), (second, first)]
-        .into_iter()
-        .any(|(owner, opposite)| match owner.current_behavior_context {
-            RetailRuntimeValue::Known(Some(context)) => {
-                match context.active_style().pair_contact_callback_policy() {
-                    PairContactCallbackPolicy::MainBaseConversion => {
-                        opposite.capability_flags & 0x800 != 0
+/// shortcut: on Level 1's captured world (a fresh New Game's first world) the
+/// Main Base's conversions and Type93 push and the factory's intake still run
+/// in their after-walk passes, which the walk skips; move them into the walk
+/// once it holds Level 1's captured bodies' task owners and the lab checks it.
+fn level_one_after_walk_pair(entities: &EntityManager, first: &Entity, second: &Entity) -> bool {
+    entities.has_captured_first_world_construction()
+        && [(first, second), (second, first)]
+            .into_iter()
+            .any(|(owner, opposite)| match owner.current_behavior_context {
+                RetailRuntimeValue::Known(Some(context)) => {
+                    match context.active_style().pair_contact_callback_policy() {
+                        PairContactCallbackPolicy::MainBaseConversion => {
+                            opposite.capability_flags & 0x800 != 0
+                                || owned_materialiser(entities, opposite.id)
+                        }
+                        PairContactCallbackPolicy::LifterDelivery => {
+                            opposite.capability_flags & 0x400 != 0
+                        }
+                        _ => false,
                     }
-                    PairContactCallbackPolicy::LifterDelivery => {
-                        opposite.capability_flags & 0x400 != 0
-                    }
-                    _ => false,
                 }
-            }
-            _ => false,
-        })
+                _ => false,
+            })
 }
 
 fn power_up_cancels_response(entity: &Entity, opposite: &Entity, parked: Option<u32>) -> bool {
@@ -1461,8 +1712,9 @@ fn general_behavior_hold(
                     && entity.sub_j_attachment_runtime == RetailRuntimeValue::Known(None)
                     && requires_body_custody(opposite))
         }
-        PairContactCallbackPolicy::LifterDelivery => opposite.capability_flags & 0x400 == 0,
-        PairContactCallbackPolicy::MainBaseConversion => opposite.capability_flags & 0x800 == 0,
+        // 425850's intake and 4258A0's conversion run in [`behavior`].
+        PairContactCallbackPolicy::LifterDelivery
+        | PairContactCallbackPolicy::MainBaseConversion => true,
         // The consuming branch stages a native-owned body's deferred destroy.
         PairContactCallbackPolicy::Hive => {
             match hive_pair_callback_branch(opposite.capability_flags) {
@@ -1593,7 +1845,11 @@ fn behavior(
                 entity,
                 actor(frame.entities, opposite)?,
             )
-            || is_native_player_walk_pair(frame.entities, entity, actor(frame.entities, opposite)?))
+            || is_native_player_walk_pair(frame.entities, entity, actor(frame.entities, opposite)?)
+            || crate::player_active_contact::uses_dedicated_power_up_transaction(actor(
+                frame.entities,
+                opposite,
+            )?))
     {
         // 447D70: the actual local controller bound to this player satisfies
         // 43AF0. A body without capability c00 leaves the two bodies'
@@ -1952,6 +2208,42 @@ fn behavior(
         {
             Ok(NativeCaptorPairBehaviorResult::Null)
         }
+        // 425850 -> 418D30: a worker the factory takes (its event, staffing
+        // and deferred destroy) returns `0x4BEAA0`'s A300; a refused one
+        // (a full or dying factory, a dying worker) returns null.
+        PairContactCallbackPolicy::LifterDelivery => {
+            let delivered = frame
+                .actor_tasks
+                .deliver_factory_pair_in_walk(
+                    frame.entities,
+                    frame.world_fx,
+                    frame.notifications,
+                    owner,
+                    opposite,
+                    frame.retail_tick,
+                )
+                .map_err(NativeCaptorPairBlock::Delivery)?;
+            *committed |= delivered;
+            Ok(if delivered {
+                NativeCaptorPairBehaviorResult::FactoryDeliveryA300
+            } else {
+                NativeCaptorPairBehaviorResult::Null
+            })
+        }
+        // 4258A0: event 1, the body's deferred destroy and the world style's
+        // replacement at its place (`+60` the Base), then null: the pair's
+        // components and response go on.
+        PairContactCallbackPolicy::MainBaseConversion => {
+            let converted =
+                crate::main_base_conversion_live::convert_in_pair_walk(frame, owner, opposite)
+                    .map_err(|error| NativeCaptorPairBlock::Delivery(format!("{error:?}")))?;
+            *committed |= converted.is_some();
+            Ok(
+                converted.map_or(NativeCaptorPairBehaviorResult::Null, |replacement| {
+                    NativeCaptorPairBehaviorResult::Converted { replacement }
+                }),
+            )
+        }
         PairContactCallbackPolicy::PowerUp
             if power_up_takes_nothing(
                 actor(frame.entities, opposite)?,
@@ -2176,6 +2468,7 @@ fn physical(
         if (current.position_raw() != body.position_raw
             || current.velocity_raw() != body.velocity_raw)
             && !general_body_custody(current)
+            && !owned_materialiser(frame.entities, current.id)
             // Killed by a hook's hit within this visit: 12760 still moves it.
             && !is_cleared_corpse(current)?
             && Some(current.id) != possessed
@@ -2490,6 +2783,12 @@ fn is_cleared_corpse(entity: &Entity) -> Result<bool, NativeCaptorPairBlock> {
         && ActorTaskSlot::IN_RETAIL_TICK_ORDER
             .into_iter()
             .all(|slot| entity.actor_tasks.task_in_slot(slot).is_none()))
+}
+
+/// A native Type93 materialiser: its cargo-drop owner holds the body, so
+/// 12760 may move it (the Main Base pushes it out of its own).
+fn owned_materialiser(entities: &EntityManager, id: u32) -> bool {
+    entities.native_materialiser_ids().contains(&id)
 }
 
 fn general_body_custody(entity: &Entity) -> bool {
