@@ -429,6 +429,7 @@ fn four_authored_meteors_complete_live_scheduler_contacts_and_radial_without_rep
         // A meteor can also die inside an 11AD0 pair hit. This test runs no
         // mover pass, so the peasants stay at their births: spawn31 comes
         // down on the one that retail walks off before its tick-298 landing.
+        // That peasant's static contacts still run, so the hit falls on 296.
         for &(spawn, id) in &ids {
             if impacts.iter().any(|(previous, _, _)| *previous == spawn)
                 || !manager.pending_actor_deferred_destroy_ids().contains(&id)
@@ -447,7 +448,7 @@ fn four_authored_meteors_complete_live_scheduler_contacts_and_radial_without_rep
         );
     }
     eprintln!("controlled detailed Intro2 meteor impacts: {impacts:?}");
-    assert_eq!(pair_deaths, [(31, 295)]);
+    assert_eq!(pair_deaths, [(31, 296)]);
     assert_eq!(
         impacts.len(),
         4,
