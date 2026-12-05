@@ -59,6 +59,9 @@ pub(crate) struct SceneQueue {
     scene: RenderScene,
     authority: SceneProjectionAuthority,
     effect: ProjectionEffect,
+    /// Whether the world context's projectors are `FUN_00433FA0`'s underwater
+    /// pair: its last install, which a scene boundary keeps.
+    world_underwater: bool,
     world_fog: Option<WorldModelFog>,
     native_viewport: Option<NativeViewportWords>,
     /// `FUN_00433530`'s process state, advanced only by terrain draws.
@@ -125,6 +128,7 @@ impl SceneQueue {
             scene: RenderScene::Menu,
             authority: SceneProjectionAuthority::default(),
             effect: ProjectionEffect::None,
+            world_underwater: false,
             world_fog: None,
             native_viewport: None,
             infection: InfectionTerrainAnimation::default(),
@@ -185,6 +189,13 @@ impl SceneQueue {
 
     pub(crate) fn set_projection_effect(&mut self, effect: ProjectionEffect) {
         self.effect = effect;
+        if self.scene == RenderScene::World {
+            self.world_underwater = matches!(effect, ProjectionEffect::RetailUnderwater { .. });
+        }
+    }
+
+    pub(crate) fn world_context_underwater(&self) -> bool {
+        self.world_underwater
     }
 
     pub(crate) fn set_scene_projection_authority(&mut self, authority: SceneProjectionAuthority) {

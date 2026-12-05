@@ -207,12 +207,19 @@ impl IntroCameraController {
     /// ED10 with no terrain context. The world's first ED10 with terrain then
     /// steps from an eye level with the proxy, the chase distance behind it.
     pub fn start_eye_after_load(&mut self, active_camera: u8) -> ChaseCameraPose {
-        self.chase.reset();
-        self.advance_eye(IntroCameraEyeUpdate {
+        self.restart_eye(IntroCameraEyeUpdate {
             elapsed_micros: 0,
             active_camera,
             terrain: None,
         })
+    }
+
+    /// `FUN_0040F390` resets the eye's springs, then ED10 starts them on the
+    /// proxy again: the loading card's callback (no terrain) and every tick
+    /// of the progress map (`FUN_004555A0`, with the world's terrain).
+    pub fn restart_eye(&mut self, request: IntroCameraEyeUpdate<'_>) -> ChaseCameraPose {
+        self.chase.reset();
+        self.advance_eye(request)
     }
 
     /// 503C0 reads the surviving subject after the contact pass. A missing

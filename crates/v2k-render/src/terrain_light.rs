@@ -79,14 +79,20 @@ impl TerrainLightWindow {
     /// signed world seam.
     pub fn begin_world_frame(&mut self, camera_x_raw: i32, camera_z_raw: i32) {
         self.clear();
-        self.scroll_to_center(
-            retail_fixed_cell(camera_x_raw),
-            retail_fixed_cell(camera_z_raw.wrapping_add(0x0a00)),
-        );
+        self.anchor_on_camera(camera_x_raw, camera_z_raw);
         // FUN_00453410 then consumes session +293 through FUN_0040FCB0.
         if std::mem::take(&mut self.uniform_flash_pending) {
             self.add_flash();
         }
+    }
+
+    /// `FUN_00453570`'s `FUN_004383F0(camera_x_raw, camera_z_raw + 0x0A00)`:
+    /// centre the window on the eye, keeping what it holds.
+    pub fn anchor_on_camera(&mut self, camera_x_raw: i32, camera_z_raw: i32) {
+        self.scroll_to_center(
+            retail_fixed_cell(camera_x_raw),
+            retail_fixed_cell(camera_z_raw.wrapping_add(0x0a00)),
+        );
     }
 
     /// `FUN_00456740`: set session `+293` for the next presented frame.

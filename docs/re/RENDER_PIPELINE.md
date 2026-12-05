@@ -364,11 +364,38 @@ him alone over black. In software against the lab, the close at passes
 4440, 4600 and 4735 match exactly (passes 806 and 812 differ by 28 and 15
 world pixels at the top). In Level 1's opening (872 to 890) Klaus matches
 and the rest is the world's own difference after he has gone (the HUD
-orbs and a particle patch). The loading card between Intro2 and Level 1
-(`FUN_0042AF00`) ticks Klaus, resets the camera springs
-(`FUN_0040F390`), runs ED10 over the card's own anchor and draws him with
-`FUN_004113E0`; the port's card still draws him through the handoff
-overlay, 34,000 pixels apart at pass 853.
+orbs and a particle patch).
+
+A world load's card (`FUN_0042AF00`) ticks Klaus (`FUN_00412D80`), resets
+the eye's springs (`FUN_0040F390`), runs ED10 over the card's anchor (the
+class-1 proxy, with no terrain, on the card's delta), copies the eye into
+the context (`FUN_0040F350`), sets the context's fade planes
+(`FUN_00470A10`) and draws him alone with `FUN_004113E0`, before the
+card's text. It does not run `FUN_00453570`, so the light and projectors
+are the ones the context last held: after the frontend, the frontend's
+`(-100, 50, -50)` (the lab reads it in the context's `+3C` words on the
+card before Intro2, while `0x004FEC90` already holds Intro2's
+`(-18, 73, -18)`); after a world, that world's. The progress map and its
+save menu draw him through `FUN_00453570` and `FUN_00453760` as a world
+frame. The map's tick (`FUN_004555A0`) resets the springs and runs ED10
+with the world's terrain on its delta clamped to 125,000 us; the save
+menu's (`FUN_004558A0`) runs ED10 on without a reset. The save menu's
+entry (`FUN_004557D0`) raises the fade planes to at least `0x1900/0x2300`
+and narrows the terrain scan to 52 by 30 (`FUN_004330D0(0x1E, 0x1E)`)
+until the next load. The exit leg's update (`FUN_00453E00`) clears the
+light grid (`FUN_004383D0`) every call, and the leg's world callback
+(`FUN_00450C00`) runs once more on the map's first pass, before the map's
+entry (`FUN_00454EE0`) selects the map's own.
+
+The port draws all three as Klaus alone in the world context
+(`draw_world_klaus_alone`): the card with the light the context last held,
+the map and save menu with the world's. Software frames against the lab:
+the Level 1 card at pass 853 matches exactly, and so does the frontend's
+card once the lab's missing banner movies are removed from the port's
+data. The card before Intro2 (pass 432) differs by 11,143 pixels, each a
+single colour step on Klaus (held). On the map and save menu the rest is
+Level 1's own run, which has parted from retail by then (its eye from pass
+1011), and the save menu's panel colour.
 
 The frontend's props draw in the same kind of context. `FUN_0043B410`'s
 record sits at its integer VIEW point (`ring_prop_view_point`: 800,

@@ -1332,12 +1332,6 @@ impl MenuShell {
         }
     }
 
-    /// Klaus's private view Y: `0042BFB9` gives the entity transform his Y
-    /// offset plus 0x40.
-    pub fn klaus_view_y_raw(&self) -> f32 {
-        f32::from(self.klaus_position_y_offset_raw) + 64.0
-    }
-
     /// `FUN_0042B5D0`'s `FUN_0040ED10` after the actor walk: the frontend
     /// camera follows the type-1 actor at `anchor_raw` with no terrain
     /// context, through the frame delta 42B5D0 capped.
@@ -1358,6 +1352,19 @@ impl MenuShell {
             None,
             frame_delta_micros,
         );
+    }
+
+    /// The frontend card's callback (`FUN_0042AF00`): `FUN_0040F390` resets
+    /// the eye's springs and ED10 starts them on the type-1 actor with no
+    /// terrain context. The first frontend tick steps on from there.
+    pub fn start_frontend_camera_for_card(
+        &mut self,
+        anchor_raw: [i16; 3],
+        active_camera: u8,
+        delta_micros: u32,
+    ) {
+        self.frontend_camera.reset();
+        self.step_frontend_camera(anchor_raw, active_camera, delta_micros);
     }
 
     /// Klaus's world record and the frontend viewport it draws through, once
@@ -2855,7 +2862,10 @@ mod tests {
             pass += 1;
         };
         assert_eq!((pass, switch), (1673, CampaignMapSwitch::SaveMenu));
+        assert!(!map.scan_narrowed());
         assert_eq!(map.enter_save_menu(20_000, &mut effects), None);
+        // 4557D0's 4330D0(0x1E, 0x1E) lasts until the next world's load.
+        assert!(map.scan_narrowed());
         assert_eq!(map.klaus.klaus_sequence_state, KlausSequenceState::Selected);
         assert_eq!(map.klaus.klaus_primary_phase_raw, 626);
         assert_eq!(map.klaus.klaus_model_state, 1);

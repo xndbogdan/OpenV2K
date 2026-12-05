@@ -1,4 +1,5 @@
 /// FPS-style fly camera with yaw/pitch rotation.
+#[derive(Clone)]
 pub struct Camera {
     pub position: [f32; 3],
     pub yaw: f32,

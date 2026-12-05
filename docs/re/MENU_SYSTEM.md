@@ -1759,9 +1759,10 @@ Three presentation details, from lab snapshots at 640x480:
   moves him in view space, so the shift on screen follows his depth.
 
 Klaus's twitch
-divisor starts from a fresh shell's, as the existing exit legs do, and the
-map's ED10 on the proxy is not run: nothing is drawn from the eye there,
-and the load restarts it.
+divisor starts from a fresh shell's, as the existing exit legs do. The
+map's tick resets the eye's springs and runs ED10 over the proxy with the
+world's terrain, the save menu's runs it on without a reset, and both draw
+Klaus as a world frame ([Klaus over a world](RENDER_PIPELINE.md#entity-model-visibility)).
 
 | Routine | Does |
 | --- | --- |

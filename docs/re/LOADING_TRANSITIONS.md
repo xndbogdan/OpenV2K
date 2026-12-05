@@ -470,7 +470,9 @@ by `FUN_004515E0`) never sets it. Only the frontend's entry
 (`FUN_0042B230`) uses a record with it set (`004DB1D8`, `+0C` 1, drawn by
 its own timer callback `FUN_0042D620` while it reads overlays 12, 5 and 3).
 Nothing is drawn before the first callback: a load shorter than one period
-shows only the final callback's card, after the load.
+shows only the final callback's card, after the load. Klaus on the card is
+lit as the world context last was
+([Klaus over a world](RENDER_PIPELINE.md#entity-model-visibility)).
 
 ### The frontend's card
 

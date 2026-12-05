@@ -1327,6 +1327,10 @@ impl Renderer for GlRenderer {
         self.scene.set_projection_effect(effect);
     }
 
+    fn world_context_underwater(&self) -> bool {
+        self.scene.world_context_underwater()
+    }
+
     fn set_scene_projection_authority(&mut self, authority: SceneProjectionAuthority) {
         // The game keeps the logical lens; the queue draws physical pixels.
         self.scene_projection_authority = authority;

@@ -984,6 +984,13 @@ pub trait Renderer {
         let _ = effect;
     }
 
+    /// Whether the last world scene's projectors were the underwater pair.
+    /// `FUN_00433FA0` installs them in the world context, which keeps them
+    /// until the next world frame: the loading card draws through them.
+    fn world_context_underwater(&self) -> bool {
+        false
+    }
+
     /// Publish source display authority for this scene. Begin-scene reset is
     /// explicit; the value is captured into each model draw before buffering.
     fn set_scene_projection_authority(
