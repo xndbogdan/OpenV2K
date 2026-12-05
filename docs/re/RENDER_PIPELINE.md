@@ -303,11 +303,15 @@ crosshair's third row keeps retail's low product
 words; models 235 to 239 have zero Z everywhere, so it cannot show.
 
 The model tree keeps the port's floating scene pose where no record frame
-is owned: the frontend's Klaus, an actor whose body basis is unresolved,
-and the Free camera and widescreen adapter, which have no retail frame at
-all. (The frontend's V2000 emblem is no model: `FUN_0042D030` queues a
-screen quad whose corners are integer words from the display block's
-focal Y and the pose, which `MenuBillboardLayout` already reproduces.)
+is owned: an actor whose body basis is unresolved, Klaus over a resident
+world (the handoff, model state 0), and the Free camera and widescreen
+adapter, which have no retail frame at all. (The frontend's V2000 emblem is
+no model: `FUN_0042D030` queues a screen quad whose corners are integer
+words from the display block's focal Y and the pose, which
+`MenuBillboardLayout` reproduces, and the scan converter stretches the
+frame's own texels over those corners. The port once pre-scaled the frame
+to the quad's size and mapped it one texel per pixel, which put the whole
+emblem one pixel right and down at the 2x tiers.)
 
 Klaus is a frontend-world actor. Each frontend tick `FUN_0042B5D0` runs
 `FUN_0040ED10` over the type-1 anchor with no terrain context; from pass
@@ -320,10 +324,23 @@ forward Z times right X in Q31), and the eye at `0x004DAF10` is
 `m18`, `m1a + 0x40`, `m1c`) and names him through `FUN_0040F9C0`; ED10
 then gives him the camera's rows as his basis and the eye plus those rows
 over the private pose as his origin, and the world draw turns both back
-through the same rows. Owning his frame needs that frontend camera and
-the world path for his draw (its lens, the frontend world's light, his
-matte and painter group); the port still draws him in private view
-space.
+through the same rows. The lab's record is `(0, 63, 510)` at rest and
+`(0, 1347, 3069)` in a submenu (`m1a` 1284, `m1c` `0x1400`), his rows
+equal to the camera's.
+
+The port runs that camera: each frontend tick after the class-1 proxy
+moves, `MenuShell::step_frontend_camera` updates springs that start afresh
+with every frontend entry (`FUN_0042B230`'s `FUN_0040F390`), and
+`MenuShell::klaus_world_frame` turns his private pose into his record with
+`NativeWorldViewport::view_point_to_world`; the test
+`frontend_camera_gives_klaus_the_lab_record` holds the springs, rows and
+both records above. His draw is the world path's: the actor root test, his
+record's integer frame (VIEW origin `(0, 62, 2556)` at rest, one short of
+the private pose after the two roundings), integer VIEW vertices, the
+display block's lens with its own centre words, the frontend light, and
+his painter program with all of its children. His outer group's key is
+slot 12 through those rows, `0x13F9`. Klaus over a resident world (the
+handoff) still draws in private view space with the widescreen matte.
 
 The frontend's props draw in the same kind of context. `FUN_0043B410`'s
 record sits at its integer VIEW point (`ring_prop_view_point`: 800,
@@ -383,8 +400,13 @@ port frame = lab pass + 400), the software frame's differing pixels drop
 with the props' frames: the optionsh panel band from 22,317 to 7,106 (the
 rest is mostly the save rows the lab's empty save folder lacks), the
 floppy decoration from 1,529 to 367, the ring's computer from 1,059 to
-582 and its monitor from 421 to 110 at pass 400. Klaus and the emblem's
-additive glow over him still differ.
+582 and its monitor from 421 to 110 at pass 400. With Klaus on the world
+path his pixels match and the frame drops from 38,091 to 23,441 at pass
+400 (21,818 to 18,608 at pass 900); what remained was the emblem, one
+pixel right and down. With the frame stretched by the scan converter the
+counts are 1,860 at pass 400, 1,124 at 470, 1,099 at 560, 7,622 at 700
+and 7,493 at 900, the last two mostly the save rows again. The rest at
+pass 400 is the ring's computer and the selected craft.
 
 The later model entry `FUN_00464E60` separately compares signed view Z with
 the unsigned radius at model header `+0x08`. It rejects
@@ -601,7 +623,11 @@ scene colour/depth composition is not established by this adapter.
 
 Before invoking live callbacks, a conservative instruction-path preflight
 rejects any possible child instance, malformed/unknown instruction or native
-13/14 distance branch. A reached-instance visitor and the native distance
+13/14 distance branch. A fixed external frame (a record frame with no live
+H/E owner, as the frontend Klaus's) admits the whole hierarchy instead:
+`native_painter_tree_preflight` accepts instances (`FUN_00467410`'s operand
+three counts the bytes after it), and each child takes its link's slots and
+the parent's native context, so its faces take integer VIEW words too. A reached-instance visitor and the native distance
 input are separate owners. Diagnostics deduplicate by model and exact typed
 boundary, so one unsupported model cannot suppress a different failure.
 Explicit Free/resize compatibility retains float key preparation; claimed
@@ -656,8 +682,8 @@ boundary restores depth range, function, test and write state afterward.
 This is a bounded opaque-group adapter: ring submissions retain their current
 geometric depth approximation, not a full retail shared-scene queue. The
 isolated handoff is unchanged. Unsupported group shapes, translucent materials,
-billboards or edges are rejected before visible submission. Code and port GL
-clipping are corrected; matched retail visual acceptance remains pending.
+billboards or edges are rejected before visible submission. The lab's
+frontend frames match it in software (the measurement above).
 
 ### Klaus widescreen matte
 

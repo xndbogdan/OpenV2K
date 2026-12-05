@@ -4760,8 +4760,14 @@ fn run_game(
                 );
                 if !menu_is_paused {
                     // FUN_0042B5D0: the actor walk moves the class-1 proxy,
-                    // then the countdown runs after the screen tick.
+                    // ED10 follows it, then the countdown runs after the
+                    // screen tick.
                     class1_proxy.advance_proxy(elapsed_micros.min(125_000));
+                    shell.step_frontend_camera(
+                        class1_proxy.position_raw(),
+                        config.active_camera,
+                        elapsed_micros.min(125_000),
+                    );
                     if idle_countdown.tick(elapsed_micros, window_suspended, network_game.is_some())
                     {
                         use v2k_game::attract_demo::IdleExpiry;
@@ -18379,14 +18385,15 @@ fn draw_klaus_handoff_overlay(
         frame.cache,
         frame.colors,
         MenuBackdropFrame {
-            presentation: MenuBackdropPresentation::Handoff,
+            presentation: MenuBackdropPresentation::Handoff {
+                view_depth_raw: frame
+                    .shell
+                    .menu_backdrop_depth_raw()
+                    .max(MENU_BACKDROP_VIEW_DEPTH_RAW),
+                view_y_raw: frame.shell.klaus_view_y_raw(),
+            },
             retail_tick: frame.retail_tick,
             anim_state: frame.shell.menu_backdrop_anim_state(),
-            view_depth_raw: frame
-                .shell
-                .menu_backdrop_depth_raw()
-                .max(MENU_BACKDROP_VIEW_DEPTH_RAW),
-            view_y_raw: frame.shell.klaus_view_y_raw(),
             depth_fade: klaus_handoff_depth_fade(frame.cache),
         },
         MenuSceneLight::NEUTRAL,
@@ -18514,19 +18521,23 @@ fn render_menu_scene(
         clear_to_frontend_colour(renderer, cache);
         renderer.set_camera(&menu_camera(vw as f32 / vh as f32));
         if renderer.supports_models() {
-            let backdrop_depth = shell
-                .menu_backdrop_depth_raw()
-                .max(MENU_BACKDROP_VIEW_DEPTH_RAW);
+            let ui_request = UiMappingRequest {
+                viewport: [vw, vh],
+                authored_canvas: fonts
+                    .map(|f| [f.virtual_w as u32, f.virtual_h as u32])
+                    .unwrap_or([320, 240]),
+                policy: renderer.ui_submission_policy(),
+            };
             draw_menu_backdrop(
                 renderer,
                 cache,
                 colors,
                 MenuBackdropFrame {
-                    presentation: MenuBackdropPresentation::Frontend,
+                    presentation: MenuBackdropPresentation::Frontend(klaus_world_draw(
+                        shell, cache, ui_request,
+                    )),
                     retail_tick,
                     anim_state: shell.menu_backdrop_anim_state(),
-                    view_depth_raw: backdrop_depth,
-                    view_y_raw: shell.klaus_view_y_raw(),
                     depth_fade: menu_depth_fade_from_raw(
                         billboard.scene_depth_fade_near_raw,
                         billboard.scene_depth_fade_far_raw,
@@ -20364,21 +20375,62 @@ fn menu_backdrop_anim_vars(retail_tick: u32, state: KlausBackdropAnimState) -> A
     vars
 }
 
-#[derive(Clone, Copy)]
 enum MenuBackdropPresentation {
-    Frontend,
-    Handoff,
+    /// The frontend's world draw, once the frontend camera has run.
+    Frontend(Option<KlausWorldDraw>),
+    /// Klaus over the resident world, at his private view depth and Y
+    /// (`0042BFB9`: his Y offset plus 0x40).
+    Handoff {
+        view_depth_raw: f32,
+        view_y_raw: f32,
+    },
 }
 
-#[derive(Clone, Copy)]
 struct MenuBackdropFrame {
     presentation: MenuBackdropPresentation,
     retail_tick: u32,
     anim_state: KlausBackdropAnimState,
-    view_depth_raw: f32,
-    /// Klaus's private view Y (`0042BFB9`: his Y offset plus 0x40).
-    view_y_raw: f32,
     depth_fade: ModelDepthFade,
+}
+
+/// Klaus in the frontend world context `0x004D04E8`: `FUN_0042B870` builds
+/// its viewport from the frontend camera (`FUN_0040F350`), publishes the
+/// display block (its own centre words) as the lens, and `FUN_00411720`
+/// draws his record through both.
+struct KlausWorldDraw {
+    native: (
+        NativeModelFrame,
+        v2k_game::native_model_frame::NativeWorldViewport,
+    ),
+    lens: DisplayLens,
+}
+
+/// Klaus's frontend draw, once the frontend camera has run and while his
+/// root passes the actor root test (`FUN_00465870`).
+fn klaus_world_draw(
+    shell: &MenuShell,
+    cache: &v2k_game::resource_cache::ResourceCache,
+    request: UiMappingRequest,
+) -> Option<KlausWorldDraw> {
+    let [focal_x, focal_y, _, _, centre_x, centre_y] =
+        WorldProjection::from_cache(cache)?.authored_words();
+    let native = shell.klaus_world_frame()?;
+    if !menu_prop_root_in_view(
+        cache,
+        MENU_BACKDROP_MODEL_ID,
+        native.0.origin_view_raw,
+        [centre_x, centre_y],
+    ) {
+        return None;
+    }
+    Some(KlausWorldDraw {
+        native,
+        lens: menu_row_lens(
+            [focal_x, focal_y],
+            [centre_x as f32, centre_y as f32],
+            request,
+        )?,
+    })
 }
 
 /// Klaus is pinned to the camera: retail names him (`FUN_0040F9C0`) so the
@@ -20394,10 +20446,29 @@ fn draw_menu_backdrop(
         return;
     }
     let vars = menu_backdrop_anim_vars(frame.retail_tick, frame.anim_state);
+    let (view_depth_raw, view_y_raw) = match frame.presentation {
+        MenuBackdropPresentation::Frontend(world) => {
+            if let Some(world) = world {
+                draw_frontend_klaus(
+                    renderer,
+                    cache,
+                    colors,
+                    &world,
+                    frame.depth_fade,
+                    light,
+                    &vars,
+                );
+            }
+            return;
+        }
+        MenuBackdropPresentation::Handoff {
+            view_depth_raw,
+            view_y_raw,
+        } => (view_depth_raw, view_y_raw),
+    };
     // The camera turns Klaus's private view position (0, Y + 0x40, Z) into
     // the world: his Y offset moves him in view space, not on the screen.
-    let world_y =
-        menu_world_y_for_projection_center(frame.view_y_raw, frame.view_depth_raw, 120.0, 240.0);
+    let world_y = menu_world_y_for_projection_center(view_y_raw, view_depth_raw, 120.0, 240.0);
     let viewport = renderer.viewport_size();
     let mut tree = ModelTreeRenderer::new(
         renderer,
@@ -20418,13 +20489,7 @@ fn draw_menu_backdrop(
             right: [1.0, 0.0, 0.0],
             up: [0.0, 1.0, 0.0],
         },
-        match frame.presentation {
-            // Model 1's outer 0x15 group encloses ALL Klaus, including his
-            // head. Its idle key is private view Z + slot 12's 0xA00, behind
-            // the emblem's 0xC00. Descendant geometric Z cannot mask it.
-            MenuBackdropPresentation::Frontend => ModelTreePainterComposition::OpaqueSceneGroup,
-            MenuBackdropPresentation::Handoff => ModelTreePainterComposition::Isolated,
-        },
+        ModelTreePainterComposition::Isolated,
     );
     tree.draw_linked(
         MENU_BACKDROP_MODEL_ID,
@@ -20433,11 +20498,68 @@ fn draw_menu_backdrop(
         // behind). The model stream already assembles its local hierarchy;
         // this half-turn supplies the missing camera-relative root heading.
         menu_model_orientation(std::f32::consts::PI),
-        [0.0, world_y, -frame.view_depth_raw / 100.0],
+        [0.0, world_y, -view_depth_raw / 100.0],
         MENU_BACKDROP_DEPTH,
         None,
         &vars,
     );
+}
+
+/// `FUN_00411720`'s draw of Klaus: his record's integer frame through the
+/// frontend viewport and the display block's lens, his world context's light
+/// and fade planes, and his authored painter program. The scene's floating
+/// fallbacks stand in VIEW, as an identity context's do.
+fn draw_frontend_klaus(
+    renderer: &mut dyn v2k_render::Renderer,
+    cache: &v2k_game::resource_cache::ResourceCache,
+    colors: &v2k_game::model_color::ModelMaterialCache,
+    world: &KlausWorldDraw,
+    depth_fade: ModelDepthFade,
+    light: MenuSceneLight,
+    vars: &AnimVars,
+) {
+    let (lens, camera) = &world.lens;
+    renderer.set_camera(camera);
+    let authority = renderer.scene_projection_authority();
+    renderer.set_scene_projection_authority(
+        v2k_render::projection::SceneProjectionAuthority::Native(*lens),
+    );
+    renderer.set_native_world_viewport(Some(IDENTITY_CONTEXT_VIEW_WORDS));
+    let frame = &world.native.0;
+    let origin = frame.origin_view_raw;
+    ModelTreeRenderer::new(
+        renderer,
+        cache,
+        colors,
+        GAMEPLAY_MODEL_SCALE,
+        Some(light),
+        ViewPinMode::WorldSurface,
+    )
+    .with_near_clip(ModelNearClip::RetailFrontend)
+    .with_light_direction_raw(MENU_BACKDROP_LIGHT_DIRECTION_RAW)
+    .with_depth_fade(depth_fade)
+    .with_native_external_frame(ExternalFrameMode::Raw, Some(world.native.clone()))
+    .with_painter_view(
+        (&*camera).into(),
+        // Model 1's outer 0x15 group encloses ALL Klaus, including his
+        // head. Its idle key is private view Z + slot 12's 0xA00, behind
+        // the emblem's 0xC00. Descendant geometric Z cannot mask it.
+        ModelTreePainterComposition::OpaqueSceneGroup,
+    )
+    .draw_linked(
+        MENU_BACKDROP_MODEL_ID,
+        v2k_game::gameplay_hud::hud_camera_orientation(frame.axes_view_q31),
+        [
+            origin[0] as f32 / 256.0,
+            origin[1] as f32 / 256.0,
+            -origin[2] as f32 / 256.0,
+        ],
+        MENU_BACKDROP_DEPTH,
+        None,
+        vars,
+    );
+    renderer.set_native_world_viewport(None);
+    renderer.set_scene_projection_authority(authority);
 }
 
 /// `FUN_00465870`'s root test for a menu prop (`FUN_0043B410`): the
@@ -20567,21 +20689,18 @@ fn render_ring_3d(
 
     renderer.set_camera(&menu_camera(vw as f32 / vh as f32));
 
-    // Backdrop creature (`klaus`, the class-0 menu entity), assembled in the
-    // original head-toward-camera orientation by `draw_menu_backdrop`.
-    let backdrop_depth = shell
-        .menu_backdrop_depth_raw()
-        .max(MENU_BACKDROP_VIEW_DEPTH_RAW);
+    // Backdrop creature (`klaus`, the class-0 menu entity), drawn as the
+    // frontend world's actor by `draw_menu_backdrop`.
     draw_menu_backdrop(
         renderer,
         cache,
         colors,
         MenuBackdropFrame {
-            presentation: MenuBackdropPresentation::Frontend,
+            presentation: MenuBackdropPresentation::Frontend(klaus_world_draw(
+                shell, cache, ui_request,
+            )),
             retail_tick,
             anim_state: shell.menu_backdrop_anim_state(),
-            view_depth_raw: backdrop_depth,
-            view_y_raw: shell.klaus_view_y_raw(),
             depth_fade: menu_depth_fade_from_raw(
                 billboard.scene_depth_fade_near_raw,
                 billboard.scene_depth_fade_far_raw,
@@ -20776,19 +20895,13 @@ fn draw_billboard(
     ) else {
         return;
     };
-    let scaled = scale_rgba(
+    // D030's quad stretches the frame over its corners; the scan converter
+    // steps the texels, as for any sprite quad.
+    renderer.draw_additive_sprite_at_depth(
         &frame.rgba,
         frame.width,
         frame.height,
-        rect.width,
-        rect.height,
-    );
-    renderer.draw_additive_sprite_at_depth(
-        &scaled,
-        rect.width,
-        rect.height,
-        rect.x,
-        rect.y,
+        (rect.x, rect.y, rect.width, rect.height),
         MENU_BILLBOARD_VIEW_DEPTH_RAW / 100.0,
         MENU_CAMERA_NEAR,
         MENU_CAMERA_FAR,
@@ -21182,19 +21295,16 @@ fn render_list(
         renderer.set_camera(&menu_camera(vw as f32 / vh as f32));
         if frontend {
             let frame = frontend_frame.expect("frontend list snapshot");
-            let backdrop_depth = shell
-                .menu_backdrop_depth_raw()
-                .max(MENU_BACKDROP_VIEW_DEPTH_RAW);
             draw_menu_backdrop(
                 renderer,
                 cache,
                 colors,
                 MenuBackdropFrame {
-                    presentation: MenuBackdropPresentation::Frontend,
+                    presentation: MenuBackdropPresentation::Frontend(klaus_world_draw(
+                        shell, cache, ui_request,
+                    )),
                     retail_tick,
                     anim_state: shell.menu_backdrop_anim_state(),
-                    view_depth_raw: backdrop_depth,
-                    view_y_raw: shell.klaus_view_y_raw(),
                     depth_fade: menu_depth_fade_from_raw(
                         frame.scene_depth_fade_near_raw,
                         frame.scene_depth_fade_far_raw,

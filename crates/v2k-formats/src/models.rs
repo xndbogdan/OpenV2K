@@ -6333,6 +6333,22 @@ impl ModelEntry {
     pub fn native_painter_root_preflight(
         &self,
     ) -> std::result::Result<(), NativePainterProgramBoundary> {
+        self.native_painter_preflight(false)
+    }
+
+    /// [`Self::native_painter_root_preflight`] for a node whose children
+    /// derive their own native frames (a hierarchy with no live H/E owner):
+    /// an `0x0E` instance is a path like any other.
+    pub fn native_painter_tree_preflight(
+        &self,
+    ) -> std::result::Result<(), NativePainterProgramBoundary> {
+        self.native_painter_preflight(true)
+    }
+
+    fn native_painter_preflight(
+        &self,
+        children: bool,
+    ) -> std::result::Result<(), NativePainterProgramBoundary> {
         let words = &self.cmd_words;
         let mut pending = vec![0usize];
         let mut seen = std::collections::HashSet::new();
@@ -6346,7 +6362,7 @@ impl ModelEntry {
             if op == 0 {
                 continue;
             }
-            if op == 0x0E {
+            if op == 0x0E && !children {
                 return Err(NativePainterProgramBoundary::ChildInstance { word_offset: pc });
             }
             if matches!(op, 0x13 | 0x14) {
@@ -6358,6 +6374,12 @@ impl ModelEntry {
                 });
             }
             let fixed = match op {
+                // FUN_00467410's operand three counts the bytes after it.
+                0x0E => Some(
+                    words
+                        .get(pc + 3)
+                        .map_or(words.len() + 1, |&bytes| 1 + usize::from(bytes / 2)),
+                ),
                 0x03 | 0x43 | 0x83 | 0xC3 | 0x07 | 0x47 | 0x87 | 0xC7 => Some(6),
                 0x04 | 0x44 | 0x84 | 0xC4 | 0x08 | 0x48 | 0x88 | 0xC8 => Some(7),
                 0x23 | 0xA3 | 0x27 | 0xA7 => Some(9),

@@ -467,13 +467,12 @@ impl Renderer for SoftwareRenderer {
         rgba: &[u8],
         width: u32,
         height: u32,
-        x: i32,
-        y: i32,
+        (x, y, drawn_width, drawn_height): (i32, i32, u32, u32),
         view_depth: f32,
         _near: f32,
         _far: f32,
     ) {
-        let rect = (x, y, width as i32, height as i32);
+        let rect = (x, y, drawn_width as i32, drawn_height as i32);
         self.scene
             .draw_additive_sprite_at_depth(rgba, width, height, rect, view_depth);
     }

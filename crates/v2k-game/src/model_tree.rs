@@ -3831,6 +3831,75 @@ mod tests {
         }
     }
 
+    #[v2k_test_support::retail_test]
+    fn frontend_klaus_paints_his_whole_hierarchy_through_native_frames() {
+        use crate::native_model_frame::NativeModelFrame;
+        use v2k_render::projection::{NativeScreenProjection, SceneProjectionAuthority};
+        use v2k_render::ProjectionEffect;
+        // The frontend camera's viewport and Klaus's lab record at rest
+        // (p114-klausrec2: position words (0, 63, 510), the camera's rows).
+        let dir = v2k_test_support::retail_dir();
+        let mut session = crate::session::GameSession::init(&dir).unwrap();
+        session.load_auxiliary_ovl(2, 1).unwrap();
+        let colors = ModelMaterialCache::new();
+        let viewport =
+            crate::chase_camera::native_viewport_from_spring_points([0, 0, -2048], [0, 0, 249]);
+        let frame = NativeModelFrame::from_actor(viewport, [0, 63, 510], viewport.axes_q31);
+        let mut vars = AnimVars::default();
+        vars.dynamic[2] = 1;
+        let mut renderer = RecordingRenderer::default();
+        let origin = frame.origin_view_raw;
+        ModelTreeRenderer::new(
+            &mut renderer,
+            &session.cache,
+            &colors,
+            100.0 / 256.0,
+            None,
+            ViewPinMode::WorldSurface,
+        )
+        .with_scene_projection_authority(SceneProjectionAuthority::Native(
+            NativeScreenProjection::new([512, 512], [320, 240], [640, 480], ProjectionEffect::None)
+                .unwrap(),
+        ))
+        .with_native_external_frame(ExternalFrameMode::Raw, Some((frame.clone(), viewport)))
+        .with_painter_view(
+            ModelTreeView {
+                position: [0.0; 3],
+                forward: [0.0, 0.0, -1.0],
+                right: [1.0, 0.0, 0.0],
+                up: [0.0, 1.0, 0.0],
+            },
+            ModelTreePainterComposition::OpaqueSceneGroup,
+        )
+        .draw_linked(
+            1,
+            crate::gameplay_hud::hud_camera_orientation(frame.axes_view_q31),
+            [
+                origin[0] as f32 / 256.0,
+                origin[1] as f32 / 256.0,
+                -origin[2] as f32 / 256.0,
+            ],
+            8,
+            None,
+            &vars,
+        );
+        assert_eq!(origin, [0, 62, 2556]);
+        assert!(renderer.bodies.len() > 1, "children submit too");
+        for body in &renderer.bodies {
+            assert_eq!(body.vertex_view_raw.len(), body.vertices.len());
+            assert!(body.vertex_view_raw.iter().all(Option::is_some));
+            assert!(body.native_light_raw.is_some());
+            // Slot 12's VIEW Z (local +0xA00 through the rows) keys the
+            // outer group, not the private depth plus 0xA00.
+            assert_eq!(
+                body.depth_policy,
+                ModelDepthPolicy::PainterGroup {
+                    view_depth_raw: 0x13F9
+                }
+            );
+        }
+    }
+
     #[test]
     fn klaus_matte_extends_only_mirrored_outer_supports() {
         let policy = ModelTreeRootLinkPolicy::KlausMatte {

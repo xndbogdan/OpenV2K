@@ -69,6 +69,31 @@ impl ModelTreeExternalFrame<'_> {
         )
     }
 
+    /// A hierarchy whose nodes take their frames from their parents', with
+    /// no live H/E owner: its painter may walk children natively.
+    pub(super) fn is_native_fixed(&self) -> bool {
+        matches!(self, Self::NativeFixed { .. })
+    }
+
+    /// Install one node's own frame for its deferred painter submission,
+    /// returning the frame it replaced. Only a fixed native hierarchy
+    /// carries per-node frames past its traversal.
+    pub(super) fn replace_native_fixed_context(
+        &mut self,
+        context: Option<(
+            crate::native_model_frame::NativeModelFrame,
+            crate::native_model_frame::NativeWorldViewport,
+        )>,
+    ) -> Option<(
+        crate::native_model_frame::NativeModelFrame,
+        crate::native_model_frame::NativeWorldViewport,
+    )> {
+        match self {
+            Self::NativeFixed { native_context, .. } => std::mem::replace(native_context, context),
+            _ => context,
+        }
+    }
+
     pub(super) fn owns_external_vertices(&self) -> bool {
         matches!(self, Self::SubH(_) | Self::Emitter(_))
     }

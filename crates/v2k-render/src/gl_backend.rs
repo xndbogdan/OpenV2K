@@ -1497,8 +1497,7 @@ impl Renderer for GlRenderer {
         rgba: &[u8],
         width: u32,
         height: u32,
-        x: i32,
-        y: i32,
+        (x, y, drawn_width, drawn_height): (i32, i32, u32, u32),
         view_depth: f32,
         _near: f32,
         _far: f32,
@@ -1507,7 +1506,7 @@ impl Renderer for GlRenderer {
             return;
         }
         let (x0, y0) = self.physical((x, y));
-        let (x1, y1) = self.physical((x + width as i32, y + height as i32));
+        let (x1, y1) = self.physical((x + drawn_width as i32, y + drawn_height as i32));
         let rect = (x0, y0, x1 - x0, y1 - y0);
         self.scene
             .draw_additive_sprite_at_depth(rgba, width, height, rect, view_depth);

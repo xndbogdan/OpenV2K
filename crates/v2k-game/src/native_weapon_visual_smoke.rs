@@ -96,12 +96,36 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     renderer.begin_scene(RenderScene::Menu);
     renderer.clear(0.0, 0.0, 0.0);
     renderer.set_camera(&menu_camera(SIZE.0 as f32 / SIZE.1 as f32));
+    let config = GameConfig::default();
+    let mut shell = MenuShell::new_frontend(
+        &MenuCtx {
+            cache: &session.cache,
+            config: &config,
+            saves: None,
+            display_modes: &v2k_render::DisplayModes::default(),
+        },
+        false,
+    );
+    shell.step_frontend_camera([0; 3], config.active_camera, 20_000);
+    let klaus = klaus_world_draw(
+        &shell,
+        &session.cache,
+        UiMappingRequest {
+            viewport: [SIZE.0, SIZE.1],
+            authored_canvas: WorldProjection::from_cache(&session.cache)
+                .map(|lens| lens.authored_words())
+                .map(|[_, _, width, height, ..]| [width as u32, height as u32])
+                .ok_or("the frontend display block is absent")?,
+            policy: renderer.ui_submission_policy(),
+        },
+    )
+    .ok_or("the frontend display block is absent")?;
     draw_menu_backdrop(
         &mut renderer,
         &session.cache,
         &colors,
         MenuBackdropFrame {
-            presentation: MenuBackdropPresentation::Frontend,
+            presentation: MenuBackdropPresentation::Frontend(Some(klaus)),
             retail_tick: TICK,
             anim_state: KlausBackdropAnimState {
                 morph_progress: 0,
@@ -112,8 +136,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 model_state: 0,
                 visible: true,
             },
-            view_depth_raw: MENU_BACKDROP_VIEW_DEPTH_RAW,
-            view_y_raw: 0.0,
             depth_fade: ModelDepthFade::Disabled,
         },
         MenuSceneLight::NEUTRAL,

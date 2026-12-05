@@ -893,6 +893,10 @@ pub struct MenuShell {
     klaus_primary_phase_raw: u32,
     klaus_position_y_offset_raw: i16,
     klaus_position_z_raw: i16,
+    /// The frontend camera's springs (`0x004DAF18`): `FUN_0042B5D0` runs
+    /// `FUN_0040ED10` over the type-1 actor every frontend tick, and
+    /// `FUN_0042B230`'s `FUN_0040F390` starts them afresh with the card.
+    frontend_camera: crate::chase_camera::ChaseCameraState,
     /// Intro Sequence word 5. Command 5 drains this from 0xFFFF to zero by
     /// `frame_delta_us / 8`, shrinking the V2000 flame during game start.
     frontend_background_zoom_raw: u32,
@@ -1105,6 +1109,7 @@ impl MenuShell {
             klaus_primary_phase_raw: 0,
             klaus_position_y_offset_raw: 0,
             klaus_position_z_raw: 0x0A00,
+            frontend_camera: Default::default(),
             frontend_background_zoom_raw: 0xFFFF,
             klaus_twitch_phase_raw: 0,
             // FUN_0042BFD0 constructor word 3, before the first random
@@ -1336,6 +1341,69 @@ impl MenuShell {
     /// offset plus 0x40.
     pub fn klaus_view_y_raw(&self) -> f32 {
         f32::from(self.klaus_position_y_offset_raw) + 64.0
+    }
+
+    /// `FUN_0042B5D0`'s `FUN_0040ED10` after the actor walk: the frontend
+    /// camera follows the type-1 actor at `anchor_raw` with no terrain
+    /// context, through the frame delta 42B5D0 capped.
+    pub fn step_frontend_camera(
+        &mut self,
+        anchor_raw: [i16; 3],
+        active_camera: u8,
+        frame_delta_micros: u32,
+    ) {
+        self.frontend_camera.update(
+            crate::chase_camera::ChaseCameraTarget {
+                position_raw: anchor_raw,
+                // 42B230 gives the actor 413F70's identity rows.
+                body_basis: crate::chase_camera::ChaseBodyBasis::RETAIL_IDENTITY,
+                active_camera,
+                parameters: Default::default(),
+            },
+            None,
+            frame_delta_micros,
+        );
+    }
+
+    /// Klaus's world record and the frontend viewport it draws through, once
+    /// the frontend camera has run. `FUN_0042C090` sets his position words
+    /// to his private pose (`m18`, which stays zero, `m1a + 0x40`, `m1c`)
+    /// and names him with `FUN_0040F9C0`; ED10 then gives him the camera's
+    /// rows and the eye plus those rows over that pose.
+    pub fn klaus_world_frame(
+        &self,
+    ) -> Option<(
+        crate::native_model_frame::NativeModelFrame,
+        crate::native_model_frame::NativeWorldViewport,
+    )> {
+        let (viewport, origin) = self.klaus_world_record()?;
+        Some((
+            crate::native_model_frame::NativeModelFrame::from_actor(
+                viewport,
+                origin,
+                viewport.axes_q31,
+            ),
+            viewport,
+        ))
+    }
+
+    /// The frontend viewport and Klaus's position words after ED10's
+    /// write-back; his rows are the viewport's.
+    fn klaus_world_record(
+        &self,
+    ) -> Option<(crate::native_model_frame::NativeWorldViewport, [i16; 3])> {
+        let viewport = self.frontend_camera.native_viewport()?;
+        let private = [
+            0,
+            i32::from(self.klaus_position_y_offset_raw.wrapping_add(0x40)),
+            i32::from(self.klaus_position_z_raw),
+        ];
+        Some((
+            viewport,
+            viewport
+                .view_point_to_world(private)
+                .map(|word| word as i16),
+        ))
     }
 
     /// Primary click-driven pose phase and secondary random-twitch inputs for
@@ -2672,6 +2740,42 @@ mod tests {
         }
     }
 
+    #[test]
+    fn frontend_camera_gives_klaus_the_lab_record() {
+        // Lab run p114-klausrec2 (Camera 6, 20 ms passes): from pass 10 the
+        // springs hold focus (0, 0, 249) and eye (0, 0, -2048), the rows at
+        // 0x004DAEE0 are this diagonal, the type-1 actor stands at the origin
+        // with 0x7FFE0000 rows, and Klaus's position words are (0, 63, 510)
+        // at rest (m1a 0, m1c 0xA00) and (0, 1347, 3069) in the submenu
+        // (m1a 1284, m1c 0x1400), his rows the camera's.
+        let mut shell = presentation_test_shell();
+        assert!(
+            shell.klaus_world_frame().is_none(),
+            "no record before ED10 runs"
+        );
+        for _ in 0..10 {
+            shell.step_frontend_camera([0; 3], 6, 20_000);
+        }
+        let [focus, _, eye, _] = shell.frontend_camera.springs_raw();
+        assert_eq!((focus, eye), ([0, 0, 249], [0, 0, -2048]));
+        let axes = [
+            [0x7FFD_FFC7, 0, 0],
+            [0, 0x7FEF_BD9A, 0],
+            [0, 0, 0x7FF1_BD9A],
+        ];
+        for ((y, z), expected) in [
+            ((0, 0xA00), [0, 63, 510]),
+            ((1284, 0x1400), [0, 1347, 3069]),
+        ] {
+            shell.klaus_position_y_offset_raw = y;
+            shell.klaus_position_z_raw = z;
+            let (viewport, origin) = shell.klaus_world_record().unwrap();
+            assert_eq!(viewport.axes_q31, axes);
+            assert_eq!(viewport.origin_raw, [0, 0, -2048]);
+            assert_eq!(origin, expected);
+        }
+    }
+
     fn presentation_test_shell() -> MenuShell {
         MenuShell {
             engine: MenuEngine::main_menu(),
@@ -2691,6 +2795,7 @@ mod tests {
             klaus_primary_phase_raw: 0,
             klaus_position_y_offset_raw: 0,
             klaus_position_z_raw: 0x0A00,
+            frontend_camera: Default::default(),
             frontend_background_zoom_raw: 0xFFFF,
             klaus_twitch_phase_raw: 0,
             klaus_twitch_divisor: 0x1E,

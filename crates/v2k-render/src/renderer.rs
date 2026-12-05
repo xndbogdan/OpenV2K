@@ -1227,22 +1227,30 @@ pub trait Renderer {
     /// `view_depth`, using source-one/destination-one blending without writing
     /// depth. Draw this after opaque geometry: nearer geometry masks it while
     /// the sprite adds over farther geometry, matching the original sorted
-    /// additive billboard path. Backends without a depth buffer fall back to
-    /// an ordinary overlay.
+    /// additive billboard path. The `width` x `height` image is stretched
+    /// over `rect` (x, y, width, height). Backends without a depth buffer
+    /// fall back to an ordinary additive quad.
     #[allow(clippy::too_many_arguments)]
     fn draw_additive_sprite_at_depth(
         &mut self,
         rgba: &[u8],
         width: u32,
         height: u32,
-        x: i32,
-        y: i32,
+        rect: (i32, i32, u32, u32),
         view_depth: f32,
         near: f32,
         far: f32,
     ) {
         let _ = (view_depth, near, far);
-        self.draw_sprite(rgba, width, height, x, y);
+        let (x, y, w, h) = rect;
+        let (right, bottom) = (x + w as i32, y + h as i32);
+        self.draw_material_sprite_quad(
+            rgba,
+            width,
+            height,
+            [(x, y), (right, y), (right, bottom), (x, bottom)],
+            WorldSpriteBlend::Additive,
+        );
     }
 
     /// Render a fullscreen RGBA image (for video playback / backgrounds).
