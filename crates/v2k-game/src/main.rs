@@ -11659,11 +11659,12 @@ fn run_game(
                     if specialized_actor_tasks.possession_pair_pass_ended {
                         break;
                     }
-                    use v2k_game::intro2_type17::contact::{
-                        resolve_type17_static_contact, Type17ContactOutcome,
-                    };
-                    if let Some(owner) = specialized_actor_tasks.native_weapon_owner(em, id) {
-                        let outcome = v2k_game::native_entity_weapons::contact::resolve_entity_weapon_contacts(
+                    'subject: {
+                        use v2k_game::intro2_type17::contact::{
+                            resolve_type17_static_contact, Type17ContactOutcome,
+                        };
+                        if let Some(owner) = specialized_actor_tasks.native_weapon_owner(em, id) {
+                            let outcome = v2k_game::native_entity_weapons::contact::resolve_entity_weapon_contacts(
                             v2k_game::native_entity_weapons::contact::EntityWeaponContactFrame {
                                 common: v2k_game::intro2_contacts::Intro2ContactFrame {
                                     entities: em, resources: &mut session.cache, world_fx: &mut world_fx,
@@ -11676,58 +11677,58 @@ fn run_game(
                                 },
                             }, owner,
                         );
-                        match outcome {
-                            Err(reason) => {
-                                eprintln!("Native weapon {id} contact stopped: {reason:?}")
+                            match outcome {
+                                Err(reason) => {
+                                    eprintln!("Native weapon {id} contact stopped: {reason:?}")
+                                }
+                                Ok(outcome) => log!("Native weapon {id} contact: {outcome:?}"),
                             }
-                            Ok(outcome) => log!("Native weapon {id} contact: {outcome:?}"),
+                            break 'subject;
                         }
-                        continue;
-                    }
-                    let mut contact_frame = v2k_game::intro2_contacts::Intro2ContactFrame {
-                        entities: em,
-                        resources: &mut session.cache,
-                        world_fx: &mut world_fx,
-                        static_damage: &mut static_damage,
-                        notifications: &mut gameplay_notifications,
-                        retail_tick,
-                        actor_tasks: &mut specialized_actor_tasks,
-                    };
-                    if let Some(custody) = contact_frame
-                        .actor_tasks
-                        .possession
-                        .filter(|custody| custody.state.body == id)
-                    {
-                        // A possessed body's ground, water, building and object
-                        // contact, in retail's order; its type's own phases must
-                        // not see Player Control's style. Its pairs take
-                        // FUN_00447D70.
-                        match v2k_game::possession::live::resolve_possessed_contact(
-                            &mut contact_frame,
-                            custody,
-                            v2k_game::native_actor_capture::pair::PlayingPlayerContact {
-                                craft: Some(&player_craft),
-                                hull: &mut player_hull,
-                                extra_lives: RetailRuntimeValue::Known(
-                                    player_campaign_progress.extra_lives(),
-                                ),
-                            },
-                        ) {
-                            Ok((None, _)) => {}
-                            Ok((released, _)) => {
-                                contact_frame.actor_tasks.possession = None;
-                                contact_frame.actor_tasks.possession_released = released;
-                                continue;
-                            }
-                            Err(block) => {
-                                if possession_stops_reported.insert("possessed contact") {
-                                    eprintln!(
+                        let mut contact_frame = v2k_game::intro2_contacts::Intro2ContactFrame {
+                            entities: em,
+                            resources: &mut session.cache,
+                            world_fx: &mut world_fx,
+                            static_damage: &mut static_damage,
+                            notifications: &mut gameplay_notifications,
+                            retail_tick,
+                            actor_tasks: &mut specialized_actor_tasks,
+                        };
+                        if let Some(custody) = contact_frame
+                            .actor_tasks
+                            .possession
+                            .filter(|custody| custody.state.body == id)
+                        {
+                            // A possessed body's ground, water, building and object
+                            // contact, in retail's order; its type's own phases must
+                            // not see Player Control's style. Its pairs take
+                            // FUN_00447D70.
+                            match v2k_game::possession::live::resolve_possessed_contact(
+                                &mut contact_frame,
+                                custody,
+                                v2k_game::native_actor_capture::pair::PlayingPlayerContact {
+                                    craft: Some(&player_craft),
+                                    hull: &mut player_hull,
+                                    extra_lives: RetailRuntimeValue::Known(
+                                        player_campaign_progress.extra_lives(),
+                                    ),
+                                },
+                            ) {
+                                Ok((None, _)) => {}
+                                Ok((released, _)) => {
+                                    contact_frame.actor_tasks.possession = None;
+                                    contact_frame.actor_tasks.possession_released = released;
+                                    break 'subject;
+                                }
+                                Err(block) => {
+                                    if possession_stops_reported.insert("possessed contact") {
+                                        eprintln!(
                                         "Possession: the possessed body's contact stopped: {block:?}"
                                     );
+                                    }
                                 }
                             }
-                        }
-                        let pairs = v2k_game::intro2_type17::pair::resolve_type17_active_contacts_with_playing(
+                            let pairs = v2k_game::intro2_type17::pair::resolve_type17_active_contacts_with_playing(
                             &mut contact_frame,
                             id,
                             v2k_game::intro2_type17::pair::CaptureFeedbackPolicy::Gameplay,
@@ -11739,194 +11740,366 @@ fn run_game(
                                 ),
                             }),
                         );
-                        report_active_pair_stops(&pairs, &mut active_pair_stops_reported);
-                        if let v2k_game::intro2_type17::pair::Type17PairOutcome::Blocked {
-                            reason,
-                            ..
-                        } = &pairs
+                            report_active_pair_stops(&pairs, &mut active_pair_stops_reported);
+                            if let v2k_game::intro2_type17::pair::Type17PairOutcome::Blocked {
+                                reason,
+                                ..
+                            } = &pairs
+                            {
+                                possession_stop(
+                                    &mut possession_stops_reported,
+                                    POSSESSION_PAIRS_HELD,
+                                );
+                                log!("Possessed body {id} contacts stopped: {reason:?}");
+                            }
+                            break 'subject;
+                        }
+                        // FUN_00411AD0 runs a body's surface and static phases
+                        // only without state 0x88000000: a peer's body (bit 31)
+                        // goes straight to its pairs.
+                        if contact_frame
+                            .entities
+                            .network_entity(id)
+                            .is_some_and(|entity| entity.is_network_remote())
                         {
-                            possession_stop(&mut possession_stops_reported, POSSESSION_PAIRS_HELD);
-                            log!("Possessed body {id} contacts stopped: {reason:?}");
+                            use v2k_game::intro2_type17::pair::{
+                                resolve_type17_active_contacts_with_playing, CaptureFeedbackPolicy,
+                                Type17PairOutcome,
+                            };
+                            let pairs = resolve_type17_active_contacts_with_playing(
+                                &mut contact_frame,
+                                id,
+                                CaptureFeedbackPolicy::Gameplay,
+                                Some(v2k_game::native_actor_capture::pair::PlayingPlayerContact {
+                                    craft: Some(&player_craft),
+                                    hull: &mut player_hull,
+                                    extra_lives: RetailRuntimeValue::Known(
+                                        player_campaign_progress.extra_lives(),
+                                    ),
+                                }),
+                            );
+                            report_active_pair_stops(&pairs, &mut active_pair_stops_reported);
+                            if matches!(&pairs, Type17PairOutcome::Blocked { .. })
+                                || matches!(&pairs, Type17PairOutcome::Resolved { visits } if !visits.is_empty())
+                            {
+                                log!("Shared contacts at peer body {id}: {pairs:?}");
+                            }
+                            break 'subject;
                         }
-                        continue;
-                    }
-                    // FUN_00411AD0 runs a body's surface and static phases
-                    // only without state 0x88000000: a peer's body (bit 31)
-                    // goes straight to its pairs.
-                    if contact_frame
-                        .entities
-                        .network_entity(id)
-                        .is_some_and(|entity| entity.is_network_remote())
-                    {
-                        use v2k_game::intro2_type17::pair::{
-                            resolve_type17_active_contacts_with_playing, CaptureFeedbackPolicy,
-                            Type17PairOutcome,
-                        };
-                        let pairs = resolve_type17_active_contacts_with_playing(
-                            &mut contact_frame,
-                            id,
-                            CaptureFeedbackPolicy::Gameplay,
-                            Some(v2k_game::native_actor_capture::pair::PlayingPlayerContact {
-                                craft: Some(&player_craft),
-                                hull: &mut player_hull,
-                                extra_lives: RetailRuntimeValue::Known(
-                                    player_campaign_progress.extra_lives(),
-                                ),
-                            }),
-                        );
-                        report_active_pair_stops(&pairs, &mut active_pair_stops_reported);
-                        if matches!(&pairs, Type17PairOutcome::Blocked { .. })
-                            || matches!(&pairs, Type17PairOutcome::Resolved { visits } if !visits.is_empty())
+                        // The Autobot's 11AD0 (its living body lacks 0x8000): the
+                        // shared class11 tumble's terrain, water and static phases.
+                        if contact_frame
+                            .entities
+                            .iter_all()
+                            .any(|entity| entity.id == id && entity.entity_type == 64)
                         {
-                            log!("Shared contacts at peer body {id}: {pairs:?}");
-                        }
-                        continue;
-                    }
-                    // The Autobot's 11AD0 (its living body lacks 0x8000): the
-                    // shared class11 tumble's terrain, water and static phases.
-                    if contact_frame
-                        .entities
-                        .iter_all()
-                        .any(|entity| entity.id == id && entity.entity_type == 64)
-                    {
-                        use v2k_game::intro2_type10::contact::{
-                            resolve_intro2_type10_tumble_contact_with_playing,
-                            Intro2Type10ContactOutcome,
-                        };
-                        let outcome = resolve_intro2_type10_tumble_contact_with_playing(
-                            &mut contact_frame,
-                            id,
-                            Some(v2k_game::native_actor_capture::pair::PlayingPlayerContact {
-                                craft: Some(&player_craft),
-                                hull: &mut player_hull,
-                                extra_lives: RetailRuntimeValue::Known(
-                                    player_campaign_progress.extra_lives(),
-                                ),
-                            }),
-                        );
-                        match &outcome {
-                            Intro2Type10ContactOutcome::Ineligible => {}
-                            Intro2Type10ContactOutcome::Blocked { .. } => {
-                                eprintln!("Autobot {id} tumble contact blocked: {outcome:?}")
-                            }
-                            Intro2Type10ContactOutcome::Applied(_) => {
-                                log!("Autobot {id} tumble contact: {outcome:?}")
-                            }
-                        }
-                        continue;
-                    }
-                    let native_flyer = contact_frame
-                        .entities
-                        .iter_all()
-                        .find(|entity| entity.id == id)
-                        .is_some_and(|entity| {
-                            matches!(
-                                entity.entity_type,
-                                5 | 10 | 13 | 15 | 29 | 55 | 57 | 80 | 81 | 87 | 126
-                            )
-                        });
-                    if native_flyer {
-                        use v2k_game::{
-                            intro2_flyer_contacts::{
-                                resolve_native_flyer_contacts_with_playing,
-                                Intro2FlyerContactOutcome,
-                            },
-                            native_ground_actor::contact::NativeGroundContactOutcome,
-                        };
-                        // The same 11AD0 prefix owns Intro2 and native Hive children:
-                        // solid/water, then static using the retained entry model.
-                        let outcome = resolve_native_flyer_contacts_with_playing(
-                            &mut contact_frame,
-                            id,
-                            Some(v2k_game::native_actor_capture::pair::PlayingPlayerContact {
-                                craft: Some(&player_craft),
-                                hull: &mut player_hull,
-                                extra_lives: RetailRuntimeValue::Known(
-                                    player_campaign_progress.extra_lives(),
-                                ),
-                            }),
-                        );
-                        if matches!(
-                            &outcome.surface,
-                            Intro2FlyerContactOutcome::Blocked { .. }
-                                | Intro2FlyerContactOutcome::Applied {
-                                    solid_contact: true,
-                                    ..
+                            use v2k_game::intro2_type10::contact::{
+                                resolve_intro2_type10_tumble_contact_with_playing,
+                                Intro2Type10ContactOutcome,
+                            };
+                            let outcome = resolve_intro2_type10_tumble_contact_with_playing(
+                                &mut contact_frame,
+                                id,
+                                Some(v2k_game::native_actor_capture::pair::PlayingPlayerContact {
+                                    craft: Some(&player_craft),
+                                    hull: &mut player_hull,
+                                    extra_lives: RetailRuntimeValue::Known(
+                                        player_campaign_progress.extra_lives(),
+                                    ),
+                                }),
+                            );
+                            match &outcome {
+                                Intro2Type10ContactOutcome::Ineligible => {}
+                                Intro2Type10ContactOutcome::Blocked { .. } => {
+                                    eprintln!("Autobot {id} tumble contact blocked: {outcome:?}")
                                 }
-                                | Intro2FlyerContactOutcome::Applied {
-                                    water_entry: true,
-                                    ..
+                                Intro2Type10ContactOutcome::Applied(_) => {
+                                    log!("Autobot {id} tumble contact: {outcome:?}")
                                 }
-                        ) {
-                            log!("Native flyer {id} surface contact: {:?}", outcome.surface);
-                        }
-                        if let Some(result) = &outcome.static_contact {
-                            if !matches!(
-                                result,
-                                NativeGroundContactOutcome::Ineligible
-                                    | NativeGroundContactOutcome::Miss
-                            ) {
-                                log!("Native flyer {id} static contact: {result:?}");
                             }
+                            break 'subject;
                         }
-                        if let Some(result) = &outcome.type57_tumble {
-                            if !matches!(
-                                result,
-                                v2k_game::intro2_type57::Intro2Type57ContactOutcome::Ineligible
+                        let native_flyer = contact_frame
+                            .entities
+                            .iter_all()
+                            .find(|entity| entity.id == id)
+                            .is_some_and(|entity| {
+                                matches!(
+                                    entity.entity_type,
+                                    5 | 10 | 13 | 15 | 29 | 55 | 57 | 80 | 81 | 87 | 126
+                                )
+                            });
+                        if native_flyer {
+                            use v2k_game::{
+                                intro2_flyer_contacts::{
+                                    resolve_native_flyer_contacts_with_playing,
+                                    Intro2FlyerContactOutcome,
+                                },
+                                native_ground_actor::contact::NativeGroundContactOutcome,
+                            };
+                            // The same 11AD0 prefix owns Intro2 and native Hive children:
+                            // solid/water, then static using the retained entry model.
+                            let outcome = resolve_native_flyer_contacts_with_playing(
+                                &mut contact_frame,
+                                id,
+                                Some(v2k_game::native_actor_capture::pair::PlayingPlayerContact {
+                                    craft: Some(&player_craft),
+                                    hull: &mut player_hull,
+                                    extra_lives: RetailRuntimeValue::Known(
+                                        player_campaign_progress.extra_lives(),
+                                    ),
+                                }),
+                            );
+                            if matches!(
+                                &outcome.surface,
+                                Intro2FlyerContactOutcome::Blocked { .. }
+                                    | Intro2FlyerContactOutcome::Applied {
+                                        solid_contact: true,
+                                        ..
+                                    }
+                                    | Intro2FlyerContactOutcome::Applied {
+                                        water_entry: true,
+                                        ..
+                                    }
                             ) {
-                                log!("Native flyer {id} Tumble contact: {result:?}");
+                                log!("Native flyer {id} surface contact: {:?}", outcome.surface);
                             }
-                        }
-                        if let Some(result) = &outcome.tumble {
-                            if !matches!(
+                            if let Some(result) = &outcome.static_contact {
+                                if !matches!(
+                                    result,
+                                    NativeGroundContactOutcome::Ineligible
+                                        | NativeGroundContactOutcome::Miss
+                                ) {
+                                    log!("Native flyer {id} static contact: {result:?}");
+                                }
+                            }
+                            if let Some(result) = &outcome.type57_tumble {
+                                if !matches!(
+                                    result,
+                                    v2k_game::intro2_type57::Intro2Type57ContactOutcome::Ineligible
+                                ) {
+                                    log!("Native flyer {id} Tumble contact: {result:?}");
+                                }
+                            }
+                            if let Some(result) = &outcome.tumble {
+                                if !matches!(
                                 result,
                                 v2k_game::intro2_type10::contact::Intro2Type10ContactOutcome::Ineligible
                             ) {
                                 log!("Native flyer {id} Tumble contact: {result:?}");
                             }
-                        }
-                        if outcome.blocks_later_contacts() {
-                            continue;
-                        }
-                    } else {
-                        use v2k_game::native_actor_surface_contact::{
-                            resolve_native_actor_surface_contact_with_playing,
-                            NativeActorSurfaceContactOutcome,
-                        };
-                        let surface = resolve_native_actor_surface_contact_with_playing(
-                            &mut contact_frame,
-                            id,
-                            Some(v2k_game::native_actor_capture::pair::PlayingPlayerContact {
-                                craft: Some(&player_craft),
-                                hull: &mut player_hull,
-                                extra_lives: RetailRuntimeValue::Known(
-                                    player_campaign_progress.extra_lives(),
-                                ),
-                            }),
-                        );
-                        if matches!(
-                            &surface,
-                            NativeActorSurfaceContactOutcome::Blocked { .. }
-                                | NativeActorSurfaceContactOutcome::Applied {
-                                    solid_contact: true,
-                                    ..
-                                }
-                                | NativeActorSurfaceContactOutcome::Applied {
-                                    water_entry: true,
-                                    ..
-                                }
-                        ) {
-                            log!("Native actor {id} surface contact: {surface:?}");
-                        }
-                        if matches!(surface, NativeActorSurfaceContactOutcome::Blocked { .. }) {
-                            continue;
-                        }
-                        {
-                            use v2k_game::native_ground_actor::contact::{
-                                resolve_insect_static_contact_with_playing,
-                                NativeGroundContactOutcome,
+                            }
+                            if outcome.blocks_later_contacts() {
+                                break 'subject;
+                            }
+                        } else {
+                            use v2k_game::native_actor_surface_contact::{
+                                resolve_native_actor_surface_contact_with_playing,
+                                NativeActorSurfaceContactOutcome,
                             };
-                            let insect_static = resolve_insect_static_contact_with_playing(
+                            let surface = resolve_native_actor_surface_contact_with_playing(
+                                &mut contact_frame,
+                                id,
+                                Some(v2k_game::native_actor_capture::pair::PlayingPlayerContact {
+                                    craft: Some(&player_craft),
+                                    hull: &mut player_hull,
+                                    extra_lives: RetailRuntimeValue::Known(
+                                        player_campaign_progress.extra_lives(),
+                                    ),
+                                }),
+                            );
+                            if matches!(
+                                &surface,
+                                NativeActorSurfaceContactOutcome::Blocked { .. }
+                                    | NativeActorSurfaceContactOutcome::Applied {
+                                        solid_contact: true,
+                                        ..
+                                    }
+                                    | NativeActorSurfaceContactOutcome::Applied {
+                                        water_entry: true,
+                                        ..
+                                    }
+                            ) {
+                                log!("Native actor {id} surface contact: {surface:?}");
+                            }
+                            if matches!(surface, NativeActorSurfaceContactOutcome::Blocked { .. }) {
+                                break 'subject;
+                            }
+                            {
+                                use v2k_game::native_ground_actor::contact::{
+                                    resolve_insect_static_contact_with_playing,
+                                    NativeGroundContactOutcome,
+                                };
+                                let insect_static = resolve_insect_static_contact_with_playing(
+                                &mut contact_frame,
+                                id,
+                                Some(v2k_game::native_actor_capture::pair::PlayingPlayerContact {
+                                    craft: Some(&player_craft),
+                                    hull: &mut player_hull,
+                                    extra_lives: RetailRuntimeValue::Known(
+                                        player_campaign_progress.extra_lives(),
+                                    ),
+                                }),
+                            );
+                                if !matches!(
+                                    insect_static,
+                                    NativeGroundContactOutcome::Ineligible
+                                        | NativeGroundContactOutcome::Miss
+                                ) {
+                                    log!("Native insect {id} static contact: {insect_static:?}");
+                                }
+                                if matches!(
+                                    insect_static,
+                                    NativeGroundContactOutcome::Blocked { .. }
+                                ) {
+                                    break 'subject;
+                                }
+                            }
+                        }
+                        let result = resolve_type17_static_contact(&mut contact_frame, id);
+                        if !matches!(
+                            result,
+                            Type17ContactOutcome::Ineligible | Type17ContactOutcome::Miss
+                        ) {
+                            log!("Shared spider {id} static contact: {result:?}");
+                        }
+                        // 11AD0 static response precedes this subject's active pairs.
+                        {
+                            use v2k_game::intro2_type58::contact::{
+                                resolve_intro2_type58_static_contact, Intro2Type58ContactOutcome,
+                            };
+                            let result =
+                                resolve_intro2_type58_static_contact(&mut contact_frame, id);
+                            if !matches!(
+                                result,
+                                Intro2Type58ContactOutcome::Ineligible
+                                    | Intro2Type58ContactOutcome::Miss
+                            ) {
+                                log!("Ordinary Type58 {id} static contact: {result:?}");
+                            }
+                            if matches!(result, Intro2Type58ContactOutcome::Blocked { .. }) {
+                                break 'subject;
+                            }
+                        }
+                        // D920 static callbacks precede this subject's pair walk.
+                        {
+                            use v2k_game::intro2_type53::contact::{
+                                resolve_type53_static_contact, Type53ContactOutcome,
+                            };
+                            let result = resolve_type53_static_contact(&mut contact_frame, id);
+                            if !matches!(
+                                result,
+                                Type53ContactOutcome::Ineligible | Type53ContactOutcome::Miss
+                            ) {
+                                log!("Ordinary Type53 {id} static contact: {result:?}");
+                            }
+                            if matches!(result, Type53ContactOutcome::Blocked { .. }) {
+                                break 'subject;
+                            }
+                        }
+                        // D920 static callbacks precede this subject's pair walk.
+                        {
+                            use v2k_game::native_type122::contact::{
+                                resolve_type122_static_contact, Type122ContactOutcome,
+                            };
+                            let result = resolve_type122_static_contact(&mut contact_frame, id);
+                            if !matches!(
+                                result,
+                                Type122ContactOutcome::Ineligible | Type122ContactOutcome::Miss
+                            ) {
+                                log!("Ordinary Type122 {id} static contact: {result:?}");
+                            }
+                            if matches!(result, Type122ContactOutcome::Blocked { .. }) {
+                                break 'subject;
+                            }
+                        }
+                        // D920 static callbacks precede this subject's pair walk.
+                        {
+                            use v2k_game::native_type18::contact::{
+                                resolve_type18_static_contact, Type18ContactOutcome,
+                            };
+                            let result = resolve_type18_static_contact(&mut contact_frame, id);
+                            if !matches!(
+                                result,
+                                Type18ContactOutcome::Ineligible | Type18ContactOutcome::Miss
+                            ) {
+                                log!("Ordinary Type18 {id} static contact: {result:?}");
+                            }
+                            if matches!(result, Type18ContactOutcome::Blocked { .. }) {
+                                break 'subject;
+                            }
+                        }
+                        // D920 static callbacks precede this subject's pair walk.
+                        {
+                            use v2k_game::native_type28::contact::{
+                                resolve_type28_static_contact, Type28ContactOutcome,
+                            };
+                            let result = resolve_type28_static_contact(&mut contact_frame, id);
+                            if !matches!(
+                                result,
+                                Type28ContactOutcome::Ineligible | Type28ContactOutcome::Miss
+                            ) {
+                                log!("Ordinary Type28 {id} static contact: {result:?}");
+                            }
+                            if matches!(result, Type28ContactOutcome::Blocked { .. }) {
+                                break 'subject;
+                            }
+                        }
+                        // D920 static callbacks precede this subject's pair walk.
+                        {
+                            use v2k_game::native_type76::contact::{
+                                resolve_type76_family_static_contact, Type76ContactOutcome,
+                            };
+                            let result =
+                                resolve_type76_family_static_contact(&mut contact_frame, id);
+                            if !matches!(
+                                result,
+                                Type76ContactOutcome::Ineligible | Type76ContactOutcome::Miss
+                            ) {
+                                log!("Ordinary Type76-family {id} static contact: {result:?}");
+                            }
+                            if matches!(result, Type76ContactOutcome::Blocked { .. }) {
+                                break 'subject;
+                            }
+                        }
+                        // D920 static callbacks precede this subject's pair walk.
+                        {
+                            use v2k_game::native_type30::contact::{
+                                resolve_type30_static_contact, Type30ContactOutcome,
+                            };
+                            let result = resolve_type30_static_contact(&mut contact_frame, id);
+                            if !matches!(
+                                result,
+                                Type30ContactOutcome::Ineligible | Type30ContactOutcome::Miss
+                            ) {
+                                log!("Ordinary Type30 {id} static contact: {result:?}");
+                            }
+                            if matches!(result, Type30ContactOutcome::Blocked { .. }) {
+                                break 'subject;
+                            }
+                        }
+                        // D920 static callbacks precede this subject's pair walk.
+                        {
+                            use v2k_game::native_type40::contact::{
+                                resolve_type40_static_contact, Type40ContactOutcome,
+                            };
+                            let result = resolve_type40_static_contact(&mut contact_frame, id);
+                            if !matches!(
+                                result,
+                                Type40ContactOutcome::Ineligible | Type40ContactOutcome::Miss
+                            ) {
+                                log!("Ordinary Type40 {id} static contact: {result:?}");
+                            }
+                            if matches!(result, Type40ContactOutcome::Blocked { .. }) {
+                                break 'subject;
+                            }
+                        }
+                        // D920 static callbacks precede this subject's pair walk.
+                        {
+                            use v2k_game::native_type38::contact::{
+                                resolve_type38_family_static_contact, Type38ContactOutcome,
+                            };
+                            let result = resolve_type38_family_static_contact(
                                 &mut contact_frame,
                                 id,
                                 Some(v2k_game::native_actor_capture::pair::PlayingPlayerContact {
@@ -11938,250 +12111,87 @@ fn run_game(
                                 }),
                             );
                             if !matches!(
-                                insect_static,
-                                NativeGroundContactOutcome::Ineligible
-                                    | NativeGroundContactOutcome::Miss
+                                result,
+                                Type38ContactOutcome::Ineligible | Type38ContactOutcome::Miss
                             ) {
-                                log!("Native insect {id} static contact: {insect_static:?}");
+                                log!("Ordinary Type38-family {id} static contact: {result:?}");
                             }
-                            if matches!(insect_static, NativeGroundContactOutcome::Blocked { .. }) {
-                                continue;
+                            if matches!(result, Type38ContactOutcome::Blocked { .. }) {
+                                break 'subject;
                             }
                         }
-                    }
-                    let result = resolve_type17_static_contact(&mut contact_frame, id);
-                    if !matches!(
-                        result,
-                        Type17ContactOutcome::Ineligible | Type17ContactOutcome::Miss
-                    ) {
-                        log!("Shared spider {id} static contact: {result:?}");
-                    }
-                    // 11AD0 static response precedes this subject's active pairs.
-                    {
-                        use v2k_game::intro2_type58::contact::{
-                            resolve_intro2_type58_static_contact, Intro2Type58ContactOutcome,
-                        };
-                        let result = resolve_intro2_type58_static_contact(&mut contact_frame, id);
-                        if !matches!(
-                            result,
-                            Intro2Type58ContactOutcome::Ineligible
-                                | Intro2Type58ContactOutcome::Miss
-                        ) {
-                            log!("Ordinary Type58 {id} static contact: {result:?}");
-                        }
-                        if matches!(result, Intro2Type58ContactOutcome::Blocked { .. }) {
-                            continue;
-                        }
-                    }
-                    // D920 static callbacks precede this subject's pair walk.
-                    {
-                        use v2k_game::intro2_type53::contact::{
-                            resolve_type53_static_contact, Type53ContactOutcome,
-                        };
-                        let result = resolve_type53_static_contact(&mut contact_frame, id);
-                        if !matches!(
-                            result,
-                            Type53ContactOutcome::Ineligible | Type53ContactOutcome::Miss
-                        ) {
-                            log!("Ordinary Type53 {id} static contact: {result:?}");
-                        }
-                        if matches!(result, Type53ContactOutcome::Blocked { .. }) {
-                            continue;
-                        }
-                    }
-                    // D920 static callbacks precede this subject's pair walk.
-                    {
-                        use v2k_game::native_type122::contact::{
-                            resolve_type122_static_contact, Type122ContactOutcome,
-                        };
-                        let result = resolve_type122_static_contact(&mut contact_frame, id);
-                        if !matches!(
-                            result,
-                            Type122ContactOutcome::Ineligible | Type122ContactOutcome::Miss
-                        ) {
-                            log!("Ordinary Type122 {id} static contact: {result:?}");
-                        }
-                        if matches!(result, Type122ContactOutcome::Blocked { .. }) {
-                            continue;
-                        }
-                    }
-                    // D920 static callbacks precede this subject's pair walk.
-                    {
-                        use v2k_game::native_type18::contact::{
-                            resolve_type18_static_contact, Type18ContactOutcome,
-                        };
-                        let result = resolve_type18_static_contact(&mut contact_frame, id);
-                        if !matches!(
-                            result,
-                            Type18ContactOutcome::Ineligible | Type18ContactOutcome::Miss
-                        ) {
-                            log!("Ordinary Type18 {id} static contact: {result:?}");
-                        }
-                        if matches!(result, Type18ContactOutcome::Blocked { .. }) {
-                            continue;
-                        }
-                    }
-                    // D920 static callbacks precede this subject's pair walk.
-                    {
-                        use v2k_game::native_type28::contact::{
-                            resolve_type28_static_contact, Type28ContactOutcome,
-                        };
-                        let result = resolve_type28_static_contact(&mut contact_frame, id);
-                        if !matches!(
-                            result,
-                            Type28ContactOutcome::Ineligible | Type28ContactOutcome::Miss
-                        ) {
-                            log!("Ordinary Type28 {id} static contact: {result:?}");
-                        }
-                        if matches!(result, Type28ContactOutcome::Blocked { .. }) {
-                            continue;
-                        }
-                    }
-                    // D920 static callbacks precede this subject's pair walk.
-                    {
-                        use v2k_game::native_type76::contact::{
-                            resolve_type76_family_static_contact, Type76ContactOutcome,
-                        };
-                        let result = resolve_type76_family_static_contact(&mut contact_frame, id);
-                        if !matches!(
-                            result,
-                            Type76ContactOutcome::Ineligible | Type76ContactOutcome::Miss
-                        ) {
-                            log!("Ordinary Type76-family {id} static contact: {result:?}");
-                        }
-                        if matches!(result, Type76ContactOutcome::Blocked { .. }) {
-                            continue;
-                        }
-                    }
-                    // D920 static callbacks precede this subject's pair walk.
-                    {
-                        use v2k_game::native_type30::contact::{
-                            resolve_type30_static_contact, Type30ContactOutcome,
-                        };
-                        let result = resolve_type30_static_contact(&mut contact_frame, id);
-                        if !matches!(
-                            result,
-                            Type30ContactOutcome::Ineligible | Type30ContactOutcome::Miss
-                        ) {
-                            log!("Ordinary Type30 {id} static contact: {result:?}");
-                        }
-                        if matches!(result, Type30ContactOutcome::Blocked { .. }) {
-                            continue;
-                        }
-                    }
-                    // D920 static callbacks precede this subject's pair walk.
-                    {
-                        use v2k_game::native_type40::contact::{
-                            resolve_type40_static_contact, Type40ContactOutcome,
-                        };
-                        let result = resolve_type40_static_contact(&mut contact_frame, id);
-                        if !matches!(
-                            result,
-                            Type40ContactOutcome::Ineligible | Type40ContactOutcome::Miss
-                        ) {
-                            log!("Ordinary Type40 {id} static contact: {result:?}");
-                        }
-                        if matches!(result, Type40ContactOutcome::Blocked { .. }) {
-                            continue;
-                        }
-                    }
-                    // D920 static callbacks precede this subject's pair walk.
-                    {
-                        use v2k_game::native_type38::contact::{
-                            resolve_type38_family_static_contact, Type38ContactOutcome,
-                        };
-                        let result = resolve_type38_family_static_contact(
-                            &mut contact_frame,
-                            id,
-                            Some(v2k_game::native_actor_capture::pair::PlayingPlayerContact {
-                                craft: Some(&player_craft),
-                                hull: &mut player_hull,
-                                extra_lives: RetailRuntimeValue::Known(
-                                    player_campaign_progress.extra_lives(),
-                                ),
-                            }),
-                        );
-                        if !matches!(
-                            result,
-                            Type38ContactOutcome::Ineligible | Type38ContactOutcome::Miss
-                        ) {
-                            log!("Ordinary Type38-family {id} static contact: {result:?}");
-                        }
-                        if matches!(result, Type38ContactOutcome::Blocked { .. }) {
-                            continue;
-                        }
-                    }
-                    // D920 static callbacks precede this subject's pair walk.
-                    {
-                        use v2k_game::native_type12::contact::{
-                            resolve_type12_family_static_contact, Type12ContactOutcome,
-                        };
-                        let result = resolve_type12_family_static_contact(
-                            &mut contact_frame,
-                            id,
-                            Some(v2k_game::native_actor_capture::pair::PlayingPlayerContact {
-                                craft: Some(&player_craft),
-                                hull: &mut player_hull,
-                                extra_lives: RetailRuntimeValue::Known(
-                                    player_campaign_progress.extra_lives(),
-                                ),
-                            }),
-                        );
-                        if !matches!(
-                            result,
-                            Type12ContactOutcome::Ineligible | Type12ContactOutcome::Miss
-                        ) {
-                            log!("Ordinary Type12-family {id} static contact: {result:?}");
-                        }
-                        if matches!(result, Type12ContactOutcome::Blocked { .. }) {
-                            continue;
-                        }
-                    }
-                    // D920 static callbacks precede this subject's pair walk.
-                    {
-                        use v2k_game::native_type56::contact::{
-                            resolve_type56_static_contact, Type56ContactOutcome,
-                        };
-                        let result = resolve_type56_static_contact(&mut contact_frame, id);
-                        if !matches!(
-                            result,
-                            Type56ContactOutcome::Ineligible | Type56ContactOutcome::Miss
-                        ) {
-                            log!("Ordinary Type56 {id} static contact: {result:?}");
-                        }
-                        if matches!(result, Type56ContactOutcome::Blocked { .. }) {
-                            continue;
-                        }
-                    }
-                    // D920 static callbacks precede this subject's pair walk.
-                    {
-                        use v2k_game::native_type31::contact::{
-                            resolve_type31_family_static_contact, Type31ContactOutcome,
-                        };
-                        let result = resolve_type31_family_static_contact(&mut contact_frame, id);
-                        if !matches!(
-                            result,
-                            Type31ContactOutcome::Ineligible | Type31ContactOutcome::Miss
-                        ) {
-                            log!("Ordinary Type31-family {id} static contact: {result:?}");
-                        }
-                        if matches!(result, Type31ContactOutcome::Blocked { .. }) {
-                            continue;
-                        }
-                    }
-                    // 11AD0 retains the peasant's entry admission, runs its
-                    // fence response, then visits successor actor pairs.
-                    if contact_frame
-                        .entities
-                        .iter_all()
-                        .any(|entity| entity.id == id && entity.entity_type == 9)
-                    {
-                        if let Some(metadata) = type9_metadata.as_ref() {
-                            use v2k_game::ordinary_type9_static_contact::{
-                                resolve_ordinary_type9_late_contact, OrdinaryType9PairSuffix,
-                                OrdinaryType9StaticContactOutcome,
+                        // D920 static callbacks precede this subject's pair walk.
+                        {
+                            use v2k_game::native_type12::contact::{
+                                resolve_type12_family_static_contact, Type12ContactOutcome,
                             };
-                            let late = resolve_ordinary_type9_late_contact(
+                            let result = resolve_type12_family_static_contact(
+                                &mut contact_frame,
+                                id,
+                                Some(v2k_game::native_actor_capture::pair::PlayingPlayerContact {
+                                    craft: Some(&player_craft),
+                                    hull: &mut player_hull,
+                                    extra_lives: RetailRuntimeValue::Known(
+                                        player_campaign_progress.extra_lives(),
+                                    ),
+                                }),
+                            );
+                            if !matches!(
+                                result,
+                                Type12ContactOutcome::Ineligible | Type12ContactOutcome::Miss
+                            ) {
+                                log!("Ordinary Type12-family {id} static contact: {result:?}");
+                            }
+                            if matches!(result, Type12ContactOutcome::Blocked { .. }) {
+                                break 'subject;
+                            }
+                        }
+                        // D920 static callbacks precede this subject's pair walk.
+                        {
+                            use v2k_game::native_type56::contact::{
+                                resolve_type56_static_contact, Type56ContactOutcome,
+                            };
+                            let result = resolve_type56_static_contact(&mut contact_frame, id);
+                            if !matches!(
+                                result,
+                                Type56ContactOutcome::Ineligible | Type56ContactOutcome::Miss
+                            ) {
+                                log!("Ordinary Type56 {id} static contact: {result:?}");
+                            }
+                            if matches!(result, Type56ContactOutcome::Blocked { .. }) {
+                                break 'subject;
+                            }
+                        }
+                        // D920 static callbacks precede this subject's pair walk.
+                        {
+                            use v2k_game::native_type31::contact::{
+                                resolve_type31_family_static_contact, Type31ContactOutcome,
+                            };
+                            let result =
+                                resolve_type31_family_static_contact(&mut contact_frame, id);
+                            if !matches!(
+                                result,
+                                Type31ContactOutcome::Ineligible | Type31ContactOutcome::Miss
+                            ) {
+                                log!("Ordinary Type31-family {id} static contact: {result:?}");
+                            }
+                            if matches!(result, Type31ContactOutcome::Blocked { .. }) {
+                                break 'subject;
+                            }
+                        }
+                        // 11AD0 retains the peasant's entry admission, runs its
+                        // fence response, then visits successor actor pairs.
+                        if contact_frame
+                            .entities
+                            .iter_all()
+                            .any(|entity| entity.id == id && entity.entity_type == 9)
+                        {
+                            if let Some(metadata) = type9_metadata.as_ref() {
+                                use v2k_game::ordinary_type9_static_contact::{
+                                    resolve_ordinary_type9_late_contact, OrdinaryType9PairSuffix,
+                                    OrdinaryType9StaticContactOutcome,
+                                };
+                                let late = resolve_ordinary_type9_late_contact(
                                 &mut contact_frame,
                                 id,
                                 metadata,
@@ -12193,96 +12203,197 @@ fn run_game(
                                     ),
                                 }),
                             );
-                            if !matches!(
-                                late.static_contact,
-                                OrdinaryType9StaticContactOutcome::Ineligible
-                                    | OrdinaryType9StaticContactOutcome::Miss
-                            ) {
+                                if !matches!(
+                                    late.static_contact,
+                                    OrdinaryType9StaticContactOutcome::Ineligible
+                                        | OrdinaryType9StaticContactOutcome::Miss
+                                ) {
+                                    log!(
+                                        "Ordinary peasant {id} static contact: {:?}",
+                                        late.static_contact
+                                    );
+                                }
+                                if let OrdinaryType9PairSuffix::Visited(pairs) = late.pair_suffix {
+                                    use v2k_game::intro2_type17::pair::Type17PairOutcome;
+                                    report_active_pair_stops(
+                                        &pairs,
+                                        &mut active_pair_stops_reported,
+                                    );
+                                    if matches!(&pairs, Type17PairOutcome::Blocked { .. })
+                                        || matches!(&pairs, Type17PairOutcome::Resolved { visits } if !visits.is_empty())
+                                    {
+                                        log!("Shared actor contacts at peasant {id}: {pairs:?}");
+                                    }
+                                }
+                            } else {
                                 log!(
-                                    "Ordinary peasant {id} static contact: {:?}",
-                                    late.static_contact
+                                    "Ordinary peasant {id} contact blocked: missing Type9 metadata"
                                 );
                             }
-                            if let OrdinaryType9PairSuffix::Visited(pairs) = late.pair_suffix {
-                                use v2k_game::intro2_type17::pair::Type17PairOutcome;
-                                report_active_pair_stops(&pairs, &mut active_pair_stops_reported);
-                                if matches!(&pairs, Type17PairOutcome::Blocked { .. })
-                                    || matches!(&pairs, Type17PairOutcome::Resolved { visits } if !visits.is_empty())
-                                {
-                                    log!("Shared actor contacts at peasant {id}: {pairs:?}");
-                                }
-                            }
-                        } else {
-                            log!("Ordinary peasant {id} contact blocked: missing Type9 metadata");
+                            // A blocked static prefix skips only this subject's
+                            // dynamic suffix; subsequent intrusive actors proceed.
+                            break 'subject;
                         }
-                        // A blocked static prefix skips only this subject's
-                        // dynamic suffix; subsequent intrusive actors proceed.
-                        continue;
-                    }
-                    if !matches!(result, Type17ContactOutcome::Blocked { .. }) {
-                        use v2k_game::intro2_type17::pair::{
-                            resolve_type17_active_contacts_with_playing, CaptureFeedbackPolicy,
-                            Type17PairOutcome,
-                        };
-                        let pairs = resolve_type17_active_contacts_with_playing(
-                            &mut contact_frame,
-                            id,
-                            CaptureFeedbackPolicy::Gameplay,
-                            Some(v2k_game::native_actor_capture::pair::PlayingPlayerContact {
-                                craft: Some(&player_craft),
-                                hull: &mut player_hull,
-                                extra_lives: RetailRuntimeValue::Known(
-                                    player_campaign_progress.extra_lives(),
-                                ),
-                            }),
-                        );
-                        report_active_pair_stops(&pairs, &mut active_pair_stops_reported);
-                        if matches!(&pairs, Type17PairOutcome::Blocked { .. })
-                            || matches!(&pairs, Type17PairOutcome::Resolved { visits } if !visits.is_empty())
-                        {
-                            log!("Shared spider contacts at subject {id}: {pairs:?}");
-                        }
-                    }
-                    // Ordinary Type47 newants collide with static objects as
-                    // well. The 02CA0 task-hook retarget stays open.
-                    let entity_type = em
-                        .iter_all()
-                        .find(|entity| entity.id == id)
-                        .map_or(0, |entity| entity.entity_type as usize);
-                    if let Some(metadata) = session
-                        .cache
-                        .global_entity_type(entity_type)
-                        .map(EntityTypeRuntimeMetadata::from_section12)
-                    {
-                        use v2k_game::type47_static_contact::{
-                            resolve_ordinary_type47_static_contact, Type47StaticContactFrame,
-                            Type47StaticContactOutcome,
-                        };
-                        let type47_frame = Type47StaticContactFrame {
-                            resources: &mut session.cache,
-                            static_damage: &mut static_damage,
-                            world_fx: &mut world_fx,
-                            scheduler: &mut specialized_actor_tasks,
-                            notifications: &mut gameplay_notifications,
-                            player: Some(
-                                v2k_game::native_actor_capture::pair::PlayingPlayerContact {
+                        if !matches!(result, Type17ContactOutcome::Blocked { .. }) {
+                            use v2k_game::intro2_type17::pair::{
+                                resolve_type17_active_contacts_with_playing, CaptureFeedbackPolicy,
+                                Type17PairOutcome,
+                            };
+                            let pairs = resolve_type17_active_contacts_with_playing(
+                                &mut contact_frame,
+                                id,
+                                CaptureFeedbackPolicy::Gameplay,
+                                Some(v2k_game::native_actor_capture::pair::PlayingPlayerContact {
                                     craft: Some(&player_craft),
                                     hull: &mut player_hull,
                                     extra_lives: RetailRuntimeValue::Known(
                                         player_campaign_progress.extra_lives(),
                                     ),
-                                },
-                            ),
+                                }),
+                            );
+                            report_active_pair_stops(&pairs, &mut active_pair_stops_reported);
+                            if matches!(&pairs, Type17PairOutcome::Blocked { .. })
+                                || matches!(&pairs, Type17PairOutcome::Resolved { visits } if !visits.is_empty())
+                            {
+                                log!("Shared spider contacts at subject {id}: {pairs:?}");
+                            }
+                        }
+                        // Ordinary Type47 newants collide with static objects as
+                        // well. The 02CA0 task-hook retarget stays open.
+                        let entity_type = em
+                            .iter_all()
+                            .find(|entity| entity.id == id)
+                            .map_or(0, |entity| entity.entity_type as usize);
+                        if let Some(metadata) = session
+                            .cache
+                            .global_entity_type(entity_type)
+                            .map(EntityTypeRuntimeMetadata::from_section12)
+                        {
+                            use v2k_game::type47_static_contact::{
+                                resolve_ordinary_type47_static_contact, Type47StaticContactFrame,
+                                Type47StaticContactOutcome,
+                            };
+                            let type47_frame = Type47StaticContactFrame {
+                                resources: &mut session.cache,
+                                static_damage: &mut static_damage,
+                                world_fx: &mut world_fx,
+                                scheduler: &mut specialized_actor_tasks,
+                                notifications: &mut gameplay_notifications,
+                                player: Some(
+                                    v2k_game::native_actor_capture::pair::PlayingPlayerContact {
+                                        craft: Some(&player_craft),
+                                        hull: &mut player_hull,
+                                        extra_lives: RetailRuntimeValue::Known(
+                                            player_campaign_progress.extra_lives(),
+                                        ),
+                                    },
+                                ),
+                                retail_tick,
+                            };
+                            let result = resolve_ordinary_type47_static_contact(
+                                em,
+                                id,
+                                &metadata,
+                                type47_frame,
+                            );
+                            if !matches!(
+                                result,
+                                Type47StaticContactOutcome::Ineligible
+                                    | Type47StaticContactOutcome::Miss
+                            ) {
+                                log!("Ordinary newant {id} static contact: {result:?}");
+                            }
+                        }
+                    }
+                    // Type 61's pair hook in this subject's pair walk, while the
+                    // craft lives; Intro2 and a world without a player keep them.
+                    // Type-61's proven callback delegates its inventory suffix to
+                    // the existing bounded transaction. It uses the same oriented
+                    // models, mutates cloned controller state, and queues accepted
+                    // allocations for the following update's live-list splice.
+                    // This suffix is atomic within its own subsystem; a malformed
+                    // pickup cannot roll back a solid pass already committed, so
+                    // it is attempted only after that earlier pass succeeds.
+                    let power_ups = em.power_up_pairs_visited_by(id);
+                    if !power_ups.is_empty()
+                        && has_player
+                        && (!player_active_solid_pass_required(current_level_id)
+                            || !player_hull.dying)
+                    {
+                        match em.resolve_player_power_up_contacts(
+                            &session.cache,
                             retail_tick,
-                        };
-                        let result =
-                            resolve_ordinary_type47_static_contact(em, id, &metadata, type47_frame);
-                        if !matches!(
-                            result,
-                            Type47StaticContactOutcome::Ineligible
-                                | Type47StaticContactOutcome::Miss
+                            PlayerPowerUpRecipient {
+                                craft: &mut player_craft,
+                                weapon_inventory: &mut weapon_inventory,
+                                capabilities: &mut player_capabilities,
+                                hull: &mut player_hull,
+                                campaign_progress: &mut player_campaign_progress,
+                            },
+                            &power_ups,
                         ) {
-                            log!("Ordinary newant {id} static contact: {result:?}");
+                            Ok(pass) => {
+                                let feedback = apply_power_up_contact_feedback(
+                                    &pass,
+                                    &weapon_inventory,
+                                    &mut player_craft,
+                                    &mut gameplay_notifications,
+                                    &mut world_fx,
+                                    retail_tick,
+                                );
+                                if feedback.hull_state_changed {
+                                    em.sync_player_hull_collision_state(&player_hull);
+                                }
+                                power_up_hold_births(
+                                    &pass,
+                                    em,
+                                    &mut specialized_actor_tasks,
+                                    &session.cache,
+                                    &mut world_fx,
+                                    &mut gameplay_notifications,
+                                    retail_tick,
+                                );
+                                for _ in pass.accepted().filter(|contact| {
+                                    matches!(contact, AcceptedPowerUpContact::Megablast { .. })
+                                }) {
+                                    megablast_pickup(MegablastFrame {
+                                        entities: em,
+                                        scheduler: &mut specialized_actor_tasks,
+                                        cache: &session.cache,
+                                        world_fx: &mut world_fx,
+                                        notifications: &mut gameplay_notifications,
+                                        craft: &player_craft,
+                                        retail_tick,
+                                    });
+                                }
+                                if pass.accepted().any(|contact| {
+                                    matches!(contact,
+                                        AcceptedPowerUpContact::Trophy { acquisition, .. }
+                                            if acquisition.restored_hull)
+                                }) {
+                                    // Explicit requested clock policy. The native
+                                    // hidden trophy bit remains separate from bit8.
+                                    main_base_level_abort
+                                        .stop_time_trophy_countdown_for_hidden_pickup();
+                                }
+                                if feedback.targetter_acquired {
+                                    targetter.install();
+                                }
+                                if network_game.is_some() {
+                                    network_removals
+                                        .extend(pass.accepted().map(|contact| contact.entity_id()));
+                                }
+                                if !pass.contacts.is_empty() {
+                                    log!("Power Up contacts: {:?}", pass.contacts);
+                                }
+                            }
+                            Err(error) if !power_up_contact_error_reported => {
+                                eprintln!(
+                                    "Power Up contact disabled by unresolved data: {error:?}"
+                                );
+                                power_up_contact_error_reported = true;
+                            }
+                            Err(_) => {}
                         }
                     }
                 }
@@ -12393,15 +12504,6 @@ fn run_game(
                     }
                 }
 
-                // The player's pairs ran in the walk above, in live order (the
-                // player adapter per pair where its body's identity is closed).
-                // Power-Up pickups follow while the craft lives; Intro2 and a
-                // world without a player keep them available.
-                let active_pair_pass_succeeded =
-                    !player_active_solid_pass_required(current_level_id)
-                        || !has_player
-                        || !player_hull.dying;
-
                 // 10C10 can run in the early physical or late particle/pair
                 // phase. Its constructor is synchronous; this idempotent
                 // publication attaches the BB8 clock without charging the
@@ -12426,88 +12528,6 @@ fn run_game(
                             }
                         }
                         Err(reason) => log!("Player dying constructor blocked: {reason:?}"),
-                    }
-                }
-
-                // Type-61's proven callback delegates its inventory suffix to
-                // the existing bounded transaction. It uses the same oriented
-                // models, mutates cloned controller state, and queues accepted
-                // allocations for the following update's live-list splice.
-                // This suffix is atomic within its own subsystem; a malformed
-                // pickup cannot roll back a solid pass already committed, so
-                // it is attempted only after that earlier pass succeeds.
-                if active_pair_pass_succeeded && has_player {
-                    match em.resolve_player_power_up_contacts(
-                        &session.cache,
-                        retail_tick,
-                        PlayerPowerUpRecipient {
-                            craft: &mut player_craft,
-                            weapon_inventory: &mut weapon_inventory,
-                            capabilities: &mut player_capabilities,
-                            hull: &mut player_hull,
-                            campaign_progress: &mut player_campaign_progress,
-                        },
-                    ) {
-                        Ok(pass) => {
-                            let feedback = apply_power_up_contact_feedback(
-                                &pass,
-                                &weapon_inventory,
-                                &mut player_craft,
-                                &mut gameplay_notifications,
-                                &mut world_fx,
-                                retail_tick,
-                            );
-                            if feedback.hull_state_changed {
-                                em.sync_player_hull_collision_state(&player_hull);
-                            }
-                            power_up_hold_births(
-                                &pass,
-                                em,
-                                &mut specialized_actor_tasks,
-                                &session.cache,
-                                &mut world_fx,
-                                &mut gameplay_notifications,
-                                retail_tick,
-                            );
-                            for _ in pass.accepted().filter(|contact| {
-                                matches!(contact, AcceptedPowerUpContact::Megablast { .. })
-                            }) {
-                                megablast_pickup(MegablastFrame {
-                                    entities: em,
-                                    scheduler: &mut specialized_actor_tasks,
-                                    cache: &session.cache,
-                                    world_fx: &mut world_fx,
-                                    notifications: &mut gameplay_notifications,
-                                    craft: &player_craft,
-                                    retail_tick,
-                                });
-                            }
-                            if pass.accepted().any(|contact| {
-                                matches!(contact,
-                                    AcceptedPowerUpContact::Trophy { acquisition, .. }
-                                        if acquisition.restored_hull)
-                            }) {
-                                // Explicit requested clock policy. The native
-                                // hidden trophy bit remains separate from bit8.
-                                main_base_level_abort
-                                    .stop_time_trophy_countdown_for_hidden_pickup();
-                            }
-                            if feedback.targetter_acquired {
-                                targetter.install();
-                            }
-                            if network_game.is_some() {
-                                network_removals
-                                    .extend(pass.accepted().map(|contact| contact.entity_id()));
-                            }
-                            if !pass.contacts.is_empty() {
-                                log!("Power Up contacts: {:?}", pass.contacts);
-                            }
-                        }
-                        Err(error) if !power_up_contact_error_reported => {
-                            eprintln!("Power Up contact disabled by unresolved data: {error:?}");
-                            power_up_contact_error_reported = true;
-                        }
-                        Err(_) => {}
                     }
                 }
 

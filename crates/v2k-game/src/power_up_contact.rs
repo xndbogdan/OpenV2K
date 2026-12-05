@@ -604,13 +604,39 @@ impl EntityManager {
     /// Run the bounded player/type-61 pass at the caller's recovered pair-
     /// contact ordering point. Accepted allocations remain present until the
     /// next [`EntityManager::update`] or explicit deferred cleanup.
+    /// The pickups among `power_ups`, as one subject's pair walk visits them.
     pub fn resolve_player_power_up_contacts<P: CollisionModelPool + ?Sized>(
         &mut self,
         model_pool: &P,
         retail_tick: u32,
         recipient: PlayerPowerUpRecipient<'_>,
+        power_ups: &[u32],
     ) -> Result<PlayerPowerUpContactPass, PlayerPowerUpContactError> {
-        resolve_player_power_up_contacts(self, model_pool, retail_tick, recipient)
+        resolve_power_up_contacts_among(self, model_pool, retail_tick, recipient, Some(power_ups))
+    }
+
+    /// The Power-Ups whose pair with the craft `subject`'s `FUN_00411AD0`
+    /// visits, as that walk takes the bodies after its subject: every one
+    /// after the craft at the craft's place, a Power-Up before it at its own.
+    pub fn power_up_pairs_visited_by(&self, subject: u32) -> Vec<u32> {
+        let Some(craft) = self.player().map(|player| player.id) else {
+            return Vec::new();
+        };
+        let order: Vec<u32> = self.retail_live_order_ids().collect();
+        let place = |id| order.iter().position(|&body| body == id);
+        let power_up = |id| {
+            self.iter_all()
+                .any(|entity| entity.id == id && entity.entity_type == POWER_UP_ENTITY_TYPE)
+        };
+        match (place(subject), place(craft)) {
+            (Some(at), Some(craft_at)) if at == craft_at => order[at + 1..]
+                .iter()
+                .copied()
+                .filter(|&id| power_up(id))
+                .collect(),
+            (Some(at), Some(craft_at)) if at < craft_at && power_up(subject) => vec![subject],
+            _ => Vec::new(),
+        }
     }
 }
 
@@ -626,6 +652,16 @@ pub fn resolve_player_power_up_contacts<P: CollisionModelPool + ?Sized>(
     model_pool: &P,
     retail_tick: u32,
     recipient: PlayerPowerUpRecipient<'_>,
+) -> Result<PlayerPowerUpContactPass, PlayerPowerUpContactError> {
+    resolve_power_up_contacts_among(entities, model_pool, retail_tick, recipient, None)
+}
+
+fn resolve_power_up_contacts_among<P: CollisionModelPool + ?Sized>(
+    entities: &mut EntityManager,
+    model_pool: &P,
+    retail_tick: u32,
+    recipient: PlayerPowerUpRecipient<'_>,
+    among: Option<&[u32]>,
 ) -> Result<PlayerPowerUpContactPass, PlayerPowerUpContactError> {
     let PlayerPowerUpRecipient {
         craft: player_craft,
@@ -663,6 +699,7 @@ pub fn resolve_player_power_up_contacts<P: CollisionModelPool + ?Sized>(
         .iter_all()
         .filter(|candidate| {
             candidate.entity_type == POWER_UP_ENTITY_TYPE
+                && among.is_none_or(|ids| ids.contains(&candidate.id))
                 && candidate.active
                 && candidate.attached_to.is_none()
                 && !entities.is_power_up_destroy_pending(candidate.id)
@@ -1757,6 +1794,54 @@ mod tests {
                     ..
                 })
             ));
+        }
+    }
+
+    /// 11AD0 walks the bodies after its subject: the craft leading the list
+    /// visits every Power-Up's pair, a respawned craft at the tail none, and
+    /// each Power-Up before it visits its own.
+    #[v2k_test_support::retail_test]
+    fn each_power_up_pair_is_visited_from_its_earlier_body() {
+        let (session, mut entities, _) =
+            crate::native_type122::construction_tests::native_fixture_with_player(13);
+        let power_ups = |entities: &EntityManager| {
+            entities
+                .retail_live_order_ids()
+                .filter(|&id| {
+                    entities
+                        .iter_all()
+                        .any(|e| e.id == id && e.entity_type == POWER_UP_ENTITY_TYPE)
+                })
+                .collect::<Vec<_>>()
+        };
+        let all = power_ups(&entities);
+        assert!(all.len() > 1, "world 13 places Power-Ups");
+        let craft = entities.player().unwrap().id;
+        assert_eq!(entities.power_up_pairs_visited_by(craft), all);
+        assert!(all
+            .iter()
+            .all(|&id| entities.power_up_pairs_visited_by(id).is_empty()));
+
+        let (position_raw, heading_raw) = {
+            let player = entities.player().unwrap();
+            (player.position_raw(), player.heading_raw())
+        };
+        entities.remove_player_and_attached_entities();
+        entities.place_or_spawn_player_at_campaign_arrival(
+            session
+                .cache
+                .global_entity_type(46)
+                .map(EntityTypeRuntimeMetadata::from_section12)
+                .as_ref(),
+            position_raw,
+            heading_raw,
+            session.cache.terrain(),
+        );
+        let craft = entities.player().unwrap().id;
+        assert_eq!(entities.retail_live_order_ids().last(), Some(craft));
+        assert!(entities.power_up_pairs_visited_by(craft).is_empty());
+        for &id in &all {
+            assert_eq!(entities.power_up_pairs_visited_by(id), [id]);
         }
     }
 }
