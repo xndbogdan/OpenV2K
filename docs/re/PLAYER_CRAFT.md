@@ -1856,8 +1856,8 @@ weighted choice and its owner back. Types 19 and 20 die by class 1 and Type117
 by class 63; Types 21, 25 and 37 take their class-12 flip under the fish
 owner.
 
-**Flyers (Types 5, 10, 13, 14, 15, 29, 39, 41, 55, 57, 80, 81, 87, 108 and
-126).** A flyer has Sub-D and Sub-G and no Sub-C. Its first possessed visit is
+**Flyers (Types 5, 10, 11, 13, 14, 15, 29, 39, 41, 55, 57, 80, 81, 87, 108
+and 126).** A flyer has Sub-D and Sub-G and no Sub-C. Its first possessed visit is
 the hover integrator (`FUN_00444CF0`), which switches to the flight style as a
 swimmer's does. Every later visit is `FUN_00445310`: Sub-D turns heading and
 roll together; with fuel left the lift is the altitude assist plus the
@@ -1883,7 +1883,8 @@ them, and queues no player feedback for a terrain collision's damage.
 
 The retail lab flew Types 5 and 108 in world 42, 13 and 29 in world 24, 14,
 15, 57 and 87 in world 20, 41 in world 22, 55 in world 19, 126 in world 25, 39
-in world 31, 81 in world 38 and 80 and 10 in world 39, each with fire, thrust,
+in world 31, 81 in world 38, 80 and 10 in world 39 and a Hive-born 11 in
+world 17, each with fire, thrust,
 both turns and TAB, and Type5 also with no fuel. Retail-backed tests match
 every compared visit's position, velocity, angles, Sub-G, Sub-K and Sub-L
 words and shots (about 470 visits each; Types 14 and 41 are unarmed). Not
@@ -1893,12 +1894,12 @@ at launch), so a flyer sliding on the ground fires with the velocity the
 contact left.
 
 The release gives each its own behavior and native owner back. A lethal hit
-gives Types 5, 10, 29 and 55 their class-11 tumble, as Type57 its own; Types
+gives Types 5, 10, 11, 29 and 55 their class-11 tumble, as Type57 its own; Types
 80, 81 and 126 the class-63 radial death; Types 13, 14 and 39 their class-1
 death; Type41 its class-12 death; and Types 15, 87 and 108 the class-2 quiet
 death. These deaths are run by port tests, not captured in the retail lab.
-Types 11 and 44 are held: no level places one, the port has no Hive birth for
-them, and the lab saw none born.
+Type44 is held: no level places one, the port has no Hive birth for it, and
+the lab saw none born.
 
 **Type43.** It has Sub-E alone, so neither style holds it: the hover visit
 finds no lift and asks for the flight style, and the flight visit, with no
@@ -1911,7 +1912,7 @@ lethal hit explodes it (class 1), run by a port test only.
 
 Held, each with one logged stop a run:
 
-- A Type11, 44, 56 or 105 in custody, and any of the types above holding
+- A Type44, 56 or 105 in custody, and any of the types above holding
   something else than its captured body; the lock ends there as before. Every
   lockable type (capability bit 3) whose body can lose state bit `0x8000000`
   is a target in retail: types 2, 5, 10-21, 25, 26, 28-33, 37-41, 43, 44, 47,

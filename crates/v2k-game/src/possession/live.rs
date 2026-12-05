@@ -199,7 +199,7 @@ fn release_with(
     } else if dying
         && matches!(
             entity_type,
-            Some(5 | 10 | 29 | 55 | 57 | 15 | 87 | 108 | 41)
+            Some(5 | 10 | 11 | 29 | 55 | 57 | 15 | 87 | 108 | 41)
         )
     {
         publish_flyer_alternate(world, body, entity_type.unwrap_or_default())
@@ -323,7 +323,7 @@ fn release_with(
 }
 
 /// A released flyer's dying alternate under its own owner: class11's tumble
-/// (5, 10, 29, 55, 57), class2's quiet end (15, 87, 108) or class12 (41).
+/// (5, 10, 11, 29, 55, 57), class2's quiet end (15, 87, 108) or class12 (41).
 fn publish_flyer_alternate(
     world: &mut PossessionWorld<'_>,
     body: u32,

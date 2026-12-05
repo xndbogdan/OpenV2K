@@ -973,7 +973,7 @@ pub(crate) fn flight_parts(entity: &mut Entity) -> Option<FlightParts<'_>> {
         }};
     }
     match entity.entity_type {
-        5 | 10 | 29 | 55 | 80 | 81 | 126 => {
+        5 | 10 | 11 | 29 | 55 | 80 | 81 | 126 => {
             entity.intro2_type10_runtime.as_mut().map(|r| degkl!(r))
         }
         57 => entity.intro2_type57_runtime.as_mut().map(|r| degkl!(r)),
@@ -1057,7 +1057,9 @@ fn possessed_fire(
         2 | 32 | 38 | 119 | 129 => crate::native_type38::aim::fire_possessed_type38_family,
         12 | 127 => crate::native_type12::aim::fire_possessed_type12_family,
         30 | 33 => crate::native_type30::aim::fire_possessed_type30_family,
-        5 | 10 | 29 | 55 | 80 | 81 | 126 => crate::intro2_type10::aim::fire_possessed_type10_family,
+        5 | 10 | 11 | 29 | 55 | 80 | 81 | 126 => {
+            crate::intro2_type10::aim::fire_possessed_type10_family
+        }
         13 => crate::intro2_type13_aim::fire_possessed_type13,
         15 | 39 | 87 | 108 => crate::intro2_flyer_aim::fire_possessed_flyer,
         57 => crate::intro2_type57::aim::fire_possessed_type57,
@@ -1094,7 +1096,7 @@ fn fire_possessed_gunner(
 /// The body's own Sub-D runtime, where its native owner keeps it.
 fn sub_d_runtime(entity: &mut Entity) -> Option<&mut Type9SubDRuntime> {
     match entity.entity_type {
-        5 | 10 | 29 | 55 | 80 | 81 | 126 => entity
+        5 | 10 | 11 | 29 | 55 | 80 | 81 | 126 => entity
             .intro2_type10_runtime
             .as_mut()
             .map(|runtime| &mut runtime.sub_d_runtime),

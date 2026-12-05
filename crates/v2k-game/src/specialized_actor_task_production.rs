@@ -1831,7 +1831,7 @@ impl SpecializedActorTaskScheduler {
             .ok_or("the body is gone")?
             .entity_type;
         let owner = match entity_type {
-            5 | 10 | 29 | 55 | 80 | 81 | 126 => {
+            5 | 10 | 11 | 29 | 55 | 80 | 81 | 126 => {
                 let owner = crate::intro2_type10::release_possessed(
                     manager,
                     entity_id,

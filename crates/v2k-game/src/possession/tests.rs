@@ -910,6 +910,7 @@ fn possessed_flyers_fly_and_fire_like_the_retail_lab() {
         (20, 57, include_str!("world20_possessed_type57.txt"), 178),
         (20, 87, include_str!("world20_possessed_type87.txt"), 1609),
         (39, 10, include_str!("world39_possessed_type10.txt"), 1608),
+        (17, 11, include_str!("world17_possessed_type11.txt"), 6309),
         (42, 43, include_str!("world42_possessed_type43.txt"), 48),
     ] {
         let mismatches = flown_world(level, entity_type, capture, start_tick);
