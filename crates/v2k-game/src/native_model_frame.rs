@@ -102,8 +102,24 @@ impl NativeModelFrame {
         origin_raw: [i16; 3],
         body_axes_q31: [[i32; 3]; 3],
     ) -> Self {
+        Self::from_world_point(
+            viewport,
+            viewport.actor_world_image(origin_raw),
+            body_axes_q31,
+        )
+    }
+
+    /// 465870 for a draw record whose dword position the caller did not
+    /// wrap (the sky copies of `FUN_0042F270`).
+    pub fn from_world_point(
+        viewport: NativeWorldViewport,
+        point_raw: [i32; 3],
+        body_axes_q31: [[i32; 3]; 3],
+    ) -> Self {
         Self {
-            origin_view_raw: viewport.actor_origin_view(origin_raw),
+            origin_view_raw: viewport.world_vector_to_view(std::array::from_fn(|axis| {
+                point_raw[axis].wrapping_sub(viewport.origin_raw[axis])
+            })),
             axes_view_q31: body_axes_q31.map(|axis| viewport.world_vector_to_view(axis)),
             // 4138F0 sets the submitted actor identity word to zero even when
             // its retained body basis happens to resemble identity.

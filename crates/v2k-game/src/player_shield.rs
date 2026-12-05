@@ -81,6 +81,18 @@ impl PlayerShieldFrame {
         let angle = f32::from(self.spin_raw) * std::f32::consts::TAU / 65_536.0;
         mat3_mul(body, orientation_from_ypr(-angle, 0.0, angle))
     }
+
+    /// `FUN_004136C0`'s record: the body's consecutive Q31 rows turned by
+    /// `FUN_00457C30` (lateral/forward), then `FUN_00457DD0` (lateral/up),
+    /// both by the spin.
+    pub fn basis_q31(self, body: [[i32; 3]; 3]) -> [[i32; 3]; 3] {
+        use crate::intro2_gun_turret::task::math::rotate;
+        let [mut lateral, mut up, mut forward] = body;
+        let angle = i32::from(self.spin_raw);
+        rotate(&mut lateral, &mut forward, angle);
+        rotate(&mut lateral, &mut up, angle);
+        [lateral, up, forward]
+    }
 }
 
 #[cfg(test)]
@@ -145,6 +157,29 @@ mod tests {
         for row in 0..3 {
             for column in 0..3 {
                 assert!((basis[row][column] - expected[row][column]).abs() < 1e-6);
+            }
+        }
+    }
+
+    #[test]
+    fn record_basis_turns_the_body_rows_as_the_float_orientation_does() {
+        const ONE: [[i32; 3]; 3] = [[i32::MAX, 0, 0], [0, i32::MAX, 0], [0, 0, i32::MAX]];
+        for spin_raw in [0_u16, 0x1234, 0x4000, 0x9abc] {
+            let frame = PlayerShieldFrame {
+                spin_raw,
+                retail_tick: 0,
+                damage_flash_level: 0,
+            };
+            let basis = frame.basis_q31(ONE);
+            let float = frame.orientation(orientation_from_ypr(0.0, 0.0, 0.0));
+            for row in 0..3 {
+                for column in 0..3 {
+                    let integer = f64::from(basis[column][row]) / 2_147_483_648.0;
+                    assert!(
+                        (integer as f32 - float[row][column]).abs() < 1e-3,
+                        "spin {spin_raw:#x} [{row}][{column}]"
+                    );
+                }
             }
         }
     }

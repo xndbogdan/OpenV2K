@@ -1578,6 +1578,10 @@ fn draw_mind_ball(
             retail_tick as i32,
         )
         .with_view(camera.into())
+        .with_native_external_frame(
+            ExternalFrameMode::Raw,
+            native_actor_frame(native_viewport, position_raw, instance.basis),
+        )
         .draw_linked(
             MIND_BALL_MODEL_ID,
             instance.orientation(),
@@ -14261,6 +14265,7 @@ fn draw_gameplay_world(
                     // The aura's root test (below) needs the raw origin after
                     // the player adapter's mutable pass; retain it up front.
                     let player_position_raw = player.position_raw();
+                    let player_basis = player_body_basis(player_craft, player);
                     let resolved = player
                         .model_index
                         .or(player_model_id)
@@ -14385,6 +14390,18 @@ fn draw_gameplay_world(
                                     .with_submission_buffer(&mut model_submissions)
                                     .with_view(camera.into())
                                     .with_shade_shift(player_shade_shift.unwrap_or(0))
+                                    .with_native_external_frame(
+                                        ExternalFrameMode::Raw,
+                                        native_actor_frame(
+                                            native_viewport,
+                                            player_position_raw,
+                                            shield.basis_q31([
+                                                player_basis.lateral,
+                                                player_basis.up,
+                                                player_basis.forward,
+                                            ]),
+                                        ),
+                                    )
                                     .draw_linked(
                                         PLAYER_SHIELD_MODEL_ID,
                                         shield.orientation(player_orientation),
@@ -14867,7 +14884,10 @@ fn draw_gameplay_world(
         camera,
         Some(terrain_lights),
         world_fx,
+        em,
         retail_tick,
+        native_viewport,
+        root_lens,
     );
 
     draw_attached_particle_models(
@@ -15412,7 +15432,10 @@ fn render_opening_cinematic(
         camera,
         Some(terrain_lights),
         world_fx,
+        entities,
         retail_tick,
+        native_viewport,
+        root_lens,
     );
 
     if let Some(terrain) = cache.terrain() {
@@ -15726,6 +15749,14 @@ fn draw_targetter_overlay(
                     let scale_raw = targetter_model_scale_raw(active_model.collision_radius_raw);
                     vars.dynamic[1] = i32::from(scale_raw);
                     vars.dynamic[2] = i32::from(health_channel);
+                    let native = match target.physical_body_basis_q31() {
+                        RetailRuntimeValue::Known(basis) => native_actor_frame(
+                            native_viewport,
+                            target.position_raw(),
+                            targetter.ring_basis_q31([basis.lateral, basis.up, basis.forward]),
+                        ),
+                        RetailRuntimeValue::Unresolved => None,
+                    };
                     ModelTreeRenderer::new_world(
                         renderer,
                         cache,
@@ -15735,6 +15766,7 @@ fn draw_targetter_overlay(
                         retail_tick as i32,
                     )
                     .with_view(camera.into())
+                    .with_native_external_frame(ExternalFrameMode::Raw, native)
                     .draw_linked(
                         ring.model_id,
                         orientation,
@@ -15781,6 +15813,19 @@ fn draw_targetter_overlay(
             return;
         }
     }
+    // 44DB10's record: the owner's `+0x0C` rows, or 44DF00's ground basis.
+    let owner = player_body_basis(player_craft, player);
+    let basis = match (crosshair.kind, cache.terrain()) {
+        (TargetterCrosshairKind::Terrain, Some(terrain)) => {
+            v2k_game::targetter::terrain_crosshair_basis_q31(
+                terrain,
+                crosshair.position_raw,
+                owner.forward,
+            )
+        }
+        _ => [owner.lateral, owner.up, owner.forward],
+    };
+    let native = native_actor_frame(native_viewport, crosshair.position_raw, basis);
     let position = crosshair
         .position_raw
         .map(|component| f32::from(component) / 256.0);
@@ -15793,6 +15838,7 @@ fn draw_targetter_overlay(
         retail_tick as i32,
     )
     .with_view(camera.into())
+    .with_native_external_frame(ExternalFrameMode::Raw, native)
     .draw_linked(
         crosshair.model_id,
         orientation,
@@ -16166,6 +16212,10 @@ fn draw_hive_wreck_rings(
             retail_tick as i32,
         )
         .with_view(camera.into())
+        .with_native_external_frame(
+            ExternalFrameMode::Raw,
+            native_actor_frame(native_viewport, ring.position_raw, ring.basis_q31()),
+        )
         .draw_linked(
             HIVE_WRECK_RING_MODEL_ID,
             ring.orientation(),
@@ -16246,6 +16296,10 @@ fn draw_mind_control_reticle(
             retail_tick as i32,
         )
         .with_view(camera.into())
+        .with_native_external_frame(
+            ExternalFrameMode::Raw,
+            native_actor_frame(native_viewport, point.position_raw, point.basis),
+        )
         .draw_linked(
             RETICLE_MODEL_ID,
             point.orientation(),
@@ -16267,13 +16321,39 @@ fn draw_exploding_rings(
     camera: &Camera,
     terrain_lights: Option<&v2k_render::TerrainLightWindow>,
     world_fx: &WorldFx,
+    entities: &EntityManager,
     retail_tick: u32,
+    native_viewport: Option<v2k_game::native_model_frame::NativeWorldViewport>,
+    root_lens: Option<[i32; 6]>,
 ) {
     let orientation = non_player_model_orientation(0.0);
     for ring in world_fx.exploding_rings() {
         if cache.global_model(ring.model_id).is_none() {
             continue;
         }
+        // The ring is its Type60 body, drawn as `FUN_004138F0` draws an
+        // actor: the root test on its wrapped origin, then its integer frame.
+        let body = entities
+            .iter_all()
+            .find(|entity| entity.id == ring.associated_entity_id());
+        let origin_raw = body.map_or_else(
+            || v2k_game::entity::world_position_raw(ring.position),
+            |body| body.position_raw(),
+        );
+        if let Some(viewport) = native_viewport {
+            let point = viewport.actor_origin_view(origin_raw);
+            if !world_model_root_in_view(cache, ring.model_id, point, root_lens) {
+                continue;
+            }
+        }
+        let native = match body.map(|body| body.physical_body_basis_q31()) {
+            Some(RetailRuntimeValue::Known(basis)) => native_actor_frame(
+                native_viewport,
+                origin_raw,
+                [basis.lateral, basis.up, basis.forward],
+            ),
+            _ => None,
+        };
         let draw_position = camera_relative(camera, ring.position);
         ModelTreeRenderer::new_world(
             renderer,
@@ -16289,6 +16369,7 @@ fn draw_exploding_rings(
             cache.terrain(),
             terrain_lights,
         ))
+        .with_native_external_frame(ExternalFrameMode::Raw, native)
         .draw_linked(
             ring.model_id,
             orientation,
@@ -16334,13 +16415,22 @@ fn draw_attached_particle_models(
         if cache.global_model(attached.model_id).is_none() {
             continue;
         }
+        let origin_raw = v2k_game::entity::world_position_raw(attached.position);
         if let Some(viewport) = native_viewport {
-            let point =
-                viewport.actor_origin_view(v2k_game::entity::world_position_raw(attached.position));
+            let point = viewport.actor_origin_view(origin_raw);
             if !world_model_root_in_view(cache, attached.model_id, point, root_lens) {
                 continue;
             }
         }
+        // 442CB0's record carries the owner's `+0x0C` matrix.
+        let native = match owner.physical_body_basis_q31() {
+            RetailRuntimeValue::Known(basis) => native_actor_frame(
+                native_viewport,
+                origin_raw,
+                [basis.lateral, basis.up, basis.forward],
+            ),
+            RetailRuntimeValue::Unresolved => None,
+        };
         let mut vars = AnimVars::default();
         vars.dynamic[1] = i32::from(attached.fade_raw);
         ModelTreeRenderer::new_world(
@@ -16357,6 +16447,7 @@ fn draw_attached_particle_models(
             cache.terrain(),
             Some(terrain_lights),
         ))
+        .with_native_external_frame(ExternalFrameMode::Raw, native)
         .draw_linked(
             attached.model_id,
             orientation,
@@ -19433,19 +19524,26 @@ fn draw_authored_sky_model(
         return;
     };
     let x = camera.position[0] * 0.5;
-    for draw_x in [x, x - 128.0] {
-        // `FUN_0042F270` tests each copy through `FUN_00465840`; the port
-        // gates each on its wrapped raw origin with the sky model's radius.
-        // The radius (32256 raw units) dwarfs every camera-relative offset,
-        // so reachable poses always pass; the gate guards only the absurd.
-        if let Some(viewport) = native_viewport {
-            let origin_raw = [
-                (draw_x * 256.0).round() as i32 as i16,
-                0,
-                (camera.position[2] * 256.0).round() as i32 as i16,
-            ];
-            let point = viewport.actor_origin_view(origin_raw);
-            if !world_model_root_in_view(cache, model_id, point, root_lens) {
+    for (copy, draw_x) in [x, x - 128.0].into_iter().enumerate() {
+        // `FUN_0042F270`'s record: an identity basis at the camera's X less
+        // half of it (less 0x8000 for the second copy), Y 0 and the camera's
+        // Z, dwords it does not wrap. Each copy takes `FUN_00465840`'s test.
+        let native = native_viewport.map(|viewport| {
+            let [camera_x, _, camera_z] = viewport.origin_raw;
+            let x = camera_x
+                .wrapping_sub(camera_x >> 1)
+                .wrapping_sub(if copy == 0 { 0 } else { 0x8000 });
+            (
+                v2k_game::native_model_frame::NativeModelFrame::from_world_point(
+                    viewport,
+                    [x, 0, camera_z],
+                    [[i32::MAX, 0, 0], [0, i32::MAX, 0], [0, 0, i32::MAX]],
+                ),
+                viewport,
+            )
+        });
+        if let Some((frame, _)) = &native {
+            if !world_model_root_in_view(cache, model_id, frame.origin_view_raw, root_lens) {
                 continue;
             }
         }
@@ -19458,6 +19556,7 @@ fn draw_authored_sky_model(
             retail_tick as i32,
         )
         .with_view(camera.into())
+        .with_native_external_frame(ExternalFrameMode::Raw, native)
         .draw_static(
             model_id,
             orientation_from_ypr(0.0, 0.0, 0.0),
@@ -19638,7 +19737,9 @@ fn draw_player_craft(
     )
     .with_submission_buffer(submissions)
     .with_view(camera.into())
-    .with_shade_shift(shade_shift);
+    .with_shade_shift(shade_shift)
+    // 4138F0's integer frame; the emitter presentation below owns it instead.
+    .with_native_external_frame(ExternalFrameMode::Raw, native.clone());
     if let (Some((frame, viewport)), Some(descriptor), Some(root_model)) =
         (native, descriptor, cache.global_model(model_id))
     {
@@ -20129,6 +20230,27 @@ fn menu_prop_root_in_view(
         model.radius,
         [focal_x, focal_y, width, height, centre[0], centre[1]],
     )
+}
+
+/// `FUN_00465870`'s integer frame for a world draw record: its wrapped raw
+/// origin and Q31 rows through the retained viewport. Without a viewport
+/// (Free) the draw keeps the float scene pose.
+fn native_actor_frame(
+    viewport: Option<v2k_game::native_model_frame::NativeWorldViewport>,
+    origin_raw: [i16; 3],
+    axes_q31: [[i32; 3]; 3],
+) -> Option<(
+    v2k_game::native_model_frame::NativeModelFrame,
+    v2k_game::native_model_frame::NativeWorldViewport,
+)> {
+    viewport.map(|viewport| {
+        (
+            v2k_game::native_model_frame::NativeModelFrame::from_actor(
+                viewport, origin_raw, axes_q31,
+            ),
+            viewport,
+        )
+    })
 }
 
 /// `FUN_00465870`'s root test for a world model (an actor through
