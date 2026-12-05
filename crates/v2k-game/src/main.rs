@@ -9336,7 +9336,8 @@ fn run_game(
                                     }
                                     if let Some(surface_effect) = update.surface_effect {
                                         // FUN_00440E80 runs synchronously inside the
-                                        // type-46 callback from the pre-force craft pose.
+                                        // type-46 callback: Hover's after its lift
+                                        // (Sub-C), Fly's before its forces.
                                         // The emitted class-19 probe then participates in
                                         // this frame's ordinary particle traversal below.
                                         world_fx.emit_player_surface_effect_raw(

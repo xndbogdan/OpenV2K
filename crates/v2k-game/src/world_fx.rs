@@ -3264,8 +3264,9 @@ impl WorldFx {
     ///
     /// Above the static sea word this creates one invisible class-19 probe.
     /// At or below it, retail substitutes a strength-scaled class-44 spray.
-    /// Both branches consume the pre-force pose captured by the controller;
-    /// later gravity, drag, and position integration must not leak into it.
+    /// Both branches consume the pose the controller captured (Hover's after
+    /// its lift, Fly's before its forces); later gravity, drag, and position
+    /// integration must not leak into it.
     pub fn emit_player_surface_effect_raw(
         &mut self,
         emission: PlayerSurfaceEffectEmission,
@@ -4533,18 +4534,17 @@ impl WorldFx {
             }
         }
 
-        let position_raw = world_position_to_raw(particle.position);
-        let surface_raw =
-            bilinear_terrain_height_raw(context.terrain, position_raw[0], position_raw[2]);
-        let radius_raw = particle.collision_radius_raw as i32;
-        if i32::from(position_raw[1]) - radius_raw <= i32::from(surface_raw) {
+        // 0044051A's coarse band, then the bilinear test; the callback gets
+        // 43DB60's height.
+        if virus_projectile::mode_three_touches_ground(context.terrain, particle) {
+            let position_raw = world_position_to_raw(particle.position);
             let material_code =
                 nearest_material_code_raw(context.terrain, position_raw[0], position_raw[2]);
             let selector = context.ground_response_selectors[usize::from(material_code)];
             self.emit_player_surface_probe_response(
                 particle,
                 selector,
-                surface_raw,
+                particle_ground_response_raw(context.terrain, particle),
                 context,
                 birth_context,
             );

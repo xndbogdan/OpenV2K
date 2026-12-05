@@ -14783,18 +14783,6 @@ impl EntityManager {
                         hover_physics.environment_flags_at_type_record_0xc0
                     }
                     VehicleFrameForces::Hover(frame) => {
-                        if player.active {
-                            outcome.surface_effect = Some(PlayerSurfaceEffectEmission {
-                                position_raw: emitter_position_raw,
-                                velocity_raw: emitter_velocity_raw,
-                                lateral_q31: frame.basis.lateral,
-                                up_q31: frame.basis.up,
-                                forward_q31: frame.basis.forward,
-                                strength_raw: 1000,
-                                owner_entity_id: player.id,
-                            });
-                        }
-
                         // Sub-C byte 13 moves only the terrain/wave probe 200 raw
                         // units down the previous-frame body-up axis. Arithmetic
                         // narrows to signed words before the toroidal lookup.
@@ -14838,6 +14826,20 @@ impl EntityManager {
                             hover_physics.lift,
                             frame.basis,
                         );
+                        // 00444EAE: the emitter reads the body's position and
+                        // velocity after Sub-C, so a craft that has just settled
+                        // births its probe with the fall already cancelled.
+                        if player.active {
+                            outcome.surface_effect = Some(PlayerSurfaceEffectEmission {
+                                position_raw,
+                                velocity_raw,
+                                lateral_q31: frame.basis.lateral,
+                                up_q31: frame.basis.up,
+                                forward_q31: frame.basis.forward,
+                                strength_raw: 1000,
+                                owner_entity_id: player.id,
+                            });
+                        }
                         apply_horizontal_velocity_raw(
                             hover_physics,
                             frame.target_speed_raw,

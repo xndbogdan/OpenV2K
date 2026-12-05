@@ -397,6 +397,11 @@ wind/drag callback follow, then `FUN_00412DA0` integrates signed 8.8 position wo
 This is the specialized player `FUN_00444CF0` path: direct disassembly calls
 Sub-C at `0x444DE0`, Sub-B at `0x444EF1`, and Sub-A at `0x444F30`. Generic
 entity callbacks do call A before B, but they are not the player's Hover path.
+Between C and B, while the craft is active, it calls the surface emitter
+`FUN_00440E80` (`0x444EAE`) with the body's position, velocity and basis as
+Sub-C left them: on the pass the lift stops a fall, the class-19 probe is
+born with the fall already cancelled. Fly (`FUN_00445310`) calls it
+(`0x4455F2`) before its lift (`FUN_004185C0`, `FUN_0041A690`).
 
 #### Submerged VTOL-to-Hover launch ordering (resolved 2026-07-30)
 
