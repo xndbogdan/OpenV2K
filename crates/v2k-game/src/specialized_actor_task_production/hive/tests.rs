@@ -1141,12 +1141,29 @@ fn world32_hive_births_type81_through_the_type10_family_constructor() {
     ));
 }
 
-/// A latched Sub-N `+44`: the walk's own blast (which reaches the Hive too),
-/// and the Hive dying by the next walk.
+/// A latched Sub-N `+44`: the walk's own blast (which reaches the Hive too,
+/// killing it there with its own burst and blast), and the Hive dying by the
+/// next walk.
 #[v2k_test_support::retail_test]
 fn a_forced_hive_death_blasts_then_dies_on_the_next_walk() {
     let mut f = Fixture::new();
     f.aborted = false;
+    // The blast kills the Hive, whose own 425F60 blast from its centre would
+    // reach this fixture's inactive, ownerless Type47: keep the lane isolated.
+    let at = f.manager.entity_mut(f.hive).unwrap().position_raw();
+    let far = [at[0].wrapping_add(0x4000), at[1], at[2]];
+    let type47s: Vec<u32> = f
+        .manager
+        .iter_all()
+        .filter(|entity| entity.entity_type == 47)
+        .map(|entity| entity.id)
+        .collect();
+    for id in type47s {
+        f.manager
+            .entity_mut(id)
+            .unwrap()
+            .set_motion_raw(far, [0; 3]);
+    }
     f.tick_playing(20_000);
     let hive = f.manager.entity_mut(f.hive).unwrap();
     let RetailRuntimeValue::Known(Some(sub_n)) = &mut hive.sub_n_runtime else {

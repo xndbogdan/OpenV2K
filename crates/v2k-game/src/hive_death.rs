@@ -96,8 +96,8 @@ pub fn hive_death_radial_template(hive_entity_id: u32) -> RadialDamageTemplate {
     }
 }
 
-/// `FUN_00440950` scatter/surface burst after `FUN_00425790`. Nested
-/// `FUN_004566E0` world radial stays with the projectile/abort host.
+/// `FUN_00440950` scatter/surface burst after `FUN_00425790`, for owners that
+/// cannot yet run the nested `FUN_004566E0` world radial with it.
 pub fn emit_hive_dying_surface_burst(
     world_fx: &mut crate::world_fx::WorldFx,
     position_raw: [i16; 3],
@@ -467,6 +467,9 @@ pub struct HiveDeathBlastFrame<'a> {
         &'a mut crate::specialized_actor_task_production::SpecializedActorTaskScheduler,
     pub notifications: &'a mut crate::gameplay_notifications::GameplayNotifications,
     pub retail_tick: u32,
+    /// The terminals already in progress around this blast; a Hive killed
+    /// inside another radial inherits that radial's list.
+    pub active_terminal_calls: Vec<crate::intro2_radial::Intro2RadialTerminalCall>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -493,6 +496,7 @@ pub(crate) fn apply_hive_death_burst_and_radial(
         actor_tasks,
         notifications,
         retail_tick,
+        active_terminal_calls,
     } = frame;
     let source_extent_raw = cache
         .global_model(blast.model_after)
@@ -528,7 +532,7 @@ pub(crate) fn apply_hive_death_burst_and_radial(
         crate::specialized_actor_task_production::PlayingRadialFrame {
             resources: cache,
             static_damage,
-            active_terminal_calls: Vec::new(),
+            active_terminal_calls,
             entities,
             player_hull,
             extra_lives,

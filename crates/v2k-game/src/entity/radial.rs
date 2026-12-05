@@ -47,7 +47,8 @@ pub struct DynamicRadialApplied {
     /// requested.
     pub accepted_targets: usize,
     pub sounds: Vec<DynamicRadialSound>,
-    /// Hive67 lethal follow-ups for the caller's `FUN_00440950` burst.
+    /// Hive67 lethal follow-ups: the caller runs each Hive's `FUN_00440950`
+    /// burst and `FUN_004566E0` radial before the next target.
     pub hive_dying_bursts: Vec<HiveDyingBurst>,
     /// `FUN_00414E90`'s kind 9 for peers' bodies: id, amount, attacker type.
     pub peer_damage: Vec<(u32, u16, u16)>,

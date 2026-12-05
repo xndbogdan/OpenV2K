@@ -465,10 +465,10 @@ fn world_complete_stats(
     )
 }
 
-/// Shared `FUN_00440950` burst then `FUN_004566E0` static-then-dynamic radial.
-/// Deferred until after the particle traversal so the cache borrow matches the
-/// player-wreck helper. Dying-slot-0 `FUN_004260F0` keeps shared `FUN_0041BEB0`
-/// and ramps the Sub-K bound u16 on the wreck.
+/// Shared `FUN_00440950` burst then `FUN_004566E0` static-then-dynamic radial,
+/// run at the hit inside `FUN_00425790` -> `FUN_00425F60`, so their draws and
+/// damage fall between the remaining particles'. Dying-slot-0 `FUN_004260F0`
+/// keeps shared `FUN_0041BEB0` and ramps the Sub-K bound u16 on the wreck.
 struct OrdinaryHiveDeathFrame<'a> {
     entities: &'a mut EntityManager,
     cache: &'a mut v2k_game::resource_cache::ResourceCache,
@@ -8525,7 +8525,6 @@ fn run_game(
                     .collect::<Vec<_>>();
                 let em = entity_manager.as_mut().unwrap();
                 em.advance_environment_frame(&mut world_fx, elapsed_micros);
-                let mut pending_hive_death_effects = None;
                 let mut static_damage_explosion_lights = Vec::new();
                 // Mouse motion and wheel notches since the previous reader
                 // call, which consumes them all at once.
@@ -11054,7 +11053,22 @@ fn run_game(
                                         retail_tick as i32,
                                         world_fx,
                                     );
-                                    pending_hive_death_effects = Some(started);
+                                    apply_ordinary_hive_death_burst_and_radial(
+                                        OrdinaryHiveDeathFrame {
+                                            extra_lives: RetailRuntimeValue::Known(
+                                                player_campaign_progress.extra_lives(),
+                                            ),
+                                            entities: em,
+                                            cache,
+                                            world_fx,
+                                            static_damage,
+                                            player_hull: &mut player_hull,
+                                            actor_tasks: &mut specialized_actor_tasks,
+                                            notifications: &mut gameplay_notifications,
+                                            retail_tick,
+                                        },
+                                        started,
+                                    );
                                 }
                                 format!("{outcome:?}")
                             }
@@ -11156,24 +11170,6 @@ fn run_game(
                 );
                 // 456BD0's countdown ages here, after the particle step.
                 gameplay_notifications.age_meltdown(elapsed_micros);
-                if let Some(started) = pending_hive_death_effects {
-                    apply_ordinary_hive_death_burst_and_radial(
-                        OrdinaryHiveDeathFrame {
-                            extra_lives: RetailRuntimeValue::Known(
-                                player_campaign_progress.extra_lives(),
-                            ),
-                            entities: em,
-                            cache: &mut session.cache,
-                            world_fx: &mut world_fx,
-                            static_damage: &mut static_damage,
-                            player_hull: &mut player_hull,
-                            actor_tasks: &mut specialized_actor_tasks,
-                            notifications: &mut gameplay_notifications,
-                            retail_tick,
-                        },
-                        started,
-                    );
-                }
                 for impact in outcome.primary_impacts {
                     if !matches!(impact, PrimaryImpact::StaticTile(_)) {
                         log!("Primary impact: {impact:?}");

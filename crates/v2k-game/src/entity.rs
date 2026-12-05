@@ -868,7 +868,7 @@ pub enum CheckedProjectileDamageOutcome {
     /// Level-1 Hive lethal entity transition: health 0, dying slot 3/model 343,
     /// class-46 variant 1. Shared `FUN_0041BEB0` continues on the wreck
     /// because dying-slot-0 `FUN_004260F0` calls it; Sub-K ramps the bound
-    /// u16 on detailed ticks. Burst/radial follow on the host. Slot 0 is
+    /// u16 on detailed ticks. The host runs burst/radial within the hit. Slot 0 is
     /// `FUN_00401020`-reallocated onto that dying tick.
     HiveDeathStarted(CheckedProjectileHiveDeathStarted),
     Unresolved {
@@ -877,8 +877,8 @@ pub enum CheckedProjectileDamageOutcome {
     },
 }
 
-/// Committed Level-1 Hive lethal entity writes. The host then owns the shared
-/// burst and radial. `FUN_004260F0` keeps the shared `FUN_0041BEB0` program.
+/// Committed Level-1 Hive lethal entity writes. The host runs the shared
+/// burst and radial within the same hit. `FUN_004260F0` keeps the shared `FUN_0041BEB0` program.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CheckedProjectileHiveDeathStarted {
     pub target_id: u32,
@@ -9681,8 +9681,8 @@ impl EntityManager {
     /// transition (health 0, authored dying slot 3, class-46 variant 1).
     /// The shared live Sub-N controller owns protection and restores each
     /// Hive's authored health after its own hostile-clear grace period.
-    /// Surface burst and radial are the host's later `FUN_00440950` /
-    /// `FUN_004566E0` owners. Dying-slot-0 `FUN_004260F0` calls shared
+    /// Surface burst and radial are the host's `FUN_00440950` /
+    /// `FUN_004566E0` owners, within the same hit. Dying-slot-0 `FUN_004260F0` calls shared
     /// `FUN_0041BEB0` and ramps the Sub-K bound u16. `FUN_00425F60`
     /// `FUN_00401020`-publishes that slot-0 wrapper after clearing slots 2
     /// and 1.

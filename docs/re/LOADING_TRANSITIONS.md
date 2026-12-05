@@ -1026,10 +1026,11 @@ helper is now reusable without the player-only cue.
 
 The projectile owner now commits the planned entity writes: health 0, dying
 slot 3/model 343, and class-46 variant 1, and keeps the shared `FUN_0041BEB0`
-program on the wreck because dying-slot-0 `FUN_004260F0` calls it. The host then
-emits shared `FUN_00440950` scatter/surface (no
-player-wreck second sound) and `FUN_004566E0` static-then-dynamic radial with
-template `0x004C9748`. Dying-slot-0 `FUN_004260F0` ramps the Sub-K bound u16
+program on the wreck because dying-slot-0 `FUN_004260F0` calls it. Within the
+same hit (`FUN_00425F60`, before the next particle) the host emits shared
+`FUN_00440950` scatter/surface (no player-wreck second sound) and
+`FUN_004566E0` static-then-dynamic radial with template `0x004C9748`.
+Dying-slot-0 `FUN_004260F0` ramps the Sub-K bound u16
 (`elapsed_us >> 8`, cap `0xD000`); live `FUN_00425EA0` writes that word from a
 sine of Sub-K `+0x08`. Type 67 Sub-K `[1, 0]` binds that word through
 `FUN_0040a950(entity, 1)` into the model-callback word bank

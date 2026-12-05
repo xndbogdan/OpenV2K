@@ -103,12 +103,15 @@ Shared Type17 contact delivers its collision packet to the actor only after
 the static result returns; a filtered-zero fuel hit is not an unsupported-kind
 failure. This closes the world20 native spider's reached fuel-contact branch.
 
-Playing still queues its hive-death burst and radial until particle traversal
-finishes. That helper observes the committed traversal journal, but this does
-not establish retail's exact interleaving: a static write from a particle after
-the lethal hive hit can precede the deferred radial in the port. This existing
-queued hive boundary is separate from the synchronous static/F800 overlay and
-the mutable Intro2 host; shared Type17 hit callbacks do not scan static terrain.
+Playing runs a Hive's death burst and radial inside the hit that kills it
+(`FUN_00425790` -> `FUN_00425F60`), so its static writes, draws and damage fall
+before the next particle's, as in retail. A radial, a Playing pair contact or
+an attached particle that kills a Hive runs them the same way, before the next
+target or contact. A Hive killed in a cinematic world, as a capture
+destination or by the Main Base abort's Type61 radial still gets only the burst
+(an Intro2 particle kill not even that): those owners do not yet carry the
+static damage, task and player context the nested radial needs. Shared Type17
+hit callbacks do not scan static terrain.
 
 Accepted kind-0 hits enter the cell-keyed FIFO used by `FUN_004281A0`:
 

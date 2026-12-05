@@ -56,6 +56,8 @@ pub enum PlayingRadialBlock {
     Native(DynamicRadialLiveBlock),
     Retained(DynamicRadialUnresolved),
     Player(PlayerRadialBlock),
+    /// A Hive this radial killed stopped in its own burst and radial.
+    HiveDeath(Box<crate::hive_death::HiveDeathBlastReport>),
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -85,7 +87,7 @@ impl SpecializedActorTaskScheduler {
         } = frame;
         let mut outcome = PlayingRadialOutcome::default();
         let mut current = entities.retail_live_order_ids().next();
-        while let Some(id) = current {
+        'targets: while let Some(id) = current {
             let entity = entities.iter_all().find(|entity| entity.id == id).unwrap();
             if entities.player().is_some_and(|player| player.id == id) {
                 match player::apply_player_radial_target(
@@ -321,6 +323,34 @@ impl SpecializedActorTaskScheduler {
                         for (id, amount, attacker_type) in applied.peer_damage {
                             world_fx.send_network_damage(id, amount, attacker_type);
                         }
+                        // 425790 -> 425F60: a Hive this hit killed bursts and
+                        // runs its own radial now, before the next target.
+                        for burst in applied.hive_dying_bursts {
+                            let report = crate::hive_death::apply_hive_death_burst_and_radial(
+                                crate::hive_death::HiveDeathBlastFrame {
+                                    entities,
+                                    cache: resources,
+                                    world_fx,
+                                    static_damage,
+                                    player_hull,
+                                    extra_lives,
+                                    actor_tasks: self,
+                                    notifications,
+                                    retail_tick,
+                                    active_terminal_calls: active_terminal_calls.clone(),
+                                },
+                                crate::hive_death::HiveDeathBlast {
+                                    target_id: burst.entity_id,
+                                    position_raw: burst.position_raw,
+                                    model_after: burst.dying_model,
+                                },
+                            );
+                            if report.static_outcomes.is_err() || report.dynamic.blocked.is_some() {
+                                outcome.blocked =
+                                    Some(PlayingRadialBlock::HiveDeath(Box::new(report)));
+                                break 'targets;
+                            }
+                        }
                     }
                     Err(block) => {
                         outcome.blocked = Some(PlayingRadialBlock::Retained(block));
@@ -466,6 +496,55 @@ impl DynamicRadialLiveCallbacks for PlayingNativeCallbacks<'_> {
             crate::entity::DynamicRadialLiveBlockReason,
         >,
     > {
+        // 425790 -> 425F60: the Hive bursts and runs its own radial within
+        // the hit that killed it.
+        if kind == crate::hive_controller::HIVE_ENTITY_TYPE {
+            let Some(dying_model) = entities
+                .entity_mut(id)
+                .and_then(|entity| entity.apply_hive_dying_initializer())
+            else {
+                return Some(Err(
+                    crate::entity::DynamicRadialLiveBlockReason::UnsupportedDeath {
+                        entity_type: kind,
+                        alternate_class: Some(46),
+                    },
+                ));
+            };
+            let position_raw = entities
+                .entity_mut(id)
+                .map(|entity| entity.position_raw())?;
+            let report = crate::hive_death::apply_hive_death_burst_and_radial(
+                crate::hive_death::HiveDeathBlastFrame {
+                    entities,
+                    cache: self.resources,
+                    world_fx,
+                    static_damage: self.static_damage,
+                    player_hull: self.player_hull,
+                    extra_lives: self.extra_lives,
+                    actor_tasks: self.scheduler,
+                    notifications,
+                    retail_tick,
+                    active_terminal_calls: self.active_terminal_calls.to_vec(),
+                },
+                crate::hive_death::HiveDeathBlast {
+                    target_id: id,
+                    position_raw,
+                    model_after: dying_model,
+                },
+            );
+            return Some(
+                if report.static_outcomes.is_err() || report.dynamic.blocked.is_some() {
+                    Err(crate::entity::DynamicRadialLiveBlockReason::HiveDeath(
+                        Box::new(report),
+                    ))
+                } else {
+                    Ok(crate::live_actor_checked_damage::LiveActorDeathResult {
+                        returned_nonzero: true,
+                        publication: None,
+                    })
+                },
+            );
+        }
         // The Queen's alternate class67 reinstalls her, dying.
         if kind == 110 && entities.native_class0_allocation_authenticates(id) {
             return Some(

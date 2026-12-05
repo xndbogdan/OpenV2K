@@ -155,6 +155,7 @@ pub(super) fn run_hive_walk_death(
             actor_tasks: scheduler,
             notifications,
             retail_tick,
+            active_terminal_calls: Vec::new(),
         },
         crate::hive_death::HiveDeathBlast {
             target_id: hive_id,

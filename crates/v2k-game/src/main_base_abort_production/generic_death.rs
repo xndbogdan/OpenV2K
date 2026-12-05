@@ -68,6 +68,7 @@ pub(crate) fn run_generic_death(
                 actor_tasks: scheduler,
                 notifications,
                 retail_tick,
+                active_terminal_calls: Vec::new(),
             },
             death.blast,
         );

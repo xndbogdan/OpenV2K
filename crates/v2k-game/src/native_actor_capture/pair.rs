@@ -76,6 +76,8 @@ impl PlayingPlayerContact<'_> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NativeCaptorPairBlock {
     Runtime(&'static str),
+    /// A Hive this contact killed stopped in its own burst and radial.
+    HiveDeath(Box<crate::hive_death::HiveDeathBlastReport>),
     /// The possessed body's checked collision damage or its death stopped.
     PossessedDamage(String),
     /// The Autobot's checked hit or its class11 death stopped.
@@ -2761,7 +2763,10 @@ fn apply_pair_checked_damage(
         return Ok(());
     }
     if kind == 67 {
-        let resources = &*frame.resources;
+        let resources = &mut *frame.resources;
+        let static_damage = &mut *frame.static_damage;
+        let scheduler = &mut *frame.actor_tasks;
+        let retail_tick = frame.retail_tick;
         let sea_level_raw = resources
             .terrain()
             .and_then(|terrain| terrain.water_enabled().then(|| terrain.sea_level_raw()));
@@ -2779,11 +2784,41 @@ fn apply_pair_checked_damage(
                     retail_tick: frame.retail_tick,
                 }),
             },
-            |manager, world_fx, _| {
+            |manager, world_fx, feedback| {
                 let dying_model = manager
                     .entity_mut(target)
                     .and_then(|entity| entity.apply_hive_dying_initializer())
                     .ok_or(NativeCaptorPairBlock::Runtime("hive dying initializer"))?;
+                // 425F60 bursts and runs the Hive's own radial within this hit.
+                if let Some(player) = playing_player {
+                    let position_raw = actor(manager, target)?.position_raw();
+                    let report = crate::hive_death::apply_hive_death_burst_and_radial(
+                        crate::hive_death::HiveDeathBlastFrame {
+                            entities: manager,
+                            cache: resources,
+                            world_fx,
+                            static_damage,
+                            player_hull: player.hull,
+                            extra_lives: player.extra_lives,
+                            actor_tasks: scheduler,
+                            notifications: crate::live_actor_checked_damage::death_sink(feedback),
+                            retail_tick,
+                            active_terminal_calls: Vec::new(),
+                        },
+                        crate::hive_death::HiveDeathBlast {
+                            target_id: target,
+                            position_raw,
+                            model_after: dying_model,
+                        },
+                    );
+                    if report.static_outcomes.is_err() || report.dynamic.blocked.is_some() {
+                        return Err(NativeCaptorPairBlock::HiveDeath(Box::new(report)));
+                    }
+                    return Ok(crate::live_actor_checked_damage::LiveActorDeathResult {
+                        returned_nonzero: true,
+                        publication: None::<()>,
+                    });
+                }
                 let extent = resources
                     .global_model(dying_model)
                     .map(|model| model.radius)

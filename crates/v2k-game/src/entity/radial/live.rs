@@ -161,6 +161,8 @@ pub enum DynamicRadialLiveBlockReason {
     Class0(crate::class0_impact::Class0DeathBlock),
     /// The possessed body's death, which releases it.
     Possessed(crate::possession::live::PossessedContactBlock),
+    /// The Hive's own burst and radial, run within its death.
+    HiveDeath(Box<crate::hive_death::HiveDeathBlastReport>),
     UnsupportedDeath {
         entity_type: u32,
         alternate_class: Option<u32>,
