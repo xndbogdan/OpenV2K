@@ -9727,6 +9727,48 @@ fn run_game(
                     has_player = false;
                 }
 
+                // The walk's late visits, then FUN_00414990's deferred-destroy
+                // sweep, end FUN_00413500 before the static damage programs,
+                // the eye and the particles: no later phase sees a swept body.
+                // Snapshot claims were taken before the task pass, so a
+                // terminal Type-9 or worker owner cannot fall through to this neutral
+                // manager-wide Sub-I callback in the same frame.
+                em.advance_unclaimed_actor_animations(elapsed_micros, &actor_animation_claims);
+                // Player drops and Type17 missing-owner callbacks append
+                // Type93 after the child. Run its callback and Sub-J pose
+                // publication here, preserving the child's earlier carrying
+                // visit. Factory materialisers retain their existing late phase.
+                if let Some(terrain) = session.cache.terrain() {
+                    for (entity_id, reason) in em.update_late_tail_materialisers(
+                        v2k_game::entity::LateTailMaterialiserFrame {
+                            elapsed_micros,
+                            terrain,
+                            world_fx: &mut world_fx,
+                            scheduler: &mut specialized_actor_tasks,
+                            notifications: &mut gameplay_notifications,
+                            retail_tick,
+                        },
+                    ) {
+                        log!("Materialiser child {entity_id}: release blocked: {reason}");
+                    }
+                }
+                if let Err(block) = v2k_game::native_actor_capture::release_swept_captor_rows(
+                    em,
+                    &mut v2k_game::native_actor_capture::CaptureContext {
+                        resources: Some(&session.cache),
+                        tasks: &mut specialized_actor_tasks,
+                        world_fx: &mut world_fx,
+                        notifications: &mut gameplay_notifications,
+                        retail_tick,
+                        result_screen: v2k_game::main_base_type9_abort::MainBaseType9ResultScreenState::NotShown,
+                        hive_dying: Default::default(),
+                    },
+                ) {
+                    eprintln!("Swept captor's carried body: release blocked: {}", block.reason);
+                }
+                for entity_id in em.cleanup_pending_actor_deferred_destroys() {
+                    log!("Actor entity {entity_id}: deferred sweep complete");
+                }
                 // Live world uses V2000's +Z-forward, +X-screen-right camera.
                 // Free-fly only detaches the chase spring; it keeps the same
                 // view basis so F11 does not mirror left/right. Menus
@@ -10333,45 +10375,6 @@ fn run_game(
                     .explosion_lights
                     .extend(specialized_pass.explosion_lights);
 
-                // Snapshot claims were taken before the task pass, so a
-                // terminal Type-9 or worker owner cannot fall through to this neutral
-                // manager-wide Sub-I callback in the same frame.
-                em.advance_unclaimed_actor_animations(elapsed_micros, &actor_animation_claims);
-                // Player drops and Type17 missing-owner callbacks append
-                // Type93 after the child. Run its callback and Sub-J pose
-                // publication here, preserving the child's earlier carrying
-                // visit. Factory materialisers retain their existing late phase.
-                if let Some(terrain) = session.cache.terrain() {
-                    for (entity_id, reason) in em.update_late_tail_materialisers(
-                        v2k_game::entity::LateTailMaterialiserFrame {
-                            elapsed_micros,
-                            terrain,
-                            world_fx: &mut world_fx,
-                            scheduler: &mut specialized_actor_tasks,
-                            notifications: &mut gameplay_notifications,
-                            retail_tick,
-                        },
-                    ) {
-                        log!("Materialiser child {entity_id}: release blocked: {reason}");
-                    }
-                }
-                if let Err(block) = v2k_game::native_actor_capture::release_swept_captor_rows(
-                    em,
-                    &mut v2k_game::native_actor_capture::CaptureContext {
-                        resources: Some(&session.cache),
-                        tasks: &mut specialized_actor_tasks,
-                        world_fx: &mut world_fx,
-                        notifications: &mut gameplay_notifications,
-                        retail_tick,
-                        result_screen: v2k_game::main_base_type9_abort::MainBaseType9ResultScreenState::NotShown,
-                        hive_dying: Default::default(),
-                    },
-                ) {
-                    eprintln!("Swept captor's carried body: release blocked: {}", block.reason);
-                }
-                for entity_id in em.cleanup_pending_actor_deferred_destroys() {
-                    log!("Actor entity {entity_id}: deferred sweep complete");
-                }
                 let particle_snapshot = build_particle_callback_snapshot(
                     &session.cache,
                     em,
