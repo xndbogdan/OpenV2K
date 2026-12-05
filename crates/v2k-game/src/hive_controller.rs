@@ -25,8 +25,9 @@ pub const OBJECTIVE_STATE_BIT: u32 = 0x0100_0000;
 pub const HIVE_LOCKED_HEALTH_RAW: i32 = 1_000_000_000;
 pub const HIVE_CLEAR_GRACE_US: i32 = 2_000_000;
 
-/// Inputs for the post-player `1BEB0` wreck walk. The session abort byte
-/// (`456CB0`) selects direct retry; ordinary wreck suction also runs outside it.
+/// Inputs for the wreck's pull in `1BEB0`'s mouth walk. The session abort
+/// byte (`456CB0`) selects direct retry; ordinary wreck suction also runs
+/// outside it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HiveWreckPlayerContactFrame {
     pub elapsed_us: u32,

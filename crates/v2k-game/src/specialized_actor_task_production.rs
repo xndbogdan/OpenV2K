@@ -1307,6 +1307,10 @@ pub struct SpecializedActorTaskProductionPass {
     pub full_frame_flash: bool,
     /// A Hive's forced death completed the world (`FUN_004567B0`).
     pub hive_completion: bool,
+    /// What the Hives' mouth walks (`FUN_0041BEB0` from `41C54C`) did.
+    pub hive_mouth_events: Vec<crate::hive_mouth::HiveMouthEvent>,
+    /// A wreck's pull raised `FUN_00456D10`'s interior request.
+    pub hive_wreck_interior_request: bool,
 }
 
 impl SpecializedActorTaskProductionPass {
@@ -1325,6 +1329,8 @@ impl SpecializedActorTaskProductionPass {
         self.terrain_flash |= later.terrain_flash;
         self.full_frame_flash |= later.full_frame_flash;
         self.hive_completion |= later.hive_completion;
+        self.hive_mouth_events.extend(later.hive_mouth_events);
+        self.hive_wreck_interior_request |= later.hive_wreck_interior_request;
     }
 }
 
@@ -5250,6 +5256,8 @@ impl SpecializedActorTaskScheduler {
                     terrain_flash: false,
                     full_frame_flash: false,
                     hive_completion: false,
+                    hive_mouth_events: Vec::new(),
+                    hive_wreck_interior_request: false,
                 },
                 None,
             );
@@ -5272,6 +5280,7 @@ impl SpecializedActorTaskScheduler {
                     .map(|entity| entity.id)
                     .collect::<Vec<_>>();
                 for entity_id in ids {
+                    let mut newborns = Vec::new();
                     let hive_pass = hive::tick_hive_component(
                         manager,
                         entity_id,
@@ -5283,15 +5292,20 @@ impl SpecializedActorTaskScheduler {
                         retail_tick,
                         notification_phase,
                         main_base_abort_active,
-                        // No death branch runs without the level's terrain.
-                        &mut |_, _, _, _, _| {},
+                        // No death branch or mouth walk runs without the
+                        // level's terrain.
+                        &mut |step, _, _, _, _| {
+                            if let hive::HiveVisitStep::Mouth(born) = step {
+                                newborns.extend(born);
+                            }
+                        },
                     );
                     pass.terrain_changed |= hive_pass.terrain_changed;
                     self.record_hive_diagnostics(hive_pass.diagnostics);
                     self.owners.extend(
-                        hive_pass
-                            .newborn_owners
+                        newborns
                             .into_iter()
+                            .chain(hive_pass.newborn_owners)
                             .map(SpecializedActorTaskOwner::from),
                     );
                 }
@@ -5338,6 +5352,8 @@ impl SpecializedActorTaskScheduler {
         let mut terrain_changed = false;
         let mut closing_scene = None;
         let mut hive_completion = false;
+        let mut hive_mouth_events = Vec::new();
+        let mut hive_wreck_interior_request = false;
 
         loop {
             let entity_id = match previous_id {
@@ -5374,46 +5390,99 @@ impl SpecializedActorTaskScheduler {
             }
             if let Some(context) = hive_components.as_mut() {
                 let mut death_diagnostic = None;
-                let mut on_death =
-                    |due,
+                let mut host =
+                    |step,
                      manager: &mut EntityManager,
                      resources: &mut ResourceCache,
                      world_fx: &mut WorldFx,
                      notifications: &mut GameplayNotifications| {
+                        // The rows' newborns are tails: their visits follow.
+                        let death = match step {
+                            hive::HiveVisitStep::Death(due) => Some(due),
+                            hive::HiveVisitStep::Mouth(newborns) => {
+                                pending.extend(
+                                    newborns.into_iter().map(SpecializedActorTaskOwner::from),
+                                );
+                                None
+                            }
+                        };
+                        let name = if death.is_some() {
+                            "death branch"
+                        } else {
+                            "mouth walk"
+                        };
                         let SpecializedActorTaskWorld::Playing {
                             player_hull,
                             extra_lives,
                         } = &mut world
                         else {
-                            death_diagnostic = Some(String::from("no playing world"));
+                            // An empty mouth has nothing to walk.
+                            if death.is_some() || manager.hive_mouth_occupied(entity_id) {
+                                death_diagnostic =
+                                    Some(format!("{name} blocked: no playing world"));
+                            }
                             return;
                         };
-                        // The blast reaches every actor's owner.
+                        // The craft's death in the walk needs the lives.
+                        let lives = match *extra_lives {
+                            RetailRuntimeValue::Known(lives) => lives,
+                            RetailRuntimeValue::Unresolved if death.is_some() => 0,
+                            RetailRuntimeValue::Unresolved => {
+                                death_diagnostic =
+                                    Some(format!("{name} blocked: extra lives unresolved"));
+                                return;
+                            }
+                        };
+                        // Both steps reach every actor's owner.
                         self.owners.append(&mut pending);
                         self.owners.append(&mut retained);
-                        let result = hive::run_hive_walk_death(
-                            due,
-                            entity_id,
-                            crate::main_base_abort_production::GenericDeathFrame {
-                                entities: manager,
-                                resources,
-                                static_damage: &mut *static_damage,
-                                player_hull,
-                                world_fx,
-                                scheduler: &mut *self,
-                                notifications,
-                                retail_tick,
-                                extra_lives: *extra_lives,
-                            },
-                        );
-                        self.return_lent_owners(manager, entity_id, &mut pending, &mut retained);
-                        match result {
-                            Ok(outcome) => {
-                                terrain_changed |= outcome.terrain_changed;
-                                hive_completion |= outcome.completion;
+                        if let Some(due) = death {
+                            let result = hive::run_hive_walk_death(
+                                due,
+                                entity_id,
+                                crate::main_base_abort_production::GenericDeathFrame {
+                                    entities: &mut *manager,
+                                    resources,
+                                    static_damage: &mut *static_damage,
+                                    player_hull,
+                                    world_fx,
+                                    scheduler: &mut *self,
+                                    notifications,
+                                    retail_tick,
+                                    extra_lives: *extra_lives,
+                                },
+                            );
+                            match result {
+                                Ok(outcome) => {
+                                    terrain_changed |= outcome.terrain_changed;
+                                    hive_completion |= outcome.completion;
+                                }
+                                Err(block) => {
+                                    death_diagnostic = Some(format!("{name} blocked: {block}"))
+                                }
                             }
-                            Err(block) => death_diagnostic = Some(block),
+                        } else {
+                            let mouth = crate::hive_mouth::apply_hive_mouth(
+                                entity_id,
+                                crate::hive_mouth::HiveMouthFrame {
+                                    entities: &mut *manager,
+                                    resources,
+                                    static_damage: &mut *static_damage,
+                                    player_hull,
+                                    world_fx,
+                                    scheduler: &mut *self,
+                                    notifications,
+                                    retail_tick,
+                                    elapsed_us: elapsed_micros,
+                                    extra_lives: lives,
+                                    session_aborted: main_base_abort_active,
+                                },
+                            );
+                            terrain_changed |= mouth.terrain_changed;
+                            hive_wreck_interior_request |= mouth.interior_request;
+                            hive_mouth_events.extend(mouth.events);
                         }
+                        self.return_lent_owners(manager, entity_id, &mut pending, &mut retained);
                     };
                 let mut hive_pass = hive::tick_hive_component(
                     manager,
@@ -5426,12 +5495,12 @@ impl SpecializedActorTaskScheduler {
                     retail_tick,
                     notification_phase,
                     main_base_abort_active,
-                    &mut on_death,
+                    &mut host,
                 );
                 if let Some(block) = death_diagnostic {
                     hive_pass
                         .diagnostics
-                        .push(format!("Hive{entity_id}: death branch blocked: {block}"));
+                        .push(format!("Hive{entity_id}: {block}"));
                 }
                 terrain_changed |= hive_pass.terrain_changed;
                 self.record_hive_diagnostics(hive_pass.diagnostics);
@@ -7816,6 +7885,8 @@ impl SpecializedActorTaskScheduler {
                 terrain_flash,
                 full_frame_flash,
                 hive_completion,
+                hive_mouth_events,
+                hive_wreck_interior_request,
                 terrain_changed,
                 closing_scene,
             },
@@ -8895,6 +8966,8 @@ fn blocked_production_pass(
         terrain_flash: false,
         full_frame_flash: false,
         hive_completion: false,
+        hive_mouth_events: Vec::new(),
+        hive_wreck_interior_request: false,
     }
 }
 
@@ -12352,6 +12425,8 @@ mod tests {
                 terrain_flash: false,
                 full_frame_flash: false,
                 hive_completion: false,
+                hive_mouth_events: Vec::new(),
+                hive_wreck_interior_request: false,
             }
         );
         assert_eq!(

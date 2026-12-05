@@ -9639,16 +9639,16 @@ impl EntityManager {
             {
                 first_block.get_or_insert(block);
             }
+            self.apply_hive_wreck_player_contact(
+                id,
+                crate::hive_controller::HiveWreckPlayerContactFrame {
+                    elapsed_us: frame.elapsed_us,
+                    // This component-only adapter has no campaign controller.
+                    session_aborted: false,
+                },
+            );
             self.finish_authored_hive_component(id, frame.elapsed_us, mode, effects);
         }
-        self.apply_authored_hive_wreck_player_contacts(
-            crate::hive_controller::HiveWreckPlayerContactFrame {
-                elapsed_us: frame.elapsed_us,
-                // This component-only adapter has no campaign controller. The
-                // production caller separately consumes the interior request.
-                session_aborted: false,
-            },
-        );
         if let Some(block) = first_block {
             return Err(block);
         }

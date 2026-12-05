@@ -1644,7 +1644,10 @@ fn a_dying_hives_mouth_swallows_every_body_and_releases_the_possessed_one() {
         );
     }
     // Alive, the Hive's mouth is crate::hive_mouth's.
-    assert_eq!(manager.apply_hive_mouth_swallows(Some(spiders[0])), []);
+    assert_eq!(
+        manager.apply_hive_mouth_swallows(hive, Some(spiders[0])),
+        []
+    );
     manager
         .entity_mut(hive)
         .unwrap()
@@ -1652,7 +1655,7 @@ fn a_dying_hives_mouth_swallows_every_body_and_releases_the_possessed_one() {
         .state_flags_at_0x08
         .overwrite(DYING_STATE_BIT, DYING_STATE_BIT);
     assert_eq!(
-        manager.apply_hive_mouth_swallows(Some(spiders[0])),
+        manager.apply_hive_mouth_swallows(hive, Some(spiders[0])),
         [
             HiveMouthSwallow::Controlled(spiders[0]),
             HiveMouthSwallow::Staged(spiders[1])

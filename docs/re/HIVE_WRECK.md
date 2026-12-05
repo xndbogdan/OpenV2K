@@ -433,9 +433,8 @@ three-axis `< 8000` bound whose signed word offset from the mouth (Sub-N
   bit `0x1000` is swallowed: the controller's own body (`FUN_00443AF0`), other
   than a Type98, is released (`FUN_00448760` sets `+70` to 1 while it is
   nonzero, and the next Player Control visit releases it), and any other body
-  is staged for the deferred sweep (`FUN_00410B70`). The port runs this for
-  every body after the controlled visits, before the craft's suction; a
-  staged body leaves its owner's custody.
+  is staged for the deferred sweep (`FUN_00410B70`). A staged body leaves
+  its owner's custody.
 - On a live Hive, a body without capability bit 3 dies (`FUN_00410C10`, which
   does nothing to a remote or already dying body), and then every body in the
   mouth, bit 3 or not, is thrown back out by the births' ejection
@@ -477,12 +476,19 @@ positions, speeds, deaths, slots and final word; a port run that starts the
 craft in the mouth kills and throws it out on its first frame, and its world
 ends 151 ticks later.
 
-The port runs the walk after the actor pass and the craft's movement, so it
-tests the craft where retail's walk sees it (the craft leads retail's live
-list), and its draws come after the rest of the actor pass. The Hive's own
-visit has already run its `FUN_0041CA90` by then: the walk still treats the
-bodies that visit restored as held (their slots occupied, the bodies not yet
-admitted), and a new launch ages by the visit's time at once, as in retail.
+The walk is the tail of the Hive's own visit: `FUN_0041BEB0` runs it after
+the creature rows and before its final `FUN_0041CA90`, at the Hive's place in
+`FUN_00413500`'s live-list walk. Bodies earlier in the list have had their
+visit this tick, later ones not; its draws fall at that place in the shared
+stream, and the visit's `FUN_0041CA90` ages a new launch with the others (and
+restores an expired slot's body only after the walk has skipped it). The port
+runs it there too: the Hive's visit in the actor pass lends the scheduler's
+owners to the walk, as it does for the death branch. The wreck's pull on the
+craft (below) is part of the same per-body walk; it reaches only a body with
+capability bit 0, which neither branch above takes (a live Hive's state word
+fails the pull's dead-or-null gate), so the port runs it after the in-mouth
+steps of the same walk. Until the craft's own visit takes its list slot, the
+port's craft has not yet moved this tick when the walk tests it.
 
 ## Player and hive update order
 
@@ -500,6 +506,9 @@ death (index 23) and wreck contact (indices 22/21). In that capture's
 identities and ordering. Thus player integration precedes the hive suction
 write for this proven scene. Preserve that relative order; do not infer a
 global task-before-all-integration ordering from the separate contact pass.
+The port's suction now runs in the Hive's visit, so this order holds once
+the craft's visit sits at its list slot; until then the craft integrates
+after the pull of the same frame.
 
 ## Wreck ring presentation
 

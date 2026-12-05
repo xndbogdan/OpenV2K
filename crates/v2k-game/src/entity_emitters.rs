@@ -286,7 +286,7 @@ impl AuthoredRadialEmitterController {
         self.birth_decode_error
     }
 
-    /// Detach after the radial prefix; restore after rows, contact and final
+    /// Detach for the creature rows, each mouth-walk ejection and the final
     /// ejection aging. Native birth may reallocate the manager's live vector.
     pub fn take_birth_runtime(&mut self) -> Option<HiveBirthRuntime> {
         self.birth_runtime.take()

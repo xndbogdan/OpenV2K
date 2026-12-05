@@ -67,10 +67,18 @@ impl AuthoredHiveComponentEffects for LiveHiveEffects<'_> {
     }
 }
 
-/// The scheduler's world for a death branch, run between the walk's health
-/// logic and its creature rows.
-pub(super) type HiveWalkDeathHost<'a> = dyn FnMut(
-        HiveWalkDeath,
+/// A step of `FUN_0041BEB0` that reaches the whole world.
+pub(super) enum HiveVisitStep {
+    /// A death branch, between the walk's health logic and its creature rows.
+    Death(HiveWalkDeath),
+    /// The mouth walk (`41C54C`), after the creature rows and before the
+    /// final `1CA90`; the rows' newborns join the scheduler's custody first.
+    Mouth(Vec<crate::entity::NativeHiveNewborn>),
+}
+
+/// The scheduler's world for the steps of a Hive's visit that reach it.
+pub(super) type HiveVisitHost<'a> = dyn FnMut(
+        HiveVisitStep,
         &mut EntityManager,
         &mut ResourceCache,
         &mut WorldFx,
@@ -175,7 +183,7 @@ pub(super) fn tick_hive_component(
     retail_tick: u32,
     notification_phase: GameplayNotificationPhase,
     session_aborted: bool,
-    on_death: &mut HiveWalkDeathHost<'_>,
+    host: &mut HiveVisitHost<'_>,
 ) -> HiveComponentProductionPass {
     let mut pass = HiveComponentProductionPass {
         newborn_owners: Vec::new(),
@@ -239,7 +247,13 @@ pub(super) fn tick_hive_component(
         }
     };
     if let (Some(death), true) = (death, birth_prefix_admitted) {
-        on_death(death, manager, resources, world_fx, notifications);
+        host(
+            HiveVisitStep::Death(death),
+            manager,
+            resources,
+            world_fx,
+            notifications,
+        );
     }
     let emitter = manager
         .entity_mut(entity_id)
@@ -257,8 +271,7 @@ pub(super) fn tick_hive_component(
             "Hive{entity_id}: authored creature rows blocked: {block:?}"
         ));
     }
-    let birth_runtime = emitter.take_birth_runtime();
-    if let Some(mut birth_runtime) = birth_runtime {
+    if let Some(mut birth_runtime) = emitter.take_birth_runtime() {
         {
             let waves_enabled = resources
                 .level_desc()
@@ -294,25 +307,68 @@ pub(super) fn tick_hive_component(
             } else {
                 Vec::new()
             };
-            // The mouth walk and the wreck suction run after the staged
-            // controlled-player movement (crate::hive_mouth), after this 1CA90.
-            let ejection_blocks = birth_runtime.advance_ejections(elapsed_us, &mut host);
             pass.newborn_owners = host.take_newborn_owners();
             pass.diagnostics.extend(
                 blocks
                     .into_iter()
-                    .chain(ejection_blocks)
                     .map(|block| format!("Hive{entity_id}: creature feature blocked: {block:?}")),
             );
         }
-        manager
-            .entity_mut(entity_id)
-            .unwrap()
-            .authored_radial_emitter
-            .as_mut()
-            .unwrap()
-            .restore_birth_runtime(birth_runtime);
+        restore_birth_runtime(manager, entity_id, birth_runtime);
+    }
+    // 41C54C: the mouth walk, on a Hive whose Sub-N +4C is set.
+    if manager.hive_has_mouth(entity_id) {
+        host(
+            HiveVisitStep::Mouth(std::mem::take(&mut pass.newborn_owners)),
+            manager,
+            resources,
+            world_fx,
+            notifications,
+        );
+    }
+    // The final 1CA90 ages the slots, a launch from the walk among them.
+    let birth_runtime = manager
+        .entity_mut(entity_id)
+        .and_then(|entity| entity.authored_radial_emitter.as_mut())
+        .and_then(|emitter| emitter.take_birth_runtime());
+    if let Some(mut birth_runtime) = birth_runtime {
+        let model_extent = |id| resources.global_model(id).map(|model| model.radius);
+        let mut host = HiveBirthManagerHost::new(
+            manager,
+            HiveBirthManagerContext {
+                resources: EntityConstructionResources {
+                    terrain: resources.level_terrain(),
+                    terrain_objects: resources.terrain_objects(),
+                    model_extent_raw: Some(&model_extent),
+                },
+                retail_tick,
+                // Only a birth reads the wave policy.
+                waves_enabled: RetailRuntimeValue::Unresolved,
+            },
+            world_fx,
+        );
+        let blocks = birth_runtime.advance_ejections(elapsed_us, &mut host);
+        pass.diagnostics.extend(
+            blocks
+                .into_iter()
+                .map(|block| format!("Hive{entity_id}: creature feature blocked: {block:?}")),
+        );
+        restore_birth_runtime(manager, entity_id, birth_runtime);
     }
     manager.finish_authored_hive_component(entity_id, elapsed_us, mode, world_fx);
     pass
+}
+
+fn restore_birth_runtime(
+    manager: &mut EntityManager,
+    entity_id: u32,
+    runtime: crate::hive_birth::HiveBirthRuntime,
+) {
+    manager
+        .entity_mut(entity_id)
+        .unwrap()
+        .authored_radial_emitter
+        .as_mut()
+        .unwrap()
+        .restore_birth_runtime(runtime);
 }

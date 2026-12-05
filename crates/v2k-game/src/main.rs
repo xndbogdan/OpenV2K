@@ -9943,46 +9943,18 @@ fn run_game(
                 );
 
                 world_fx.process_pending();
-                // FUN_0041BEB0's mouth walk: a dying Hive swallows the bodies
-                // that fall into its mouth; the possessed body is released.
-                let swallows = em.apply_hive_mouth_swallows(
-                    specialized_actor_tasks
-                        .possession
-                        .map(|custody| custody.state.body),
-                );
-                for swallow in swallows {
-                    match swallow {
-                        v2k_game::entity::HiveMouthSwallow::Controlled(id) => {
-                            if let Some(custody) = specialized_actor_tasks.possession.as_mut() {
-                                custody.state.swallowed();
-                            }
-                            log!("Hive mouth: the possessed body {id} is released");
-                        }
-                        v2k_game::entity::HiveMouthSwallow::Staged(id) => {
-                            specialized_actor_tasks.retire_swallowed_body(id);
-                            log!("Hive mouth: body {id} swallowed");
-                        }
-                    }
-                }
-                // A live Hive kills (FUN_00410C10) and throws out (FUN_0041C830)
-                // the bodies in its mouth.
-                let live_mouths = v2k_game::hive_mouth::apply_live_hive_mouths(
-                    v2k_game::hive_mouth::LiveHiveMouthFrame {
-                        entities: em,
-                        resources: &mut session.cache,
-                        static_damage: &mut static_damage,
-                        player_hull: &mut player_hull,
-                        world_fx: &mut world_fx,
-                        scheduler: &mut specialized_actor_tasks,
-                        notifications: &mut gameplay_notifications,
-                        retail_tick,
-                        elapsed_us: elapsed_micros,
-                        extra_lives: player_campaign_progress.extra_lives(),
-                    },
-                );
-                for event in live_mouths.events {
+                // FUN_0041BEB0's mouth walk ran in each Hive's own visit.
+                for event in &specialized_pass.hive_mouth_events {
+                    use v2k_game::entity::HiveMouthSwallow;
+                    use v2k_game::hive_mouth::HiveMouthEvent;
                     match event {
-                        v2k_game::hive_mouth::LiveHiveMouthEvent::Blocked { hive, body, block } => {
+                        HiveMouthEvent::Swallowed(HiveMouthSwallow::Controlled(id)) => {
+                            log!("Hive mouth: the possessed body {id} is released")
+                        }
+                        HiveMouthEvent::Swallowed(HiveMouthSwallow::Staged(id)) => {
+                            log!("Hive mouth: body {id} swallowed")
+                        }
+                        HiveMouthEvent::Blocked { hive, body, block } => {
                             if hive_mouth_stops_reported.insert(format!("{block:?}")) {
                                 eprintln!(
                                     "Hive mouth blocked: Hive {hive}, body {body}: {block:?}"
@@ -9992,15 +9964,8 @@ fn run_game(
                         event => log!("Hive mouth: {event:?}"),
                     }
                 }
-                // Controlled-player movement precedes the Hive's no-RNG wreck
-                // contact phase; its component clock already ran in 13500.
-                pending_failed_world_interior_request |= em
-                    .apply_authored_hive_wreck_player_contacts(
-                        v2k_game::hive_controller::HiveWreckPlayerContactFrame {
-                            elapsed_us: elapsed_micros,
-                            session_aborted: main_base_level_abort.abort_flag_0x28f(),
-                        },
-                    );
+                pending_failed_world_interior_request |=
+                    specialized_pass.hive_wreck_interior_request;
                 let mut base_factory_progression = advance_base_factory_progression(
                     &session.cache,
                     em,

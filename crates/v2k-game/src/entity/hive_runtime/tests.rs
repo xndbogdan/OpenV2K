@@ -258,6 +258,19 @@ fn unresolved_objective_keeps_all_hive_radial_sound_wreck_and_sub_k_fallbacks() 
     assert_eq!(tally.ticks_0x2bc, 0);
 }
 
+/// Each Hive's own mouth walk, in list order.
+fn wreck_contacts(manager: &mut EntityManager, frame: HiveWreckPlayerContactFrame) -> bool {
+    let hives: Vec<u32> = manager
+        .entities
+        .iter()
+        .skip(1)
+        .map(|entity| entity.id)
+        .collect();
+    hives.into_iter().fold(false, |requested, hive| {
+        manager.apply_hive_wreck_player_contact(hive, frame) | requested
+    })
+}
+
 fn retry_contact_manager() -> EntityManager {
     let mut terrain = TerrainGrid {
         header: [0; 5],
@@ -322,12 +335,13 @@ fn failed_wreck_retry_inner_request_keeps_every_suction_and_all_allocation_custo
             )
         })
         .collect();
-    assert!(
-        manager.apply_authored_hive_wreck_player_contacts(HiveWreckPlayerContactFrame {
+    assert!(wreck_contacts(
+        &mut manager,
+        HiveWreckPlayerContactFrame {
             elapsed_us: 20_000,
             session_aborted: true,
-        })
-    );
+        }
+    ));
     assert_eq!(manager.player().unwrap().position_raw(), [228, -129, 128]);
     assert_eq!(manager.player().unwrap().velocity_raw(), [7, -58, -19]);
     assert_eq!(manager.entities.len(), 3);
@@ -396,10 +410,13 @@ fn wreck_retry_requires_actual_player_marker_clock_task_and_dead_body_gates() {
             _ => unreachable!(),
         }
         assert!(
-            !manager.apply_authored_hive_wreck_player_contacts(HiveWreckPlayerContactFrame {
-                elapsed_us: 20_000,
-                session_aborted: gate != "normal",
-            }),
+            !wreck_contacts(
+                &mut manager,
+                HiveWreckPlayerContactFrame {
+                    elapsed_us: 20_000,
+                    session_aborted: gate != "normal",
+                }
+            ),
             "{gate}"
         );
         assert_eq!(manager.entities.len(), 2);
@@ -408,19 +425,25 @@ fn wreck_retry_requires_actual_player_marker_clock_task_and_dead_body_gates() {
     manager.entities.truncate(2);
     manager.entities[1].collision.state_flags_at_0x08 = RetailStateWord::exact(0);
     assert!(
-        manager.apply_authored_hive_wreck_player_contacts(HiveWreckPlayerContactFrame {
-            elapsed_us: 20_000,
-            session_aborted: true,
-        }),
+        wreck_contacts(
+            &mut manager,
+            HiveWreckPlayerContactFrame {
+                elapsed_us: 20_000,
+                session_aborted: true,
+            }
+        ),
         "an allocated zero-state Hive also selects the source dead/null branch"
     );
     let mut manager = retry_contact_manager();
     manager.entities[0].collision.state_flags_at_0x08 = RetailStateWord::exact(0xC000);
     assert!(
-        manager.apply_authored_hive_wreck_player_contacts(HiveWreckPlayerContactFrame {
-            elapsed_us: 20_000,
-            session_aborted: true,
-        }),
+        wreck_contacts(
+            &mut manager,
+            HiveWreckPlayerContactFrame {
+                elapsed_us: 20_000,
+                session_aborted: true,
+            }
+        ),
         "the player predicate tests8000 and capability1; player dying4000 does not suppress it"
     );
 }

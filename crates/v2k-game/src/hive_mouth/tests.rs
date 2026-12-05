@@ -1,6 +1,6 @@
 use super::*;
 use crate::entity_collision_state::EntityTypeRuntimeMetadata;
-use crate::hive_birth::HiveEjectionSlot;
+use crate::hive_birth::{HiveEjectionSlot, HIVE_EJECTION_DELAY_US};
 use crate::session::GameSession;
 
 /// The lab's world 13 Hive (`0x04A30001`): Sub-N `+4C` set, its mouth at
@@ -48,25 +48,34 @@ fn drop_in(manager: &mut EntityManager, id: u32, dx: i16) {
         .set_motion_raw([MOUTH[0] + dx, MOUTH[1] - 0x80, MOUTH[2]], [0; 3]);
 }
 
-/// One Hive visit of the lab's: 60000 us since the last.
+/// The mouth walk of one Hive visit of the lab's: 60000 us since the last.
 fn visit(
     session: &mut GameSession,
     manager: &mut EntityManager,
     world_fx: &mut WorldFx,
     hull: &mut PlayerHull,
-) -> LiveHiveMouthPass {
-    apply_live_hive_mouths(LiveHiveMouthFrame {
-        entities: manager,
-        resources: &mut session.cache,
-        static_damage: &mut StaticDamageScheduler::new(),
-        player_hull: hull,
-        world_fx,
-        scheduler: &mut SpecializedActorTaskScheduler::new(),
-        notifications: &mut GameplayNotifications::new(),
-        retail_tick: 1697,
-        elapsed_us: 60_000,
-        extra_lives: 2,
-    })
+) -> HiveMouthPass {
+    let hive = manager
+        .iter_all()
+        .find(|entity| entity.entity_type == 67)
+        .unwrap()
+        .id;
+    apply_hive_mouth(
+        hive,
+        HiveMouthFrame {
+            entities: manager,
+            resources: &mut session.cache,
+            static_damage: &mut StaticDamageScheduler::new(),
+            player_hull: hull,
+            world_fx,
+            scheduler: &mut SpecializedActorTaskScheduler::new(),
+            notifications: &mut GameplayNotifications::new(),
+            retail_tick: 1697,
+            elapsed_us: 60_000,
+            extra_lives: 2,
+            session_aborted: false,
+        },
+    )
 }
 
 fn motion(manager: &EntityManager, id: u32) -> ([u16; 3], [i16; 3], [u16; 3]) {
@@ -101,7 +110,7 @@ fn slots(manager: &EntityManager, hive: u32) -> [HiveEjectionSlot; 2] {
 /// Retail's lab, world 13 pass 2199: the craft moved below the live Hive's
 /// mouth dies on the Hive's visit (`FUN_00410C10`: its burst and death seed
 /// take two words) and is thrown out (`FUN_0041C830`: three words, side
-/// `0x25FF`), its slot aged by the visit's 60000 us (`FUN_0041CA90`).
+/// `0x25FF`) into a slot the visit's final `FUN_0041CA90` ages after the walk.
 #[v2k_test_support::retail_test]
 fn a_live_hives_mouth_kills_the_craft_and_throws_it_out() {
     let (mut session, mut manager, mut world_fx) = world13();
@@ -118,8 +127,8 @@ fn a_live_hives_mouth_kills_the_craft_and_throws_it_out() {
     assert_eq!(
         pass.events,
         [
-            LiveHiveMouthEvent::Killed { hive, body: craft },
-            LiveHiveMouthEvent::Ejected {
+            HiveMouthEvent::Killed { hive, body: craft },
+            HiveMouthEvent::Ejected {
                 hive,
                 body: craft,
                 outcome: HiveEjectionOutcome::Launched { slot_index: 0 }
@@ -142,7 +151,7 @@ fn a_live_hives_mouth_kills_the_craft_and_throws_it_out() {
         [
             HiveEjectionSlot {
                 child_handle: Some(craft),
-                timer_us: 440_000
+                timer_us: HIVE_EJECTION_DELAY_US
             },
             HiveEjectionSlot::default()
         ]
@@ -187,7 +196,7 @@ fn a_live_hives_mouth_kills_only_bodies_without_capability_bit_3() {
     world_fx.set_shared_retail_random_state(0x20CC_DB25);
     let mut hull = PlayerHull::default();
     let pass = visit(&mut session, &mut manager, &mut world_fx, &mut hull);
-    let launched = |body, slot_index| LiveHiveMouthEvent::Ejected {
+    let launched = |body, slot_index| HiveMouthEvent::Ejected {
         hive,
         body,
         outcome: HiveEjectionOutcome::Launched { slot_index },
@@ -195,7 +204,7 @@ fn a_live_hives_mouth_kills_only_bodies_without_capability_bit_3() {
     assert_eq!(
         pass.events,
         [
-            LiveHiveMouthEvent::Killed { hive, body: type9 },
+            HiveMouthEvent::Killed { hive, body: type9 },
             launched(type9, 0),
             launched(type17, 1)
         ]
@@ -229,6 +238,136 @@ fn a_live_hives_mouth_kills_only_bodies_without_capability_bit_3() {
     assert!(!hull.dying);
     assert_eq!(
         slots(&manager, hive).map(|slot| (slot.child_handle, slot.timer_us)),
-        [(Some(type9), 440_000), (Some(type17), 440_000)]
+        [
+            (Some(type9), HIVE_EJECTION_DELAY_US),
+            (Some(type17), HIVE_EJECTION_DELAY_US)
+        ]
     );
+}
+
+/// One actor pass (`FUN_00413500`) of world 13 in play: 60000 us.
+fn actor_pass(
+    session: &mut GameSession,
+    manager: &mut EntityManager,
+    world_fx: &mut WorldFx,
+    scheduler: &mut SpecializedActorTaskScheduler,
+    hull: &mut PlayerHull,
+) -> crate::specialized_actor_task_production::SpecializedActorTaskProductionPass {
+    use crate::specialized_actor_task_production::{
+        HiveComponentProductionContext, SpecializedActorTaskProductionFrame,
+        SpecializedActorTaskWorld,
+    };
+    let mut tally = crate::world_complete_results::WorldCompleteTally::default();
+    scheduler.tick(
+        manager,
+        SpecializedActorTaskProductionFrame {
+            world: SpecializedActorTaskWorld::Playing {
+                player_hull: hull,
+                extra_lives: RetailRuntimeValue::Known(2),
+            },
+            hive_components: Some(HiveComponentProductionContext {
+                world_complete_tally: &mut tally,
+                // Out of view: the Hive's coarse visit.
+                view_detail: crate::entity_view_detail::RetailViewDetailContext::from_raw(
+                    [0, 0, 0],
+                    0,
+                    (52, 30),
+                ),
+            }),
+            resources: &mut session.cache,
+            world_fx,
+            static_damage: &mut StaticDamageScheduler::new(),
+            elapsed_micros: 60_000,
+            global_elapsed_micros: 60_000,
+            retail_tick: 1697,
+            notification_phase: crate::gameplay_notifications::GameplayNotificationPhase::Playing,
+            main_base_abort_active: false,
+        },
+        &mut GameplayNotifications::new(),
+    )
+}
+
+/// The walk is the tail of the Hive's own visit in the actor pass: the
+/// peasant before the Hive in the live list has had its own visit when the
+/// walk kills and throws it out, the body after it is caught in the same
+/// pass, and the same visit's final `FUN_0041CA90` ages both new slots to
+/// retail's 440 000 (the lab's 60 000 us visit). Nothing moves either body
+/// after the walk: both still sit where the ejection put them.
+#[v2k_test_support::retail_test]
+fn a_live_hives_mouth_walks_at_the_hives_place_in_the_actor_pass() {
+    let (mut session, mut manager, mut world_fx) = world13();
+    let mut scheduler = SpecializedActorTaskScheduler::new();
+    scheduler
+        .adopt_fresh_level1_type9_selected(&mut manager)
+        .unwrap();
+    let hive = manager
+        .iter_all()
+        .find(|entity| entity.entity_type == 67)
+        .unwrap()
+        .id;
+    let order: Vec<u32> = manager.retail_live_order_ids().collect();
+    let hive_at = order.iter().position(|id| *id == hive).unwrap();
+    let kind = |id: &u32| {
+        manager
+            .iter_all()
+            .find(|entity| entity.id == *id)
+            .unwrap()
+            .entity_type
+    };
+    // The peasant just before the Hive and the Type62 just after it.
+    let earlier = order[..hive_at]
+        .iter()
+        .copied()
+        .rfind(|id| kind(id) == 9)
+        .unwrap();
+    let later = order[hive_at + 1..]
+        .iter()
+        .copied()
+        .find(|id| kind(id) == 62)
+        .unwrap();
+    drop_in(&mut manager, earlier, 0);
+    drop_in(&mut manager, later, 0x40);
+    let mut hull = PlayerHull::default();
+    let pass = actor_pass(
+        &mut session,
+        &mut manager,
+        &mut world_fx,
+        &mut scheduler,
+        &mut hull,
+    );
+    let launched = |body, slot_index| HiveMouthEvent::Ejected {
+        hive,
+        body,
+        outcome: HiveEjectionOutcome::Launched { slot_index },
+    };
+    assert_eq!(
+        pass.hive_mouth_events,
+        [
+            HiveMouthEvent::Killed {
+                hive,
+                body: earlier
+            },
+            launched(earlier, 0),
+            HiveMouthEvent::Killed { hive, body: later },
+            launched(later, 1)
+        ]
+    );
+    // The peasant's own visit ran in this pass, before the Hive's.
+    assert!(pass
+        .outcomes
+        .iter()
+        .any(|outcome| format!("{outcome:?}").contains(&format!("entity_id: {earlier}"))));
+    assert_eq!(
+        slots(&manager, hive).map(|slot| (slot.child_handle, slot.timer_us)),
+        [(Some(earlier), 440_000), (Some(later), 440_000)]
+    );
+    for body in [earlier, later] {
+        let (position, velocity, _) = motion(&manager, body);
+        assert_eq!((position[2], velocity[1]), (0x8364, 850), "body {body}");
+        assert_eq!(
+            state(&manager, body, 0xC000),
+            RetailRuntimeValue::Known(DYING_STATE_BIT)
+        );
+    }
+    assert!(!hull.dying);
 }
