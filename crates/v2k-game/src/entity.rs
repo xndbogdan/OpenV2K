@@ -4702,7 +4702,7 @@ impl EntityManager {
                             .lease,
                             entity,
                             metadata,
-                            spawn,
+                            record: NativeCreationRecord::authored(spawn),
                             preceding,
                             resources,
                             constructor_surface_bits,

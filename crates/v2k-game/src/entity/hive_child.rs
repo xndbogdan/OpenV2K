@@ -9,6 +9,9 @@ use crate::{
     },
     native_ground_actor::NativeGroundActorBlock,
     native_type18::{Type18Error, Type18Owner},
+    native_type28::{Type28Error, Type28Owner},
+    native_type30::{Type30Block, Type30FamilyOwner, Type30Row},
+    native_type31::{Type31Block, Type31FamilyOwner, Type31Row},
     native_type38::{Type38Block, Type38FamilyOwner, Type38Row},
     native_type76::{Type76Error, Type76FamilyOwner, Type76Row},
 };
@@ -22,6 +25,9 @@ pub enum NativeHiveNewborn {
     Type13(crate::intro2_type13_live::Intro2Type13WorldOwner),
     Type26(crate::intro2_type26_defecate_virus::Intro2Type26WorldOwner),
     Type18(Type18Owner),
+    Type28(Type28Owner),
+    Type30Family(Type30FamilyOwner),
+    Type31Family(Type31FamilyOwner),
     Type38Family(Type38FamilyOwner),
     Type76Family(Type76FamilyOwner),
     Worker(crate::intro2_type8::Intro2Type8Owner),
@@ -38,6 +44,9 @@ impl NativeHiveNewborn {
             Self::Type13(owner) => owner.entity_id(),
             Self::Type26(owner) => owner.entity_id(),
             Self::Type18(owner) => owner.entity_id(),
+            Self::Type28(owner) => owner.entity_id(),
+            Self::Type30Family(owner) => owner.entity_id(),
+            Self::Type31Family(owner) => owner.entity_id(),
             Self::Type38Family(owner) => owner.entity_id(),
             Self::Type76Family(owner) => owner.entity_id(),
             Self::Worker(owner) => owner.entity_id(),
@@ -52,6 +61,9 @@ impl NativeHiveNewborn {
 enum HiveGroundFamily {
     Type18,
     Type26,
+    Type28,
+    Type30,
+    Type31,
     Type38(Type38Row),
     Type76(Type76Row),
 }
@@ -61,6 +73,9 @@ impl HiveGroundFamily {
         match entity_type {
             18 => Some(Self::Type18),
             26 => Some(Self::Type26),
+            28 => Some(Self::Type28),
+            30 => Some(Self::Type30),
+            31 => Some(Self::Type31),
             _ => Type38Row::from_entity_type(entity_type)
                 .map(Self::Type38)
                 .or_else(|| Type76Row::from_entity_type(entity_type).map(Self::Type76)),
@@ -72,6 +87,9 @@ impl HiveGroundFamily {
 pub enum HiveGroundFamilyError {
     Type18(Type18Error),
     Type26(crate::intro2_type26_defecate_virus::Intro2Type26DefecateVirusPublicationError),
+    Type28(Type28Error),
+    Type30(Type30Block),
+    Type31(Type31Block),
     Type38(Type38Block),
     Type76(Type76Error),
 }
@@ -240,6 +258,16 @@ impl EntityManager {
                     .map(drop)
                     .map_err(HiveGroundFamilyError::Type26)
             }
+            HiveGroundFamily::Type28 => crate::native_type28::authenticate_metadata(&metadata)
+                .map_err(HiveGroundFamilyError::Type28),
+            HiveGroundFamily::Type30 => {
+                crate::native_type30::authenticate_row_metadata(Type30Row::Type30, &metadata)
+                    .map_err(HiveGroundFamilyError::Type30)
+            }
+            HiveGroundFamily::Type31 => {
+                crate::native_type31::authenticate_metadata(Type31Row::Type31, &metadata)
+                    .map_err(HiveGroundFamilyError::Type31)
+            }
             HiveGroundFamily::Type38(row) => {
                 crate::native_type38::authenticate_metadata(row, &metadata)
                     .map_err(HiveGroundFamilyError::Type38)
@@ -328,6 +356,53 @@ impl EntityManager {
                 .map(drop)
                 .map_err(HiveGroundFamilyError::Type26)
             }
+            HiveGroundFamily::Type28 => crate::native_type28::publish_native_type28(
+                crate::native_type28::NativeType28ConstructionRequest {
+                    entity: &mut entity,
+                    allocation,
+                    metadata: &metadata,
+                    record,
+                    preceding: &self.entities,
+                    resources,
+                    constructor_surface_bits,
+                    retail_tick: context.retail_tick,
+                    sub_d,
+                },
+                next_random,
+            )
+            .map(drop)
+            .map_err(HiveGroundFamilyError::Type28),
+            HiveGroundFamily::Type30 => crate::native_type30::publish_authored_type30(
+                crate::native_type30::Type30AuthoredConstructionRequest {
+                    entity: &mut entity,
+                    allocation,
+                    metadata: &metadata,
+                    record,
+                    preceding: &self.entities,
+                    resources,
+                    constructor_surface_bits,
+                    sub_d,
+                },
+                next_random,
+            )
+            .map(drop)
+            .map_err(HiveGroundFamilyError::Type30),
+            HiveGroundFamily::Type31 => crate::native_type31::publish_native_type31(
+                crate::native_type31::NativeType31ConstructionRequest {
+                    entity: &mut entity,
+                    allocation,
+                    metadata: &metadata,
+                    record,
+                    preceding: &self.entities,
+                    resources,
+                    constructor_surface_bits,
+                    retail_tick: context.retail_tick,
+                    sub_d,
+                },
+                next_random,
+            )
+            .map(drop)
+            .map_err(HiveGroundFamilyError::Type31),
             HiveGroundFamily::Type38(_) => crate::native_type38::publish_authored_type38(
                 crate::native_type38::Type38AuthoredConstructionRequest {
                     entity: &mut entity,
@@ -371,6 +446,15 @@ impl EntityManager {
                     .map(NativeHiveNewborn::Type26)
                     .map_err(HiveNativeBirthBlock::Type26Adoption)
             }
+            HiveGroundFamily::Type28 => Type28Owner::adopt(self, id)
+                .map(NativeHiveNewborn::Type28)
+                .map_err(HiveNativeBirthBlock::GroundAdoption),
+            HiveGroundFamily::Type30 => Type30FamilyOwner::adopt(self, id)
+                .map(NativeHiveNewborn::Type30Family)
+                .map_err(HiveNativeBirthBlock::GroundAdoption),
+            HiveGroundFamily::Type31 => Type31FamilyOwner::adopt(self, id)
+                .map(NativeHiveNewborn::Type31Family)
+                .map_err(HiveNativeBirthBlock::GroundAdoption),
             HiveGroundFamily::Type38(_) => Type38FamilyOwner::adopt(self, id)
                 .map(NativeHiveNewborn::Type38Family)
                 .map_err(HiveNativeBirthBlock::GroundAdoption),

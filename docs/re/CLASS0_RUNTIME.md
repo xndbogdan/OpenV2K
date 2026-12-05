@@ -443,8 +443,10 @@ a death, found no other `NoBodyOwner` or `NoTaskOwner`. Types 36, 52, 89, 106
 and 111 have no solid to touch. A second sweep covered bodies born during
 play (Hive births, the Power-Ups and split children deaths leave, split
 boulders, factory products, the hold's Defender Ball and Autobot): the only
-ones it could not run are the Hive births the port cannot make yet, Types 28,
-31 and 30 (Worlds 16 and 38).
+ones it could not run were the Hive births of Types 28, 31 and 30 (Worlds 16
+and 38). The port makes those since [their births](HIVE_WRECK.md) were
+ported, from the same constructors as the placed bodies the first sweep
+covered.
 
 A craft's ram or a radial that kills a class0 50, 54, 72 or 118 runs its
 death, and a radial that kills a Type26 runs that one's. Type85's collision

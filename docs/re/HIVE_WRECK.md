@@ -274,6 +274,20 @@ flyer that shoots through method 20, with Type108's two choices. The first
 births land on ticks 1501 (world 19) and 1001 (world 38), a tick before
 retail's 1502 and 1002.
 
+Types 28, 31 and 30 take their placed constructors from the same record: A's
+word (`20450`), `25680`'s word and the selected `06070` words, after which the
+`104B0` wrapper builds the body matrix (Type30 and Type33 lacked that step in
+the port, placed bodies included). World16's Type28 row first births 120 s
+after the arrival and World38's Type31 row 100 s after it. World38's Type30
+row has total cap 1 and retained-child cap 0, so retail never births it; its
+newborn was checked in a tampered run with that cap raised to 1. Draws,
+ejection and every visit's pose match retail up to the newborn's first
+contact with another body (79 visits for Type28, 42 for Type31, 59 for
+Type30). A newborn's first visit reads allocator residue in `+B2` (`0x2000`
+in the Type28 and Type30 runs, which rounds that visit's air drag to
+nothing). The port keeps its zero there and so can end that visit one
+velocity unit away from retail.
+
 The reset consumes one shared RNG word and is exactly:
 
 ```text

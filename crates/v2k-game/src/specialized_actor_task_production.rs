@@ -320,6 +320,11 @@ impl From<crate::entity::NativeHiveNewborn> for SpecializedActorTaskOwner {
             }
             crate::entity::NativeHiveNewborn::Type26(owner) => Self::Intro2Type26(owner),
             crate::entity::NativeHiveNewborn::Type18(owner) => Self::NativeType18(owner),
+            crate::entity::NativeHiveNewborn::Type28(owner) => Self::NativeType28(owner),
+            crate::entity::NativeHiveNewborn::Type30Family(owner) => Self::NativeType30(owner),
+            crate::entity::NativeHiveNewborn::Type31Family(owner) => {
+                Self::NativeType31Family(owner)
+            }
             crate::entity::NativeHiveNewborn::SharedFish(owner) => Self::SharedFish(owner),
             crate::entity::NativeHiveNewborn::Type38Family(owner) => {
                 Self::NativeType38Family(owner)
