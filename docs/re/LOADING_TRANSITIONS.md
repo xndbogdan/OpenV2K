@@ -361,6 +361,11 @@ switch with a reset class-0 record, but reproducing that double-free-adjacent
 hazard without a focused runtime trace would be less defensible than the safe
 observable result.
 
+`FUN_00440120` measures each walk from its last tick, `DAT_004FE6D0`. The
+word starts at zero and nothing resets it, so it outlives every world: a new
+world's first walk, on a clock restarted below it, wraps and frees every
+record still live.
+
 `FUN_00440A60` classifies water at allocation and stores that state in the
 record; `FUN_00440120` compares it with the post-integration classification
 rather than reconstructing an old state from an earlier wave tick. Descriptors

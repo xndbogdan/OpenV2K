@@ -155,7 +155,7 @@ fn all_three_descriptor_packets_follow_and_increment_wrapping_mass_after_age() {
     for (class, packet) in [(83, 0x004c_c0f0), (84, 0x004c_c108), (86, 0x004c_c048)] {
         let mut fx = WorldFx::new();
         let slot = attached(&mut fx, class, 5);
-        fx.last_retail_tick = Some(20);
+        fx.last_retail_tick = 20;
         let mut host = Host::new(false);
         host.mass = u16::MAX - 10;
         let rng = fx.rng_state;
@@ -295,7 +295,7 @@ fn rotated_4417e0_uses_flat_sea_equality_current_emitter_and_descriptor_birth_bi
 fn positive_pre_health_buffer_clamps_age_despite_disabled_damage_and_expires_next_visit() {
     let mut fx = WorldFx::new();
     let slot = attached(&mut fx, 84, 5);
-    fx.last_retail_tick = Some(20);
+    fx.last_retail_tick = 20;
     let mut host = Host::new(false);
     host.owner.as_mut().unwrap().pre_health_buffer_raw = RetailRuntimeValue::Known(100);
     let rng = fx.rng_state;
@@ -317,7 +317,7 @@ fn cascade_matrix_uses_full_tick_crossing_target_provenance_and_signed_inherited
     for (class, child_class) in [(83, 53), (84, 69), (86, 39)] {
         let mut fx = WorldFx::new();
         let slot = attached(&mut fx, class, 15);
-        fx.last_retail_tick = Some(20);
+        fx.last_retail_tick = 20;
         seed_for(&mut fx, |word| word & 1 != 0);
         let mut expected = fx.rng_state;
         retail_random_u16(&mut expected);
@@ -355,7 +355,7 @@ fn pre_follow_underwater_mark_does_not_skip_cascade_at_followed_position() {
     let mut fx = WorldFx::new();
     let slot = attached(&mut fx, 84, 15);
     fx.particles.slots[slot].as_mut().unwrap().position[1] = -2.0;
-    fx.last_retail_tick = Some(20);
+    fx.last_retail_tick = 20;
     seed_for(&mut fx, |word| word & 1 != 0);
     let mut host = Host::new(false);
     host.sea = Some(0.0);
@@ -389,7 +389,7 @@ fn enabled_and_unresolved_damage_retire_with_committed_prefix_and_no_replay() {
     ] {
         let mut fx = WorldFx::new();
         let slot = attached(&mut fx, 84, 5);
-        fx.last_retail_tick = Some(20);
+        fx.last_retail_tick = 20;
         let mut host = Host::new(false);
         host.owner.as_mut().unwrap().checked_damage_enabled = admission;
         let result = update(&mut fx, &mut host, 21, 0);
@@ -453,6 +453,7 @@ fn requested_effect_requires_static_sea_and_water_disabled_terrain_still_uses_it
             .as_mut()
             .unwrap()
             .attached_offset_raw = [0; 3];
+        fx.last_retail_tick = 20;
         seed_for(&mut fx, |word| {
             u32::from(word) * 2 < RETAIL_FRAME_DELTA_MAX_US
         });
@@ -514,7 +515,7 @@ fn cascade_suppression_skips_rng_and_positive_owner_y_velocity_clamps_to_zero() 
             .as_mut()
             .unwrap()
             .suppresses_impact_damage = suppressed;
-        fx.last_retail_tick = Some(20);
+        fx.last_retail_tick = 20;
         seed_for(&mut fx, |word| word & 1 != 0);
         let before_rng = fx.rng_state;
         let mut host = Host::new(false);

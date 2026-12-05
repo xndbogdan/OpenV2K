@@ -275,10 +275,8 @@ impl WorldFx {
             elapsed_micros: timing.elapsed_micros.min(RETAIL_FRAME_DELTA_MAX_US),
             ..timing
         };
-        let elapsed_ticks = self
-            .last_retail_tick
-            .map_or(0, |previous| timing.retail_tick.wrapping_sub(previous));
-        self.last_retail_tick = Some(timing.retail_tick);
+        let elapsed_ticks = timing.retail_tick.wrapping_sub(self.last_retail_tick);
+        self.last_retail_tick = timing.retail_tick;
         // 440120 zeroes DAT_004DE844 before the walk; class 35 counts into it.
         self.reset_weather_falling_count();
         let mut outcome = ParticleUpdateOutcome::default();

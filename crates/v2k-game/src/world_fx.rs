@@ -2376,10 +2376,10 @@ pub struct WorldFx {
     /// `FUN_00440DC0` advances it once before every attempted particle spawn,
     /// including attempts rejected by the fixed-size allocator.
     direction_cursor: usize,
-    /// Last process-global 50-Hz tick observed by the particle traversal.
-    /// `None` establishes a reset/loading boundary without aging particles by
-    /// an arbitrary absolute clock value on the first update.
-    last_retail_tick: Option<u32>,
+    /// `DAT_004FE6D0`: the process-global 50-Hz tick the particle traversal
+    /// last saw. It starts at zero and outlives every world, so a new world's
+    /// first walk, on a clock restarted below it, frees every record.
+    last_retail_tick: u32,
     /// Eight-frame process-global particle-density governor. Level teardown
     /// clears live effects but deliberately does not reset this state.
     frame_pacing: ParticleFramePacing,
@@ -4905,7 +4905,6 @@ impl WorldFx {
         self.particles.clear_active();
         self.exploding_rings.clear();
         self.ready_sounds.clear();
-        self.last_retail_tick = None;
         // FUN_00437470 frees the ripples with the world.
         self.terrain_ripples.clear();
         self.full_frame_flash_requested = false;
@@ -9613,7 +9612,7 @@ mod tests {
             particle.velocity = [0.0; 3];
             let mut fx = WorldFx::new();
             fx.particles.test_allocate(particle);
-            fx.last_retail_tick = Some(0);
+            fx.last_retail_tick = 0;
             fx.update(ParticleUpdateRequest::flat_water(20_000, 1, 0.0));
             fx.test_particles_in_virgin_birth_order()[0].velocity[1]
         };
@@ -9633,7 +9632,7 @@ mod tests {
         let velocity_before = particle.velocity;
         let mut fx = WorldFx::new();
         fx.particles.test_allocate(particle);
-        fx.last_retail_tick = Some(0);
+        fx.last_retail_tick = 0;
 
         fx.update(ParticleUpdateRequest::flat_water(20_000, 1, 0.0));
 
@@ -9664,7 +9663,7 @@ mod tests {
         );
         let mut fx = WorldFx::new();
         fx.particles.test_allocate(particle);
-        fx.last_retail_tick = Some(0);
+        fx.last_retail_tick = 0;
 
         fx.update(ParticleUpdateRequest::terrain(20_000, 1, context));
 
@@ -9958,7 +9957,7 @@ mod tests {
         let mut fx = WorldFx::new();
         fx.emit_alien_hive_particle_raw([0, 1024, 0], 7);
         let before = fx.test_particles_in_virgin_birth_order()[0];
-        fx.last_retail_tick = Some(0);
+        fx.last_retail_tick = 0;
 
         fx.update(ParticleUpdateRequest::dry(20_000, 1));
 
@@ -12756,7 +12755,7 @@ mod tests {
             .test_fill_to(MAX_WORLD_PARTICLES - 1, pool_test_particle(31, 0.0));
         fx.particles.test_allocate(parent);
         assert!(fx.particles.free(100));
-        fx.last_retail_tick = Some(previous_tick);
+        fx.last_retail_tick = previous_tick;
 
         fx.update(ParticleUpdateRequest::terrain(1, retail_tick, context));
 
@@ -15285,7 +15284,7 @@ mod tests {
         for slot in 1..MAX_WORLD_PARTICLES {
             assert!(fx.particles.free(slot));
         }
-        fx.last_retail_tick = Some(0);
+        fx.last_retail_tick = 0;
         fx.update(ParticleUpdateRequest::dry(20_000, 1));
 
         let child = fx.particles.slots[1].unwrap();
@@ -15447,15 +15446,17 @@ mod tests {
     fn particle_age_uses_wrapping_retail_tick_delta() {
         let mut fx = WorldFx::new();
         fx.particles.test_allocate(meteor_trail_particle([0.0; 3]));
-        fx.update(ParticleUpdateRequest::dry(0, u32::MAX - 1));
+        fx.last_retail_tick = u32::MAX - 1;
 
         fx.update(ParticleUpdateRequest::dry(0, 1));
 
         assert_eq!(fx.test_particles_in_virgin_birth_order()[0].age_ticks, 3.0);
     }
 
+    /// `DAT_004FE6D0` outlives the world: the next world's first walk, on a
+    /// clock restarted below it, frees every record.
     #[test]
-    fn clear_resets_the_retail_tick_latch() {
+    fn clear_keeps_the_retail_tick_latch() {
         let mut fx = WorldFx::new();
         fx.update(ParticleUpdateRequest::dry(0, 100));
         fx.clear();
@@ -15463,7 +15464,7 @@ mod tests {
 
         fx.update(ParticleUpdateRequest::dry(0, 0));
 
-        assert_eq!(fx.test_particles_in_virgin_birth_order()[0].age_ticks, 0.0);
+        assert_eq!(fx.particle_count(), 0);
     }
 
     #[test]
@@ -16466,7 +16467,7 @@ mod tests {
         for slot in 1..MAX_WORLD_PARTICLES {
             assert!(fx.particles.free(slot));
         }
-        fx.last_retail_tick = Some(0);
+        fx.last_retail_tick = 0;
 
         fx.update(ParticleUpdateRequest::terrain(20_000, 1, context));
 

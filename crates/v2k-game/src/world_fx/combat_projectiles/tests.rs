@@ -630,7 +630,7 @@ fn submerged_bolt_marks_after_five_then_next_visit_cleans_up_nine_positions() {
             [1000, 0, 0],
             environment,
         );
-        fx.last_retail_tick = Some(0);
+        fx.last_retail_tick = 0;
         fx.update(ParticleUpdateRequest::flat_water(0, 5, 0.0));
         assert!(!fx.particles.slots[slot].unwrap().pending_destruction);
         fx.update(ParticleUpdateRequest::flat_water(0, 6, 0.0));

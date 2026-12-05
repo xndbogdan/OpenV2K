@@ -69,7 +69,7 @@ fn level_one_virus_bomb_follows_retails_flight_bounce_and_slide() {
     let context = TerrainCollisionContext::from_current_level_cache(&session.cache).unwrap();
     let mut fx = WorldFx::new();
     fx.frame_pacing.count_scale_q16 = 0x1_0000;
-    fx.last_retail_tick = Some(312);
+    fx.last_retail_tick = 312;
     let bomb = descriptor_test_particle(
         77,
         raw_position_to_world([19850, -596, 14422]),
