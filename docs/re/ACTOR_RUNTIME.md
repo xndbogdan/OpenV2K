@@ -709,9 +709,12 @@ the build before stopped. The retail lab's world 22 run died the same way
 (a Type25, about 2,400 ticks after arrival) and logged no pair damage to
 the wreck, which `14D30` skips when the capped damage is zero.
 
-Pairs still resolved apart from the walk, after it: the Main Base's
-conversion of `0x800` bodies, the factory's intake of `0x400` workers, and
-Power-Up pickups by the player.
+Pairs still out of retail's order: the Main Base's conversion of `0x800`
+bodies, its push of Type93 materialisers and the factory's intake of
+`0x400` workers run after the whole walk, where retail runs each at the
+earlier body's place in it; and a Power-Up pickup runs at its subject's
+place but after that subject's other pairs, where retail runs it at the
+Power-Up's place among the successors.
 
 ### Inventory
 
@@ -784,7 +787,12 @@ arrival (3,000 ticks, an idle player) against the build before: 37 of 38
 worlds give byte-identical event logs; in world 22 the player resting on
 a Type7 pairs with it before the Type7's own static phase of that tick
 instead of after, so from tick 177 the player's velocity words differ by a
-few units. No world logs a new or lost stop line.
+few units. No world logs a new or lost stop line. Retail does the same:
+its world 22 live list runs two system bodies (types 1 and 0), then the
+player, then the world's actors, and in the retail lab (Skip to World, the
+player placed at the port's world 22 start) the player's visit runs its
+`12760` with Type7 `047C0001` from tick 114, 27 visits before that Type7's
+own.
 
 ### The Hive consuming people
 
