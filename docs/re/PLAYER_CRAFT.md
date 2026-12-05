@@ -2034,11 +2034,15 @@ choice and native owner back, and a lethal hit its class-2 quiet death. In the
 retail lab a Type40 (world 17) and a Type31 (world 16) were killed by a direct
 `FUN_00410C10` call and one child of each was taken over, then flown as above;
 retail-backed tests match position, velocity, angles and all 25 shot velocities
-of 470 and 469 visits. Not compared: the nine and ten visits in which the
-body's own virus shots reach it (packet `0x004CBFD0`, which turns all three
-angle words by -0x400 after the body matrix is built, so the test seeds the
-next visit's matrix from retail's), and one pair visit of the Type105. The
-releases and deaths are run by port tests, not captured in the retail lab.
+of 470 and 469 visits, but for one pair visit of the Type105. The releases and
+deaths are run by port tests, not captured in the retail lab.
+
+The other children's virus gas (class 5) reaches the possessed one in nine
+visits of each flight; its own method-30 shots and gas never do. `FUN_0043F780`
+delivers packet `0x004CBFD0` (channel 6, which these types ignore), turns all
+three angle words by -0x400 after the body matrix is built and sets state bit
+`0x2000`. The tests give each of retail's gas particles to the port's sweep and
+particle visit and compare those visits too.
 
 **The possessed body's pickup.** `FUN_00447D70` on a body without
 capability bit 0 picks up a live body with a nonzero state word, without the

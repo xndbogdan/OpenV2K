@@ -150,6 +150,8 @@ fn replay_lab(
     let mut crushed = Vec::new();
     // A windy world's `M` (body matrix at entry) and `W` (wind) lines.
     let mut windy: Vec<(Option<Type9BodyBasis>, Option<[i16; 3]>)> = Vec::new();
+    // `I`: virus gas that reaches the body after the visit, by visit.
+    let mut gas: Vec<Vec<([i16; 3], [i16; 3], u8, u32)>> = Vec::new();
     // Visits whose successor retail's later damage moved (`H` lines).
     let mut hit = std::collections::HashSet::new();
     let mut late = std::collections::HashSet::new();
@@ -199,6 +201,13 @@ fn replay_lab(
         } else if words[0] == "K" || words[0] == "L" {
             let row = posed.last_mut().expect("a visit before its words");
             row[usize::from(words[0] == "L")] = Some(self::words(words[1]));
+        } else if words[0] == "I" {
+            gas.last_mut().expect("a visit before its gas").push((
+                triple(words[1]),
+                triple(words[2]),
+                words[3].parse().unwrap(),
+                u32::from_str_radix(words[4], 16).unwrap(),
+            ));
         } else if words[0] == "S" {
             let visit = shots.last_mut().expect("a visit before its shot");
             visit.push([triple(words[1]), triple(words[2])]);
@@ -221,6 +230,7 @@ fn replay_lab(
             flights.push(Flight::default());
             rows.push(words);
             shots.push(Vec::new());
+            gas.push(Vec::new());
             posed.push([None, None]);
         }
     }
@@ -352,6 +362,10 @@ fn replay_lab(
         {
             mismatches.push(format!("pass {pass}: born {born:?} want {:?}", shots[pass]));
         }
+        // The particle walk follows the actors'.
+        for &particle in &gas[pass] {
+            gas_hit(manager, cache, &mut fx, id, start_tick + pass as u32, particle);
+        }
         // K and L: the bank words as the next visit enters them, the rest as
         // this one did. The first visit only takes retail's words.
         let bank = |row: &[Option<Vec<i32>>; 2], next: &[Option<Vec<i32>>; 2]| {
@@ -417,6 +431,84 @@ fn replay_lab(
         }
     }
     mismatches
+}
+
+/// A sibling's class-5 virus gas as retail's `FUN_0043F780` takes it: the
+/// port's own sweep finds the possessed body and its particle visit runs.
+fn gas_hit(
+    manager: &mut crate::entity::EntityManager,
+    cache: &mut crate::resource_cache::ResourceCache,
+    world_fx: &mut crate::world_fx::WorldFx,
+    id: u32,
+    retail_tick: u32,
+    (position, velocity, age, owner): ([i16; 3], [i16; 3], u8, u32),
+) {
+    let entity = manager.iter_all().find(|entity| entity.id == id).unwrap();
+    assert_eq!(
+        crate::entity_collision_state::particle_model_collision_eligible(&entity.collision),
+        crate::entity_collision_state::RetailRuntimeValue::Known(true)
+    );
+    let model_id = entity.model_index.expect("the body's model");
+    let body = [crate::world_fx::EntityCollisionModel {
+        entity_id: id,
+        center_world: entity.position,
+        radius_raw: cache.global_model(model_id).unwrap().collision_radius_raw,
+        model_id,
+        body_basis: entity.stored_or_angle_basis(),
+        anim_vars: Default::default(),
+        state_flags_at_0x08: None,
+        capability_flags_at_0x64: entity.capability_flags,
+    }];
+    let previous_context = match entity.current_behavior_context {
+        crate::entity_collision_state::RetailRuntimeValue::Known(Some(context)) => context,
+        other => panic!("behavior context {other:?}"),
+    };
+    // 40120 steps the particle by velocity * (dt >> 5) >> 15 before its sweep.
+    let from = std::array::from_fn(|axis| {
+        position[axis].wrapping_sub(((i32::from(velocity[axis]) * 625) >> 15) as i16)
+    });
+    assert_ne!(owner, id, "retail's gas is never the body's own");
+    let impact = world_fx
+        .test_model_switch_entity_hit(
+            crate::world_fx::DescriptorParticleRequest {
+                source_class: 5,
+                position_raw: position,
+                velocity_raw: velocity,
+                owner: Some(crate::world_fx::ParticleOwnerAtBirth {
+                    entity_id: owner,
+                    entity_type: 0,
+                }),
+                suppresses_impact_damage: false,
+            },
+            from,
+            f32::from(age),
+            retail_tick,
+            crate::world_fx::ParticleCollisionContext {
+                entities: &body,
+                model_pool: cache,
+            },
+        )
+        .expect("the gas reaches the body");
+    assert_eq!(impact.target_entity_id, id);
+    let released = live::hit_by_particle(
+        &mut live::PossessionWorld {
+            entities: manager,
+            tasks: &mut Default::default(),
+            world_fx,
+            retail_tick,
+        },
+        cache,
+        &mut Default::default(),
+        impact,
+        PossessionCustody {
+            state: Possession::take_over(10, id),
+            native_owner: true,
+            previous_context,
+        },
+        blast(&mut Default::default(), &mut Default::default()),
+    )
+    .expect("the gas hit");
+    assert!(released.is_none(), "channel 6 does not kill");
 }
 
 /// The possessed body's terrain, water and static phases of the pass's 11A80 walk.

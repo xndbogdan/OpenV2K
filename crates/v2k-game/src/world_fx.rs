@@ -3840,6 +3840,28 @@ impl WorldFx {
         });
     }
 
+    /// The F780/F7C0 entity test for a particle as a retail capture gives it:
+    /// born by `request`, `age_ticks` old, stepping to it from `from_raw`.
+    #[cfg(test)]
+    pub(crate) fn test_model_switch_entity_hit(
+        &mut self,
+        request: DescriptorParticleRequest,
+        from_raw: [i16; 3],
+        age_ticks: f32,
+        retail_tick: u32,
+        collision: ParticleCollisionContext<'_>,
+    ) -> Option<ParticleEntityImpact> {
+        self.materialize_descriptor_particle_request(
+            request,
+            ParticleEnvironment::Dry,
+            retail_tick,
+        )?;
+        let mut particle = *self.particles.test_iter_in_virgin_birth_order().last()?;
+        particle.step_start_position = from_raw.map(|axis| f32::from(axis) / 256.0);
+        particle.age_ticks = age_ticks;
+        detect_model_switch_particle_entity_hit(0, &particle, collision)
+    }
+
     #[cfg(test)]
     pub(crate) fn test_particles_in_virgin_birth_order(&self) -> Vec<WorldParticle> {
         self.particles
