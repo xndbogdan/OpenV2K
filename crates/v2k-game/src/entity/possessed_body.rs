@@ -1038,7 +1038,7 @@ fn possessed_fire(
             .map(|axis| q31_mul(axis, i32::MAX)),
     };
     let emitter = match entity.entity_type {
-        31 | 109 => crate::native_type31::aim::fire_possessed_type31_family,
+        31 | 105 | 109 => crate::native_type31::aim::fire_possessed_type31_family,
         40 => crate::native_type40::aim::fire_possessed_type40,
         47 | 71 => fire_possessed_gunner,
         16 | 128 => crate::intro2_type16::aim::fire_possessed_type16,
@@ -1058,6 +1058,7 @@ fn possessed_fire(
         15 | 39 | 87 | 108 => crate::intro2_flyer_aim::fire_possessed_flyer,
         57 => crate::intro2_type57::aim::fire_possessed_type57,
         43 => crate::native_type43::aim::fire_possessed_type43,
+        56 => crate::native_type56::aim::fire_possessed_type56,
         _ => return Err(PossessedBodyBlock::Weapon),
     };
     let (shots, sound) =
@@ -1092,6 +1093,10 @@ fn sub_d_runtime(entity: &mut Entity) -> Option<&mut Type9SubDRuntime> {
     match entity.entity_type {
         5 | 10 | 11 | 29 | 55 | 80 | 81 | 126 => entity
             .intro2_type10_runtime
+            .as_mut()
+            .map(|runtime| &mut runtime.sub_d_runtime),
+        56 => entity
+            .native_type56_runtime
             .as_mut()
             .map(|runtime| &mut runtime.sub_d_runtime),
         57 => entity
@@ -1161,7 +1166,7 @@ fn sub_d_runtime(entity: &mut Entity) -> Option<&mut Type9SubDRuntime> {
             .native_type40_runtime
             .as_mut()
             .map(|runtime| &mut runtime.sub_d_runtime),
-        31 | 73 | 109 => entity
+        31 | 73 | 105 | 109 => entity
             .native_type31_runtime
             .as_mut()
             .map(|runtime| &mut runtime.sub_d_runtime),

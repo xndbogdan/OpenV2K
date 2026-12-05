@@ -832,6 +832,52 @@ fn hive_born(
         .expect("the birth")
 }
 
+/// A Type56 or Type105, which only a splitting parent births: built by that
+/// birth at the world's first parent, as the lab's kill does.
+fn split_born(
+    session: &crate::session::GameSession,
+    manager: &mut crate::entity::EntityManager,
+    fx: &mut crate::world_fx::WorldFx,
+    tasks: Option<&mut crate::specialized_actor_task_production::SpecializedActorTaskScheduler>,
+    entity_type: u32,
+) -> u32 {
+    use crate::native_ground_actor::NativeGroundTaskCustody;
+    let parent_type = if entity_type == 56 { 40 } else { 31 };
+    let parent = manager
+        .iter_all()
+        .find(|entity| entity.entity_type == parent_type)
+        .expect("the world's splitting parent");
+    let request = crate::split_and_explode::SplitChildRequest {
+        requested_entity_handle_raw: 0,
+        entity_type,
+        position_raw: parent.position_raw(),
+        objective: false,
+        velocity_raw: [0; 3],
+        rotation_heading_pitch_roll_raw: [0; 3],
+    };
+    if entity_type == 56 {
+        let birth = manager
+            .construct_native_type56(request, &session.cache, fx, 0)
+            .expect("the birth");
+        let id = birth.owner.entity_id();
+        if let Some(tasks) = tasks {
+            tasks.register_split_type56_child(birth.owner).unwrap();
+        }
+        id
+    } else {
+        let birth = manager
+            .construct_native_type31_family_child(request, &session.cache, fx, 0)
+            .expect("the birth");
+        let id = birth.owner.entity_id();
+        if let Some(tasks) = tasks {
+            tasks
+                .register_split_type31_family_child(birth.owner)
+                .unwrap();
+        }
+        id
+    }
+}
+
 /// The first retail-built body of `entity_type` in world `level`, flown as
 /// the lab flew it: the visits that part from retail's.
 fn flown_world(level: u32, entity_type: u32, capture: &str, start_tick: u32) -> Vec<String> {
@@ -840,8 +886,10 @@ fn flown_world(level: u32, entity_type: u32, capture: &str, start_tick: u32) -> 
         .iter_all()
         .find(|entity| entity.entity_type == entity_type)
         .map(|entity| entity.id);
-    let id = placed
-        .unwrap_or_else(|| hive_born(&session, &mut manager, &mut fx, entity_type).entity_id());
+    let id = placed.unwrap_or_else(|| match entity_type {
+        56 | 105 => split_born(&session, &mut manager, &mut fx, None, entity_type),
+        _ => hive_born(&session, &mut manager, &mut fx, entity_type).entity_id(),
+    });
     let water_enabled = level_water(&session);
     replay_lab(
         &mut manager,
@@ -966,6 +1014,8 @@ fn possessed_armed_bodies_fly_and_fire_like_the_retail_lab() {
     run!(17, 40, 1034);
     run!(16, 31, 1044);
     run!(26, 109, 1104);
+    run!(17, 56, 984);
+    run!(16, 105, 994);
 }
 
 /// The bodies with Sub-K or Sub-L: motion, every shot and the model words the
@@ -1153,6 +1203,8 @@ fn possessed_bodies_fly_release_and_die_under_their_own_owners() {
         (39, 10, Family::Intro2Type10),
         (17, 11, Family::Intro2Type10),
         (42, 43, Family::NativeType43),
+        (17, 56, Family::NativeType56),
+        (16, 105, Family::NativeType31Family),
     ] {
         let (mut session, mut manager, mut fx) = fixture(level);
         let mut tasks = adopt_world(&mut manager);
@@ -1163,6 +1215,15 @@ fn possessed_bodies_fly_release_and_die_under_their_own_owners() {
             .find(|entity| entity.entity_type == entity_type)
             .map(|entity| entity.id);
         let body = placed.unwrap_or_else(|| {
+            if matches!(entity_type, 56 | 105) {
+                return split_born(
+                    &session,
+                    &mut manager,
+                    &mut fx,
+                    Some(&mut tasks),
+                    entity_type,
+                );
+            }
             let newborn = hive_born(&session, &mut manager, &mut fx, entity_type);
             let id = newborn.entity_id();
             tasks.register_native_newborn(newborn);
@@ -1371,6 +1432,13 @@ fn possessed_bodies_fly_release_and_die_under_their_own_owners() {
                 crate::class49_death::finished_terminal_hit_authenticates(&manager, body),
                 "world{level} Type{entity_type}"
             );
+        } else if entity_type == 56 {
+            // Class2's quiet end.
+            assert_eq!(tasks.family_for(body), None);
+            assert!(crate::native_type56::death::finished_terminal_authenticates(&manager, body));
+        } else if entity_type == 105 {
+            assert_eq!(tasks.family_for(body), None);
+            assert!(crate::native_type31::death::finished_terminal_authenticates(&manager, body));
         } else if matches!(entity_type, 73 | 109) {
             // 416820's two births, then FUN_0040C470.
             assert_eq!(split_bodies(&manager), before + 2);

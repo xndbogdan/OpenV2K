@@ -1900,9 +1900,9 @@ water at the level clock (`DAT_004FED60`).
 A flyer keeps state bit `0x10000`, as a swimmer does, so a possessed one has
 terrain and water contact: `FUN_00411AD0` runs the type's contact response and
 the Player Control style's `+10` hook `FUN_00448280`, whose lava response
-delivers the 15000 packet on channel 3. Retail runs terrain, water, then
-static models; the port runs the static response inside the visit, before
-them, and queues no player feedback for a terrain collision's damage.
+delivers the 15000 packet on channel 3. Retail and the port run terrain,
+water, then static models; the port queues no player feedback for a terrain
+collision's damage.
 
 The retail lab flew Types 5 and 108 in world 42, 13 and 29 in world 24, 14,
 15, 57 and 87 in world 20, 41 in world 22, 55 in world 19, 126 in world 25, 39
@@ -1921,8 +1921,12 @@ gives Types 5, 10, 11, 29 and 55 their class-11 tumble, as Type57 its own; Types
 80, 81 and 126 the class-63 radial death; Types 13, 14 and 39 their class-1
 death; Type41 its class-12 death; and Types 15, 87 and 108 the class-2 quiet
 death. These deaths are run by port tests, not captured in the retail lab.
-Type44 is held: no level places one, the port has no Hive birth for it, and
-the lab saw none born.
+
+Nothing shipped creates a Type44, so none is possessed. None of the 160 level
+descriptors in the retail and demo overlays names it in a placement (6,170 of
+them), a placement's argument words or config block, or any of the 452
+animation rows (the Hives' births among them); the splitting deaths birth Types
+3, 4, 56, 105 or the parent's own type; and no weapon method row births it.
 
 **Type43.** It has Sub-E alone, so neither style holds it: the hover visit
 finds no lift and asks for the flight style, and the flight visit, with no
@@ -1935,13 +1939,13 @@ lethal hit explodes it (class 1), run by a port test only.
 
 Held, each with one logged stop a run:
 
-- A Type44, 56 or 105 in custody, and any of the types above holding
-  something else than its captured body; the lock ends there as before. Every
+- A Type44 in custody (nothing creates one), and any of the types above
+  holding something else than its captured body; the lock ends there as
+  before. Every
   lockable type (capability bit 3) whose body can lose state bit `0x8000000`
   is a target in retail: types 2, 5, 10-21, 25, 26, 28-33, 37-41, 43, 44, 47,
   53, 55-58, 71, 73, 76, 77, 80, 81, 87, 94, 105, 108, 109, 117, 119, 122 and
-  126-129. No level places a Type56 (Type40 splits into them) or a Type105
-  (Type31's split).
+  126-129.
 - The craft's pairs while a body is possessed. Passive Player's
   `FUN_00447D70` (capability bit 0) fails `FUN_00443AF0`, the controller's
   `+68` being the body, and returns `0x4C20C0` (code `0x8802`, not `0xA300`)
@@ -2021,6 +2025,20 @@ then takes its quiet death, as a Type73 does. These deaths are run by port
 tests, not captured in the retail lab. The other world-17 Type40 walks against
 a building: the port takes exactly retail's static contacts, and shots born
 there leave with retail's velocity (`static_graze_replay_tests`).
+
+**Types 56 and 105.** Only a split births them: a Type40's death its eight
+Type56s, a Type31's its eight Type105s. A possessed one walks as its parent
+does and fires method 30 (the Type56 with sound 70 at the table's speed, the
+Type105 with sound 105 at speed 1500). The release gives each its own weighted
+choice and native owner back, and a lethal hit its class-2 quiet death. In the
+retail lab a Type40 (world 17) and a Type31 (world 16) were killed by a direct
+`FUN_00410C10` call and one child of each was taken over, then flown as above;
+retail-backed tests match position, velocity, angles and all 25 shot velocities
+of 470 and 469 visits. Not compared: the nine and ten visits in which the
+body's own virus shots reach it (packet `0x004CBFD0`, which turns all three
+angle words by -0x400 after the body matrix is built, so the test seeds the
+next visit's matrix from retail's), and one pair visit of the Type105. The
+releases and deaths are run by port tests, not captured in the retail lab.
 
 **The possessed body's pickup.** `FUN_00447D70` on a body without
 capability bit 0 picks up a live body with a nonzero state word, without the

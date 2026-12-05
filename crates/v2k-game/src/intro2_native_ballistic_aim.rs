@@ -92,8 +92,9 @@ pub(crate) enum NativeBallisticProfileId {
     Type117,
     Type56,
     Type40,
-    /// Types 31 and 109 on the Type31 owner, fired only when possessed.
+    /// Types 31, 105 and 109 on the Type31 owner, fired only when possessed.
     Type31,
+    Type105,
     Type109,
     Type18,
     Type76,
@@ -135,7 +136,7 @@ impl NativeBallisticProfileId {
             | Self::Type33
             | Self::Type29
             | Self::Type21 => 24,
-            Self::Type56 | Self::Type77 | Self::Type31 => 30,
+            Self::Type56 | Self::Type77 | Self::Type31 | Self::Type105 => 30,
             Self::Type109 => 16,
             Self::Type40 => 1,
             Self::Type35 => 11,
@@ -157,7 +158,8 @@ impl NativeBallisticProfileId {
             | Self::Type12
             | Self::Type127
             | Self::Type33
-            | Self::Type31 => 1500,
+            | Self::Type31
+            | Self::Type105 => 1500,
             Self::Type107 | Self::Type121 => 2000,
             Self::Type5
             | Self::Type55
@@ -218,7 +220,7 @@ impl NativeBallisticProfileId {
             Self::Type57 => 93,
             Self::Type122 | Self::Type56 => 70,
             Self::Type30 => 75,
-            Self::Type33 | Self::Type31 => 105,
+            Self::Type33 | Self::Type31 | Self::Type105 => 105,
             Self::Type109 => 64,
             Self::Type29 => 70,
             Self::Type21 => 40,
@@ -256,6 +258,7 @@ impl NativeBallisticProfileId {
             Self::Type56 => 0x5459_5035_3653_5243,
             Self::Type40 => 0x5459_5034_3053_5243,
             Self::Type31 => 0x5459_5033_3153_5243,
+            Self::Type105 => 0x5459_3130_3553_5243,
             Self::Type109 => 0x5459_3130_3953_5243,
             Self::Type30 => 0x5459_5033_3053_5243,
             Self::Type33 => 0x5459_5033_3353_5243,
@@ -297,6 +300,7 @@ impl NativeBallisticProfileId {
             Self::Type56 => 0x5459_5035_3654_4754,
             Self::Type40 => 0x5459_5034_3054_4754,
             Self::Type31 => 0x5459_5033_3154_4754,
+            Self::Type105 => 0x5459_3130_3554_4754,
             Self::Type109 => 0x5459_3130_3954_4754,
             Self::Type30 => 0x5459_5033_3054_4754,
             Self::Type33 => 0x5459_5033_3354_4754,
@@ -333,6 +337,7 @@ impl NativeBallisticProfileId {
             Self::Type56 => (300_000, 64, 96, 32_000, 2560),
             Self::Type40 => (600_000, 256, 0, 16_000, 5120),
             Self::Type31 => (1_000_000, 256, 0, 4000, 2560),
+            Self::Type105 => (600_000, 256, 0, 4000, 2560),
             Self::Type109 => (1_500_000, 100, 0, 20_000, 3072),
             Self::Type30 => (500_000, 512, 50, 25_000, 3840),
             Self::Type33 => (400_000, 256, 48, 12_000, 3072),
@@ -812,6 +817,7 @@ pub(crate) fn drain_native_shots<P: NativeBallisticProfile>(
             | NativeBallisticProfileId::Type56
             | NativeBallisticProfileId::Type40
             | NativeBallisticProfileId::Type31
+            | NativeBallisticProfileId::Type105
             | NativeBallisticProfileId::Type109
             | NativeBallisticProfileId::Type18
             | NativeBallisticProfileId::Type76
@@ -946,6 +952,7 @@ pub(crate) fn take_native_shot_solutions<P: NativeBallisticProfile>(
                     | NativeBallisticProfileId::Type56
                     | NativeBallisticProfileId::Type40
                     | NativeBallisticProfileId::Type31
+                    | NativeBallisticProfileId::Type105
                     | NativeBallisticProfileId::Type18
                     | NativeBallisticProfileId::Type76
                     | NativeBallisticProfileId::Type77

@@ -1,5 +1,5 @@
-//! Type31's method30 and Type109's method16 Sub-E. Neither row selects an Aim
-//! task, so only a possessed body fires them.
+//! The method30 Sub-E of Types 31 and 105 and Type109's method16 one. No row
+//! selects an Aim task, so only a possessed body fires them.
 
 use super::{type31_row, Type31Row};
 use crate::{
@@ -59,6 +59,7 @@ macro_rules! row_aim_profile {
 }
 
 row_aim_profile!(Type31AimProfile, Type31, Type31Row::Type31);
+row_aim_profile!(Type105AimProfile, Type105, Type31Row::Type105);
 row_aim_profile!(Type109AimProfile, Type109, Type31Row::Type109);
 
 pub(crate) fn fire_possessed_type31_family(
@@ -67,6 +68,9 @@ pub(crate) fn fire_possessed_type31_family(
     fire: ballistic::PossessedFire,
 ) -> Result<(usize, Option<u16>), Type31AimError> {
     match type31_row(entity) {
+        Some(Type31Row::Type105) => {
+            ballistic::fire_possessed::<Type105AimProfile>(entity, metadata, fire)
+        }
         Some(Type31Row::Type109) => {
             ballistic::fire_possessed::<Type109AimProfile>(entity, metadata, fire)
         }
@@ -86,6 +90,13 @@ pub fn drain_type31_shots(
         .find(|entity| entity.id == id)
         .and_then(type31_row);
     match row {
+        Some(Type31Row::Type105) => ballistic::drain_native_shots::<Type105AimProfile>(
+            manager,
+            world_fx,
+            id,
+            environment,
+            retail_tick,
+        ),
         Some(Type31Row::Type109) => ballistic::drain_native_shots::<Type109AimProfile>(
             manager,
             world_fx,

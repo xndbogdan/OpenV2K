@@ -237,6 +237,10 @@ fn release_with(
         )
         .err()
         .map(|block| format!("dying alternate: {block:?}"))
+    } else if dying && entity_type == Some(56) {
+        crate::native_type56::death::publish_quiet_dying_alternate(world.entities, body)
+            .err()
+            .map(|block| format!("dying alternate: {block:?}"))
     } else if dying && alternate.0.is_some() {
         crate::native_type31::death::publish_quiet_dying_alternate(world.entities, body)
             .err()
