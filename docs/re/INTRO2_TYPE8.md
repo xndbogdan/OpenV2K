@@ -296,6 +296,13 @@ Native cargo, capture, descriptor contact, Playing radial death and Main Base
 abort select these profiles and authenticate their issuing allocation and
 current task graph. The shared Sub-I contact adds heading0x2000 and propagates
 the task's private direction without advancing animation, Sub-D or RNG.
+
+Late static contact (`11AD0 -> 12CF0`) runs for Intro2's Type8 and the level
+workers: `A8B0` visits Wander (`02E20`), Go To Job (`03650`) and the
+exploding person's `032A0`, each with `02CA0` (heading `+0x2000`, X/Z
+retargeted with two shared words); the carried None keeps `05FF0`'s null
+hook. Every worker style leaves `D920` on `11760`. Intro2's Type9 peasants
+take the ordinary Type9 owner.
 Attachment audio uses the parent's capabilities, not the worker's1404:
 Type79's cue72 is audible with a capability-bit3 carrier. Player/materialiser
 carriers without that bit stay quiet.

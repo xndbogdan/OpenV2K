@@ -23,6 +23,7 @@ mod animation_tests;
 pub(crate) mod authored_tests;
 mod birth;
 pub(crate) mod cargo;
+pub mod contact;
 #[cfg(test)]
 mod dynamic_tests;
 pub mod impact;

@@ -195,7 +195,11 @@ fn resolve(
         .iter_all()
         .find(|entity| entity.id == id)
         .ok_or(Block::Runtime("allocation"))?;
-    if entity.entity_type != 9 || !ordinary_type9_native_allocation_authenticates(manager, id) {
+    // Intro2's thirteen peasants share the canonical row and the same 11AD0.
+    if entity.entity_type != 9
+        || !(ordinary_type9_native_allocation_authenticates(manager, id)
+            || crate::intro2_type9::intro2_type9_allocation_authenticates(entity))
+    {
         return Ok(OrdinaryType9StaticContactOutcome::Ineligible);
     }
     if !exact_level_one_type9_metadata(metadata) {

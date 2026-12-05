@@ -95,6 +95,14 @@ pub enum Intro2ContactReport {
         entity_type: u32,
         result: crate::native_ground_actor::contact::NativeGroundContactOutcome,
     },
+    Worker {
+        entity_id: u32,
+        result: crate::intro2_type8::contact::WorkerStaticContactOutcome,
+    },
+    Type9 {
+        entity_id: u32,
+        result: crate::ordinary_type9_static_contact::OrdinaryType9StaticContactOutcome,
+    },
 }
 
 pub fn resolve_intro2_contacts(mut frame: Intro2ContactFrame<'_>) -> Vec<Intro2ContactReport> {
@@ -544,9 +552,58 @@ pub fn resolve_intro2_contacts(mut frame: Intro2ContactFrame<'_>) -> Vec<Intro2C
             if blocked {
                 continue;
             }
+        } else if crate::intro2_type8::NativeWorkerProfile::from_entity_type(entity.entity_type)
+            .is_some()
+        {
+            let result =
+                crate::intro2_type8::contact::resolve_worker_static_contact(&mut frame, id);
+            let blocked = matches!(
+                result,
+                crate::intro2_type8::contact::WorkerStaticContactOutcome::Blocked { .. }
+            );
+            reports.push(Intro2ContactReport::Worker {
+                entity_id: id,
+                result,
+            });
+            if blocked {
+                continue;
+            }
+        } else if entity.entity_type == 9 {
+            use crate::ordinary_type9_static_contact::{
+                resolve_ordinary_type9_static_contact, OrdinaryType9StaticContactFrame,
+                OrdinaryType9StaticContactOutcome,
+            };
+            // Intro2 always loads the canonical Type9 row; its absence is
+            // the static owner's own metadata block.
+            let metadata = frame
+                .entities
+                .type_runtime_metadata(9)
+                .cloned()
+                .unwrap_or_default();
+            let result = resolve_ordinary_type9_static_contact(
+                frame.entities,
+                id,
+                &metadata,
+                OrdinaryType9StaticContactFrame {
+                    resources: frame.resources,
+                    static_damage: frame.static_damage,
+                    world_fx: frame.world_fx,
+                    scheduler: frame.actor_tasks,
+                    notifications: frame.notifications,
+                    retail_tick: frame.retail_tick,
+                },
+            );
+            let blocked = matches!(result, OrdinaryType9StaticContactOutcome::Blocked { .. });
+            reports.push(Intro2ContactReport::Type9 {
+                entity_id: id,
+                result,
+            });
+            if blocked {
+                continue;
+            }
         } else if entity.entity_type == 47 {
             // Newant static contact: without this pass ants walk through
-            // live structures. The 02CA0 task-hook retarget stays open.
+            // live structures.
             let metadata = frame.entities.type_runtime_metadata(47).cloned();
             if let Some(metadata) = metadata {
                 let result = crate::type47_static_contact::resolve_intro2_type47_static_contact(

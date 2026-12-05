@@ -6945,6 +6945,18 @@ fn run_game(
                                 v2k_game::native_type122::contact::Type122ContactOutcome::Ineligible
                                 | v2k_game::native_type122::contact::Type122ContactOutcome::Miss,
                             ..
+                        }
+                        | Intro2ContactReport::Worker {
+                            result:
+                                v2k_game::intro2_type8::contact::WorkerStaticContactOutcome::Ineligible
+                                | v2k_game::intro2_type8::contact::WorkerStaticContactOutcome::Miss,
+                            ..
+                        }
+                        | Intro2ContactReport::Type9 {
+                            result:
+                                v2k_game::ordinary_type9_static_contact::OrdinaryType9StaticContactOutcome::Ineligible
+                                | v2k_game::ordinary_type9_static_contact::OrdinaryType9StaticContactOutcome::Miss,
+                            ..
                         } => {}
                         other => log!("Intro2 contact: {other:?}"),
                     }
@@ -12211,6 +12223,23 @@ fn run_game(
                                 log!("Ordinary Type31-family {id} static contact: {result:?}");
                             }
                             if matches!(result, Type31ContactOutcome::Blocked { .. }) {
+                                break 'subject;
+                            }
+                        }
+                        // D920 static callbacks precede this subject's pair walk.
+                        {
+                            use v2k_game::intro2_type8::contact::{
+                                resolve_worker_static_contact, WorkerStaticContactOutcome,
+                            };
+                            let result = resolve_worker_static_contact(&mut contact_frame, id);
+                            if !matches!(
+                                result,
+                                WorkerStaticContactOutcome::Ineligible
+                                    | WorkerStaticContactOutcome::Miss
+                            ) {
+                                log!("Ordinary worker {id} static contact: {result:?}");
+                            }
+                            if matches!(result, WorkerStaticContactOutcome::Blocked { .. }) {
                                 break 'subject;
                             }
                         }

@@ -663,3 +663,90 @@ fn playing_radial_uses_native_worker_class14_without_particle_hit_prefix() {
         ));
     }
 }
+
+/// 11AD0 -> 12CF0 for a worker standing in an authored static object: the
+/// task's 02CA0 hook turns Sub-I a quarter and retargets X/Z with two shared
+/// words, then 11760 applies the response; a soft overlap delivers no damage.
+#[v2k_test_support::retail_test]
+fn workers_take_the_static_contact_chain_against_authored_objects() {
+    use v2k_game::{
+        intro2_contacts::Intro2ContactFrame,
+        intro2_type8::contact::{resolve_worker_static_contact, WorkerStaticContactOutcome},
+    };
+    for (level, kind) in [(19, 79), (40, 91)] {
+        let mut world = World::load(level, false);
+        let id = world.ids(kind)[0];
+        world.adopt(false);
+        world.step(5, 100_000);
+        let terrain = world.session.cache.terrain().unwrap();
+        let spots: Vec<[i16; 3]> = (0..256usize)
+            .flat_map(|x| (0..256usize).map(move |z| (x, z)))
+            .filter(|&(x, z)| terrain.cell(x, z).unwrap().attribute != 0)
+            .map(|(x, z)| {
+                let [x, z] = [(x * 256 + 128) as u16 as i16, (z * 256 + 128) as u16 as i16];
+                [x, terrain.bilinear_height_raw(x, z), z]
+            })
+            .collect();
+        world.fx = WorldFx::new();
+        let mut expected_fx = WorldFx::new();
+        let mut applied = None;
+        for position in spots {
+            world
+                .entities
+                .entity_mut(id)
+                .unwrap()
+                .set_motion_raw(position, [0; 3]);
+            let heading = world.actor(id).heading_raw();
+            let primary = world
+                .actor(id)
+                .actor_task_state(ActorTaskSlot::Primary)
+                .copied();
+            let outcome = resolve_worker_static_contact(
+                &mut Intro2ContactFrame {
+                    entities: &mut world.entities,
+                    resources: &mut world.session.cache,
+                    world_fx: &mut world.fx,
+                    static_damage: &mut world.static_damage,
+                    notifications: &mut world.notifications,
+                    retail_tick: 6,
+                    actor_tasks: &mut world.tasks,
+                },
+                id,
+            );
+            match outcome {
+                WorkerStaticContactOutcome::Miss => continue,
+                WorkerStaticContactOutcome::Applied(contact) => {
+                    applied = Some((position, heading, primary, contact));
+                    break;
+                }
+                other => panic!("level {level} at {position:?}: {other:?}"),
+            }
+        }
+        let (position, heading, primary, contact) =
+            applied.unwrap_or_else(|| panic!("level {level}: no static object reached"));
+        assert_eq!(contact.position_before_raw, position);
+        assert_eq!(world.actor(id).position_raw(), contact.position_after_raw);
+        assert_eq!((contact.impact_raw, contact.actor_damage), (0, None));
+        assert_eq!(world.actor(id).heading_raw(), heading.wrapping_add(0x2000));
+        let private = |task: ActorTaskRuntime| match task {
+            ActorTaskRuntime::OrdinaryType9Wander(task) => task.private_state(),
+            ActorTaskRuntime::GoToJob(task) => task.private_state(),
+            ActorTaskRuntime::SharedRetarget(task) => task.private_state(),
+            other => panic!("unexpected worker task {other:?}"),
+        };
+        let mut expected = private(primary.unwrap());
+        let x_word = expected_fx.next_shared_retail_random_u16();
+        let z_word = expected_fx.next_shared_retail_random_u16();
+        expected.target_position_raw[0] =
+            position[0].wrapping_add(((x_word >> 6) as i16).wrapping_sub(0x200));
+        expected.target_position_raw[2] =
+            position[2].wrapping_add(((z_word >> 6) as i16).wrapping_sub(0x200));
+        let after = world
+            .actor(id)
+            .actor_task_state(ActorTaskSlot::Primary)
+            .copied();
+        assert_eq!(after.map(private), Some(expected));
+        assert_eq!(format!("{:?}", world.fx), format!("{expected_fx:?}"));
+        world.step(7, 20_000);
+    }
+}

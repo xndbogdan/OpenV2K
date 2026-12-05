@@ -177,13 +177,10 @@ fn native_peers_run_both_behavior_and_a900_orders_then_separate_once() {
         });
         let fx = format!("{:?}", f.fx);
         let result = late(&mut f, subject);
+        // Intro2's peasants share the ordinary 11AD0 static scan.
         assert_eq!(
             result.static_contact,
-            if world == 50 {
-                OrdinaryType9StaticContactOutcome::Ineligible
-            } else {
-                OrdinaryType9StaticContactOutcome::Miss
-            }
+            OrdinaryType9StaticContactOutcome::Miss
         );
         let OrdinaryType9PairSuffix::Visited(NativeCaptorPairOutcome::Resolved { visits }) =
             result.pair_suffix
