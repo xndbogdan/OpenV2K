@@ -225,6 +225,9 @@ fn modern_time_trophy_keeps_normal_high_art_bounds_visible_through_a_full_spin()
             .unwrap();
     let mut normal_art_bounds = Vec::new();
     for variant in 1..=3 {
+        // The HUD models' lens is the selected tier's system-2 display block,
+        // which the game loads with the menu assets.
+        session.load_auxiliary_ovl(2, variant).unwrap();
         session.load_auxiliary_ovl(3, variant).unwrap();
         let layout = GameplayHudLayout::from_cache(&session.cache, variant).unwrap();
         for spin in (0..65536).step_by(4096) {
@@ -248,7 +251,7 @@ fn modern_time_trophy_keeps_normal_high_art_bounds_visible_through_a_full_spin()
                     &colors,
                     trophy.global_model_id,
                     trophy.model_position,
-                    trophy.orientation(),
+                    trophy.basis_q31(),
                     trophy.depth_raw(),
                     GameplayHudModelMaterialization::Linked(&vars),
                     GameplayHudModelView::time_trophy(UiMappingRequest {
@@ -300,6 +303,9 @@ fn native_hud_submission_keeps_corner_groups_and_clips_aligned_after_fullscreen(
     let colors = ModelMaterialCache::new();
     let roster = GameplayHudWeaponRoster::default();
     for variant in 1..=3 {
+        // The HUD models' lens is the selected tier's system-2 display block,
+        // which the game loads with the menu assets.
+        session.load_auxiliary_ovl(2, variant).unwrap();
         session.load_auxiliary_ovl(3, variant).unwrap();
         let resources = GameplayHudResources::from_cache(&session.cache).unwrap();
         let layout = GameplayHudLayout::from_cache(&session.cache, variant).unwrap();

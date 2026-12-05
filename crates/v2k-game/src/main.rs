@@ -17172,7 +17172,7 @@ fn draw_gameplay_hud(
             colors,
             trophy.global_model_id,
             trophy.model_position,
-            trophy.orientation(),
+            trophy.basis_q31(),
             trophy.depth_raw(),
             GameplayHudModelMaterialization::Linked(&animation_vars),
             GameplayHudModelView::time_trophy(trophy_request),
@@ -17213,7 +17213,7 @@ fn draw_gameplay_hud(
                 colors,
                 global_model_id,
                 cargo.model_position,
-                cargo.orientation(),
+                cargo.basis_q31(),
                 cargo.depth_raw(),
                 GameplayHudModelMaterialization::Linked(&animation_vars),
                 GameplayHudModelView::selected_canvas(ui_request),
@@ -17229,7 +17229,7 @@ fn draw_gameplay_hud(
                 colors,
                 global_model_id,
                 weapon.model_position,
-                weapon.orientation(),
+                weapon.basis_q31(),
                 // FUN_0042A6F0 reads the selected internal display width from
                 // g_sprite_meta, not the final desktop viewport. Feeding a native
                 // 1920-wide window here pushed the HUD model to depth 20480 and
@@ -17324,21 +17324,66 @@ impl GameplayHudModelView {
         Self { ui, lens }
     }
 
-    fn camera(self, point: [f32; 2]) -> v2k_render::Camera {
-        let mut camera = menu_camera_for_authored_point(point, self.ui);
-        if let GameplayHudModelLens::High640Art = self.lens {
-            let (_, high_art_height) =
-                v2k_game::gameplay_hud::gameplay_hud_virtual_size(1).unwrap();
-            let scale = UiMapping::new(self.ui).scale;
-            let mapped_art_height = (high_art_height as f32 * scale).max(1.0);
-            let base_fov = menu_camera(1.0).fov;
-            camera.fov = 2.0
-                * (self.ui.viewport[1].max(1) as f32 / mapped_art_height * (base_fov * 0.5).tan())
-                    .atan();
+    /// `FUN_004292B0`'s context lens, which the HUD draws publish to
+    /// `DAT_004FEED0`: the display block's focal lengths and size with the
+    /// item's authored point as the centre, mapped as the HUD's sprites are.
+    /// The floating camera is the same lens, unrounded.
+    fn lens(
+        self,
+        display: WorldProjection,
+        point: [f32; 2],
+    ) -> Option<(
+        v2k_render::projection::NativeScreenProjection,
+        v2k_render::Camera,
+    )> {
+        let UiMapping {
+            scale,
+            offset_x,
+            offset_y,
+        } = UiMapping::new(self.ui);
+        let [focal_x, focal_y, ..] = display.authored_words();
+        let focal = match self.lens {
+            GameplayHudModelLens::SelectedCanvas => [focal_x, focal_y],
+            GameplayHudModelLens::High640Art => HIGH_ART_HUD_FOCAL_PIXELS,
         }
-        camera
+        .map(|value| value as f32 * scale);
+        let centre = [
+            offset_x as f32 + point[0] * scale,
+            offset_y as f32 + point[1] * scale,
+        ];
+        let lens = v2k_render::projection::NativeScreenProjection::new(
+            focal.map(|value| value.round() as i32),
+            centre.map(|value| value.round() as i32),
+            self.ui.viewport.map(|value| value as i32),
+            ProjectionEffect::None,
+        )?
+        .with_fit(v2k_render::projection::ScreenFit {
+            pixel_q16: (scale * 65536.0).round() as i32,
+            ..v2k_render::projection::ScreenFit::RETAIL
+        });
+        let [width, height] = self.ui.viewport.map(|value| value.max(1) as f32);
+        let mut camera = menu_camera(width / height);
+        camera.fov = 2.0 * (height / (2.0 * focal[1])).atan();
+        camera.aspect = width / height * focal[1] / focal[0];
+        camera.projection_offset = [
+            1.0 - 2.0 * centre[0] / width,
+            2.0 * centre[1] / height - 1.0,
+        ];
+        Some((lens, camera))
     }
 }
+
+/// The 640 tier's system-2 focal lengths (the tiers' are 512, 640 and 820),
+/// the trophy's normal high-art lens above the original outputs.
+const HIGH_ART_HUD_FOCAL_PIXELS: [i32; 2] = [512, 512];
+
+/// The scene words for the HUD's floating fallbacks: the port's HUD camera
+/// looks down -Z, retail's VIEW down +Z.
+const HUD_FALLBACK_VIEW_WORDS: v2k_render::projection::NativeViewportWords =
+    v2k_render::projection::NativeViewportWords {
+        origin_raw: [0; 3],
+        axes_q31: [[i32::MAX, 0, 0], [0, i32::MAX, 0], [0, 0, -i32::MAX]],
+    };
 
 /// Submit one Section-8 object into retail's dedicated HUD model context.
 /// Cargo and the selected weapon share this geometry path but retain their
@@ -17350,7 +17395,7 @@ fn draw_gameplay_hud_model(
     colors: &v2k_game::model_color::ModelMaterialCache,
     global_model_id: usize,
     model_position: v2k_game::gameplay_hud::GameplayHudPoint,
-    orientation: [[f32; 3]; 3],
+    basis_q31: [[i32; 3]; 3],
     depth_raw: i32,
     materialization: GameplayHudModelMaterialization<'_>,
     view: GameplayHudModelView,
@@ -17358,43 +17403,67 @@ fn draw_gameplay_hud_model(
     if !renderer.supports_models() || cache.global_model(global_model_id).is_none() {
         return false;
     }
+    let Some((lens, mut hud_camera)) = WorldProjection::from_cache(cache)
+        .and_then(|display| view.lens(display, [model_position.x as f32, model_position.y as f32]))
+    else {
+        return false;
+    };
 
-    let model_depth = depth_raw as f32 / 100.0;
-    let mut hud_camera = view.camera([model_position.x as f32, model_position.y as f32]);
+    // Gameplay units: raw / 256, which the native scene converts back.
+    let model_depth = depth_raw as f32 / 256.0;
     // Retail's high-resolution weapon branch can exceed the menu ring's
-    // ordinary far plane. Widen only this foreground camera; cargo's fixed
-    // 4000-raw-unit depth already fits but follows the same safe contract.
+    // ordinary far plane. Widen only this foreground camera.
     hud_camera.far = hud_camera.far.max(model_depth + 100.0);
     renderer.set_camera(&hud_camera);
-    let mut tree = ModelTreeRenderer::new(
-        renderer,
-        cache,
-        colors,
-        1.0,
-        Some(MenuSceneLight::NEUTRAL),
-        ViewPinMode::Disabled,
-    )
-    .with_near_clip(ModelNearClip::RetailFrontend)
-    .with_view((&hud_camera).into());
-    match materialization {
-        GameplayHudModelMaterialization::Static => tree.draw_static(
-            global_model_id,
-            orientation,
-            [0.0, 0.0, -model_depth],
-            0,
-            None,
-        ),
-        GameplayHudModelMaterialization::Linked(vars) => tree.draw_linked(
-            global_model_id,
-            orientation,
-            [0.0, 0.0, -model_depth],
-            // 42A520 materializes the complete linked hierarchy. Model138
-            // is a face-free trophy root whose visible body is child139.
-            8,
-            None,
-            vars,
-        ),
+    let authority = renderer.scene_projection_authority();
+    renderer.set_scene_projection_authority(
+        v2k_render::projection::SceneProjectionAuthority::Native(lens),
+    );
+    renderer.set_native_world_viewport(Some(HUD_FALLBACK_VIEW_WORDS));
+    // 465870 in 4CA628's context (view-relative, identity): the record's
+    // origin (0, 0, depth) and rows are its frame, and 466160 turns the
+    // context's light (0x49, 0x49, -0x49) into the model's axes.
+    let context = v2k_game::native_model_frame::NativeWorldViewport {
+        origin_raw: [0; 3],
+        axes_q31: [[i32::MAX, 0, 0], [0, i32::MAX, 0], [0, 0, i32::MAX]],
+        identity: true,
+    };
+    let frame = NativeModelFrame::from_world_point(context, [0, 0, depth_raw], basis_q31);
+    let orientation = v2k_game::gameplay_hud::hud_camera_orientation(basis_q31);
+    {
+        let mut tree = ModelTreeRenderer::new(
+            renderer,
+            cache,
+            colors,
+            GAMEPLAY_MODEL_SCALE,
+            Some(MenuSceneLight::NEUTRAL),
+            ViewPinMode::Disabled,
+        )
+        .with_near_clip(ModelNearClip::RetailFrontend)
+        .with_view((&hud_camera).into())
+        .with_native_external_frame(ExternalFrameMode::Raw, Some((frame, context)));
+        match materialization {
+            GameplayHudModelMaterialization::Static => tree.draw_static(
+                global_model_id,
+                orientation,
+                [0.0, 0.0, -model_depth],
+                0,
+                None,
+            ),
+            GameplayHudModelMaterialization::Linked(vars) => tree.draw_linked(
+                global_model_id,
+                orientation,
+                [0.0, 0.0, -model_depth],
+                // 42A520 materializes the complete linked hierarchy. Model138
+                // is a face-free trophy root whose visible body is child139.
+                8,
+                None,
+                vars,
+            ),
+        }
     }
+    renderer.set_native_world_viewport(None);
+    renderer.set_scene_projection_authority(authority);
     true
 }
 

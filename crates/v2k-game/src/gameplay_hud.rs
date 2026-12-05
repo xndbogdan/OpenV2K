@@ -455,10 +455,9 @@ impl GameplayHudWeaponFrame {
         retail_weapon_depth_raw(self.carousel_offset_y, display_width)
     }
 
-    /// Convert `FUN_0042A2E0`'s lateral/up/forward Q31 vectors to the shared
-    /// renderer's row-major `world = M * local` convention.
-    pub fn orientation(self) -> [[f32; 3]; 3] {
-        retail_weapon_orientation(self.spin_raw)
+    /// The record's basis: `FUN_0042A2E0(0x9000, 0x0C00, spin)`.
+    pub fn basis_q31(self) -> [[i32; 3]; 3] {
+        retail_weapon_basis_q31(self.spin_raw)
     }
 }
 
@@ -484,9 +483,9 @@ impl GameplayHudCargoFrame {
         CARGO_MODEL_DEPTH_RAW
     }
 
-    /// Exact `FUN_0042A2E0(cargo_spin, 0, 0)` orientation.
-    pub fn orientation(self) -> [[f32; 3]; 3] {
-        retail_orientation(self.spin_raw, 0, 0)
+    /// The record's basis: `FUN_0042A2E0(cargo_spin, 0, 0)`.
+    pub fn basis_q31(self) -> [[i32; 3]; 3] {
+        retail_euler_basis_q31(self.spin_raw, 0, 0)
     }
 
     /// Materialize this slot through the retail cargo callback installed at
@@ -1307,27 +1306,25 @@ pub fn retail_weapon_depth_raw(carousel_offset_y: i32, display_width: u32) -> i3
     }
 }
 
-/// Exact `FUN_0042A2E0(0x9000, 0x0C00, spin)` orientation, transposed from
-/// retail's contiguous lateral/up/forward vectors into renderer rows.
-pub fn retail_weapon_orientation(spin: u16) -> [[f32; 3]; 3] {
-    retail_orientation(DEFAULT_WEAPON_ANGLE_A, DEFAULT_WEAPON_ANGLE_B, spin)
+/// `FUN_0042A2E0(0x9000, 0x0C00, spin)`: the selected weapon's basis.
+pub fn retail_weapon_basis_q31(spin: u16) -> [[i32; 3]; 3] {
+    retail_euler_basis_q31(DEFAULT_WEAPON_ANGLE_A, DEFAULT_WEAPON_ANGLE_B, spin)
 }
 
-/// The record's vectors are VIEW-space axes of `FUN_004292B0`'s identity
-/// context (+Z away from the eye). The HUD camera is the renderer's identity,
-/// which looks down -Z, so the VIEW-to-camera reflection the world camera's
-/// view supplies lands here: Z is negated, as the model's depth already is.
-/// Without it the eye sits behind the model in model space, so the far faces
-/// draw and the light sees mirrored normals.
-fn retail_orientation(angle_a: u16, angle_b: u16, angle_c: u16) -> [[f32; 3]; 3] {
-    let raw = retail_euler_basis_q31(angle_a, angle_b, angle_c);
+/// A HUD record's basis as the port's camera pose. The vectors are VIEW axes
+/// of `FUN_004292B0`'s identity context (+Z away from the eye); the HUD camera
+/// is the renderer's identity, which looks down -Z, so Z is negated, as the
+/// model's depth is. Without it the eye sits behind the model in model space.
+/// Pixels come from the record's integer frame; this pose only keeps the
+/// floating fallbacks beside it.
+pub fn hud_camera_orientation(basis_q31: [[i32; 3]; 3]) -> [[f32; 3]; 3] {
     std::array::from_fn(|row| {
         let sign = if row == 2 { -1.0 } else { 1.0 };
-        std::array::from_fn(|column| sign * raw[column][row] as f32 / 2_147_483_648.0)
+        std::array::from_fn(|column| sign * basis_q31[column][row] as f32 / 2_147_483_648.0)
     })
 }
 
-fn retail_euler_basis_q31(angle_a: u16, angle_b: u16, angle_c: u16) -> [[i32; 3]; 3] {
+pub(crate) fn retail_euler_basis_q31(angle_a: u16, angle_b: u16, angle_c: u16) -> [[i32; 3]; 3] {
     let sin_b = duplicated_sine_q31(angle_b);
     let cos_b = duplicated_sine_q31(angle_b.wrapping_add(0x4000));
     let sin_a = duplicated_sine_q31(angle_a);
@@ -2037,7 +2034,7 @@ mod tests {
             assert!((length - 1.0).abs() < 0.001);
         }
 
-        let actual = retail_weapon_orientation(0x1234);
+        let actual = hud_camera_orientation(retail_weapon_basis_q31(0x1234));
         for row in actual {
             let length = row.iter().map(|value| value * value).sum::<f32>().sqrt();
             assert!((length - 1.0).abs() < 0.001);
@@ -2050,7 +2047,7 @@ mod tests {
         // 0xC4C2. Taking the camera's -Z back to VIEW must give the record's
         // own vectors, so the eye stays in front of the model.
         let raw = retail_euler_basis_q31(DEFAULT_WEAPON_ANGLE_A, DEFAULT_WEAPON_ANGLE_B, 0xC4C2);
-        let camera = retail_weapon_orientation(0xC4C2);
+        let camera = hud_camera_orientation(retail_weapon_basis_q31(0xC4C2));
         for (axis, vector) in raw.iter().enumerate() {
             let view = [camera[0][axis], camera[1][axis], -camera[2][axis]];
             for component in 0..3 {

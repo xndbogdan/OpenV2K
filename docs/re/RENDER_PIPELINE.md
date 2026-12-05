@@ -303,37 +303,47 @@ crosshair's third row keeps retail's low product
 words; models 235 to 239 have zero Z everywhere, so it cannot show.
 
 The model tree keeps the port's floating scene pose where no record frame
-is owned: the frontend's Klaus, menu props and emblem in their local
-identity contexts, the HUD models below, an actor whose body basis is
-unresolved, and the Free camera and widescreen adapter, which have no
-retail frame at all.
+is owned: the frontend's Klaus and menu props in their contexts, an actor
+whose body basis is unresolved, and the Free camera and widescreen
+adapter, which have no retail frame at all. (The frontend's V2000 emblem
+is no model: `FUN_0042D030` queues a screen quad whose corners are integer
+words from the display block's focal Y and the pose, which
+`MenuBillboardLayout` already reproduces.)
 
 The HUD models draw in a dedicated context. `FUN_004292B0` copies the
-template at `0x004CA628`: origin zero, identity rows, light
-`(0x49, 0x49, -0x49)`. Its lens is the live display block's first four
-words (focal X/Y, width, height; 512, 512, 640, 480 at 640x480) with the
-item's authored point as the centre. The record sits at `(0, 0, depth)`
-(cargo 4000, the trophy 2000, weapons 3000 plus 260 per carousel row, or
-16 per pixel above 640 wide; `retail_weapon_depth_raw`), its basis
-`FUN_0042A2E0`'s, fed by `0x004CA5E0`/`0x004CA5E4` (0x9000, 0x0C00, read
-nowhere else) and the spin `0x004DB1B4`. A centered model at those depths
-always meets the frame and clears `0x3F`, so the root test cannot reject
-one. The port draws each through an identity camera whose projection
-centre is shifted to the authored point (`menu_camera_for_authored_point`).
-That camera looks down -Z, so the record's VIEW axes take the same Z
-reflection as the depth (`retail_orientation`). Without it, the eye sat
-behind the model in model space: the far faces drew, with mirrored light.
-In the lab's New Game at Level 1 pass 6000 (spin `0xC4C2`), the port's
-weapon at that spin has retail's silhouette and shading; the leftover
-one-step shade differences on a few faces are the floating fallback, as
-the HUD draws own no integer frame.
+template at `0x004CA628`: origin zero, the view-relative word (`+0x10`)
+and the identity word (`+0x38`) set, identity rows, light
+`(0x49, 0x49, -0x49)`. Its lens is the selected tier's display words
+(focal X/Y, width, height; 512, 512, 640, 480 at 640x480) with the
+item's authored point as the centre, which each draw publishes to
+`DAT_004FEED0`. The record sits at `(0, 0, depth)` (cargo 4000, the
+trophy 2000, weapons 3000 plus 260 per carousel row, or 16 per pixel
+above 640 wide; `retail_weapon_depth_raw`) with identity word zero, its
+basis `FUN_0042A2E0`'s, fed by `0x004CA5E0`/`0x004CA5E4` (0x9000,
+0x0C00, read nowhere else) and the spin `0x004DB1B4`. In that context
+`FUN_00465870` takes the record's origin and rows as they stand, and
+`FUN_00466160` turns the context light into the model's axes. A centered
+model at those depths always meets the frame and clears `0x3F`, so the
+root test cannot reject one. The port draws each the same way: the
+record's integer frame (`NativeModelFrame` in an identity context) gives
+the VIEW points and the light, and the scene takes that lens as its
+native projection, mapped as the HUD's sprites are on other screens (the
+trophy's high-art lens above the original outputs uses the 640 tier's
+focal lengths). The port's floating pose beside it looks down -Z, so the
+record's rows take a Z reflection there (`hud_camera_orientation`), and
+the scene's fallback words map that camera back to retail's VIEW.
 
-The spin itself does not match yet. `FUN_00429240`, called once per
-gameplay tick from `FUN_0044FFA0` (`004500C0`) with the tick's delta
-clamped to 125,000 us, adds `delta * 58000 >> 20` to `0x004DB1B4` and
+`FUN_00429240`, called once per tick from `FUN_0044FFA0` (`004500C0`),
+Intro2's included, with the tick's delta clamped to 125,000 us, adds
+`delta * 58000 >> 20` to the weapon spin `0x004DB1B4` and
 `delta * 20000 >> 20` to the cargo spin. Nothing resets either. At pass
 6000 (tick 5497) retail drew `0xC4C2` = 5497 x 1106, every tick since the
-process started counted. The port's matching frame drew 13,162.
+process started counted, and the port draws the same.
+
+In the lab's New Game at Level 1 pass 6000, the port's frame then matches
+retail's but for the foam and radar cells (the process random stream),
+one-pixel blends on the orb's outer and inner rims, and 73 pixels in the
+gun's box: edge pixels and single shade steps on a few faces.
 
 The later model entry `FUN_00464E60` separately compares signed view Z with
 the unsigned radius at model header `+0x08`. It rejects
