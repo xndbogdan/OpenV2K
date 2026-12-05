@@ -67,15 +67,10 @@ impl WorldFx {
             }
         }
 
-        let collision_surface_y = context
-            .terrain
-            .height_at(particle.position[0], particle.position[2]);
-        let radius = f32::from(particle.collision_radius_raw) / 256.0;
-        if particle.position[1] - radius <= collision_surface_y {
+        if virus_projectile::mode_three_touches_ground(context.terrain, particle) {
             let material_code = nearest_material_code(context.terrain, particle.position);
             let selector = context.ground_response_selectors[usize::from(material_code)];
-            let response_surface_y =
-                coarse_particle_ground_response_y(context.terrain, particle.position);
+            let response_surface_y = particle_ground_response_y(context.terrain, particle);
             return if uses_projectile_surface_callback(particle.source_class) {
                 self.apply_projectile_surface_response(slot, particle, selector, response_surface_y)
             } else {

@@ -4438,11 +4438,7 @@ impl WorldFx {
             }
         }
 
-        let collision_surface_y = context
-            .terrain
-            .height_at(particle.position[0], particle.position[2]);
-        let radius = f32::from(particle.collision_radius_raw) / 256.0;
-        if particle.position[1] - radius <= collision_surface_y {
+        if virus_projectile::mode_three_touches_ground(context.terrain, particle) {
             let material_code = nearest_material_code(context.terrain, particle.position);
             let selector = context.ground_response_selectors[usize::from(material_code)];
             return Self::apply_terrain_contact_surface_response(
@@ -4720,15 +4716,10 @@ impl WorldFx {
             }
         }
 
-        let collision_surface_y = context
-            .terrain
-            .height_at(particle.position[0], particle.position[2]);
-        let radius = f32::from(particle.collision_radius_raw) / 256.0;
-        if particle.position[1] - radius <= collision_surface_y {
+        if virus_projectile::mode_three_touches_ground(context.terrain, particle) {
             let material_code = nearest_material_code(context.terrain, particle.position);
             let selector = context.ground_response_selectors[usize::from(material_code)];
-            let response_surface_y =
-                coarse_particle_ground_response_y(context.terrain, particle.position);
+            let response_surface_y = particle_ground_response_y(context.terrain, particle);
             return self.apply_ballistic_surface_response(
                 slot,
                 particle,
@@ -4826,18 +4817,10 @@ impl WorldFx {
             }
         }
 
-        // FUN_00440120's near-surface test uses the four-corner interpolated
-        // terrain height. Only the later FUN_0043DB60 response chooses this
-        // descriptor family's coarse current-cell snap height.
-        let collision_surface_y = context
-            .terrain
-            .height_at(particle.position[0], particle.position[2]);
-        let radius = f32::from(particle.collision_radius_raw) / 256.0;
-        if particle.position[1] - radius <= collision_surface_y {
+        if virus_projectile::mode_three_touches_ground(context.terrain, particle) {
             let material_code = nearest_material_code(context.terrain, particle.position);
             let selector = context.ground_response_selectors[usize::from(material_code)];
-            let response_surface_y =
-                coarse_particle_ground_response_y(context.terrain, particle.position);
+            let response_surface_y = particle_ground_response_y(context.terrain, particle);
             return self.apply_mode_one_surface_response(
                 slot,
                 particle,
@@ -5689,13 +5672,20 @@ fn coarse_terrain_height_raw(terrain: &TerrainGrid, x_raw: i16, z_raw: i16) -> i
         .map_or(0, |cell| i16::from(cell.height as i8) << 5)
 }
 
-fn coarse_particle_ground_response_y(terrain: &TerrainGrid, position: [f32; 3]) -> f32 {
-    // Every descriptor in the E230/mode-1 family and the E4F0/mode-3 family
-    // carries runtime flag 0x04. Both therefore take FUN_0043DB60's coarse
-    // current-cell branch rather than its flag-0x10 bilinear path.
-    let position_raw = world_position_to_raw(position);
-    let surface_raw = coarse_terrain_height_raw(terrain, position_raw[0], position_raw[2]);
-    f32::from(surface_raw) / 256.0
+/// `FUN_0043DB60`, the ground every `FUN_00440120` surface callback receives:
+/// the bilinear height while `+1D` bit `0x10` (drawn last frame) is set, else
+/// the cell's own.
+fn particle_ground_response_raw(terrain: &TerrainGrid, particle: &WorldParticle) -> i16 {
+    let position = world_position_to_raw(particle.position);
+    if particle.on_screen {
+        bilinear_terrain_height_raw(terrain, position[0], position[2])
+    } else {
+        coarse_terrain_height_raw(terrain, position[0], position[2])
+    }
+}
+
+fn particle_ground_response_y(terrain: &TerrainGrid, particle: &WorldParticle) -> f32 {
+    f32::from(particle_ground_response_raw(terrain, particle)) / 256.0
 }
 
 /// The wave over submerged cells, for the water tests.
@@ -6253,11 +6243,8 @@ fn detect_primary_collision(
             }
         }
 
-        let radius_world = f32::from(projectile_radius_raw) / 256.0;
-        let terrain_y = context
-            .terrain
-            .height_at(particle.position[0], particle.position[2]);
-        if particle.position[1] - radius_world <= terrain_y {
+        if virus_projectile::mode_three_touches_ground(context.terrain, particle) {
+            let terrain_y = particle_ground_response_y(context.terrain, particle);
             let position_world = particle.position;
             let material_code = nearest_material_code(context.terrain, position_world);
             let response_selector = context.ground_response_selectors[usize::from(material_code)];
@@ -12499,9 +12486,8 @@ mod tests {
     fn mode_one_non_six_ground_response_snaps_and_bounces_without_deleting() {
         let mut terrain = flat_terrain(0, 5);
         // The current cell remains at raw Y=0, while its other three corners
-        // raise the interpolated collision plane. This distinguishes
-        // FUN_00440120's bilinear contact test from FUN_0043DB60's later
-        // coarse response/snap height.
+        // raise the interpolated plane. A newborn record still carries +1D
+        // 0x10, so FUN_0043DB60 hands the response the bilinear height.
         terrain_cell_mut(&mut terrain, 5, 5).height = 8;
         terrain_cell_mut(&mut terrain, 4, 6).height = 8;
         terrain_cell_mut(&mut terrain, 5, 6).height = 8;
@@ -12532,7 +12518,7 @@ mod tests {
             .find(|particle| particle.source_class == 7)
             .copied()
             .expect("non-six E230 response keeps its parent");
-        assert_eq!(particle.position[1], 0.0);
+        assert_eq!(particle.position[1], 0.9375);
         assert_eq!(particle.velocity[1], raw_velocity_to_world([0, 2, 0])[1]);
         assert!(fx.take_positional_sounds().is_empty());
     }

@@ -637,11 +637,7 @@ impl WorldFx {
                 slot,
                 particle,
                 context.ground_response_selectors[usize::from(material)],
-                world_position_to_raw([
-                    0.0,
-                    coarse_particle_ground_response_y(context.terrain, particle.position),
-                    0.0,
-                ])[1],
+                particle_ground_response_raw(context.terrain, particle),
                 birth,
             );
         }

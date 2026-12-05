@@ -357,9 +357,12 @@ signed truncation toward zero, and continue from water into the endpoint
 terrain stage. Selector 6 always consumes its one-in-four RNG gate,
 conditionally calls `FUN_0043E060` for sound 26/27 and rate, attempts one
 stationary class-13 particle while the parent remains live, then deletes the
-parent and short-circuits terrain. The terrain gate uses the four-corner
-bilinear height; `FUN_0043DB60` subsequently supplies the coarse current-cell
-height to the response callback for this descriptor family.
+parent and short-circuits terrain. The terrain gate (`44051A`) compares
+in words: a sphere wholly more than `0x180` below the coarse cell height
+touches, one wholly more than `0x180` above it misses, and anything between
+tests its bottom against the bilinear height. `FUN_0043DB60` then supplies the response callback
+the bilinear height while `+1D` bit `0x10` (allocation, or drawn last frame)
+is set, else the cell's own.
 
 For the later E4F0 family, the ordinary branch passes strength `0x1000` to
 `FUN_00440DC0`, producing `max(1, (4 * DAT_004F72CC) >> 16)` attempts.

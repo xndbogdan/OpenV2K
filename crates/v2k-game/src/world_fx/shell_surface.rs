@@ -55,18 +55,10 @@ impl WorldFx {
             return false;
         }
         let material = nearest_material_code(context.terrain, particle.position);
-        // FUN_0043DB60: the bilinear height while +1D bit 0x10 (on screen) is
-        // set, else the cell's own.
-        let position = world_position_to_raw(particle.position);
-        let ground = if particle.on_screen {
-            bilinear_terrain_height_raw(context.terrain, position[0], position[2])
-        } else {
-            coarse_terrain_height_raw(context.terrain, position[0], position[2])
-        };
         self.apply_shell_surface_response(
             slot,
             context.ground_response_selectors[usize::from(material)],
-            ground,
+            particle_ground_response_raw(context.terrain, &particle),
         )
     }
 
