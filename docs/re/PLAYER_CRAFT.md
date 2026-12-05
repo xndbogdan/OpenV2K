@@ -2612,7 +2612,10 @@ takes a checked `{1, 40000}` attributed to the ball (its type and handle),
 then the visit goes on. A Main Base (Type6) takes it through its own
 `FUN_00415040` entry, whose lethal hit is its `FUN_00410C10` revival; a
 Level 1 run had logged that pair as held ("Active pair Type6 x Type63
-stopped before its visit"), and a test now walks it with no stop. The ball never meets the craft it sits on: retail's
+stopped before its visit"), and a test now walks it with no stop. A Hive, a
+Power-Up, both boulders and the turrets take it too; a turret the hit has just
+killed still takes that visit's collision damage on its finished class1 or
+class49 style. The ball never meets the craft it sits on: retail's
 pair probe finds no overlap at their shared centre, and a retail lab run
 (Level 1, F9: the ball lived ticks 811 to 1669 on the player) logs no
 `FUN_00415040` from the hook; the port's probe agrees. A collision on the

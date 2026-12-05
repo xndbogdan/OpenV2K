@@ -253,9 +253,9 @@ pub enum LevelOneHiveDeathPlanError {
     NonLethal { health_after_raw: i32 },
 }
 
-/// Authored live slots 0/2 and dying slots 1/3. Slot 3 is the `0x4000|0x2000`
-/// wreck model `FUN_00425790` selects. Level-1 uses 341/343; later worlds may
-/// override the ids without changing the slot policy.
+/// Authored live slots 0/2 and dying slots 1/3. `425F60` picks by state bits
+/// `0x4000` and `0x2000`, so a Hive on slot 0 dies on slot 1. Level-1 uses
+/// 341/343; later worlds may override the ids without changing the slot policy.
 pub fn hive_dying_model(model_slots: [Option<usize>; 4]) -> Option<usize> {
     let live = model_slots[0]?;
     let dying = model_slots[1]?;
@@ -265,16 +265,14 @@ pub fn hive_dying_model(model_slots: [Option<usize>; 4]) -> Option<usize> {
     Some(dying)
 }
 
-/// Class-46 live style on slot 2 with a complete live/dying slot pair.
+/// Class-46 live style with a complete live/dying slot pair.
 pub fn hive_dying_initializer_ready(
     entity_type: u32,
     model_slots: [Option<usize>; 4],
-    active_model_slot: usize,
     current_style: BehaviorStyle,
 ) -> bool {
     entity_type == HIVE_ENTITY_TYPE
         && hive_dying_model(model_slots).is_some()
-        && matches!(active_model_slot, 2 | 3)
         && current_style
             == *audited_behavior_style(46, 0)
                 .expect("Alien Hive initial style is in the static catalog")
@@ -290,7 +288,7 @@ pub fn plan_level_one_hive_lethal_continuation(
     let Some(dying_model) = hive_dying_model(request.model_slots) else {
         return Err(LevelOneHiveDeathPlanError::InvalidModelSlots);
     };
-    if request.active_model_slot != 2 {
+    if !matches!(request.active_model_slot, 0 | 2) {
         return Err(LevelOneHiveDeathPlanError::WrongActiveModelSlot);
     }
     let live_style =
@@ -331,7 +329,7 @@ pub fn plan_level_one_hive_lethal_continuation(
         entity_transition: LevelOneHiveEntityDeathTransition {
             health_after_raw: 0,
             pre_health_buffer_after_raw: generic_damage.pre_health_buffer_after_raw,
-            active_model_slot_after: 3,
+            active_model_slot_after: request.active_model_slot | 1,
             model_after: dying_model,
             style_after: dying_style,
         },
@@ -407,7 +405,7 @@ mod tests {
         );
 
         let mut wrong_slot = request();
-        wrong_slot.active_model_slot = 0;
+        wrong_slot.active_model_slot = 3;
         assert_eq!(
             plan_level_one_hive_lethal_continuation(wrong_slot),
             Err(LevelOneHiveDeathPlanError::WrongActiveModelSlot)

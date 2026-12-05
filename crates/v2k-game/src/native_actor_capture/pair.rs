@@ -1484,10 +1484,16 @@ fn general_behavior_hold(
             crate::intro2_type10::mobbing::is_type29(entity) && opposite.capability_flags & 1 == 0
         }
         // 40C800: another ball takes the A300; any other body its checked
-        // hit, which needs that body's native owner.
+        // hit, which needs that body's native owner (a Hive has its death, a
+        // boulder its own; a Power-Up outlives it).
         PairContactCallbackPolicy::UnknownAddress(0x0040_c800) => {
             is_native_defender_ball(entity)
-                && (opposite.entity_type == DEFENDER_BALL || requires_body_custody(opposite))
+                && (matches!(
+                    opposite.entity_type,
+                    DEFENDER_BALL
+                        | crate::hive_controller::HIVE_ENTITY_TYPE
+                        | crate::main_base_type61_abort::LEVEL_ONE_TYPE61_ENTITY_TYPE
+                ) || general_body_custody(opposite))
         }
         // 40C730, a resting boulder's +18: C6B0 wakes it under its owner,
         // whatever the opposite body.
@@ -2170,6 +2176,8 @@ fn physical(
         if (current.position_raw() != body.position_raw
             || current.velocity_raw() != body.velocity_raw)
             && !general_body_custody(current)
+            // Killed by a hook's hit within this visit: 12760 still moves it.
+            && !is_cleared_corpse(current)?
             && Some(current.id) != possessed
             && Some(current.id) != craft
             && !current.is_network_remote()
@@ -2550,7 +2558,7 @@ fn is_class0_pair_body(entity: &Entity) -> bool {
     )
 }
 
-fn apply_pair_checked_damage(
+pub(crate) fn apply_pair_checked_damage(
     frame: &mut Intro2ContactFrame<'_>,
     target: u32,
     delivery: crate::damage::DamageDeliveryRecord,
@@ -3066,9 +3074,9 @@ fn turret_pair_damage_block(
         return Ok(Some("native turret pair allocation"));
     }
     // 4C8230 is the living Class29 style with a null pair slot; a flower's
-    // class0 wait (4C7468) has a null one too; 4C71E0 is the finished Class49
-    // continuation retained for re-hits. Anything else is an unaudited hit
-    // slot, matching the particle-hit style gate.
+    // class0 wait (4C7468) has a null one too; 4C71E0 and 4C7150 are the
+    // finished Class49 and Class1 continuations retained for re-hits. Anything
+    // else is an unaudited hit slot, matching the particle-hit style gate.
     let finished = crate::class49_death::finished_terminal_hit_authenticates(entities, target);
     let style = style_address(entity)?;
     let flower = entity
@@ -3076,7 +3084,7 @@ fn turret_pair_damage_block(
         .is_some_and(|runtime| runtime.profile.is_flower());
     let living = style == 0x004c_8230 || (flower && style == 0x004c_7468);
     if if finished {
-        style != 0x004c_71e0
+        !matches!(style, 0x004c_71e0 | 0x004c_7150)
     } else {
         !living
     } {
@@ -3108,9 +3116,12 @@ fn apply_native_turret_pair_checked_damage(
     if let Some(reason) = turret_pair_damage_block(frame.entities, target)? {
         return Err(NativeCaptorPairBlock::Runtime(reason));
     }
-    if !frame
-        .actor_tasks
-        .prepare_native_actor_mutation(frame.entities, target)
+    // A finished death keeps no task to hold: the hit that killed it came
+    // earlier in this visit.
+    if !crate::class49_death::finished_terminal_hit_authenticates(frame.entities, target)
+        && !frame
+            .actor_tasks
+            .prepare_native_actor_mutation(frame.entities, target)
     {
         return Err(NativeCaptorPairBlock::Runtime(
             "completed turret damage owner",

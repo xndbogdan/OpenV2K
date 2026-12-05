@@ -440,7 +440,15 @@ The port used to stop these pairs (`NoBodyOwner`), and the beamer's against a
 non-person as an unported behavior. A harness that overlapped one body of every
 authored type in every world with moving bodies and the craft, and again after
 a death, found no other `NoBodyOwner` or `NoTaskOwner`. Types 36, 52, 89, 106
-and 111 have no solid to touch. Bodies born during play were not in it.
+and 111 have no solid to touch. A second sweep covered bodies born during
+play (Hive births, the Power-Ups and split children deaths leave, split
+boulders, factory products, the hold's Defender Ball and Autobot): the only
+ones it could not run are the Hive births the port cannot make yet, Types 28,
+31 and 30 (Worlds 16 and 38).
+
+A craft's ram or a radial that kills a class0 50, 54, 72 or 118 runs its
+death, and a radial that kills a Type26 runs that one's. Type85's collision
+multiplier is 0, so no ram hurts it.
 
 ## Quiet death and remaining boundaries
 

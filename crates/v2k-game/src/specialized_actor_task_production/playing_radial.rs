@@ -215,8 +215,11 @@ impl SpecializedActorTaskScheduler {
             // hook (DB80, then the class14 alternate) takes the native target,
             // which authenticates the peasant and publishes that class14; the
             // preflight writes nothing.
+            // A Type26 (null death hook, class12 alternate) and the class0
+            // bodies' own alternates die the same way.
             let native = native
-                || (entity.entity_type == 9
+                || ((matches!(entity.entity_type, 9 | 26)
+                    || blast_class0_death(entities, id, entity.entity_type))
                     && matches!(
                         entities.preflight_dynamic_radial_target(
                             player_hull,
@@ -547,6 +550,31 @@ impl DynamicRadialLiveCallbacks for PlayingNativeCallbacks<'_> {
                 },
             );
         }
+        if blast_class0_death(entities, id, kind) {
+            return Some(
+                crate::class0_impact::class0_death(
+                    crate::class0_impact::Class0DeathWorld {
+                        manager: entities,
+                        world_fx,
+                        resources: self.resources,
+                        scheduler: self.scheduler,
+                        static_damage: self.static_damage,
+                        // Only a Type89 or Type74 reads the craft.
+                        player: None,
+                        retail_tick,
+                    },
+                    None,
+                    id,
+                )
+                .map(
+                    |result| crate::live_actor_checked_damage::LiveActorDeathResult {
+                        returned_nonzero: result.returned_nonzero,
+                        publication: None,
+                    },
+                )
+                .map_err(crate::entity::DynamicRadialLiveBlockReason::Class0),
+            );
+        }
         // The Queen's alternate class67 reinstalls her, dying.
         if kind == 110 && entities.native_class0_allocation_authenticates(id) {
             return Some(
@@ -810,4 +838,10 @@ fn blocked(target_id: u32) -> DynamicRadialUnresolved {
         target_id,
         reason: DynamicRadialUnresolvedReason::SelectedType9MutationCustody,
     }
+}
+
+/// Class0 bodies whose blast death the retained planner stops at: the flag,
+/// grock and Type72 (class38) and the geyser trigger (class65).
+fn blast_class0_death(entities: &EntityManager, id: u32, kind: u32) -> bool {
+    matches!(kind, 50 | 54 | 72 | 118) && entities.native_class0_allocation_authenticates(id)
 }

@@ -672,10 +672,6 @@ fn plan_dynamic_radial_damage<'a>(
                             crate::hive_death::hive_dying_initializer_ready(
                                 target.entity_type,
                                 target.model_slots,
-                                match collision.active_model_slot() {
-                                    RetailRuntimeValue::Known(slot) => slot,
-                                    RetailRuntimeValue::Unresolved => usize::MAX,
-                                },
                                 live,
                             )
                         })

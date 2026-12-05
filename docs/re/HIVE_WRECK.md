@@ -93,20 +93,19 @@ word deltas, signed low-word integer length, asymmetric `0x7FFF` saturation,
 the wrapping dot product and both strict thresholds. The native pair adapter
 keeps `0x0C00` consumption explicitly unsupported and admits no unowned
 physical suffix. In the ordinary authored overlays13–48, the `0x2000`
-counterparts are Type3/27 rolling boulders in overlays27/31/35. Their class20
-construction, tasks, contacts, hits, deaths and player pairs are native
-([Rolling Boulder](ROLLING_BOULDER.md)), but their pairs with other actors are
-not, so real pair attempts return `UnsupportedHiveImpactCounterpart` before
-callback writes. Corpus
-controls retain both boulder types, the consume boundary and a null native
-gunner callback. This is a guarded source foundation, not accepted ram play.
+counterparts are Type3/27 rolling boulders in overlays27/31/35, and the walk
+admits both ([Rolling Boulder](ROLLING_BOULDER.md)): the impact only reads the
+boulder. Corpus controls retain both boulder types, the consume boundary and a
+null native gunner callback.
 
 The following live `1BEB0` visit bypasses locked health when `+0x44` is
 nonzero. The same death branch runs on any visit that finds a nonzero
 controller word and health at or below zero: a Hive killed since its last
 visit (a hit, a radial, or `42E440` killing a completed world's Hive at load).
 `10C10`'s `425F60` installs the dying slot 0 and runs its own burst and
-`0x004C9748` radial at the hit, but leaves the controller word, so that visit
+`0x004C9748` radial at the hit, taking the dying model within state bit
+`0x2000` (model slot 0 to 1, slot 2 to 3, so a Hive with the bit clear, like
+World 25's second, dies too), but leaves the controller word, so that visit
 runs the branch a second time. The retail lab shows both: World 14, a kill
 through `414E90`, then hint 3 at `41C090`, a burst at `41C177` and a radial at
 `41C199` on the Hive's next visit, and the completion word stamped only then;
@@ -130,9 +129,18 @@ task. The next state-zero visit requests `10C10` only for a resolved entity
 with nonzero state flags and clear `0x4000`, before its marker clock advances.
 That later `25F60` initializer has its own current-position/dying-model burst.
 The [component policy and controls](../../crates/v2k-game/src/hive_death/component.rs)
-retain these two visits and the completion matrix; the complete forced-effect
-host remains blocked with the unowned boulder route. The billion-health lock
+retain these two visits and the completion matrix. The billion-health lock
 therefore does not establish immunity to every retail contact.
+
+An open Hive (health 2,000, mass 1,000, fixed) also dies to a hard enough
+ram. In the retail lab (World 13, the hostiles killed, the craft dived from
+y 900 at vertical velocity -4,000) the pair's collision damage was 4,001: the
+Hive ran `425F60`'s burst and radial, the craft took nothing from the pair
+(channel-1 threshold 6,000) and went from 40,000 to 20,561 in that blast, and
+the Hive's next visit ran the death branch. A hidden port probe's level hover
+tops out near 3,000 and its falls reach about 7,155, so play reaches it. The
+craft's pair runs in the port's player adapter, which hands every other
+type's lethal `15040` to the pair walk.
 
 Live `FUN_00425760` and dying `FUN_00425790` clear task slots 2 then 1 before
 publishing slot 0. Both retain the component table. Live `FUN_00425EA0` writes

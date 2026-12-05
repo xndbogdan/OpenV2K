@@ -2045,7 +2045,6 @@ impl Entity {
         if !crate::hive_death::hive_dying_initializer_ready(
             self.entity_type,
             self.model_slots,
-            active_model_slot,
             current_style,
         ) {
             return None;
@@ -2066,7 +2065,8 @@ impl Entity {
                 dying_style,
             ),
         }?;
-        let selected = self.select_active_model_slot(3);
+        // 425F60 keeps state bit 0x2000 and takes the dying model within it.
+        let selected = self.select_active_model_slot(active_model_slot | 1);
         debug_assert_eq!(selected, Some(dying_model));
         self.current_behavior_context = RetailRuntimeValue::Known(Some(dying_context));
         self.publish_hive_radial_slot0(HiveRadialTaskState::dying());
@@ -4130,6 +4130,8 @@ fn apply_progressive_death_animation_idle(entity: &mut Entity) {
 enum PlayerPairCandidateDeath {
     Type17,
     Boulder(crate::rolling_boulder::RollingBoulderProfile),
+    /// Every other type's `15040` is the pair walk's.
+    Walk,
 }
 
 /// What `40BDC0`'s Type85 branch reads beyond the dying body: the cache for
@@ -9373,10 +9375,10 @@ impl EntityManager {
         }
         // A candidate's death runs last, after every body write: retail moves
         // both bodies and delivers the subject direction before 15040 kills
-        // the candidate, and the segment ends at that pair. Admit each owner
-        // before the first write.
+        // the candidate, and the segment ends at that pair. Admit the Type17
+        // and boulder owners before the first write.
         let mut candidate_deaths = Vec::with_capacity(candidate_death_dispatches.len());
-        for &(entity_id, capped_pair_damage_raw, transition) in candidate_death_dispatches {
+        for &(entity_id, capped_pair_damage_raw, _) in candidate_death_dispatches {
             let entity = self
                 .entities
                 .iter()
@@ -9398,12 +9400,7 @@ impl EntityManager {
                 }
                 PlayerPairCandidateDeath::Boulder(runtime.profile)
             } else {
-                return Err(PlayerActivePairError::Core(
-                    crate::active_pair::ActivePairUnresolved::DeathDispatchRequired {
-                        entity_id,
-                        transition,
-                    },
-                ));
+                PlayerPairCandidateDeath::Walk
             };
             candidate_deaths.push((entity_id, capped_pair_damage_raw, death));
         }
@@ -9483,9 +9480,6 @@ impl EntityManager {
         // Motion writes below still apply to the dying bodies: retail moves
         // both participants before each directional 15040 call, and the
         // capture path performs checked damage and death without moving them.
-        // Only native Type17 owns such a dispatch; every other lethal family
-        // preserves the previous fail-closed Core boundary exactly.
-        //
         // 40C730 ran inside the pair walk, before 411760's damage: install
         // rolling style0 on each woken live boulder first. The planned
         // collision copied below already carries the same 40EA10 bits.
@@ -9650,6 +9644,31 @@ impl EntityManager {
                         },
                     )
                     .map_err(|_| PlayerActivePairError::RollingBoulderPair { entity_id })?;
+                }
+                PlayerPairCandidateDeath::Walk => {
+                    crate::native_actor_capture::pair::apply_pair_checked_damage(
+                        &mut crate::intro2_contacts::Intro2ContactFrame {
+                            entities: &mut *self,
+                            resources: &mut *cache,
+                            world_fx: &mut *world_fx,
+                            static_damage: &mut *static_damage,
+                            notifications: &mut *notifications,
+                            retail_tick,
+                            actor_tasks: &mut *scheduler,
+                        },
+                        entity_id,
+                        delivery,
+                        Some(crate::native_actor_capture::pair::PlayingPlayerContact {
+                            hull: &mut *player_hull,
+                            extra_lives: RetailRuntimeValue::Known(extra_lives),
+                            craft: None,
+                        }),
+                        &mut false,
+                    )
+                    .map_err(|block| {
+                        eprintln!("Player pair death of body {entity_id} stopped: {block:?}");
+                        PlayerActivePairError::CandidateDeath { entity_id }
+                    })?;
                 }
             }
         }
@@ -10452,7 +10471,7 @@ impl EntityManager {
         };
 
         let target_position_raw = target.position_raw();
-        // This exact plan selects slot 3 below, retaining +0x08 bit 0x4000.
+        // This exact plan selects a dying slot below, retaining +0x08 bit 0x4000.
         // 10EB0 tests that final dying bit after 415040, suppressing the +0x80 cue.
         let accepted_hit_presentation = request.accepted_presentation(true, accepted_hit_sound_id);
         let entity = &mut self.entities[target_index];

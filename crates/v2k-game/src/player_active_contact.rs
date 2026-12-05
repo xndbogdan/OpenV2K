@@ -119,9 +119,12 @@ pub enum PlayerActivePairError {
     },
     /// A lethal player-pair packet reached a native Type17 candidate but its
     /// capture-path death dispatch failed (allocation, custody, or the 15040
-    /// death itself). Lethal packets to any other family keep the previous
-    /// fail-closed `Core(DeathDispatchRequired)` boundary.
+    /// death itself).
     Type17PairDamage {
+        entity_id: u32,
+    },
+    /// Any other candidate's `15040` stopped in the pair walk's owner.
+    CandidateDeath {
         entity_id: u32,
     },
     /// A rolling boulder's pair wake, custody, death or class18 split failed.

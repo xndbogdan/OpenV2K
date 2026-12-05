@@ -712,24 +712,206 @@ fn the_craft_bounces_off_fixed_class0_bodies() {
 
 /// A craft's ram kills World 40's plug into class38 and its geyser trigger
 /// into class65, through the same 10C10 alternates a shot takes.
+/// The craft driven into `target` (the first body of `kind` without an id), the
+/// craft lent to the walk as play lends it, so the pairs the player adapter
+/// resolves run too.
+fn craft_ram(
+    level: u32,
+    kind: u32,
+    id: Option<u32>,
+    health: Option<i32>,
+) -> (
+    EntityManager,
+    SpecializedActorTaskScheduler,
+    u32,
+    crate::entity_collision_state::RetailStateWord,
+) {
+    let (mut session, mut entities, mut fx) =
+        crate::native_type122::construction_tests::native_fixture_with_player(level);
+    let mut tasks = adopt_authored(&mut entities);
+    let craft = entities.player().unwrap().id;
+    let body = entities
+        .iter_all()
+        .find(|e| e.entity_type == kind && id.is_none_or(|id| e.id == id))
+        .unwrap();
+    let (body, before) = (body.id, body.collision.state_flags_at_0x08);
+    for id in [craft, body] {
+        let e = entities.entity_mut(id).unwrap();
+        if matches!(e.physical_body_basis_q31(), RetailRuntimeValue::Unresolved) {
+            e.physical_body_basis_q31 = RetailRuntimeValue::Known(
+                crate::common_mover::type9_attitude::Type9BodyBasis::from_angle_words(0, 0, 0),
+            );
+        }
+    }
+    if let Some(health) = health {
+        entities.entity_mut(body).unwrap().collision.health_raw = RetailRuntimeValue::Known(health);
+    }
+    let mut hull = player_hull(&session, &entities);
+    let pair = in_live_order(&entities, craft, body);
+    overlap(&mut entities, &session, pair);
+    let from = actor(&entities, craft).unwrap().position_raw();
+    let at = actor(&entities, body).unwrap().position_raw();
+    let toward = std::array::from_fn::<i32, 3, _>(|a| i32::from(at[a]) - i32::from(from[a]));
+    let length = toward.iter().map(|v| v * v).sum::<i32>().max(1).isqrt();
+    entities
+        .entity_mut(craft)
+        .unwrap()
+        .set_motion_raw(from, toward.map(|v| (v * 8_000 / length) as i16));
+    let outcome = resolve_native_captor_active_contacts_with_playing(
+        &mut Intro2ContactFrame {
+            entities: &mut entities,
+            resources: &mut session.cache,
+            world_fx: &mut fx,
+            static_damage: &mut StaticDamageScheduler::new(),
+            notifications: &mut GameplayNotifications::new(),
+            retail_tick: 4794,
+            actor_tasks: &mut tasks,
+        },
+        pair[0],
+        CaptureFeedbackPolicy::Gameplay,
+        Some(PlayingPlayerContact {
+            craft: Some(&crate::player::PlayerCraft::new()),
+            hull: &mut hull,
+            extra_lives: RetailRuntimeValue::Known(3),
+        }),
+    );
+    assert!(
+        matches!(outcome, NativeCaptorPairOutcome::Resolved { .. })
+            && outcome.general_stop_lines().is_empty(),
+        "level {level} type {kind}: {outcome:?}"
+    );
+    (entities, tasks, body, before)
+}
+
 #[v2k_test_support::retail_test]
 fn a_crafts_ram_takes_a_class0_bodys_own_death() {
-    for kind in [50, 118] {
+    for (level, kind) in [(40, 50), (40, 118), (13, 54), (17, 72)] {
+        let (entities, tasks, body, _) = craft_ram(level, kind, None, Some(1));
+        let dead = actor(&entities, body).unwrap();
+        assert_eq!(
+            dead.collision.health_raw,
+            RetailRuntimeValue::Known(0),
+            "type {kind}"
+        );
+        match kind {
+            50 => assert!(tasks.holds_main_base_type54_sea_level(&entities, body)),
+            118 => assert!(matches!(
+                dead.actor_task_state(ActorTaskSlot::Primary),
+                Some(ActorTaskRuntime::Geyser(_))
+            )),
+            _ => assert_eq!(
+                dead.collision.state_flags_at_0x08.masked(DYING_STATE_BIT),
+                RetailRuntimeValue::Known(DYING_STATE_BIT),
+                "type {kind}"
+            ),
+        }
+    }
+    // Type85's collision multiplier is 0: no ram hurts it.
+    let (entities, _, body, _) = craft_ram(43, 85, None, Some(1));
+    assert_eq!(
+        actor(&entities, body).unwrap().collision.health_raw,
+        RetailRuntimeValue::Known(1)
+    );
+}
+
+/// A hurt open Hive dies to the craft's ram; 425F60 takes the dying model
+/// within state bit 0x2000, so World 25's second Hive, on slot 0, dies too.
+#[v2k_test_support::retail_test]
+fn a_crafts_ram_kills_an_open_hive_of_either_model_slot() {
+    for (level, id, doors) in [(13, None, 0x2000), (25, Some(88), 0)] {
+        let (entities, _, hive, before) = craft_ram(level, 67, id, Some(1000));
+        assert_eq!(
+            before.masked(0x6000),
+            RetailRuntimeValue::Known(doors),
+            "level {level}"
+        );
+        let dead = actor(&entities, hive).unwrap();
+        assert!(matches!(dead.collision.health_raw, RetailRuntimeValue::Known(h) if h <= 0));
+        assert_eq!(
+            dead.collision.state_flags_at_0x08.masked(0x6000),
+            RetailRuntimeValue::Known(doors | DYING_STATE_BIT)
+        );
+    }
+}
+
+/// A radial that kills a Type26 or a class0-allocated 50, 54, 72 or 118 runs
+/// its death.
+#[v2k_test_support::retail_test]
+fn a_lethal_radial_runs_the_class0_and_type26_deaths() {
+    for (level, kind) in [(15, 26), (40, 50), (13, 54), (17, 72), (40, 118)] {
         let (mut session, mut entities, mut fx) =
-            crate::native_type122::construction_tests::native_fixture_with_player(40);
+            crate::native_type122::construction_tests::native_fixture_with_player(level);
         let mut tasks = adopt_authored(&mut entities);
-        let craft = entities.player().unwrap().id;
         let body = entities.iter_all().find(|e| e.entity_type == kind).unwrap();
         let (body, at) = (body.id, body.position_raw());
-        entities.entity_mut(craft).unwrap().physical_body_basis_q31 = RetailRuntimeValue::Known(
-            crate::common_mover::type9_attitude::Type9BodyBasis::from_angle_words(0, 0, 0),
-        );
-        entities
-            .entity_mut(craft)
-            .unwrap()
-            .set_motion_raw(at, [8_000, 0, 0]);
+        entities.entity_mut(body).unwrap().collision.health_raw = RetailRuntimeValue::Known(1);
         let mut hull = player_hull(&session, &entities);
-        let pair = in_live_order(&entities, craft, body);
+        let report = crate::hive_death::apply_hive_death_burst_and_radial(
+            crate::hive_death::HiveDeathBlastFrame {
+                entities: &mut entities,
+                cache: &mut session.cache,
+                world_fx: &mut fx,
+                static_damage: &mut StaticDamageScheduler::new(),
+                player_hull: &mut hull,
+                extra_lives: RetailRuntimeValue::Known(3),
+                actor_tasks: &mut tasks,
+                notifications: &mut GameplayNotifications::new(),
+                retail_tick: 4794,
+                active_terminal_calls: Vec::new(),
+            },
+            crate::hive_death::HiveDeathBlast {
+                target_id: u32::MAX,
+                position_raw: at,
+                model_after: 343,
+            },
+        );
+        assert!(
+            report.dynamic.blocked.is_none(),
+            "type {kind}: {:?}",
+            report.dynamic.blocked
+        );
+        assert_eq!(
+            actor(&entities, body).unwrap().collision.health_raw,
+            RetailRuntimeValue::Known(0),
+            "type {kind}"
+        );
+    }
+}
+
+/// 40C800 against a Hive, the turrets, a Power-Up and both boulders, each
+/// driven into the ball: the ball dies to the collision (health 1), a turret
+/// the hit killed takes the same visit's damage, and nothing stops.
+#[v2k_test_support::retail_test]
+fn the_defender_ball_meets_hives_turrets_power_ups_and_boulders() {
+    for (level, kind) in [
+        (13, 67),
+        (14, 104),
+        (15, 115),
+        (18, 113),
+        (13, 61),
+        (27, 27),
+        (31, 3),
+    ] {
+        let (mut session, mut entities, mut fx) =
+            crate::native_type122::construction_tests::native_fixture_with_player(level);
+        let mut tasks = adopt_authored(&mut entities);
+        let ball = birth_ball(&session, &mut entities, &mut fx, &mut tasks);
+        let other = entities
+            .iter_all()
+            .find(|e| e.entity_type == kind)
+            .unwrap()
+            .id;
+        let mut hull = player_hull(&session, &entities);
+        let pair = in_live_order(&entities, ball, other);
+        overlap(&mut entities, &session, pair);
+        let from = actor(&entities, other).unwrap().position_raw();
+        let at = actor(&entities, ball).unwrap().position_raw();
+        let toward = std::array::from_fn::<i32, 3, _>(|a| i32::from(at[a]) - i32::from(from[a]));
+        let length = toward.iter().map(|v| v * v).sum::<i32>().max(1).isqrt();
+        entities
+            .entity_mut(other)
+            .unwrap()
+            .set_motion_raw(from, toward.map(|v| (v * 8_000 / length) as i16));
         let outcome = walk_playing(
             &mut session,
             &mut entities,
@@ -738,16 +920,11 @@ fn a_crafts_ram_takes_a_class0_bodys_own_death() {
             &mut hull,
             pair[0],
         );
-        visit_of(&outcome, pair);
-        let dead = actor(&entities, body).unwrap();
-        assert_eq!(dead.collision.health_raw, RetailRuntimeValue::Known(0));
-        match kind {
-            50 => assert!(tasks.holds_main_base_type54_sea_level(&entities, body)),
-            _ => assert!(matches!(
-                dead.actor_task_state(ActorTaskSlot::Primary),
-                Some(ActorTaskRuntime::Geyser(_))
-            )),
-        }
+        assert!(
+            matches!(outcome, NativeCaptorPairOutcome::Resolved { .. })
+                && outcome.general_stop_lines().is_empty(),
+            "type {kind}: {outcome:?}"
+        );
     }
 }
 
