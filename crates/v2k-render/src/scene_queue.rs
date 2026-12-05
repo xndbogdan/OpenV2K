@@ -331,8 +331,17 @@ impl SceneQueue {
 
     /// `FUN_00431A40 -> FUN_00431A60`: queue the sea through the water pass with the
     /// light, counts and shoreline sprites of this frame's ground scan.
-    pub(crate) fn draw_water(&mut self, terrain: &TerrainGrid, retail_tick: i32) {
+    /// Its context comes from `FUN_00431890` too, which advances
+    /// `FUN_00433530` a second time in the frame.
+    pub(crate) fn draw_water(
+        &mut self,
+        terrain: &TerrainGrid,
+        retail_tick: i32,
+        elapsed_micros: u32,
+        random_u16: &mut dyn FnMut() -> u16,
+    ) {
         self.settle_models();
+        self.infection.advance(elapsed_micros, random_u16);
         let (Some(inputs), Some(viewport), SceneProjectionAuthority::Native(lens)) =
             (self.water.as_ref(), self.native_viewport, self.authority)
         else {

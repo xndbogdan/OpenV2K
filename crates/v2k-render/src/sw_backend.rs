@@ -416,8 +416,15 @@ impl Renderer for SoftwareRenderer {
             .draw_terrain(terrain, colors, frames, lights, elapsed_micros, random_u16);
     }
 
-    fn draw_water(&mut self, terrain: &TerrainGrid, retail_tick: i32) {
-        self.scene.draw_water(terrain, retail_tick);
+    fn draw_water(
+        &mut self,
+        terrain: &TerrainGrid,
+        retail_tick: i32,
+        elapsed_micros: u32,
+        random_u16: &mut dyn FnMut() -> u16,
+    ) {
+        self.scene
+            .draw_water(terrain, retail_tick, elapsed_micros, random_u16);
     }
 
     fn draw_world_sprites(&mut self, sprites: &[crate::renderer::WorldSprite]) {

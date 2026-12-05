@@ -14956,7 +14956,9 @@ fn draw_gameplay_world(
     if let Some(terrain) = cache.terrain() {
         if terrain.water_enabled() {
             lend(renderer, true);
-            renderer.draw_water(terrain, retail_tick as i32);
+            renderer.draw_water(terrain, retail_tick as i32, elapsed_micros, &mut || {
+                world_fx.next_shared_retail_random_u16()
+            });
             lend(renderer, false);
         }
     }
@@ -15469,7 +15471,9 @@ fn render_opening_cinematic(
 
     if let Some(terrain) = cache.terrain() {
         if terrain.water_enabled() {
-            renderer.draw_water(terrain, retail_tick as i32);
+            renderer.draw_water(terrain, retail_tick as i32, elapsed_micros, &mut || {
+                world_fx.next_shared_retail_random_u16()
+            });
         }
     }
 

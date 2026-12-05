@@ -1047,8 +1047,14 @@ pub trait Renderer {
 
     /// Queue the water of a level that has any
     /// (`TerrainGrid::water_enabled`), after its terrain. Default no-op.
-    fn draw_water(&mut self, terrain: &TerrainGrid, retail_tick: i32) {
-        let _ = (terrain, retail_tick);
+    fn draw_water(
+        &mut self,
+        terrain: &TerrainGrid,
+        retail_tick: i32,
+        elapsed_micros: u32,
+        random_u16: &mut dyn FnMut() -> u16,
+    ) {
+        let _ = (terrain, retail_tick, elapsed_micros, random_u16);
     }
 
     /// Draw one static or materialized model body. Backends without a 3-D
