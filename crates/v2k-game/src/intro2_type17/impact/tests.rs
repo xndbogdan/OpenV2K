@@ -644,6 +644,7 @@ fn native_type17_living_lethal_and_corpse_blood_infects_the_live_world_terrain()
         let mut scheduler = SpecializedActorTaskScheduler::new();
         scheduler.adopt_intro2_type17(&manager);
         let mut fx = full_rate_fx();
+        fx.set_last_retail_tick(251);
         let mut notifications = crate::gameplay_notifications::GameplayNotifications::new();
         let mut static_damage = StaticDamageScheduler::new();
         let mut corpse_task = None;

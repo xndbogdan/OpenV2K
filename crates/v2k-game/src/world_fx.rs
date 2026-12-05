@@ -2541,6 +2541,12 @@ impl WorldFx {
         }
     }
 
+    /// Put the particle walk's tick latch (`DAT_004FE6D0`) at `tick`.
+    #[cfg(test)]
+    pub(crate) fn set_last_retail_tick(&mut self, tick: u32) {
+        self.last_retail_tick = tick;
+    }
+
     /// Put the shared random stream at a recorded retail state.
     #[cfg(test)]
     pub(crate) fn set_shared_retail_random_state(&mut self, state: u32) {
