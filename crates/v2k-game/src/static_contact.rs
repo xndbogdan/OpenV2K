@@ -7,7 +7,7 @@
 //! penetration/entry behavior.
 
 use crate::common_mover::type9_attitude::Type9BodyBasis;
-use crate::damage::DamagePacket;
+use crate::damage::{DamageDeliveryRecord, DamagePacket};
 use crate::entity_collision_state::{
     EntityCollisionRuntimeState, RetailRuntimeValue, PAIR_COLLISION_ENABLED_STATE_BIT,
     PAIR_COLLISION_FIXED_STATE_BIT, PAIR_COLLISION_INELIGIBLE_STATE_BIT, REMOTE_OWNED_STATE_BIT,
@@ -18,7 +18,7 @@ use crate::player_contact_style::{
     player_contact_haptic, player_surface_style, PlayerContactStyleBlock,
     PlayerContactStyleRequest, PlayerSurfaceStyle,
 };
-use crate::player_hull::{HullDamageOutcome, PlayerHull};
+use crate::player_hull::PlayerHull;
 use crate::static_damage::{StaticCraterOutcome, StaticDamageScheduler};
 use crate::static_kind_catalog::static_kind_descriptor;
 use crate::terrain_contact::PlayerContactHaptic;
@@ -106,9 +106,21 @@ pub struct PlayerStaticContactOutcome {
     pub collision_impact_raw: i32,
     pub collision_packet: DamagePacket,
     pub collision_damage_raw: i32,
-    pub hull_damage: HullDamageOutcome,
     pub pickup: StaticPickupOutcome,
     pub style_callback: PlayerStaticStyleCallbackOutcome,
+}
+
+impl PlayerStaticContactOutcome {
+    /// What `FUN_00411760` hands `FUN_00415040` for a nonzero impact, after
+    /// the static's own damage: the body's type and handle (the lab's
+    /// receives from its call at `0x004119B9`).
+    pub fn collision_delivery(&self, body_type: u32, body: u32) -> Option<DamageDeliveryRecord> {
+        (self.collision_impact_raw != 0).then_some(DamageDeliveryRecord {
+            packet: self.collision_packet,
+            source_entity_type_raw: body_type,
+            owner_handle: body,
+        })
+    }
 }
 
 pub struct PlayerStaticStyleCallbackFrame<'a> {
@@ -277,7 +289,6 @@ pub fn resolve_player_static_contact<P: CollisionModelPool + ?Sized>(
         .impact_raw(velocity_before_raw, *velocity_raw);
     let collision_packet = DamagePacket::collision(collision_impact_raw);
     let collision_damage_raw = collision_packet.filtered_raw(Some(&hull.profile().damage));
-    let hull_damage = hull.apply_damage_raw(collision_damage_raw);
 
     Ok(Some(PlayerStaticContactOutcome {
         contact,
@@ -288,7 +299,6 @@ pub fn resolve_player_static_contact<P: CollisionModelPool + ?Sized>(
         collision_impact_raw,
         collision_packet,
         collision_damage_raw,
-        hull_damage,
         pickup,
         style_callback,
     }))

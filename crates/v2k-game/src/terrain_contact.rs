@@ -24,7 +24,7 @@ use crate::player_contact_style::{
     apply_player_dying_surface_contact, player_surface_style, PlayerContactStyleBlock,
     PlayerDyingSurfaceContactFrame, PlayerDyingSurfaceContactOutcome, PlayerSurfaceStyle,
 };
-use crate::player_hull::{HullDamageOutcome, PlayerHull};
+use crate::player_hull::PlayerHull;
 use crate::whole_body_surface::nearest_cell_material_code;
 use v2k_formats::models::{AnimVars, ModelCollisionError, ModelEntry};
 use v2k_formats::terrain::TerrainGrid;
@@ -118,9 +118,9 @@ pub struct PlayerControlTerrainStyleOutcome {
     /// Low-three-bit terrain material from the nearest wrapped X-major cell.
     pub material_code: u8,
     pub response_selector: u8,
+    /// `FUN_00448280` hands this to `FUN_00415040`; the caller applies it.
     pub damage_delivery: Option<DamageDeliveryRecord>,
     pub damage_raw: i32,
-    pub hull_damage: HullDamageOutcome,
 }
 
 /// Optional style-dispatch result preceding every common player response.
@@ -153,7 +153,6 @@ pub struct PlayerTerrainContactOutcome {
     pub collision_impact_raw: i32,
     pub collision_packet: DamagePacket,
     pub collision_damage_raw: i32,
-    pub hull_damage: HullDamageOutcome,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -182,7 +181,7 @@ pub fn resolve_player_terrain_contact<'a>(
     style_request: impl Into<PlayerTerrainStyleCallback<'a>>,
     position_raw: &mut [i16; 3],
     velocity_raw: &mut [i16; 3],
-    hull: &mut PlayerHull,
+    hull: &PlayerHull,
 ) -> Result<Option<PlayerTerrainContactOutcome>, TerrainContactError> {
     begin_player_terrain_contact(
         terrain,
@@ -209,7 +208,7 @@ pub fn begin_player_terrain_contact<'a>(
     style_request: impl Into<PlayerTerrainStyleCallback<'a>>,
     position_raw: &mut [i16; 3],
     velocity_raw: &mut [i16; 3],
-    hull: &mut PlayerHull,
+    hull: &PlayerHull,
 ) -> Result<Option<PlayerTerrainContactContinuation>, TerrainContactError> {
     let Some(hit) = active_model
         .collide_terrain_raw_oriented(
@@ -247,7 +246,7 @@ fn apply_player_terrain_contact_raw(
     style_request: PlayerTerrainStyleCallbackRequest,
     position_raw: &mut [i16; 3],
     velocity_raw: &mut [i16; 3],
-    hull: &mut PlayerHull,
+    hull: &PlayerHull,
 ) -> PlayerTerrainContactOutcome {
     begin_player_terrain_contact_with_style_raw(
         terrain,
@@ -267,7 +266,7 @@ fn begin_player_terrain_contact_with_style_raw(
     style_request: PlayerTerrainStyleCallback<'_>,
     position_raw: &mut [i16; 3],
     velocity_raw: &mut [i16; 3],
-    hull: &mut PlayerHull,
+    hull: &PlayerHull,
 ) -> Result<PlayerTerrainContactContinuation, TerrainContactError> {
     let position_before_raw = *position_raw;
     let velocity_before_raw = *velocity_raw;
@@ -309,7 +308,7 @@ impl PlayerTerrainContactContinuation {
         self,
         position_raw: &mut [i16; 3],
         velocity_raw: &mut [i16; 3],
-        hull: &mut PlayerHull,
+        hull: &PlayerHull,
     ) -> PlayerTerrainContactOutcome {
         let velocity_before_response_raw = *velocity_raw;
         apply_common_solid_terrain_motion_raw(position_raw, velocity_raw, self.contact);
@@ -318,7 +317,6 @@ impl PlayerTerrainContactContinuation {
             .impact_raw(velocity_before_response_raw, *velocity_raw);
         let collision_packet = DamagePacket::collision(collision_impact_raw);
         let collision_damage_raw = collision_packet.filtered_raw(Some(&hull.profile().damage));
-        let hull_damage = hull.apply_damage_raw(collision_damage_raw);
         PlayerTerrainContactOutcome {
             contact: self.contact,
             position_before_raw: self.position_before_raw,
@@ -329,8 +327,19 @@ impl PlayerTerrainContactContinuation {
             collision_impact_raw,
             collision_packet,
             collision_damage_raw,
-            hull_damage,
         }
+    }
+}
+
+impl PlayerTerrainContactOutcome {
+    /// What `FUN_004141D0` hands `FUN_00415040` for a nonzero impact: source
+    /// -2 and no owner (the lab's receives from its call at `0x004144DF`).
+    pub fn collision_delivery(&self) -> Option<DamageDeliveryRecord> {
+        (self.collision_impact_raw != 0).then_some(DamageDeliveryRecord {
+            packet: self.collision_packet,
+            source_entity_type_raw: (-2i32) as u32,
+            owner_handle: 0,
+        })
     }
 }
 
@@ -340,7 +349,7 @@ fn apply_player_terrain_style_callback(
     velocity_raw: [i16; 3],
     contact: TerrainModelContact,
     request: PlayerTerrainStyleCallbackRequest,
-    hull: &mut PlayerHull,
+    hull: &PlayerHull,
 ) -> PlayerTerrainStyleCallbackOutcome {
     match request.behavior_context {
         RetailRuntimeValue::Known(None) => return PlayerTerrainStyleCallbackOutcome::Absent,
@@ -381,18 +390,11 @@ fn apply_player_terrain_style_callback(
 
     let material_code = nearest_cell_material_code(terrain, position_raw[0], position_raw[2]);
     let response_selector = request.ground_response_selectors[usize::from(material_code)];
-    let (damage_delivery, damage_raw, hull_damage) =
-        if response_selector == PLAYER_TERRAIN_DAMAGE_RESPONSE_SELECTOR {
-            let delivery = PLAYER_CONTROL_TERRAIN_DAMAGE_DELIVERY;
-            let damage_raw = delivery.packet.filtered_raw(Some(&hull.profile().damage));
-            (
-                Some(delivery),
-                damage_raw,
-                hull.apply_damage_raw(damage_raw),
-            )
-        } else {
-            (None, 0, HullDamageOutcome::default())
-        };
+    let damage_delivery = (response_selector == PLAYER_TERRAIN_DAMAGE_RESPONSE_SELECTOR)
+        .then_some(PLAYER_CONTROL_TERRAIN_DAMAGE_DELIVERY);
+    let damage_raw = damage_delivery.map_or(0, |delivery| {
+        delivery.packet.filtered_raw(Some(&hull.profile().damage))
+    });
 
     PlayerTerrainStyleCallbackOutcome::PlayerControl(PlayerControlTerrainStyleOutcome {
         vehicle_mode: request.vehicle_mode,
@@ -403,7 +405,6 @@ fn apply_player_terrain_style_callback(
         response_selector,
         damage_delivery,
         damage_raw,
-        hull_damage,
     })
 }
 
@@ -747,8 +748,8 @@ mod tests {
             [3, 0, 15_000, 0, 0xffff_fffd, 0]
         );
         assert_eq!(style.damage_raw, 30_000);
-        assert_eq!(style.hull_damage.health_lost_raw, 30_000);
-        assert_eq!(hull.health_raw, 10_000);
+        // The caller delivers it through 15040.
+        assert_eq!(hull.health_raw, 40_000);
 
         // FUN_0040D7F0 retains FUN_004141D0 after the style damage.
         assert_eq!(position, [0x80, 103, -0x81]);
@@ -832,37 +833,6 @@ mod tests {
             assert_eq!(position, [0, 12, 0]);
             assert_eq!(velocity, [0, -1, 0]);
         }
-    }
-
-    #[test]
-    fn lethal_style_damage_still_runs_common_separation_suffix() {
-        let terrain = flat_terrain(0);
-        let request = style_request(
-            RetailRuntimeValue::Known(Some(behavior_context(PLAYER_CONTROL_BEHAVIOR_CLASS_ID))),
-            [7; 8],
-        );
-        let mut position = [4, 20, 8];
-        let mut velocity = [0, -0x201, 0];
-        let mut hull = PlayerHull::default();
-        hull.health_raw = 20_000;
-
-        let outcome = apply_player_terrain_contact_raw(
-            &terrain,
-            upward_contact(6),
-            request,
-            &mut position,
-            &mut velocity,
-            &mut hull,
-        );
-
-        let PlayerTerrainStyleCallbackOutcome::PlayerControl(style) = outcome.style_callback else {
-            panic!("exact Player Control style must be admitted");
-        };
-        assert_eq!(style.damage_raw, 30_000);
-        assert!(style.hull_damage.destroyed_now);
-        assert!(hull.dying);
-        assert_eq!(position, [4, 26, 8]);
-        assert_eq!(velocity, [0, -1, 0]);
     }
 
     #[test]

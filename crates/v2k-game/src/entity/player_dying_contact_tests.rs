@@ -312,10 +312,14 @@ fn lethal_material_constructor_is_visible_before_retained_terrain_tail_and_water
     );
     assert_eq!(order, ["terrain", "water"]);
     let completed = result.unwrap().unwrap().unwrap().unwrap();
-    let PlayerTerrainStyleCallbackOutcome::PlayerControl(style) = completed.style_callback else {
-        panic!("retained living style packet")
-    };
-    assert!(style.hull_damage.destroyed_now);
+    assert!(
+        matches!(
+            completed.style_callback,
+            PlayerTerrainStyleCallbackOutcome::PlayerControl(_)
+        ),
+        "retained living style packet"
+    );
+    assert!(contacts.hull.dying);
     assert_eq!(completed.velocity_before_raw, [0, -2000, 0]);
     assert!(
         completed.position_after_raw[1] > completed.position_before_raw[1],
@@ -365,6 +369,71 @@ fn lethal_material_constructor_is_visible_before_retained_terrain_tail_and_water
         rng(contacts.world_fx),
         rng(&mut expected_constructor),
         "same-frame AF0 consumes no extra wreck or latch RNG"
+    );
+}
+
+/// 4141D0 hands the player's ground impact to 15040 as source -2, owner 0,
+/// so 14E90 reports it (to a network game, which names no killer for it).
+#[v2k_test_support::retail_test]
+fn ground_impact_reaches_checked_damage_as_source_minus_two() {
+    let session = session(13);
+    let mut fx = WorldFx::new();
+    let mut manager = native(&session, 13, &mut fx);
+    manager.set_network_player_hits(true);
+    let mut notifications = GameplayNotifications::new();
+    let mut hull = PlayerHull::default();
+    manager.sync_player_hull_collision_state(&hull);
+    let model = manager.player().unwrap().model_index.unwrap();
+    let entry = session.cache.global_model(model).unwrap();
+    let ground = terrain(-128);
+    manager
+        .player_mut()
+        .unwrap()
+        .set_motion_raw([0, -4096, 0], [0, -4096, 0]);
+    let vars = Default::default();
+    let player_id = manager.player().unwrap().id;
+    let mut contacts = PlayerSurfaceContactFrame {
+        tasks: &mut Default::default(),
+        request: PlayerSurfaceContactRequest {
+            resources: &session.cache,
+            terrain: &ground,
+            entry_model: Some(entry),
+            entry_anim_vars: &vars,
+            vehicle_mode: crate::player::VehicleMode::Hover,
+            controlled_entity_handle: Some(player_id),
+            ground_response_selectors: [0; 8],
+            haptic_scale_raw: 15,
+            retail_tick: 4793,
+            extra_lives: 3,
+        },
+        hull: &mut hull,
+        world_fx: &mut fx,
+        notifications: &mut notifications,
+        dying_runtime: None,
+        water_style_outcome: None,
+    };
+    let (_, result) = manager.update_with_player_surface_contacts(
+        PlayerUpdateRequest {
+            elapsed_micros: 0,
+            active_model_collision_radius_raw: entry.collision_radius_raw,
+            ..request(&ground, false)
+        },
+        true,
+        |manager, phase| contacts.dispatch(manager, phase),
+    );
+    let completed = result.unwrap().unwrap().unwrap().unwrap();
+    assert!(completed.collision_damage_raw > 0);
+    assert_eq!(
+        contacts.hull.health_raw,
+        40_000 - completed.collision_damage_raw
+    );
+    assert_eq!(
+        manager.take_network_player_hits(),
+        [super::network_body::PlayerHitReport {
+            lethal: false,
+            attacker_type: 0xFFFF_FFFE,
+            attacker_slot: None,
+        }]
     );
 }
 

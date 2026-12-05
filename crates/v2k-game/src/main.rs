@@ -2040,7 +2040,6 @@ struct PortVtolTraceRecord<'a> {
     terrain_contact_penetration_raw: Option<i32>,
     terrain_collision_impact_raw: Option<i32>,
     terrain_collision_damage_raw: Option<i32>,
-    terrain_health_lost_raw: Option<i32>,
     hull_health_after_contact_raw: i32,
     hull_dying_after_contact: bool,
     #[serde(flatten)]
@@ -2103,9 +2102,6 @@ fn append_port_vtol_trace(
         terrain_collision_damage_raw: context
             .terrain_contact
             .map(|outcome| outcome.collision_damage_raw),
-        terrain_health_lost_raw: context
-            .terrain_contact
-            .map(|outcome| outcome.hull_damage.health_lost_raw),
         hull_health_after_contact_raw: context.hull.health_raw,
         hull_dying_after_contact: context.hull.dying,
         callback: context.callback,
@@ -11409,11 +11405,11 @@ fn run_game(
                                 if let Some(result) = terrain_contact_result.flatten() {
                                     match result {
                                         Ok(Some(outcome)) => {
-                                            if outcome.hull_damage.health_lost_raw > 0 {
+                                            if outcome.collision_damage_raw > 0 {
                                                 log!(
                                                     "Hull: terrain impact {} damage {} health {}",
-                                                    outcome.hull_damage.requested_damage_raw,
-                                                    outcome.hull_damage.health_lost_raw,
+                                                    outcome.collision_impact_raw,
+                                                    outcome.collision_damage_raw,
                                                     player_hull.health_raw
                                                 );
                                             }
@@ -11531,6 +11527,7 @@ fn run_game(
 
                             let mut consumed_static_cell = None;
                             let mut static_damage_contact = None;
+                            let mut player_static_delivery = None;
                             if let Some(result) = contact_result {
                                 match result {
                                     Ok(Some(outcome)) => {
@@ -11538,15 +11535,19 @@ fn run_game(
                                             outcome.contact,
                                             retail_tick,
                                         );
-                                        if outcome.hull_damage.health_lost_raw > 0 {
+                                        if outcome.collision_damage_raw > 0 {
                                             log!(
                                         "Hull: static kind {} impact {} damage {} health {}",
                                         outcome.contact.kind_index,
-                                        outcome.hull_damage.requested_damage_raw,
-                                        outcome.hull_damage.health_lost_raw,
+                                        outcome.collision_impact_raw,
+                                        outcome.collision_damage_raw,
                                         player_hull.health_raw
                                     );
                                         }
+                                        player_static_delivery = em.player().and_then(|player| {
+                                            outcome
+                                                .collision_delivery(player.entity_type, player.id)
+                                        });
                                         static_damage_contact =
                                             resolve_current_static_damage_target(
                                                 &session.cache,
@@ -11662,6 +11663,32 @@ fn run_game(
                                     target.cell[0],
                                     target.cell[1]
                                 );
+                            }
+                            // 411760: the static's damage, then 15040 on the player.
+                            if let (Some(delivery), Some(target_id)) =
+                                (player_static_delivery, em.player().map(|player| player.id))
+                            {
+                                let outcome = em.apply_player_checked_damage(
+                                    PlayerCheckedDamageRequest {
+                                        entry: v2k_game::entity::PlayerDamageEntry::Checked,
+                                        target_id,
+                                        delivery,
+                                        ratio_numerator: 0,
+                                        ratio_denominator: 0,
+                                    },
+                                    PlayerCheckedDamageFrame {
+                                        tasks: &mut specialized_actor_tasks,
+                                        hull: &mut player_hull,
+                                        resources: &session.cache,
+                                        world_fx: &mut world_fx,
+                                        retail_tick,
+                                        notifications: &mut gameplay_notifications,
+                                        extra_lives: player_campaign_progress.extra_lives(),
+                                    },
+                                );
+                                if let PlayerCheckedDamageOutcome::Blocked(block) = outcome {
+                                    eprintln!("Player static collision damage blocked: {block:?}");
+                                }
                             }
                         }
                         use v2k_game::intro2_type17::contact::{
