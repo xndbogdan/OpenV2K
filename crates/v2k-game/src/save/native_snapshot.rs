@@ -6,7 +6,7 @@ use super::{NativeCompatibilityPreview, SavedPlayerState};
 use crate::{
     entity::CampaignCargoControllerState,
     entity_collision_state::RetailRuntimeValue,
-    player::{PlayerCraft, VehicleMode},
+    player::PlayerCraft,
     player_hull::PlayerHull,
     power_up_contact::{PlayerCampaignProgress, RETAIL_CONTROL_SLOT_COUNT},
     weapon_inventory::{PlayerCapabilities, WeaponInventory},
@@ -124,10 +124,7 @@ impl NativeSaveSnapshot<'_> {
         ] {
             payload[offset..offset + 2].copy_from_slice(&word.to_le_bytes());
         }
-        payload[0x36] = match self.craft.controller_style() {
-            VehicleMode::Hover => 0,
-            VehicleMode::Vtol => 1,
-        };
+        payload[0x36] = self.craft.controller_style();
         write_word(&mut payload, 0x38, self.craft.fuel_raw as u32);
         write_word(&mut payload, 0x3c, self.hull.health_raw as u32);
         self.inventory.encode_into_native_payload(&mut payload);
@@ -194,7 +191,9 @@ fn write_word(payload: &mut [u8; STATE_PAYLOAD_SIZE], offset: usize, value: u32)
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{player_hull::PLAYER_TYPE_46_HULL_PROFILE, save::NativeSaveRestore};
+    use crate::{
+        player::VehicleMode, player_hull::PLAYER_TYPE_46_HULL_PROFILE, save::NativeSaveRestore,
+    };
 
     #[test]
     fn snapshot_preserves_live_fields_and_campaign_arrival_overrides_only_route_state() {
@@ -283,7 +282,7 @@ mod tests {
         assert_eq!(restored.player.health_raw, 40_000);
         assert_eq!(restored.pre_health_damage_buffer_raw, 80_833);
         assert_eq!(restored.fuel_raw, 123456);
-        assert_eq!(restored.mode, VehicleMode::Vtol);
+        assert_eq!(restored.style_raw, 1);
         assert_eq!(&checkpoint.state_payload[..12], b"World Three\0");
         assert_eq!(
             craft.body_angle_words(),

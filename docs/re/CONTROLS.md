@@ -638,8 +638,9 @@ whether the console pad moves it there is not traced.
   `fuel < 1`, plays positional sound `0x31`, submits once-per-level resource
   event `0x0B` (table-selected Section-2 string `0xEC`,
   `You cannot fly without any fuel`), and requests Hover again. The port
-  collapses the short-lived mode round trip into an explicit refused outcome while
-  preserving that feedback. Keyboard down-edge filtering suppresses repeats.
+  runs the same one-visit round trip. Keyboard down-edge filtering suppresses
+  repeats. A pad's mode toggle is the same `FUN_004442B0` request, so during a
+  possession it releases the body as TAB does.
   Direct string `0xDE` is a generic lethal-entity notification, not this fuel
   path; throttled low fuel remains direct string `0xE0`.
 - **Initial/refill lifecycle (user-verified 2026-07-16):** the player begins
@@ -691,7 +692,7 @@ is set, and zero-wind first-world play uses Section-13 strength 3 and player mas
 | LEFT/RIGHT = steer/turn | ✅ |
 | ENTER = fire | ✅ foreground retail capture confirms Enter and right mouse |
 | UP/DOWN = gun-elevation | ✅ in hover (barrel joint `weapon_state+8`); in fly the same channel = body tilt. *(2026-07-02: earlier ❌ verdict retracted — it read only the fly integrator)* |
-| TAB = fuel-gated mode toggle | ✅ (user-verified 2026-07-03): empty tank REFUSES Hover→VTOL; VTOL→Hover always allowed; VTOL also drains fuel. Earlier "doesn't gate press" verdict retracted — code location of the gate still open |
+| TAB = fuel-gated mode toggle | ✅ (user-verified 2026-07-03): empty tank leaves the craft in Hover; VTOL→Hover always allowed; VTOL also drains fuel. There is no gate on the press: the craft flies one empty-tank visit and `FUN_00445310` sends it back (above) |
 | guns locked in heli | ✅ for **aim** (fly integrator forces barrel → 0 every frame); ❌ only for the trigger — fire works in both modes |
 
 ## Port status (updated 2026-10-09)

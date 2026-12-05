@@ -14,7 +14,7 @@ use v2k_game::entity_behavior::{BehaviorSelection, BehaviorStyle, ReleaseCallbac
 use v2k_game::entity_collision_state::{EntityTypeRuntimeMetadata, RetailRuntimeValue};
 use v2k_game::factory_production::FactoryProductionPhase;
 use v2k_game::model_tree::{linked_model_named_tips, ModelTreeNamedTipRequest};
-use v2k_game::player::{MotionChannels, PlayerCraft, VehicleMode, VehicleModeToggleOutcome};
+use v2k_game::player::{MotionChannels, PlayerCraft, VehicleMode};
 use v2k_game::session::GameSession;
 
 #[v2k_test_support::retail_test]
@@ -107,10 +107,7 @@ fn player4_materializes_retail_hover_and_vtol_mode_joint_endpoints() {
     assert!((hover_sidepods[1][0] + 140.0).abs() < 0.1);
     assert!((hover_sidepods[1][1] + 48.0).abs() < 0.1);
 
-    assert_eq!(
-        craft.toggle_mode(),
-        VehicleModeToggleOutcome::Changed(VehicleMode::Vtol)
-    );
+    assert_eq!(craft.toggle_mode(), VehicleMode::Vtol);
     for _ in 0..300 {
         craft.integrate_configured_micros(20_000, &ch, &mut player, 1);
     }

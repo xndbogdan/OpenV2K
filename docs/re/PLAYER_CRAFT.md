@@ -63,9 +63,18 @@ warp keeps the controller's style, and Replay this World (`FUN_004561A0`)
 copies its snapshot into the controller before the reload, so neither raises
 the flag. Loading a VTOL save and pressing TAB twice, the port's position,
 angles and velocity equal retail's on each of 200 ticks; a second VTOL save
-equals retail's angles on each, with the one-unit vertical velocity
-difference a Hover save in that world also shows. The port still refuses a
-saved style other than 0 or 1.
+equals retail on each too, once retail's heap starts zeroed. Left as the
+process found it, the fresh body's `+0xB2` held 16000 on the first visit after
+loading two of three saves (0 from the second visit), and that mass makes the
+wind drag (`FUN_0044EC60`) round to nothing, so that one tick falls 29 units
+where a zeroed body, and the port, falls 28.
+
+`FUN_00443560` compares the saved style byte with the controller's, so any
+byte but the built style's raises the flag, and the swap goes by the built
+style, not by the byte: saves with style 2, 3 and 4 on body 0 ran event for
+event as the style-1 save over 271 ticks in the lab. The port keeps the saved
+byte until that first visit takes the request, and refuses a byte above 1
+only with a body selector other than 0 or 2, whose styles it does not own.
 
 **Empty-fuel Hover→VTOL is an immediate callback round trip, not a separate
 input gate.** User observation correctly established that pressing TAB with an
@@ -76,9 +85,11 @@ positional global sound `0x31`, submits deduplicated resource event `0x0B`, and
 raises `+0x20d` for the return to Hover. `DAT_004CAD80[0x0B]` selects global
 Section-2 string `0xEC`, authored as
 `You cannot fly without any fuel`. Normal keyboard processing supplies one
-callback request per TAB down edge. The port collapses the short-lived
-VTOL→Hover presentation into `VehicleModeToggleOutcome::RefusedNoFuel`, while
-preserving the exact sound and once-per-level resource notification. This path
+callback request per TAB down edge. The port runs the same round trip: the
+swap ends the TAB visit, the next visit flies one empty-tank tick, gives the
+sound and the once-per-level notification and swaps back, and the visit after
+is Hover again (lab: visits 52, 53 and 54 after a TAB; visits 1, 2 and 3
+after loading a VTOL save with an empty tank). This path
 is distinct from the throttled direct low-fuel string `0xE0`; direct string
 `0xDE` belongs to a generic lethal-entity branch and is not a fuel message.
 
@@ -95,7 +106,7 @@ without sound or removal. The strict 70-tick non-positional low-fuel warning is
 wired with both global sound `0x31` and its replaceable direct text `0xE0`.
 Fuel reaching zero during a powered callback does not switch immediately: the
 following empty-fuel VTOL callback raises the return request, after which Hover
-is selected and further VTOL attempts are refused until another refill.
+is selected, and each further VTOL attempt lasts one visit until another refill.
 
 **Runtime topology confirmation (2026-07-16).** The keyed
 `skimmer-heli-mode-gear` trace captured both TAB transitions. Style 0→1 changed

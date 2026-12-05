@@ -234,14 +234,6 @@ pub enum VehicleMode {
     Vtol,
 }
 
-/// Result of one edge-triggered TAB request.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum VehicleModeToggleOutcome {
-    Changed(VehicleMode),
-    /// Hover -> VTOL was refused because controller fuel `+0x88` was empty.
-    RefusedNoFuel,
-}
-
 impl VehicleMode {
     pub fn label(self) -> &'static str {
         match self {
@@ -552,7 +544,7 @@ pub struct PlayerCraft {
     /// Controller `+86` between a restore that raised `+20D` and the visit
     /// that takes it: the saved style, while the body still runs the style it
     /// was built in.
-    restored_style: Option<VehicleMode>,
+    restored_style: Option<u8>,
     /// Gun barrel joint elevation (16-bit angle domain; clamp per §3 hover).
     /// Both integrators keep it a whole signed word; it is stored as f32 for
     /// the renderer and diagnostics.
@@ -664,13 +656,9 @@ impl PlayerCraft {
 
     /// Request a mode toggle (TAB).
     ///
-    /// **Retail-observed result:** Hover→VTOL with an empty fuel bar leaves the
-    /// craft in Hover. Static disassembly closes the mechanism: TAB itself is
-    /// unconditional, but the first `FUN_00445310` callback sees fuel `< 1`,
-    /// submits event `0x0B` and sound `0x31`, and requests Hover again. Because
-    /// that round trip performs no motion, the port represents its net state as
-    /// `RefusedNoFuel`; the runtime call site owns the exact feedback. Vtol→Hover
-    /// remains unconditional.
+    /// The swap never tests fuel. Hover→VTOL with an empty tank installs
+    /// VTOL, and the next visit's `FUN_00445310` sees fuel `< 1`, gives its
+    /// cue and asks for Hover again ([`Self::finish_fuel_frame`]).
     ///
     /// The swap is retail's style initializers `FUN_00447970` (to VTOL) and
     /// `FUN_004479F0` (to Hover), which reinstall Player Control
@@ -678,22 +666,12 @@ impl PlayerCraft {
     ///
     /// A successful swap changes only the behavior style. The live model joints
     /// retain their current words and ease toward the new mode's targets.
-    pub fn toggle_mode(&mut self) -> VehicleModeToggleOutcome {
-        let new_mode = match self.mode {
-            // Collapse retail's empty-tank VTOL callback and immediate
-            // mode-change request into its identical stable Hover state.
-            VehicleMode::Hover => {
-                if self.fuel_raw > 0 {
-                    VehicleMode::Vtol
-                } else {
-                    return VehicleModeToggleOutcome::RefusedNoFuel;
-                }
-            }
-            // Vtol→Hover always allowed.
+    pub fn toggle_mode(&mut self) -> VehicleMode {
+        self.mode = match self.mode {
+            VehicleMode::Hover => VehicleMode::Vtol,
             VehicleMode::Vtol => VehicleMode::Hover,
         };
-        self.mode = new_mode;
-        VehicleModeToggleOutcome::Changed(self.mode)
+        self.mode
     }
 
     /// Raise controller `+20D` (TAB's `FUN_004442B0`): the craft's visit swaps
@@ -705,8 +683,8 @@ impl PlayerCraft {
     /// `FUN_00443560`'s end: the body was built in the controller's style
     /// (`FUN_004438A0`) before the saved profile was copied in, so a different
     /// saved style only raises `+20D`.
-    pub fn restore_style(&mut self, saved: VehicleMode) {
-        if saved != self.mode {
+    pub fn restore_style(&mut self, saved: u8) {
+        if saved != self.controller_style() {
             self.mode_change_requested = true;
             self.restored_style = Some(saved);
         }
@@ -719,8 +697,11 @@ impl PlayerCraft {
     }
 
     /// Controller `+86`, the style a save records.
-    pub fn controller_style(&self) -> VehicleMode {
-        self.restored_style.unwrap_or(self.mode)
+    pub fn controller_style(&self) -> u8 {
+        self.restored_style.unwrap_or(match self.mode {
+            VehicleMode::Hover => 0,
+            VehicleMode::Vtol => 1,
+        })
     }
 
     /// Advance control state one frame and write attitude/heading into `player`.
@@ -1526,10 +1507,7 @@ mod tests {
         let step = |mode: VehicleMode, pressed: &[Keycode]| {
             let mut craft = fueled_craft();
             if mode == VehicleMode::Vtol {
-                assert_eq!(
-                    craft.toggle_mode(),
-                    VehicleModeToggleOutcome::Changed(VehicleMode::Vtol)
-                );
+                assert_eq!(craft.toggle_mode(), VehicleMode::Vtol);
             }
             let mut player = dummy_entity();
             let channels = MotionChannels::from_keys(&keys(pressed));
@@ -2089,10 +2067,7 @@ mod tests {
 
         for (extreme_pitch_raw, clamped_pitch_raw) in [(19_220, 0x1800), (-17_166, -0x1800)] {
             let mut craft = fueled_craft();
-            assert_eq!(
-                craft.toggle_mode(),
-                VehicleModeToggleOutcome::Changed(VehicleMode::Vtol)
-            );
+            assert_eq!(craft.toggle_mode(), VehicleMode::Vtol);
             craft.body_pitch = angle_word_to_rad(extreme_pitch_raw);
             craft.body_roll = 0.0;
 
@@ -2103,10 +2078,7 @@ mod tests {
             let velocity_before = player.velocity;
             let extreme_basis = HoverBasis::from_angle_words(0x2000, extreme_pitch_raw, 0);
 
-            assert_eq!(
-                craft.toggle_mode(),
-                VehicleModeToggleOutcome::Changed(VehicleMode::Hover)
-            );
+            assert_eq!(craft.toggle_mode(), VehicleMode::Hover);
             assert_eq!(
                 radians_to_angle_word(craft.body_pitch),
                 extreme_pitch_raw,
@@ -2192,10 +2164,7 @@ mod tests {
     fn sustained_up_keeps_retail_space_and_reverse_thrust_attitude_regimes_separate() {
         fn sustained_pitch(pressed: &[Keycode], self_righting: u8) -> i16 {
             let mut craft = fueled_craft();
-            assert_eq!(
-                craft.toggle_mode(),
-                VehicleModeToggleOutcome::Changed(VehicleMode::Vtol)
-            );
+            assert_eq!(craft.toggle_mode(), VehicleMode::Vtol);
             // The keyed acceleration trace begins each isolated input window
             // from mode-10's neutral dead band.
             craft.body_pitch = angle_word_to_rad(6_029);
@@ -2259,10 +2228,7 @@ mod tests {
     fn powered_pitch_reaches_the_force_basis_on_the_following_retail_frame() {
         fn two_frames(keys_down: &[Keycode]) -> (i16, HoverBasis) {
             let mut craft = fueled_craft();
-            assert_eq!(
-                craft.toggle_mode(),
-                VehicleModeToggleOutcome::Changed(VehicleMode::Vtol)
-            );
+            assert_eq!(craft.toggle_mode(), VehicleMode::Vtol);
             craft.body_pitch = angle_word_to_rad(6_029);
             let mut player = dummy_entity();
             let channels = MotionChannels::from_keys_with_sensitivity(
@@ -2458,17 +2424,11 @@ mod tests {
         assert!(craft.finish_fuel_frame(empty_frame));
         assert_eq!(craft.mode, VehicleMode::Hover);
 
-        // The empty callback has completed the return and VTOL stays locked
-        // until another pickup supplies a positive controller value.
-        assert_eq!(craft.toggle_mode(), VehicleModeToggleOutcome::RefusedNoFuel);
         assert!(matches!(
             craft.collect_fuel_pickup_raw(10_000),
             FuelPickupOutcome::Collected { .. }
         ));
-        assert_eq!(
-            craft.toggle_mode(),
-            VehicleModeToggleOutcome::Changed(VehicleMode::Vtol)
-        );
+        assert_eq!(craft.toggle_mode(), VehicleMode::Vtol);
     }
 
     #[test]
@@ -2544,7 +2504,6 @@ mod tests {
     fn player_starts_empty_and_pickup_stub_preserves_retail_threshold_and_cap() {
         let mut craft = PlayerCraft::new();
         assert_eq!(craft.fuel_raw, 0);
-        assert_eq!(craft.toggle_mode(), VehicleModeToggleOutcome::RefusedNoFuel);
 
         assert_eq!(
             craft.collect_fuel_pickup_raw(10_000),
@@ -2553,14 +2512,8 @@ mod tests {
                 fuel_raw: 10_000,
             }
         );
-        assert_eq!(
-            craft.toggle_mode(),
-            VehicleModeToggleOutcome::Changed(VehicleMode::Vtol)
-        );
-        assert_eq!(
-            craft.toggle_mode(),
-            VehicleModeToggleOutcome::Changed(VehicleMode::Hover)
-        );
+        assert_eq!(craft.toggle_mode(), VehicleMode::Vtol);
+        assert_eq!(craft.toggle_mode(), VehicleMode::Hover);
 
         craft.fuel_raw = 190_000;
         assert_eq!(
@@ -2648,10 +2601,7 @@ mod tests {
         assert_eq!(craft.anim_vars().dynamic[5], 65_509);
         assert_eq!(craft.anim_vars().dynamic[6], 65_509);
 
-        assert_eq!(
-            craft.toggle_mode(),
-            VehicleModeToggleOutcome::Changed(VehicleMode::Vtol)
-        );
+        assert_eq!(craft.toggle_mode(), VehicleMode::Vtol);
         assert_eq!(craft.mode_joint_words(), [65_509, 65_509]);
         craft.integrate_configured_micros(20_000, &ch, &mut player, 1);
         assert_eq!(craft.mode_joint_words(), [63_010, 63_010]);
@@ -2680,36 +2630,19 @@ mod tests {
     }
 
     #[test]
-    fn toggle_needs_fuel() {
-        // User ground truth (2026-07-03): Hover→VTOL is refused on an empty
-        // tank; the craft stays in Hover. With fuel it enters VTOL, and
-        // VTOL→Hover is always allowed regardless of fuel.
+    fn toggle_never_tests_fuel() {
+        // FUN_00447970 installs VTOL on an empty tank; the next VTOL visit
+        // (FUN_00445310) asks for Hover again.
         let mut craft = PlayerCraft::new();
-        craft.fuel_raw = 0;
-        // Empty tank: TAB refused, stays Hover.
-        assert_eq!(craft.toggle_mode(), VehicleModeToggleOutcome::RefusedNoFuel);
-        assert_eq!(craft.mode, VehicleMode::Hover);
-        // With fuel: TAB enters VTOL.
-        craft.fuel_raw = FUEL_FULL_RAW;
-        assert_eq!(
-            craft.toggle_mode(),
-            VehicleModeToggleOutcome::Changed(VehicleMode::Vtol)
-        );
-        // Empty in VTOL: TAB back to Hover is still allowed.
-        craft.fuel_raw = 0;
-        assert_eq!(
-            craft.toggle_mode(),
-            VehicleModeToggleOutcome::Changed(VehicleMode::Hover)
-        );
+        assert_eq!(craft.fuel_raw, 0);
+        assert_eq!(craft.toggle_mode(), VehicleMode::Vtol);
+        assert_eq!(craft.toggle_mode(), VehicleMode::Hover);
     }
 
     #[test]
     fn vtol_control_frame_preserves_pre_update_force_state_without_translation() {
         let mut craft = fueled_craft();
-        assert_eq!(
-            craft.toggle_mode(),
-            VehicleModeToggleOutcome::Changed(VehicleMode::Vtol)
-        );
+        assert_eq!(craft.toggle_mode(), VehicleMode::Vtol);
         craft.body_pitch = angle_word_to_rad(0x600);
         craft.body_roll = angle_word_to_rad(-0x300);
         let mut player = dummy_entity();
@@ -2741,10 +2674,7 @@ mod tests {
     #[test]
     fn vtol_control_frame_preserves_partial_q16_throttle_without_float_round_trip() {
         let mut craft = fueled_craft();
-        assert_eq!(
-            craft.toggle_mode(),
-            VehicleModeToggleOutcome::Changed(VehicleMode::Vtol)
-        );
+        assert_eq!(craft.toggle_mode(), VehicleMode::Vtol);
         let mut player = dummy_entity();
         let frame = craft.integrate_configured_micros_forces(
             8_000,

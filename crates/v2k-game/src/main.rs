@@ -147,7 +147,7 @@ use v2k_game::pad_layout::{PadAction, PadBindings, PadContext};
 use v2k_game::particle_descriptors::particle_descriptor;
 use v2k_game::player::{
     AnalogInput, FuelWarningCadence, MotionChannels, PlayerCraft, PlayerHoverAttitudeRequest,
-    ReaderSettings, VehicleModeToggleOutcome,
+    ReaderSettings,
 };
 use v2k_game::player_active_contact::{entity_pair_basis, entity_pair_to_world};
 use v2k_game::retail_input::{wheel_weapon_step, JoystickMode, JoystickSample};
@@ -1591,30 +1591,12 @@ fn draw_mind_ball(
 
 /// A raised `+20D` taken by the craft's visit (`FUN_00446640`, 0x446A42): TAB's
 /// request (`FUN_004442B0`, from the key or a pad) or a restored profile's
-/// (`FUN_00443560`). Retail briefly installs
-/// VTOL even with an empty tank, then `FUN_00445310` immediately queues
-/// event 0x0B/sound 0x31 and requests Hover again. The port collapses that
-/// short-lived mode round trip into the explicit `RefusedNoFuel` outcome.
-fn request_vehicle_mode_toggle(
-    craft: &mut PlayerCraft,
-    notifications: &mut GameplayNotifications,
-    world_fx: &mut WorldFx,
-    player_position_raw: Option<[i16; 3]>,
-    retail_tick: i32,
-) {
-    match craft.toggle_mode() {
-        VehicleModeToggleOutcome::Changed(mode) => {
-            log!("Vehicle mode: {}", mode.label());
-        }
-        VehicleModeToggleOutcome::RefusedNoFuel => {
-            notifications.queue_fuel_empty(retail_tick);
-            if let Some(position_raw) = player_position_raw {
-                // FUN_00445310 presents global sound 49 from the craft origin.
-                world_fx.queue_fixed_positional_sound_raw(FUEL_EXHAUSTED_SOUND_ID, position_raw);
-            }
-            log!("Vehicle mode: Hover (no fuel)");
-        }
-    }
+/// (`FUN_00443560`). The swap never tests fuel: an empty tank's cue comes
+/// from the next VTOL visit (`FUN_00445310`).
+fn request_vehicle_mode_toggle(craft: &mut PlayerCraft) {
+    // log! skips its arguments unless verbose.
+    let mode = craft.toggle_mode();
+    log!("Vehicle mode: {}", mode.label());
 }
 
 /// A deactivation during the pause menu's closing fly-out. Retail ignores the
@@ -8641,12 +8623,11 @@ fn run_game(
                             continue;
                         }
                         PadAction::ToggleMode => {
-                            // Passive Player never takes +20D, so a request
-                            // made during a possession would wait for its end.
-                            if has_player
-                                && !player_hull.dying
-                                && specialized_actor_tasks.possession.is_none()
-                            {
+                            // FUN_004442B0, as the TAB key: it releases a
+                            // possessed body, else raises the craft's +20D.
+                            if has_player && specialized_actor_tasks.possession.is_some() {
+                                possession_tab_pressed = true;
+                            } else if has_player && !player_hull.dying {
                                 player_craft.request_mode_change();
                             }
                             continue;
@@ -9666,13 +9647,7 @@ fn run_game(
                                 && player_craft.take_mode_change_request()
                                 && !craft_visit_cut_short
                             {
-                                request_vehicle_mode_toggle(
-                                    &mut player_craft,
-                                    &mut gameplay_notifications,
-                                    &mut world_fx,
-                                    em.player().map(|player| player.position_raw()),
-                                    retail_tick as i32,
-                                );
+                                request_vehicle_mode_toggle(&mut player_craft);
                                 craft_visit_cut_short = true;
                             }
                         }
