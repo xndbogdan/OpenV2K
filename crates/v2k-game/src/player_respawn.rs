@@ -139,6 +139,7 @@ pub fn place_rebuilt_player_at_entry(
     ))?;
     player.set_motion_raw(entry.position_raw, entry.velocity_raw);
     player.set_rotation_heading_pitch_roll_raw(entry.rotation_raw);
+    player.apply_d720_euler_body_basis();
     manager
         .restore_campaign_cargo_controller_state(cargo.with_auxiliary_owned_types([]), context)
         .map_err(RespawnRefused::Arrival)

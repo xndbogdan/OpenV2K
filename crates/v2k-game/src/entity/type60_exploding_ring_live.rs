@@ -277,6 +277,8 @@ impl EntityManager {
                 (None, TYPE60_RING_FAILED_TASK_CONTROL_OUTPUT_1_RAW)
             }
         };
+        // FUN_0040D720: FUN_00413F70 after the successful FUN_004104B0.
+        entity.apply_d720_euler_body_basis();
         let allocated_id = self.allocate_live_entity_id();
         debug_assert_eq!(allocated_id, entity_id);
         self.append_live_entity(entity);

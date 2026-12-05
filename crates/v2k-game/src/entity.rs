@@ -6293,16 +6293,19 @@ impl EntityManager {
         if let Some(player) = self.player_mut() {
             player.set_motion_raw(position_raw, [0; 3]);
             player.heading = binary_angle_to_radians(heading_raw);
-            return;
+        } else {
+            self.append_persistent_player(
+                metadata,
+                raw_position_world(position_raw),
+                binary_angle_to_radians(heading_raw),
+                terrain,
+                retail_tick,
+            );
         }
-
-        self.append_persistent_player(
-            metadata,
-            raw_position_world(position_raw),
-            binary_angle_to_radians(heading_raw),
-            terrain,
-            retail_tick,
-        );
+        // FUN_00447F70 ends with FUN_00413F70.
+        self.player_mut()
+            .expect("placed")
+            .apply_d720_euler_body_basis();
     }
 
     /// Restore portable compatibility motion after generic world construction.
@@ -6333,6 +6336,7 @@ impl EntityManager {
             .expect("portable save restore must retain the persistent player");
         player.set_motion_raw(position_raw, velocity_raw);
         player.set_heading_raw(heading_raw);
+        player.apply_d720_euler_body_basis();
     }
 
     /// `retail_tick` is the constructor's clock: with it and the terrain,
@@ -6380,8 +6384,7 @@ impl EntityManager {
         // leaves it after every controlled-player callback.
         collision.animation_offset_at_0xb2 = RetailRuntimeValue::Known(0);
         // Type 46's constructor writes +0x44 = FUN_004484A0 on every world.
-        // Component/type-hit slots stay the captured nulls; the craft basis
-        // is not reconstructed from entity Euler words.
+        // Component/type-hit slots stay the captured nulls.
         if model_for_constructor_state(model_slots, state_flags) == Some(PLAYER4_MODEL_ID) {
             collision.pair_callbacks = EntityPairCallbackRuntimeState::audited_player();
         }
@@ -6516,6 +6519,11 @@ impl EntityManager {
             active: true,
         });
         self.player_id = Some(player_id);
+        // FUN_0040D720: FUN_00413F70 after the successful FUN_004104B0, so
+        // the craft has its matrix before its first physics pass.
+        self.player_mut()
+            .expect("just appended")
+            .apply_d720_euler_body_basis();
         // 4438A0's local Type46 constructor passes the actual type+118 choice
         // override through 438080/4381F0 -> 0AC60. The owned persistent-craft
         // component/controller boundary is successful here, independently of
@@ -19203,10 +19211,8 @@ mod tests {
         assert!(generic_manager
             .iter()
             .all(|entity| entity.ordinary_type9_pending_initial_selection.is_none()));
+        // Every body, the craft included, has 413F70's matrix from its build.
         assert!(generic_manager.iter().all(|entity| {
-            if entity.authored_spawn_index.is_none() {
-                return entity.physical_body_basis_q31 == RetailRuntimeValue::Unresolved;
-            }
             let [heading, pitch, roll] = entity.rotation_heading_pitch_roll_raw();
             entity.physical_body_basis_q31
                 == RetailRuntimeValue::Known(Type9BodyBasis::from_angle_words(heading, pitch, roll))
@@ -19263,9 +19269,12 @@ mod tests {
         for entity in manager.iter() {
             let Some(spawn_index) = entity.authored_spawn_index else {
                 assert_eq!(entity.ordinary_type9_pending_initial_selection, None);
+                let [heading, pitch, roll] = entity.rotation_heading_pitch_roll_raw();
                 assert_eq!(
                     entity.physical_body_basis_q31,
-                    RetailRuntimeValue::Unresolved
+                    RetailRuntimeValue::Known(Type9BodyBasis::from_angle_words(
+                        heading, pitch, roll,
+                    ))
                 );
                 continue;
             };
