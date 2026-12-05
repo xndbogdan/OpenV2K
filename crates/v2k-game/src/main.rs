@@ -66,8 +66,8 @@ use v2k_game::common_mover::type9_attitude::Type9BodyBasis;
 use v2k_game::damage::EntityHitEntry;
 use v2k_game::debug_panel::DebugPanel;
 use v2k_game::entity::{
-    world_position_raw, BaseFactoryProgressionEvent, BeamCommand, BeamOutcome, CargoDropContext,
-    CargoProxyEvent, CheckedProjectileDamageOutcome, CheckedProjectileDamageRequest,
+    world_position_raw, BeamCommand, BeamOutcome, CargoDropContext, CargoProxyEvent,
+    CheckedProjectileDamageOutcome, CheckedProjectileDamageRequest,
     CheckedProjectileDamageUnresolved, CheckedProjectileHiveDeathStarted, Entity, EntityManager,
     Fun00411250ImpactReactionOutcome, Fun00411250Type9DamageOutcome, PlayerCargoFrame,
     PlayerCheckedDamageFrame, PlayerCheckedDamageOutcome, PlayerCheckedDamageRequest,
@@ -8520,9 +8520,6 @@ fn run_game(
                 let mut actor_animation_claims = specialized_actor_tasks
                     .actor_animation_claims()
                     .collect::<Vec<_>>();
-                let type66_progression_claims = specialized_actor_tasks
-                    .main_base_type66_actor_claims()
-                    .collect::<Vec<_>>();
                 let em = entity_manager.as_mut().unwrap();
                 em.advance_environment_frame(&mut world_fx, elapsed_micros);
                 let mut static_damage_explosion_lights = Vec::new();
@@ -10007,14 +10004,10 @@ fn run_game(
                 }
                 pending_failed_world_interior_request |=
                     specialized_pass.hive_wreck_interior_request;
-                let mut base_factory_progression = advance_base_factory_progression(
-                    &session.cache,
-                    em,
-                    &mut world_fx,
-                    elapsed_micros,
-                    retail_tick,
-                    &type66_progression_claims,
-                );
+                // Factory and Main Base deaths run in their owners' visits
+                // (FUN_00419B50 from the task callback); retail has no later
+                // manager-wide pass, so only those visits' lights are drawn.
+                let mut base_factory_explosion_lights = Vec::new();
                 // Stage 32 raises the campaign-owned abort edge during the
                 // task pass. FUN_0044FFA0 consumes it only after the remaining
                 // actor tasks, particles, active pairs, and Power-Up contacts;
@@ -10023,8 +10016,7 @@ fn run_game(
                 let mut pending_main_base_abort_origin = specialized_actor_tasks
                     .take_main_base_terminal_abort_origins()
                     .into_iter()
-                    .next()
-                    .or_else(|| base_factory_progression.terminal_abort_origin.take());
+                    .next();
                 // A Megablast's FUN_00456740 (session +293) and FUN_00456750.
                 if specialized_pass.terrain_flash {
                     terrain_lights.request_uniform_flash();
@@ -10034,9 +10026,7 @@ fn run_game(
                 }
                 // FUN_00419B50 stage 32, param_3 == 0: FUN_00456750, raised in
                 // the dying factory's or Main Base's own visit.
-                if base_factory_progression.full_frame_sequence_requested
-                    || specialized_pass.progressive_death_presentation_requested
-                {
+                if specialized_pass.progressive_death_presentation_requested {
                     main_base_level_abort.outer_frame_sequence.request();
                 }
                 // A Hive's death branch left no Hive locked (FUN_0041D050).
@@ -10371,9 +10361,7 @@ fn run_game(
                         ),
                     }
                 }
-                base_factory_progression
-                    .explosion_lights
-                    .extend(specialized_pass.explosion_lights);
+                base_factory_explosion_lights.extend(specialized_pass.explosion_lights);
 
                 let particle_snapshot = build_particle_callback_snapshot(
                     &session.cache,
@@ -13154,7 +13142,7 @@ fn run_game(
                     full_frame_sprite: prepared_full_frame_sprite
                         .as_ref()
                         .map(|command| command.frame),
-                    explosion_lights: base_factory_progression.explosion_lights.clone(),
+                    explosion_lights: base_factory_explosion_lights.clone(),
                     static_explosion_lights: static_damage_explosion_lights.clone(),
                     ..Default::default()
                 };
@@ -13188,7 +13176,7 @@ fn run_game(
                         terrain_frames: terrain_frames.as_ref(),
                         terrain_lights: &mut terrain_lights,
                         world_fx: &mut world_fx,
-                        explosion_lights: &base_factory_progression.explosion_lights,
+                        explosion_lights: &base_factory_explosion_lights,
                         static_explosion_lights: &static_damage_explosion_lights,
                         abort_frame: main_base_level_abort.submitted_frame_request(),
                         specialized_actor_tasks: &mut specialized_actor_tasks,
@@ -18750,115 +18738,6 @@ fn draw_static_terrain_objects(
 struct ParticleCallbackSnapshot {
     owner_motions: Vec<ParticleOwnerMotion>,
     collision_models: Vec<EntityCollisionModel>,
-}
-
-/// Advance the shared Main Base / Working Factory destruction callback and
-/// materialize its authored Section-8 effect anchors into the common retail
-/// explosion bundle.
-///
-/// Animation inputs are snapshotted before the callback advances because the
-/// terminal stage switches the entity to its destroyed model and clears the
-/// factory counters. The stage-31 walk still belongs to the preceding normal
-/// model frame when both boundaries are crossed in one host update.
-struct BaseFactoryProgressionFrame {
-    explosion_lights: Vec<TerrainExplosionLight>,
-    terminal_abort_origin: Option<MainBaseTerminalAbortOrigin>,
-    full_frame_sequence_requested: bool,
-}
-
-fn advance_base_factory_progression(
-    cache: &v2k_game::resource_cache::ResourceCache,
-    entities: &mut EntityManager,
-    world_fx: &mut WorldFx,
-    elapsed_micros: u32,
-    retail_tick: u32,
-    specialized_claims: &[v2k_game::main_base_abort::MainBaseAbortActorLease],
-) -> BaseFactoryProgressionFrame {
-    let anim_snapshots = entities
-        .iter_all()
-        .map(|entity| (entity.id, entity.presentation_anim_vars(retail_tick)))
-        .collect::<Vec<_>>();
-    let events = entities
-        .advance_unclaimed_base_factory_progressive_deaths(elapsed_micros, specialized_claims);
-    let mut lights = Vec::new();
-    let mut terminal_abort_origin = None;
-    let mut full_frame_sequence_requested = false;
-
-    for event in events {
-        match event {
-            BaseFactoryProgressionEvent::ModelEffectStage {
-                target_id,
-                model_index,
-                frame,
-                effect,
-            } => {
-                let Some(model) = cache.global_model(model_index) else {
-                    log!("Base/factory effect model {model_index} missing for entity {target_id}");
-                    continue;
-                };
-                let Some((_, anim_vars)) = anim_snapshots
-                    .iter()
-                    .find(|(entity_id, _)| *entity_id == target_id)
-                else {
-                    log!("Base/factory effect entity {target_id} missing from frame snapshot");
-                    continue;
-                };
-                let points = match model.staged_effect_points_raw(&frame, anim_vars, cache) {
-                    Ok(points) => points,
-                    Err(error) => {
-                        log!(
-                            "Base/factory effect walk unresolved for entity {target_id}, model {model_index}: {error:?}"
-                        );
-                        continue;
-                    }
-                };
-
-                for point in points {
-                    let accepted = effect.threshold >= 0x1_0000
-                        || i32::from(world_fx.next_shared_retail_random_u16() & 0xff)
-                            < effect.threshold;
-                    if !accepted {
-                        continue;
-                    }
-                    lights.push(world_fx.emit_common_explosion_bundle_raw(
-                        point.center_raw,
-                        point.scatter_radius_raw,
-                    ));
-                }
-            }
-            BaseFactoryProgressionEvent::TerminalDeath {
-                target_id: _,
-                target_position_raw,
-                death_sound_id,
-                full_frame_sequence_requested: request_full_frame,
-            } => {
-                if let Some(sound_id) = death_sound_id {
-                    world_fx.queue_networked_positional_sound_raw(sound_id, target_position_raw);
-                }
-                full_frame_sequence_requested |= request_full_frame;
-            }
-            BaseFactoryProgressionEvent::MainBaseLevelAbort { origin } => {
-                let target_id = origin.target_id();
-                if terminal_abort_origin.is_none() {
-                    terminal_abort_origin = Some(origin);
-                } else {
-                    log!(
-                        "Main Base entity {target_id} produced a duplicate terminal origin in one progression frame"
-                    );
-                }
-                log!("Main Base entity {target_id} entered terminal level-abort state");
-            }
-            BaseFactoryProgressionEvent::Unresolved { target_id, reason } => {
-                log!("Base/factory progression unresolved for entity {target_id}: {reason:?}");
-            }
-        }
-    }
-
-    BaseFactoryProgressionFrame {
-        explosion_lights: lights,
-        terminal_abort_origin,
-        full_frame_sequence_requested,
-    }
 }
 
 /// Build the frame-start entity state read by particle descriptor callbacks.
