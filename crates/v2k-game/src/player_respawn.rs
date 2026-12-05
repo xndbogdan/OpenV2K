@@ -35,6 +35,7 @@ pub fn respawn_player_at_entry(
     entry: AuthoredPlayerArrival,
     terrain: Option<&TerrainGrid>,
     world_fx: &mut WorldFx,
+    retail_tick: u32,
 ) -> Result<(), RespawnRefused> {
     if !progress.spend_extra_life() {
         return Err(RespawnRefused::NoSpareCraft);
@@ -45,6 +46,7 @@ pub fn respawn_player_at_entry(
         entry.position_raw,
         entry.heading_raw,
         terrain,
+        Some(retail_tick),
     );
     // Without a control slot there is no word to mark; the world still plays.
     let _ = progress.mark_current_world_visited();

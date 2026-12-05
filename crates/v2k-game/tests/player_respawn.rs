@@ -69,6 +69,7 @@ fn spare_craft_respawns_at_entry_and_costs_a_life() {
         ENTRY,
         session.cache.terrain(),
         &mut fx,
+        0,
     )
     .unwrap();
     assert_eq!(progress.extra_lives(), 1);
@@ -77,6 +78,14 @@ fn spare_craft_respawns_at_entry_and_costs_a_life() {
     assert_eq!(player.position_raw()[0], ENTRY.position_raw[0]);
     assert_eq!(player.position_raw()[2], ENTRY.position_raw[2]);
     assert_eq!(manager.iter_all().count(), bodies, "nothing else rebuilt");
+    // FUN_004104B0 classifies the new body against the sea at construction.
+    assert!(matches!(
+        player
+            .collision
+            .state_flags_at_0x08
+            .masked(v2k_game::entity_collision_state::SURFACE_STATE_MASK),
+        v2k_game::entity_collision_state::RetailRuntimeValue::Known(_)
+    ));
 
     // One spare craft left: it spends the last one and lives stay 0.
     respawn_player_at_entry(
@@ -86,6 +95,7 @@ fn spare_craft_respawns_at_entry_and_costs_a_life() {
         ENTRY,
         session.cache.terrain(),
         &mut fx,
+        0,
     )
     .unwrap();
     assert_eq!(progress.extra_lives(), 0);
@@ -98,6 +108,7 @@ fn spare_craft_respawns_at_entry_and_costs_a_life() {
             ENTRY,
             session.cache.terrain(),
             &mut fx,
+            0,
         ),
         Err(RespawnRefused::NoSpareCraft)
     );

@@ -543,7 +543,7 @@ fn local_controlled_constructor_publishes_class24_for_native_and_fresh_entries()
         metadata[46] = authored.clone();
         let mut manager =
             EntityManager::from_entities_with_type_metadata_for_test(Vec::new(), metadata, fresh);
-        manager.append_persistent_player(Some(&authored), [0.0; 3], 0.0, None);
+        manager.append_persistent_player(Some(&authored), [0.0; 3], 0.0, None, None);
         let player = manager.player().expect("controlled allocation");
         let RetailRuntimeValue::Known(Some(context)) = player.current_behavior_context else {
             panic!("successful local controller must publish its selected context");
@@ -578,7 +578,7 @@ fn local_controlled_constructor_does_not_publish_from_missing_or_foreign_metadat
             vec![EntityTypeRuntimeMetadata::default(); 47],
             false,
         );
-        manager.append_persistent_player(Some(&metadata), [0.0; 3], 0.0, None);
+        manager.append_persistent_player(Some(&metadata), [0.0; 3], 0.0, None, None);
         assert!(
             !matches!(manager.player().unwrap().current_behavior_context,
             RetailRuntimeValue::Known(Some(context))

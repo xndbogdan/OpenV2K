@@ -246,6 +246,7 @@ fn portable_reconstruction_requires_explicit_completion_from_the_current_stream(
         [1_000, -500, 2_000],
         0x4000,
         Some(&fixture.terrain),
+        None,
     );
     let RetailRuntimeValue::Known(Some(runtime)) =
         manager.player().unwrap().sub_a_propulsion_runtime

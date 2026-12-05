@@ -164,6 +164,7 @@ fn later_campaign_world() -> Option<(GameSession, EntityManager)> {
         [0, 2_560, 0],
         0x4000,
         session.cache.terrain(),
+        None,
     );
     Some((session, manager))
 }

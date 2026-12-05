@@ -71,7 +71,8 @@ use v2k_game::entity::{
     CheckedProjectileDamageUnresolved, CheckedProjectileHiveDeathStarted, Entity, EntityManager,
     Fun00411250ImpactReactionOutcome, Fun00411250Type9DamageOutcome, PlayerCargoFrame,
     PlayerCheckedDamageFrame, PlayerCheckedDamageOutcome, PlayerCheckedDamageRequest,
-    PlayerUpdateRequest, PlayerVtolFrameDiagnostics, PlayerWaterEntryResponse,
+    PlayerEnvironmentRequest, PlayerUpdateRequest, PlayerVtolFrameDiagnostics,
+    PlayerWaterEntryResponse,
 };
 #[cfg(test)]
 use v2k_game::entity::{PlayerSurfaceContactDispatch, PlayerSurfaceContactPhase};
@@ -8990,7 +8991,7 @@ fn run_game(
                 let mut craft_visited = false;
                 let mut possession_visited = false;
                 let mut player_death_tick = PlayerDeathTick::Inactive;
-                let mut player_static_contact = None;
+                let mut craft_contacts = None;
                 let mut specialized_pass: Option<
                     v2k_game::specialized_actor_task_production::SpecializedActorTaskProductionPass,
                 > = None;
@@ -9181,27 +9182,6 @@ fn run_game(
                                     None
                                 };
 
-                                // 11AD0 retains the entry model and eligibility through all
-                                // terrain/water/static suffixes, even if a callback changes
-                                // the live allocation to its wreck model and Dying style.
-                                let player_contact_model_id = em
-                                    .player()
-                                    .and_then(|player| player.model_index.or(player_model_id));
-                                let mut player_contact_anim_vars = player_craft.anim_vars();
-                                if player_hull.dying {
-                                    player_contact_anim_vars.dynamic[7] =
-                                        i32::from(player_death.control_output_7_raw());
-                                }
-                                let player_static_entry_eligible =
-                                    em.player().is_some_and(|player| {
-                                        let radius = player_contact_model_id
-                                            .and_then(|id| session.cache.global_model(id))
-                                            .map_or(0, |model| model.collision_radius_raw);
-                                        v2k_game::static_contact::static_contact_subject_eligible(
-                                            &player.collision,
-                                            radius,
-                                        ) == RetailRuntimeValue::Known(true)
-                                    });
                                 if let (Some(terrain), Some(frame)) =
                                     (session.cache.terrain(), frame_forces)
                                 {
@@ -9210,10 +9190,6 @@ fn run_game(
                                     );
                                     let water_response_selectors =
                                         level_desc.water_response_selectors();
-                                    let ground_response_selectors =
-                                        level_desc.ground_response_selectors();
-                                    let controlled_entity_handle =
-                                        em.player().map(|player| player.id);
                                     // The active model's ordinary +0x08 radius—not its
                                     // distinct +0x0A collision radius—defines the VTOL
                                     // underside used by both assist and ceiling policy.
@@ -9230,15 +9206,6 @@ fn run_game(
                                     let active_model_half_radius_raw = active_model_extent_raw >> 1;
                                     let active_model_collision_radius_raw =
                                         active_model.map_or(0, |model| model.collision_radius_raw);
-                                    let terrain_contact_enabled =
-                                        em.player().is_some_and(|player| {
-                                            terrain_collision_subject_eligible(
-                                                &player.collision,
-                                                active_model_collision_radius_raw,
-                                            ) == RetailRuntimeValue::Known(true)
-                                        });
-                                    let terrain_contact_model =
-                                        active_model.filter(|_| terrain_contact_enabled);
                                     let sea = terrain
                                         .water_enabled()
                                         .then(|| terrain.sea_level_world_y());
@@ -9267,161 +9234,26 @@ fn run_game(
                                             },
                                         );
                                     }
-                                    let active_anim_vars = player_contact_anim_vars.clone();
-                                    let (update, terrain_contact_result) = {
-                                        let mut contacts = PlayerSurfaceContactFrame {
-                                            tasks: &mut specialized_actor_tasks,
-                                            request: PlayerSurfaceContactRequest {
-                                                resources: &session.cache,
-                                                terrain,
-                                                entry_model: terrain_contact_model,
-                                                entry_anim_vars: &active_anim_vars,
-                                                vehicle_mode: player_craft.mode,
-                                                controlled_entity_handle,
-                                                ground_response_selectors,
-                                                haptic_scale_raw:
-                                                    DEFAULT_PLAYER_TERRAIN_HAPTIC_SCALE_RAW,
-                                                retail_tick,
-                                                extra_lives: player_campaign_progress.extra_lives(),
-                                            },
-                                            hull: &mut player_hull,
-                                            world_fx: &mut world_fx,
-                                            notifications: &mut gameplay_notifications,
-                                            dying_runtime: em.player_dying_contact_runtime(),
-                                            water_style_outcome: None,
-                                        };
-                                        let result = em.update_with_player_surface_contacts(
-                                            PlayerUpdateRequest {
-                                                body_pitch_roll_raw: player_craft
-                                                    .body_angle_words(),
-                                                elapsed_micros,
-                                                terrain,
-                                                sea_level: sea,
-                                                retail_tick,
-                                                water_response_selectors,
-                                                attached_cargo_mass,
-                                                active_model_half_radius_raw,
-                                                active_model_collision_radius_raw,
-                                                frame,
-                                                // Selector 0x3E's campaign-owned capability
-                                                // drives both retail Turbo consumers: 1.5x
-                                                // manual lift and the 0xC00 height threshold.
-                                                vtol_boost: player_vtol_boost(&player_capabilities),
-                                                vtol_height_policy:
-                                                    VtolHeightPolicy::RetailAttenuation,
-                                            },
-                                            terrain_contact_enabled,
-                                            |manager, phase| contacts.dispatch(manager, phase),
-                                        );
-                                        if !contacts.commit_runtime(em) {
-                                            eprintln!("Player dying contact runtime lost its controlled allocation before commit");
-                                        }
-                                        result
-                                    };
+                                    let update = em.update_player_motion(PlayerUpdateRequest {
+                                        body_pitch_roll_raw: player_craft.body_angle_words(),
+                                        elapsed_micros,
+                                        terrain,
+                                        sea_level: sea,
+                                        retail_tick,
+                                        water_response_selectors,
+                                        attached_cargo_mass,
+                                        active_model_half_radius_raw,
+                                        active_model_collision_radius_raw,
+                                        frame,
+                                        // Selector 0x3E's campaign-owned capability
+                                        // drives both retail Turbo consumers: 1.5x
+                                        // manual lift and the 0xC00 height threshold.
+                                        vtol_boost: player_vtol_boost(&player_capabilities),
+                                        vtol_height_policy: VtolHeightPolicy::RetailAttenuation,
+                                    });
                                     if let Some(angles) = update.body_angle_words_after_environment
                                     {
                                         player_craft.restore_body_angle_words(angles);
-                                    }
-                                    if let Some(commit) = update.hard_water_entry_commit {
-                                        world_fx.note_hard_entry();
-                                        match em.commit_player_hard_water_entry(
-                                            commit,
-                                            terrain,
-                                            &mut world_fx,
-                                        ) {
-                                            Ok(construction) => {
-                                                if let Some(task_lease) =
-                                                    construction.primary_task_lease()
-                                                {
-                                                    let entity_id = task_lease.actor().entity_id;
-                                                    match specialized_actor_tasks
-                                                        .register_type60_exploding_ring(task_lease)
-                                                    {
-                                                        Ok(None) => {}
-                                                        Ok(Some(_displaced)) => {
-                                                            eprintln!(
-                                                    "Hard-water Type-60 task for entity {entity_id} unexpectedly replaced existing scheduler custody"
-                                                );
-                                                        }
-                                                        Err(failure) => {
-                                                            eprintln!(
-                                                    "Hard-water Type-60 task for entity {entity_id} was rejected by the specialized scheduler: {:?}",
-                                                    failure.conflict
-                                                );
-                                                        }
-                                                    }
-                                                } else {
-                                                    world_fx.note_ring_rejection();
-                                                }
-                                            }
-                                            Err(block) => {
-                                                eprintln!(
-                                        "Hard-water Type-60 player commit stopped before constructor order could complete: {block:?}"
-                                    );
-                                            }
-                                        }
-                                    }
-                                    let traced_terrain_contact = terrain_contact_result
-                                        .as_ref()
-                                        .and_then(Option::as_ref)
-                                        .and_then(|result| result.as_ref().ok())
-                                        .and_then(Option::as_ref);
-                                    if let (Some(callback), Some(player)) =
-                                        (update.vtol_diagnostics.as_ref(), em.player())
-                                    {
-                                        append_port_vtol_trace(
-                                            &mut vtol_trace,
-                                            &mut vtol_trace_sequence,
-                                            PortVtolTraceContext {
-                                                level_id: current_level_id,
-                                                sensitivity,
-                                                self_righting: config.self_righting,
-                                                keys: &craft_keys,
-                                                channels,
-                                                craft: &player_craft,
-                                                player,
-                                                terrain_contact: traced_terrain_contact,
-                                                hull: &player_hull,
-                                                callback,
-                                            },
-                                        )?;
-                                    }
-                                    if let Some(result) = terrain_contact_result.flatten() {
-                                        match result {
-                                            Ok(Some(outcome)) => {
-                                                if outcome.hull_damage.health_lost_raw > 0 {
-                                                    log!(
-                                            "Hull: terrain impact {} damage {} health {}",
-                                            outcome.hull_damage.requested_damage_raw,
-                                            outcome.hull_damage.health_lost_raw,
-                                            player_hull.health_raw
-                                        );
-                                                }
-                                            }
-                                            Ok(None) => {}
-                                            Err(error) => {
-                                                log!("Terrain contact unresolved: {error:?}")
-                                            }
-                                        }
-                                    }
-                                    // Dispatch the returned whole-body SurfaceBurst before
-                                    // the returned class-19 presentation because both can
-                                    // consume the shared direction cursor. Hard entries
-                                    // are constructor-owned and were committed above. The
-                                    // class-19 payload itself remains the callback-entry
-                                    // pose captured before forces and contact.
-                                    if let Some(water_entry) = update.water_entry {
-                                        if let PlayerWaterEntryResponse::SurfaceBurst {
-                                            response_selector,
-                                        } = water_entry.response
-                                        {
-                                            world_fx.emit_whole_body_water_entry_burst_raw(
-                                                water_entry.position_raw,
-                                                water_entry.surface_y_raw,
-                                                response_selector,
-                                                water_entry.owner_entity_id,
-                                            );
-                                        }
                                     }
                                     if let Some(surface_effect) = update.surface_effect {
                                         // FUN_00440E80 runs synchronously inside the
@@ -9434,6 +9266,9 @@ fn run_game(
                                         );
                                     }
                                     player_craft.consume_fuel_raw(update.fuel_burn_raw);
+                                    // FUN_00411A80 runs its terrain, water and static
+                                    // phases later, at the craft's place in its walk.
+                                    craft_contacts = Some((update, channels));
                                     // g_default_param is a wrapping signed 50-Hz word.
                                     if fuel_warning_cadence.poll(
                                         frame,
@@ -9454,9 +9289,6 @@ fn run_game(
                                     hull_health_at_controller_entry_raw,
                                     frame_forces,
                                     fuel_exhaustion_position_raw,
-                                    player_contact_model_id,
-                                    player_contact_anim_vars,
-                                    player_static_entry_eligible,
                                 ))
                             } else {
                                 None
@@ -9706,9 +9538,6 @@ fn run_game(
                                 hull_health_at_controller_entry_raw,
                                 frame_forces,
                                 fuel_exhaustion_position_raw,
-                                player_contact_model_id,
-                                player_contact_anim_vars,
-                                player_static_entry_eligible,
                             )) = craft_controller
                             {
                                 // Retail additionally requires the resolved controlled
@@ -9826,12 +9655,6 @@ fn run_game(
                                     }
                                     log!("Out of fuel — forced back to Hover");
                                 }
-                                // FUN_00411A80 resolves the craft's static objects later.
-                                player_static_contact = Some((
-                                    player_contact_model_id,
-                                    player_contact_anim_vars,
-                                    player_static_entry_eligible,
-                                ));
                             }
                         }
                     } else if possession_now {
@@ -9994,218 +9817,6 @@ fn run_game(
                     };
                 }
                 if chase_mode {
-                    let (
-                        player_contact_model_id,
-                        player_contact_anim_vars,
-                        player_static_entry_eligible,
-                    ) = player_static_contact.unwrap_or((None, player_craft.anim_vars(), false));
-
-                    // Section-10 static objects run second. Type 46's detailed
-                    // player4 spheres query the complete static-model collision
-                    // program after any bare-terrain separation above.
-                    let contact_result = {
-                        let terrain = session.cache.terrain();
-                        let terrain_objects = session.cache.terrain_objects();
-                        let active_model = player_contact_model_id
-                            .and_then(|model_id| session.cache.global_model(model_id))
-                            .filter(|_| player_static_entry_eligible);
-                        match (terrain, terrain_objects, active_model, em.player_mut()) {
-                            (
-                                Some(terrain),
-                                Some(terrain_objects),
-                                Some(active_model),
-                                Some(player),
-                            ) => {
-                                let mut position_raw = player.position_raw();
-                                let mut velocity_raw = player.velocity_raw();
-                                let active_model_basis = player_body_basis(&player_craft, player);
-                                let active_anim_vars = player_contact_anim_vars.clone();
-                                let result = resolve_player_static_contact(
-                                    terrain,
-                                    terrain_objects,
-                                    &session.cache,
-                                    retail_tick,
-                                    active_model,
-                                    active_model_basis,
-                                    &active_anim_vars,
-                                    PlayerStaticStyleCallbackFrame {
-                                        request: PlayerContactStyleRequest {
-                                            behavior_context: player.current_behavior_context,
-                                            entity_handle: player.id,
-                                            controlled_entity_handle: Some(player.id),
-                                            haptic_scale_raw:
-                                                DEFAULT_PLAYER_TERRAIN_HAPTIC_SCALE_RAW,
-                                        },
-                                        static_damage: &mut static_damage,
-                                        world_fx: &mut world_fx,
-                                        contact_sound_id: session
-                                            .cache
-                                            .global_entity_type(player.entity_type as usize)
-                                            .map_or(RetailRuntimeValue::Unresolved, |record| {
-                                                RetailRuntimeValue::Known(u16::from_le_bytes([
-                                                    record.raw_header[0x8a],
-                                                    record.raw_header[0x8b],
-                                                ]))
-                                            }),
-                                    },
-                                    &mut position_raw,
-                                    &mut velocity_raw,
-                                    &mut player_hull,
-                                    &mut player_craft,
-                                );
-                                if result.as_ref().is_ok_and(Option::is_some) {
-                                    player.set_motion_raw(position_raw, velocity_raw);
-                                }
-                                Some(result)
-                            }
-                            _ => None,
-                        }
-                    };
-
-                    if player_hull.dying && has_player {
-                        em.sync_player_hull_collision_state(&player_hull);
-                        if let Err(block) = em.begin_player_dying(PlayerCheckedDamageFrame {
-                            tasks: &mut specialized_actor_tasks,
-                            hull: &mut player_hull,
-                            resources: &session.cache,
-                            world_fx: &mut world_fx,
-                            retail_tick,
-                            notifications: &mut gameplay_notifications,
-                            extra_lives: player_campaign_progress.extra_lives(),
-                        }) {
-                            eprintln!(
-                                "Player static physical death initialization blocked: {block:?}"
-                            );
-                        }
-                    }
-
-                    let mut consumed_static_cell = None;
-                    let mut static_damage_contact = None;
-                    if let Some(result) = contact_result {
-                        match result {
-                            Ok(Some(outcome)) => {
-                                campaign_warp
-                                    .observe_player_static_contact(outcome.contact, retail_tick);
-                                if outcome.hull_damage.health_lost_raw > 0 {
-                                    log!(
-                                        "Hull: static kind {} impact {} damage {} health {}",
-                                        outcome.contact.kind_index,
-                                        outcome.hull_damage.requested_damage_raw,
-                                        outcome.hull_damage.health_lost_raw,
-                                        player_hull.health_raw
-                                    );
-                                }
-                                static_damage_contact = resolve_current_static_damage_target(
-                                    &session.cache,
-                                    outcome.contact.cell,
-                                )
-                                .ok()
-                                .flatten()
-                                .map(|target| (target, outcome.collision_packet));
-                                match outcome.pickup {
-                                    StaticPickupOutcome::FuelAccepted {
-                                        fuel_before_raw,
-                                        fuel_after_raw,
-                                        clear_attribute_at,
-                                    } => {
-                                        consumed_static_cell = Some(clear_attribute_at);
-                                        gameplay_notifications
-                                            .queue_fuel_collected(retail_tick as i32);
-                                        world_fx.queue_fixed_positional_sound_raw(
-                                            PLAYER_PICKUP_SOUND_ID,
-                                            outcome.position_before_raw,
-                                        );
-                                        log!(
-                                            "Fuel: {} -> {} at cell ({}, {})",
-                                            fuel_before_raw,
-                                            fuel_after_raw,
-                                            clear_attribute_at[0],
-                                            clear_attribute_at[1]
-                                        );
-                                    }
-                                    StaticPickupOutcome::FuelRejectedAtCapacity { fuel_raw } => {
-                                        gameplay_notifications.queue_fuel_full(retail_tick as i32);
-                                        log!("Fuel full: {fuel_raw}");
-                                    }
-                                    StaticPickupOutcome::HullRepairAccepted {
-                                        health_before_raw,
-                                        health_after_raw,
-                                        clear_attribute_at,
-                                    } => {
-                                        consumed_static_cell = Some(clear_attribute_at);
-                                        gameplay_notifications
-                                            .queue_hull_repaired(retail_tick as i32);
-                                        world_fx.queue_fixed_positional_sound_raw(
-                                            PLAYER_PICKUP_SOUND_ID,
-                                            outcome.position_before_raw,
-                                        );
-                                        log!(
-                                            "Hull repair: {} -> {} at cell ({}, {})",
-                                            health_before_raw,
-                                            health_after_raw,
-                                            clear_attribute_at[0],
-                                            clear_attribute_at[1]
-                                        );
-                                    }
-                                    StaticPickupOutcome::HullRepairRejectedAtCapacity {
-                                        health_raw,
-                                    } => {
-                                        gameplay_notifications
-                                            .queue_hull_repair_full(retail_tick as i32);
-                                        log!("Hull repair rejected: {health_raw}");
-                                    }
-                                    StaticPickupOutcome::ShieldAccepted {
-                                        buffer_before_raw,
-                                        buffer_after_raw,
-                                        clear_attribute_at,
-                                    } => {
-                                        consumed_static_cell = Some(clear_attribute_at);
-                                        gameplay_notifications
-                                            .queue_shield_collected(retail_tick as i32);
-                                        log!(
-                                            "Shield buffer: {} -> {} at cell ({}, {})",
-                                            buffer_before_raw,
-                                            buffer_after_raw,
-                                            clear_attribute_at[0],
-                                            clear_attribute_at[1]
-                                        );
-                                    }
-                                    StaticPickupOutcome::None
-                                    | StaticPickupOutcome::InactiveState { .. } => {}
-                                }
-                            }
-                            Ok(None) => {}
-                            Err(error) if !static_contact_error_reported => {
-                                eprintln!("Static contact disabled by unresolved data: {error:?}");
-                                static_contact_error_reported = true;
-                            }
-                            Err(_) => {}
-                        }
-                    }
-                    if let Some(cell) = consumed_static_cell {
-                        // Retail clears the live decompressed Section-10
-                        // attribute, so every renderer/collision consumer sees
-                        // the same removal without a parallel pickup mask.
-                        session.cache.clear_level_terrain_object_attribute(cell);
-                    }
-                    em.sync_player_hull_collision_state(&player_hull);
-
-                    if let Some((target, packet)) = static_damage_contact {
-                        let outcome = static_damage.submit_hit(target, packet, &mut || {
-                            world_fx.next_shared_retail_random_u16()
-                        });
-                        apply_immediate_static_damage_outcome(
-                            outcome,
-                            &mut session.cache,
-                            &mut world_fx,
-                        );
-                        log!(
-                            "Static damage: cell ({}, {}) {outcome:?}",
-                            target.cell[0],
-                            target.cell[1]
-                        );
-                    }
-
                     // Retail advances the cell-keyed damage-program FIFO after
                     // the entity/contact pass and executes each node before
                     // sampling the next saved node. Apply each returned batch
@@ -11660,6 +11271,421 @@ fn run_game(
                         break;
                     }
                     'subject: {
+                        // The craft's own terrain, water and static phases
+                        // (FUN_00411AD0), before its pairs.
+                        if let Some((mut update, channels)) = craft_contacts
+                            .take()
+                            .filter(|_| em.player().is_some_and(|player| player.id == id))
+                        {
+                            // 11AD0 takes the entry model and eligibility here and
+                            // retains them through all terrain/water/static suffixes,
+                            // even if a callback changes the live allocation to its
+                            // wreck model and Dying style.
+                            let player_contact_model_id = em
+                                .player()
+                                .and_then(|player| player.model_index.or(player_model_id));
+                            let mut player_contact_anim_vars = player_craft.anim_vars();
+                            if player_hull.dying {
+                                player_contact_anim_vars.dynamic[7] =
+                                    i32::from(player_death.control_output_7_raw());
+                            }
+                            let player_static_entry_eligible = em.player().is_some_and(|player| {
+                                let radius = player_contact_model_id
+                                    .and_then(|id| session.cache.global_model(id))
+                                    .map_or(0, |model| model.collision_radius_raw);
+                                v2k_game::static_contact::static_contact_subject_eligible(
+                                    &player.collision,
+                                    radius,
+                                ) == RetailRuntimeValue::Known(true)
+                            });
+                            if let Some(terrain) = session.cache.terrain() {
+                                let level_desc = session
+                                    .cache
+                                    .level_desc()
+                                    .expect("active gameplay has a Section-13 level descriptor");
+                                let water_response_selectors =
+                                    level_desc.water_response_selectors();
+                                let ground_response_selectors =
+                                    level_desc.ground_response_selectors();
+                                let controlled_entity_handle = em.player().map(|player| player.id);
+                                let active_model = em
+                                    .player()
+                                    .and_then(|player| player.model_index.or(player_model_id))
+                                    .and_then(|model_id| session.cache.global_model(model_id));
+                                let active_model_collision_radius_raw =
+                                    active_model.map_or(0, |model| model.collision_radius_raw);
+                                let terrain_contact_enabled = em.player().is_some_and(|player| {
+                                    terrain_collision_subject_eligible(
+                                        &player.collision,
+                                        active_model_collision_radius_raw,
+                                    ) == RetailRuntimeValue::Known(true)
+                                });
+                                let terrain_contact_model =
+                                    active_model.filter(|_| terrain_contact_enabled);
+                                let sea =
+                                    terrain.water_enabled().then(|| terrain.sea_level_world_y());
+                                let active_anim_vars = player_contact_anim_vars.clone();
+                                let terrain_contact_result = {
+                                    let mut contacts = PlayerSurfaceContactFrame {
+                                        tasks: &mut specialized_actor_tasks,
+                                        request: PlayerSurfaceContactRequest {
+                                            resources: &session.cache,
+                                            terrain,
+                                            entry_model: terrain_contact_model,
+                                            entry_anim_vars: &active_anim_vars,
+                                            vehicle_mode: player_craft.mode,
+                                            controlled_entity_handle,
+                                            ground_response_selectors,
+                                            haptic_scale_raw:
+                                                DEFAULT_PLAYER_TERRAIN_HAPTIC_SCALE_RAW,
+                                            retail_tick,
+                                            extra_lives: player_campaign_progress.extra_lives(),
+                                        },
+                                        hull: &mut player_hull,
+                                        world_fx: &mut world_fx,
+                                        notifications: &mut gameplay_notifications,
+                                        dying_runtime: em.player_dying_contact_runtime(),
+                                        water_style_outcome: None,
+                                    };
+                                    let result = em.player_environment_contacts(
+                                        &mut update,
+                                        PlayerEnvironmentRequest {
+                                            terrain,
+                                            sea_level: sea,
+                                            retail_tick,
+                                            water_response_selectors,
+                                            active_model_collision_radius_raw,
+                                        },
+                                        terrain_contact_enabled,
+                                        |manager, phase| contacts.dispatch(manager, phase),
+                                    );
+                                    if !contacts.commit_runtime(em) {
+                                        eprintln!("Player dying contact runtime lost its controlled allocation before commit");
+                                    }
+                                    result
+                                };
+                                if let Some(commit) = update.hard_water_entry_commit {
+                                    world_fx.note_hard_entry();
+                                    match em.commit_player_hard_water_entry(
+                                        commit,
+                                        terrain,
+                                        &mut world_fx,
+                                    ) {
+                                        Ok(construction) => {
+                                            if let Some(task_lease) =
+                                                construction.primary_task_lease()
+                                            {
+                                                let entity_id = task_lease.actor().entity_id;
+                                                match specialized_actor_tasks
+                                                    .register_type60_exploding_ring(task_lease)
+                                                {
+                                                    Ok(None) => {}
+                                                    Ok(Some(_displaced)) => {
+                                                        eprintln!(
+                                                    "Hard-water Type-60 task for entity {entity_id} unexpectedly replaced existing scheduler custody"
+                                                );
+                                                    }
+                                                    Err(failure) => {
+                                                        eprintln!(
+                                                    "Hard-water Type-60 task for entity {entity_id} was rejected by the specialized scheduler: {:?}",
+                                                    failure.conflict
+                                                );
+                                                    }
+                                                }
+                                            } else {
+                                                world_fx.note_ring_rejection();
+                                            }
+                                        }
+                                        Err(block) => {
+                                            eprintln!(
+                                        "Hard-water Type-60 player commit stopped before constructor order could complete: {block:?}"
+                                    );
+                                        }
+                                    }
+                                }
+                                let traced_terrain_contact = terrain_contact_result
+                                    .as_ref()
+                                    .and_then(Option::as_ref)
+                                    .and_then(|result| result.as_ref().ok())
+                                    .and_then(Option::as_ref);
+                                if let (Some(callback), Some(player)) =
+                                    (update.vtol_diagnostics.as_ref(), em.player())
+                                {
+                                    append_port_vtol_trace(
+                                        &mut vtol_trace,
+                                        &mut vtol_trace_sequence,
+                                        PortVtolTraceContext {
+                                            level_id: current_level_id,
+                                            sensitivity,
+                                            self_righting: config.self_righting,
+                                            keys: &craft_keys,
+                                            channels,
+                                            craft: &player_craft,
+                                            player,
+                                            terrain_contact: traced_terrain_contact,
+                                            hull: &player_hull,
+                                            callback,
+                                        },
+                                    )?;
+                                }
+                                if let Some(result) = terrain_contact_result.flatten() {
+                                    match result {
+                                        Ok(Some(outcome)) => {
+                                            if outcome.hull_damage.health_lost_raw > 0 {
+                                                log!(
+                                                    "Hull: terrain impact {} damage {} health {}",
+                                                    outcome.hull_damage.requested_damage_raw,
+                                                    outcome.hull_damage.health_lost_raw,
+                                                    player_hull.health_raw
+                                                );
+                                            }
+                                        }
+                                        Ok(None) => {}
+                                        Err(error) => {
+                                            log!("Terrain contact unresolved: {error:?}")
+                                        }
+                                    }
+                                }
+                                // 4129B0's whole-body SurfaceBurst, after the visit's
+                                // class-19 effect (440E80) and the particle pass; a
+                                // hard entry's constructor was committed above.
+                                if let Some(water_entry) = update.water_entry {
+                                    if let PlayerWaterEntryResponse::SurfaceBurst {
+                                        response_selector,
+                                    } = water_entry.response
+                                    {
+                                        world_fx.emit_whole_body_water_entry_burst_raw(
+                                            water_entry.position_raw,
+                                            water_entry.surface_y_raw,
+                                            response_selector,
+                                            water_entry.owner_entity_id,
+                                        );
+                                    }
+                                }
+                            }
+                            // Section-10 static objects run second. Type 46's detailed
+                            // player4 spheres query the complete static-model collision
+                            // program after any bare-terrain separation above.
+                            let contact_result = {
+                                let terrain = session.cache.terrain();
+                                let terrain_objects = session.cache.terrain_objects();
+                                let active_model = player_contact_model_id
+                                    .and_then(|model_id| session.cache.global_model(model_id))
+                                    .filter(|_| player_static_entry_eligible);
+                                match (terrain, terrain_objects, active_model, em.player_mut()) {
+                                    (
+                                        Some(terrain),
+                                        Some(terrain_objects),
+                                        Some(active_model),
+                                        Some(player),
+                                    ) => {
+                                        let mut position_raw = player.position_raw();
+                                        let mut velocity_raw = player.velocity_raw();
+                                        let active_model_basis =
+                                            player_body_basis(&player_craft, player);
+                                        let active_anim_vars = player_contact_anim_vars.clone();
+                                        let result = resolve_player_static_contact(
+                                            terrain,
+                                            terrain_objects,
+                                            &session.cache,
+                                            retail_tick,
+                                            active_model,
+                                            active_model_basis,
+                                            &active_anim_vars,
+                                            PlayerStaticStyleCallbackFrame {
+                                                request: PlayerContactStyleRequest {
+                                                    behavior_context: player
+                                                        .current_behavior_context,
+                                                    entity_handle: player.id,
+                                                    controlled_entity_handle: Some(player.id),
+                                                    haptic_scale_raw:
+                                                        DEFAULT_PLAYER_TERRAIN_HAPTIC_SCALE_RAW,
+                                                },
+                                                static_damage: &mut static_damage,
+                                                world_fx: &mut world_fx,
+                                                contact_sound_id: session
+                                                    .cache
+                                                    .global_entity_type(player.entity_type as usize)
+                                                    .map_or(
+                                                        RetailRuntimeValue::Unresolved,
+                                                        |record| {
+                                                            RetailRuntimeValue::Known(
+                                                                u16::from_le_bytes([
+                                                                    record.raw_header[0x8a],
+                                                                    record.raw_header[0x8b],
+                                                                ]),
+                                                            )
+                                                        },
+                                                    ),
+                                            },
+                                            &mut position_raw,
+                                            &mut velocity_raw,
+                                            &mut player_hull,
+                                            &mut player_craft,
+                                        );
+                                        if result.as_ref().is_ok_and(Option::is_some) {
+                                            player.set_motion_raw(position_raw, velocity_raw);
+                                        }
+                                        Some(result)
+                                    }
+                                    _ => None,
+                                }
+                            };
+
+                            if player_hull.dying && has_player {
+                                em.sync_player_hull_collision_state(&player_hull);
+                                if let Err(block) =
+                                    em.begin_player_dying(PlayerCheckedDamageFrame {
+                                        tasks: &mut specialized_actor_tasks,
+                                        hull: &mut player_hull,
+                                        resources: &session.cache,
+                                        world_fx: &mut world_fx,
+                                        retail_tick,
+                                        notifications: &mut gameplay_notifications,
+                                        extra_lives: player_campaign_progress.extra_lives(),
+                                    })
+                                {
+                                    eprintln!(
+                                "Player static physical death initialization blocked: {block:?}"
+                            );
+                                }
+                            }
+
+                            let mut consumed_static_cell = None;
+                            let mut static_damage_contact = None;
+                            if let Some(result) = contact_result {
+                                match result {
+                                    Ok(Some(outcome)) => {
+                                        campaign_warp.observe_player_static_contact(
+                                            outcome.contact,
+                                            retail_tick,
+                                        );
+                                        if outcome.hull_damage.health_lost_raw > 0 {
+                                            log!(
+                                        "Hull: static kind {} impact {} damage {} health {}",
+                                        outcome.contact.kind_index,
+                                        outcome.hull_damage.requested_damage_raw,
+                                        outcome.hull_damage.health_lost_raw,
+                                        player_hull.health_raw
+                                    );
+                                        }
+                                        static_damage_contact =
+                                            resolve_current_static_damage_target(
+                                                &session.cache,
+                                                outcome.contact.cell,
+                                            )
+                                            .ok()
+                                            .flatten()
+                                            .map(|target| (target, outcome.collision_packet));
+                                        match outcome.pickup {
+                                            StaticPickupOutcome::FuelAccepted {
+                                                fuel_before_raw,
+                                                fuel_after_raw,
+                                                clear_attribute_at,
+                                            } => {
+                                                consumed_static_cell = Some(clear_attribute_at);
+                                                gameplay_notifications
+                                                    .queue_fuel_collected(retail_tick as i32);
+                                                world_fx.queue_fixed_positional_sound_raw(
+                                                    PLAYER_PICKUP_SOUND_ID,
+                                                    outcome.position_before_raw,
+                                                );
+                                                log!(
+                                                    "Fuel: {} -> {} at cell ({}, {})",
+                                                    fuel_before_raw,
+                                                    fuel_after_raw,
+                                                    clear_attribute_at[0],
+                                                    clear_attribute_at[1]
+                                                );
+                                            }
+                                            StaticPickupOutcome::FuelRejectedAtCapacity {
+                                                fuel_raw,
+                                            } => {
+                                                gameplay_notifications
+                                                    .queue_fuel_full(retail_tick as i32);
+                                                log!("Fuel full: {fuel_raw}");
+                                            }
+                                            StaticPickupOutcome::HullRepairAccepted {
+                                                health_before_raw,
+                                                health_after_raw,
+                                                clear_attribute_at,
+                                            } => {
+                                                consumed_static_cell = Some(clear_attribute_at);
+                                                gameplay_notifications
+                                                    .queue_hull_repaired(retail_tick as i32);
+                                                world_fx.queue_fixed_positional_sound_raw(
+                                                    PLAYER_PICKUP_SOUND_ID,
+                                                    outcome.position_before_raw,
+                                                );
+                                                log!(
+                                                    "Hull repair: {} -> {} at cell ({}, {})",
+                                                    health_before_raw,
+                                                    health_after_raw,
+                                                    clear_attribute_at[0],
+                                                    clear_attribute_at[1]
+                                                );
+                                            }
+                                            StaticPickupOutcome::HullRepairRejectedAtCapacity {
+                                                health_raw,
+                                            } => {
+                                                gameplay_notifications
+                                                    .queue_hull_repair_full(retail_tick as i32);
+                                                log!("Hull repair rejected: {health_raw}");
+                                            }
+                                            StaticPickupOutcome::ShieldAccepted {
+                                                buffer_before_raw,
+                                                buffer_after_raw,
+                                                clear_attribute_at,
+                                            } => {
+                                                consumed_static_cell = Some(clear_attribute_at);
+                                                gameplay_notifications
+                                                    .queue_shield_collected(retail_tick as i32);
+                                                log!(
+                                                    "Shield buffer: {} -> {} at cell ({}, {})",
+                                                    buffer_before_raw,
+                                                    buffer_after_raw,
+                                                    clear_attribute_at[0],
+                                                    clear_attribute_at[1]
+                                                );
+                                            }
+                                            StaticPickupOutcome::None
+                                            | StaticPickupOutcome::InactiveState { .. } => {}
+                                        }
+                                    }
+                                    Ok(None) => {}
+                                    Err(error) if !static_contact_error_reported => {
+                                        eprintln!(
+                                            "Static contact disabled by unresolved data: {error:?}"
+                                        );
+                                        static_contact_error_reported = true;
+                                    }
+                                    Err(_) => {}
+                                }
+                            }
+                            if let Some(cell) = consumed_static_cell {
+                                // Retail clears the live decompressed Section-10
+                                // attribute, so every renderer/collision consumer sees
+                                // the same removal without a parallel pickup mask.
+                                session.cache.clear_level_terrain_object_attribute(cell);
+                            }
+                            em.sync_player_hull_collision_state(&player_hull);
+
+                            if let Some((target, packet)) = static_damage_contact {
+                                let outcome = static_damage.submit_hit(target, packet, &mut || {
+                                    world_fx.next_shared_retail_random_u16()
+                                });
+                                apply_immediate_static_damage_outcome(
+                                    outcome,
+                                    &mut session.cache,
+                                    &mut world_fx,
+                                );
+                                log!(
+                                    "Static damage: cell ({}, {}) {outcome:?}",
+                                    target.cell[0],
+                                    target.cell[1]
+                                );
+                            }
+                        }
                         use v2k_game::intro2_type17::contact::{
                             resolve_type17_static_contact, Type17ContactOutcome,
                         };
@@ -12571,6 +12597,7 @@ fn run_game(
                                     arrival.position_raw,
                                     arrival.heading_raw,
                                     session.cache.terrain(),
+                                    Some(retail_tick),
                                 );
                                 if let Err(error) = em.construct_player_propulsion(&mut world_fx) {
                                     eprintln!("Network re-entry blocked: {error}");
@@ -12622,6 +12649,7 @@ fn run_game(
                                 entry,
                                 session.cache.terrain(),
                                 &mut world_fx,
+                                retail_tick,
                             ) {
                                 eprintln!("Respawn blocked: {reason:?}");
                             } else {

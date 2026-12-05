@@ -638,6 +638,17 @@ pub struct PlayerUpdateRequest<'a> {
     pub vtol_height_policy: VtolHeightPolicy,
 }
 
+/// The craft's terrain and water phases' input, at its place in
+/// `FUN_00411A80`'s walk.
+#[derive(Debug, Clone, Copy)]
+pub struct PlayerEnvironmentRequest<'a> {
+    pub terrain: &'a TerrainGrid,
+    pub sea_level: Option<f32>,
+    pub retail_tick: u32,
+    pub water_response_selectors: [u8; 8],
+    pub active_model_collision_radius_raw: u16,
+}
+
 /// Data copied into retail's invisible class-19 surface-effect emitter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PlayerSurfaceEffectEmission {
@@ -5283,6 +5294,7 @@ impl EntityManager {
                 position,
                 FIRST_WORLD_PLAYER_HEADING,
                 terrain,
+                fresh_initial_runtime.as_ref().map(|runtime| runtime.0),
             );
         }
 
@@ -5296,6 +5308,7 @@ impl EntityManager {
                 arrival.position_raw,
                 arrival.heading_raw,
                 terrain,
+                fresh_initial_runtime.as_ref().map(|runtime| runtime.0),
             );
         }
         if let LevelEntityConstructionProvenance::NativeOrdinary {
@@ -5312,6 +5325,7 @@ impl EntityManager {
                 saved.position_raw,
                 saved.heading_raw,
                 terrain,
+                fresh_initial_runtime.as_ref().map(|runtime| runtime.0),
             );
             let player = manager.player_mut().expect("native saved player");
             player.set_motion_raw(saved.position_raw, saved.velocity_raw);
@@ -6194,6 +6208,7 @@ impl EntityManager {
         position_raw: [i16; 3],
         heading_raw: u16,
         terrain: Option<&TerrainGrid>,
+        retail_tick: Option<u32>,
     ) {
         if let Some(player) = self.player_mut() {
             player.set_motion_raw(position_raw, [0; 3]);
@@ -6206,6 +6221,7 @@ impl EntityManager {
             raw_position_world(position_raw),
             binary_angle_to_radians(heading_raw),
             terrain,
+            retail_tick,
         );
     }
 
@@ -6228,6 +6244,7 @@ impl EntityManager {
                 raw_position_world(position_raw),
                 binary_angle_to_radians(heading_raw),
                 terrain,
+                None,
             );
         }
 
@@ -6238,12 +6255,16 @@ impl EntityManager {
         player.set_heading_raw(heading_raw);
     }
 
+    /// `retail_tick` is the constructor's clock: with it and the terrain,
+    /// `FUN_004104B0` sets the surface bits from the spawn Y; without it they
+    /// stay unknown until the craft's first `FUN_004129B0`.
     fn append_persistent_player(
         &mut self,
         metadata: Option<&EntityTypeRuntimeMetadata>,
         position: [f32; 3],
         heading: f32,
         terrain: Option<&TerrainGrid>,
+        retail_tick: Option<u32>,
     ) {
         let construction_stamp_at_0xb4 = self.begin_common_body_attempt();
         let model_slots = [
@@ -6262,6 +6283,19 @@ impl EntityManager {
         let state_flags = initializer.state_flags;
         let player_id = self.allocate_live_entity_id();
         let mut collision = EntityCollisionRuntimeState::from_constructor(metadata, 0, state_flags);
+        if let Some(bits) = terrain.zip(retail_tick).and_then(|(terrain, tick)| {
+            crate::entity_initializer::constructor_surface_bits_at_tick(
+                world_position_raw(position),
+                terrain,
+                tick,
+                self.environment_physics.waves_enabled,
+            )
+        }) {
+            collision.state_flags_at_0x08.overwrite(
+                crate::entity_initializer::CONSTRUCTOR_SURFACE_STATE_MASK,
+                bits,
+            );
+        }
         // Native allocation policy for the unwritten +B2: zero, as 12DA0
         // leaves it after every controlled-player callback.
         collision.animation_offset_at_0xb2 = RetailRuntimeValue::Known(0);
@@ -14499,11 +14533,35 @@ impl EntityManager {
         &mut self,
         request: PlayerUpdateRequest<'_>,
         terrain_water_collision_enabled: bool,
-        mut contact_dispatch: F,
+        contact_dispatch: F,
     ) -> (PlayerUpdateOutcome, Option<R>)
     where
         F: FnMut(&mut EntityManager, PlayerSurfaceContactPhase) -> PlayerSurfaceContactDispatch<R>,
     {
+        let environment = PlayerEnvironmentRequest {
+            terrain: request.terrain,
+            sea_level: request.sea_level,
+            retail_tick: request.retail_tick,
+            water_response_selectors: request.water_response_selectors,
+            active_model_collision_radius_raw: request.active_model_collision_radius_raw,
+        };
+        let mut outcome = self.update_player_motion(request);
+        let contact_result = self.player_environment_contacts(
+            &mut outcome,
+            environment,
+            terrain_water_collision_enabled,
+            contact_dispatch,
+        );
+        (outcome, contact_result)
+    }
+
+    /// The craft's visit (`FUN_00446640`): forces, the common environment
+    /// tail and integration. Its terrain and water phases are
+    /// [`Self::player_environment_contacts`], at its place in `FUN_00411A80`.
+    pub fn update_player_motion(
+        &mut self,
+        request: PlayerUpdateRequest<'_>,
+    ) -> PlayerUpdateOutcome {
         // Power-Up FUN_00425AF0 queues destruction while the active-pair walk
         // still owns its intrusive-list cursors. Splice only on the following
         // manager update (or an explicit caller-selected cleanup point).
@@ -14519,10 +14577,11 @@ impl EntityManager {
             terrain,
             sea_level,
             retail_tick,
-            water_response_selectors,
+            // The terrain and water phases' (`player_environment_contacts`).
+            water_response_selectors: _,
             attached_cargo_mass,
             active_model_half_radius_raw,
-            active_model_collision_radius_raw,
+            active_model_collision_radius_raw: _,
             frame,
             body_pitch_roll_raw,
             vtol_boost,
@@ -14531,9 +14590,7 @@ impl EntityManager {
         let elapsed_micros = elapsed_micros.min(RETAIL_FRAME_DELTA_MAX_US);
         let hover_physics = self.hover_physics;
         let environment_physics = self.environment_physics;
-        let allocation_generation = self.allocation_generation;
         let mut outcome = PlayerUpdateOutcome::default();
-        let mut contact_result = None;
         if let Some(pid) = self.player_id {
             if let Some(player) = self.entities.iter_mut().find(|e| e.id == pid) {
                 let mut position_raw = world_position_raw(player.position);
@@ -14776,7 +14833,35 @@ impl EntityManager {
                 outcome.vtol_diagnostics = vtol_diagnostics;
             }
         }
+        // FUN_00412DA0 poses the Sub-J cargo after the visit's callback.
+        self.pose_player_cargo();
+        outcome
+    }
 
+    /// `FUN_00411AD0`'s terrain (`FUN_00412870`) and water (`FUN_004129B0`)
+    /// phases for the craft, with the caller's hook for each.
+    /// `terrain_water_collision_enabled` is the shared outer-walker gate:
+    /// when false, retail skips both.
+    pub fn player_environment_contacts<R, F>(
+        &mut self,
+        outcome: &mut PlayerUpdateOutcome,
+        request: PlayerEnvironmentRequest<'_>,
+        terrain_water_collision_enabled: bool,
+        mut contact_dispatch: F,
+    ) -> Option<R>
+    where
+        F: FnMut(&mut EntityManager, PlayerSurfaceContactPhase) -> PlayerSurfaceContactDispatch<R>,
+    {
+        let PlayerEnvironmentRequest {
+            terrain,
+            sea_level,
+            retail_tick,
+            water_response_selectors,
+            active_model_collision_radius_raw,
+        } = request;
+        let environment_physics = self.environment_physics;
+        let allocation_generation = self.allocation_generation;
+        let mut contact_result = None;
         if terrain_water_collision_enabled && self.player().is_some() {
             match contact_dispatch(self, PlayerSurfaceContactPhase::Terrain) {
                 PlayerSurfaceContactDispatch::Terrain(result) => contact_result = Some(result),
@@ -14878,9 +14963,7 @@ impl EntityManager {
                 }
             }
         }
-        // 12DA0 runs the Sub-J pose step after the terrain response.
-        self.pose_player_cargo();
-        (outcome, contact_result)
+        contact_result
     }
 }
 

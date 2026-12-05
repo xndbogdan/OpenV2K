@@ -314,6 +314,7 @@ fn attached_native_class49_nested_radial_completes_real_player_death_before_retu
         [200, 10_000, -300],
         0,
         session.cache.terrain(),
+        None,
     );
     let player_id = entities.player().unwrap().id;
     let ids = entities.retail_live_order_ids().collect::<Vec<_>>();

@@ -1640,6 +1640,16 @@ and those after it before theirs. A takeover replaces the target's behavior;
 a target further on has its first Player Control visit at its own place in the
 same walk, one the walk already passed has it on the next frame.
 
+The visit ends with the integrator (the hover lift's own ground clamp is
+part of it) and `FUN_00412DA0`'s cargo pose. The craft's terrain
+(`FUN_00412870`), water (`FUN_004129B0`) and static-object phases run later,
+in `FUN_00411A80`'s contact walk at the craft's place, before its pairs: the
+retail lab's Level 1 flight (189 ticks) had every craft terrain and water
+phase inside that walk's visit of the craft and none inside its
+`FUN_00446640`. The static damage programs, the eye and the particles of
+that frame therefore see the craft before its contacts move it, and a ground
+impact that kills the craft comes after that frame's lock and fire.
+
 The takeover (`FUN_004480E0`) draws one word for each behavior source it
 installs (`FUN_00425680`: the target's, then the craft's), installs Player
 Control's context on the target (`FUN_0040ABB0` reuses it for the Hovering

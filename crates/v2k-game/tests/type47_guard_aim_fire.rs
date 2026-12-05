@@ -224,6 +224,14 @@ fn published_guard_graphs_fire_when_the_player_enters_range() {
         0,
         "type-46 capability {player_capability:#x} must satisfy Guard filter 5"
     );
+    // FUN_004104B0 resolves the craft's surface bits at construction; forget
+    // them here so FUN_00403490 is shown not to require a full +0x08 mask.
+    manager
+        .player_mut()
+        .unwrap()
+        .collision
+        .state_flags_at_0x08
+        .invalidate(v2k_game::entity_collision_state::SURFACE_STATE_MASK);
     assert_ne!(
         manager
             .player()
@@ -232,7 +240,7 @@ fn published_guard_graphs_fire_when_the_player_enters_range() {
             .state_flags_at_0x08
             .known_mask(),
         u32::MAX,
-        "constructor SURFACE_STATE_MASK bits stay unknown; FUN_00403490 must not require a full +0x08 mask"
+        "FUN_00403490 must not require a full +0x08 mask"
     );
 
     let publications = manager.fresh_level1_type47_initial_productions().to_vec();

@@ -1836,6 +1836,7 @@ mod tests {
             position_raw,
             heading_raw,
             session.cache.terrain(),
+            None,
         );
         let craft = entities.player().unwrap().id;
         assert_eq!(entities.retail_live_order_ids().last(), Some(craft));
