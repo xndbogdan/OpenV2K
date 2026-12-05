@@ -9319,10 +9319,21 @@ fn run_game(
                         craft_visited = true;
                         'craft_visit: {
                             // E870 visits the already-published timed object before
-                            // A800 moves the body. A death created later in this frame
-                            // begins at the final entry boundary and receives its first
-                            // dt here on the following visit. The expired wreck's end
-                            // waits for FUN_00450980 after the walk.
+                            // A800 moves the body: a death earlier in this frame (the
+                            // key callbacks' LSHIFT+D, or an earlier body's hit on a
+                            // respawned craft, last in the list) takes this frame's dt.
+                            // A death created later in this frame begins at the final
+                            // entry boundary and receives its first dt here on the
+                            // following visit. The expired wreck's end waits for
+                            // FUN_00450980 after the walk.
+                            if player_hull.dying
+                                && em.player_dying_published()
+                                && player_death.begin()
+                            {
+                                player_model_id = em.player().and_then(|player| player.model_index);
+                                primary_weapon = PrimaryWeapon::new();
+                                log!("Player destroyed: native wreck constructor, 3000 ms dwell");
+                            }
                             if player_death.is_active() {
                                 player_death_tick = player_death.advance_micros(elapsed_micros);
                             }

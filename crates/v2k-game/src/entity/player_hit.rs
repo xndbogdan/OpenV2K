@@ -246,6 +246,14 @@ impl EntityManager {
         self.player_dying_contact_runtime
     }
 
+    /// The current craft's dying constructor (`FUN_00447280`) has run.
+    pub fn player_dying_published(&self) -> bool {
+        self.player_id.is_some_and(|id| {
+            self.player_dying_contact_runtime
+                .is_some_and(|runtime| runtime.player_id == id)
+        })
+    }
+
     pub fn commit_player_dying_contact_runtime(
         &mut self,
         runtime: PlayerDyingContactRuntime,
@@ -403,10 +411,7 @@ impl EntityManager {
         let id = self
             .player_id
             .ok_or(PlayerCheckedDamageBlock::Runtime("player allocation"))?;
-        if self
-            .player_dying_contact_runtime
-            .is_some_and(|runtime| runtime.player_id == id)
-        {
+        if self.player_dying_published() {
             return Ok(false);
         }
         let index = self
