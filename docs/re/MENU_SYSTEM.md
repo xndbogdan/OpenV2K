@@ -1477,6 +1477,15 @@ callback in the extracted menu tree. It is an informational settings row, not
 a `Slot14` file. This corrects both the old three-slot assumption and the later
 interpretation of all 15 rows as game saves.
 
+Neither list has a heading. `FUN_0043B9A0` is the only code that shows them:
+row argument 0 replaces the access screen with the Load list 0x4C1D28,
+argument 1 with the Save list **0x4C1F08**. Both records carry flag 0x10
+(the optionsh panel) and no screen callback. The Load list's items are the
+fifteen `FUN_0043BB20` rows and the slopt prop; the Save list's are the
+fifteen rows only, with no prop. The port takes the prop and panel from
+those records and draws no title; the lab's Load list at pass 900 (port
+frame 1300) has none, and the port's frame matches it in that band.
+
 For playable rows, `FUN_00448E70` classifies missing/unavailable (states 1/2),
 corrupt (3), and header/state probe-valid (4) files. `FUN_0043BB20` draws
 each row's number (`%d`, the row plus one), then in the name column (layout

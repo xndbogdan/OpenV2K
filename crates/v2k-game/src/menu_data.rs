@@ -51,6 +51,10 @@ pub const START_WAIT: u32 = 0x4C1160;
 pub const ADDRESS_PROMPT: u32 = 1;
 /// Save/load entry screen ("Accessing Memory Card", slopt prop target).
 pub const MEMCARD_ACCESS: u32 = 0x4C1740;
+/// The Load list: fifteen slot rows and the slopt prop.
+pub const LOAD_SLOTS: u32 = 0x4C1D28;
+/// The Save list: fifteen slot rows, no prop.
+pub const SAVE_SLOTS: u32 = 0x4C1F08;
 /// Occupied-save confirmation ("Overwrite game?", Yes/No).
 pub const SAVE_OVERWRITE_CONFIRM: u32 = 0x4C1598;
 /// Save operation screen ("Saving game").

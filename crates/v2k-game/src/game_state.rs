@@ -15,9 +15,9 @@ use v2k_render::GameConfig;
 
 use crate::menu::generate_placeholder_icon;
 use crate::menu_data::{
-    DrawKind, ScreenDef, SelectAction, SettingId, MEMCARD_ACCESS, PAUSE_FULL, PAUSE_SIMPLE,
-    SAVE_ACCESS_FAILED, SAVE_OVERWRITE_CONFIRM, SAVE_PROGRESS, SAVE_SUCCEEDED, SUSPENDED,
-    VIS_FRONTEND, VIS_INGAME, VIS_INGAME_SP,
+    DrawKind, ScreenDef, SelectAction, SettingId, LOAD_SLOTS, MEMCARD_ACCESS, PAUSE_FULL,
+    PAUSE_SIMPLE, SAVE_ACCESS_FAILED, SAVE_OVERWRITE_CONFIRM, SAVE_PROGRESS, SAVE_SLOTS,
+    SAVE_SUCCEEDED, SUSPENDED, VIS_FRONTEND, VIS_INGAME, VIS_INGAME_SP,
 };
 use crate::menu_engine::{MenuCommand, MenuEngine, MenuInput, SOUND_WHOOSH};
 use crate::resource_cache::ResourceCache;
@@ -320,8 +320,6 @@ pub enum FrontendDepthFadeMode {
 pub mod menu_strings {
     pub const COPYRIGHT: usize = 32;
     pub const LOADING: usize = 34;
-    pub const SAVE_GAME: usize = 62;
-    pub const LOAD_GAME: usize = 64;
     pub const USED_FOR_GAME_SETTINGS: usize = 80;
     /// A corrupt slot row's name column (`FUN_0043BB20`, state 3).
     pub const CORRUPT: usize = 79;
@@ -589,8 +587,6 @@ pub struct MenuState {
     pub selected: usize,
     /// Visible items.
     pub items: Vec<MenuItem>,
-    /// Screen title (displayed for submenus).
-    pub title: String,
     /// The ring's scroll interpolator `DAT_004DCEBC`: cursor moves add ±200
     /// per notch (circular-shortest, so a ring wrap is one notch, not a spin
     /// back — see [`ring_step_delta`]), then [`scroll_decay_step`] takes it
@@ -623,7 +619,6 @@ impl MenuState {
             layout: MenuLayout::VerticalList,
             selected: 0,
             items: Vec::new(),
-            title: String::new(),
             scroll: 0,
             spin: 0,
             backdrop_model: None,
@@ -2221,10 +2216,19 @@ fn build_overlay_view(overlay: &SlotOverlay, engine: &MenuEngine, ctx: &MenuCtx)
         .0;
     }
 
-    let title = match overlay.mode {
-        SlotOverlayMode::Load => ctx.string_or(menu_strings::LOAD_GAME, "Load Game"),
-        SlotOverlayMode::Save => ctx.string_or(menu_strings::SAVE_GAME, "Save Game"),
-    };
+    // Retail's lists (`FUN_0043B9A0` replaces the access screen with one)
+    // have no heading item; their prop and panel come from the record.
+    let record = engine
+        .tree()
+        .screen(match overlay.mode {
+            SlotOverlayMode::Load => LOAD_SLOTS,
+            SlotOverlayMode::Save => SAVE_SLOTS,
+        })
+        .expect("retail slot list record must exist");
+    let backdrop_model = record.items.iter().find_map(|item| match item.draw {
+        DrawKind::Prop { model_id, .. } if item.select == SelectAction::None => Some(model_id),
+        _ => None,
+    });
     let mut items = Vec::with_capacity(NUM_SLOTS);
     for i in 0..NUM_SLOTS {
         let settings_row = i == SETTINGS_SLOT;
@@ -2275,10 +2279,8 @@ fn build_overlay_view(overlay: &SlotOverlay, engine: &MenuEngine, ctx: &MenuCtx)
         layout: MenuLayout::VerticalList,
         selected: overlay.selected,
         items,
-        title,
-        // The original memory-card screens display the slopt prop.
-        backdrop_model: Some(320),
-        has_backdrop_panel: true,
+        backdrop_model,
+        has_backdrop_panel: record.flags & 0x10 != 0,
         list_window_rows: LIST_WINDOW_ROWS,
         typewriter_rows: true,
         retype_scrolled_rows: true,
@@ -2373,9 +2375,6 @@ fn build_screen_view_with_selected(
         },
         selected,
         items,
-        // The original draws no screen titles — context comes from the
-        // backdrop/decoration props. (Synthetic overlay screens keep one.)
-        title: String::new(),
         backdrop_model,
         has_backdrop_panel: screen.flags & 0x10 != 0,
         list_window_rows,
@@ -2976,6 +2975,9 @@ mod tests {
             .expect("Save Game opens slot selection");
         assert_eq!(overlay.mode, super::SlotOverlayMode::Save);
         assert_eq!(overlay.page, SlotOverlayPage::Slots);
+        // 0x4C1F08: the panel, no prop.
+        assert!(shell.view().has_backdrop_panel);
+        assert_eq!(shell.view().backdrop_model, None);
         shell.input(MenuInput::Back, &ctx);
         assert!(shell.overlay.is_none());
         assert_eq!(
@@ -3449,6 +3451,9 @@ mod tests {
         assert!(shell.overlay.is_some());
         assert_eq!(shell.view().items.len(), NUM_SLOTS);
         assert_eq!(shell.view().selected, 0);
+        // 0x4C1D28: the panel and the slopt prop.
+        assert!(shell.view().has_backdrop_panel);
+        assert_eq!(shell.view().backdrop_model, Some(320));
         for row in &shell.view().items[..NUM_SAVE_SLOTS] {
             assert!(row.selectable);
             assert!(row.enabled);

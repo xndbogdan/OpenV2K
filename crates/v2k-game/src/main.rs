@@ -21451,20 +21451,6 @@ fn render_list(
     };
     let mapping = UiMapping::new(ui_request);
 
-    // Synthetic overlay screens (save/load slot picker) keep a title row;
-    // real screens have none in the original.
-    if !menu.title.is_empty() {
-        draw_menu_text(
-            renderer,
-            f.font(true),
-            &menu.title,
-            [160.0, 40.0],
-            true,
-            usize::MAX,
-            mapping,
-        );
-    }
-
     // Rows: layout pt3 = list start (67,105), pt4 = row step (0,14), values
     // right-aligned at label_x + pt7.x (185). A scrolling window of
     // Authored row-group window: retail keeps one row of look-ahead in the
@@ -21613,11 +21599,6 @@ fn render_list_fallback(
     vw: u32,
     vh: u32,
 ) {
-    if !menu.title.is_empty() {
-        let (title_rgba, title_w, title_h) = rasterize_text_colored(&menu.title, 255, 255, 0);
-        let title_x = (vw as i32 - title_w as i32) / 2;
-        renderer.draw_sprite(&title_rgba, title_w, title_h, title_x, vh as i32 / 6);
-    }
     let row_height = 30i32;
     let total_height = menu.items.len() as i32 * row_height;
     let start_y = (vh as i32 - total_height) / 2;
