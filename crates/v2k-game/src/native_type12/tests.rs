@@ -262,7 +262,30 @@ fn non_lethal_hit_on_a_trash_buildings_body_reselects_instead_of_blocking() {
         activate(&mut manager, &ids);
         let mut tasks = SpecializedActorTaskScheduler::new();
         tasks.adopt_type12_family(&manager);
-        let Some(&id) = ids.iter().find(|&&id| style(&manager, id) == 0x004c_76f0) else {
+        // A body near buildings reaches Trash Buildings at birth or at a
+        // later reselection, as the world's stream decides.
+        let trashing = |manager: &EntityManager| {
+            ids.iter().copied().find(|&id| {
+                manager.iter_all().any(|e| e.id == id && e.active)
+                    && style(manager, id) == 0x004c_76f0
+            })
+        };
+        let (mut run_damage, mut run_notifications) =
+            (StaticDamageScheduler::new(), GameplayNotifications::new());
+        let mut t = 0;
+        while trashing(&manager).is_none() && t < 3000 {
+            t += 1;
+            tick(
+                &mut tasks,
+                &mut manager,
+                &mut session,
+                &mut fx,
+                &mut run_damage,
+                &mut run_notifications,
+                t,
+            );
+        }
+        let Some(id) = trashing(&manager) else {
             continue;
         };
         reached += 1;

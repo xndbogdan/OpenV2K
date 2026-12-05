@@ -42,7 +42,7 @@ fn isolated_birth(
     let entity = manager.entity_mut(id).unwrap();
     // Other actors are controlled non-targets; this allocation keeps its
     // authored position, flags and constructor initialization.
-    let mut words = [0x1700, if class == 4 { 0xffff } else { 0 }, 0x1234].into_iter();
+    let mut words = [0x1700, if class == 4 { 0xffff } else { 0 }, 0x1234, 0x1234].into_iter();
     let publication = publish_intro2_type16(
         entity,
         &metadata[16],

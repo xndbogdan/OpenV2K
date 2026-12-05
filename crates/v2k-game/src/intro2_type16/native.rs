@@ -13,7 +13,8 @@ use crate::{
         SubAPropulsionRuntime,
     },
     defecate_virus_owner::{
-        apply_defecate_virus_setup, DefecateVirusSetupRequest, DefecateVirusSubATopology,
+        apply_defecate_virus_setup_with_component_suffix, DefecateVirusSetupRequest,
+        DefecateVirusSubATopology,
     },
     entity_behavior::initial_behavior_state_policy,
     generic_projectile_emitter::GenericEmitterRuntime,
@@ -407,18 +408,41 @@ pub(super) fn publish_initial_style(
         unreachable!()
     };
     let succeeded = if selection.program.class_id == 4 {
-        // B9E0: clear 1, publish mode5 slot2, prepare shared mover slot0,
-        // reset A target to literal1, publish 0. Neither phase calls 06070.
+        // B9E0: clear 1, publish mode5 slot2 (02820 -> 05F80), prepare the
+        // shared mover slot0 (032A0), reset A target to literal1, publish 0.
+        // Both preparations end in 06030's 06070 suffix: H, a word, then A.
         let RetailRuntimeValue::Known(lifetime) = metadata.terrain_contact_task_lifetime_ms else {
             unreachable!()
         };
-        apply_defecate_virus_setup(
+        apply_defecate_virus_setup_with_component_suffix(
             actor_tasks,
             DefecateVirusSetupRequest {
                 terrain_task_lifetime_ms: lifetime,
             },
             DefecateVirusSubATopology::Authored(sub_a),
-            |preparation| prepare_defecate_virus_runtime_task(preparation, position),
+            |preparation, topology| {
+                let task =
+                    prepare_defecate_virus_runtime_task(preparation, position).map_err(drop)?;
+                let prepared =
+                    prepare_shared_generic_constructor_suffix(task, metadata).map_err(drop)?;
+                let DefecateVirusSubATopology::Authored(a) = topology else {
+                    return Err(());
+                };
+                Ok(
+                    prepared.apply_suffix(&mut *next_random, |effect| match effect {
+                        SharedGenericConstructorEffect::WriteSubHState08 { value } => {
+                            sub_h.set_enabled(value != 0)
+                        }
+                        SharedGenericConstructorEffect::WriteSubADirection {
+                            direction_multiplier,
+                        } => a.set_direction_multiplier(direction_multiplier),
+                        SharedGenericConstructorEffect::WriteSubATargetSpeed {
+                            target_speed_raw,
+                            ..
+                        } => a.apply_shared_initializer_target_speed_write(target_speed_raw),
+                    }),
+                )
+            },
         )
         .is_ok()
     } else {

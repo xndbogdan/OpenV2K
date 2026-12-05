@@ -714,24 +714,38 @@ fn an_understaffed_type125_dies_and_its_broadcast_kills_the_type106() {
         .as_mut()
         .unwrap()
         .understaffed_countdown_micros_raw = limit - 20_000;
-    playing.tick(&mut session, 40, 1);
+    // The factory's scheduler prefix may hold it in a random wait first.
+    let mut first = 1;
+    loop {
+        playing.tick(&mut session, 40, first);
+        if factory(&playing.manager)
+            .1
+            .progressive_death
+            .elapsed_micros_raw
+            != 0
+            || first == 50
+        {
+            break;
+        }
+        first += 1;
+    }
     let (_, base, health) = factory(&playing.manager);
     assert_eq!(base.progressive_death.elapsed_micros_raw, 1);
     assert_eq!(health, RetailRuntimeValue::Known(10_000_000));
     let mut texts = Vec::new();
     playing
         .notifications
-        .presentation(1, &mut TextTypewriterCadence::default(), |id| {
+        .presentation(first as i32, &mut TextTypewriterCadence::default(), |id| {
             texts.push(id);
             Some("")
         });
     assert!(texts.contains(&0xcf), "{texts:x?}");
     // 3.2 seconds of staged death, then the terminal template.
-    for tick in 2..=200 {
+    for tick in first + 1..=first + 199 {
         playing.tick(&mut session, 40, tick);
     }
     let (_, base, _) = factory(&playing.manager);
     assert_eq!(base.progressive_death.elapsed_micros_raw, -1);
     assert_eq!(playing.manager.fun_0042e210_bucket_counts()[1], 0);
-    playing.abort(&mut session, 40, 201);
+    playing.abort(&mut session, 40, first + 200);
 }

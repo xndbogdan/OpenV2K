@@ -108,8 +108,9 @@ fn native_type26_constructor_uses_each_weighted_graph_and_exact_constructor_rng(
     for (furniture, selector, class, draw_count) in [
         (false, 0, 33, 4),
         (true, 0, 26, 3),
-        (false, 65535, 4, 2),
-        (true, 65535, 4, 2),
+        // B9E0 runs 06070's suffix after each of its two preparations.
+        (false, 65535, 4, 4),
+        (true, 65535, 4, 4),
     ] {
         let Some((_session, mut manager, metadata, id)) = fixture() else {
             return;

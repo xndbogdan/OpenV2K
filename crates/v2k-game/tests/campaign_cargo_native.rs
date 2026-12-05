@@ -989,8 +989,8 @@ fn assert_type123_living_graph(world: &World, id: u32) {
         .find(|entity| entity.id == id)
         .unwrap();
     // The zero-record birth and CE90 release both run the native
-    // Always-weighted root: either the acquiring triple or Wander, never a
-    // borrowed graph.
+    // Always-weighted root: either the acquiring triple (BA40's even parity
+    // word leaves the candidate slot empty) or Wander, never a borrowed graph.
     let primary = cargo.actor_task_state(ActorTaskSlot::Primary);
     let secondary = cargo.actor_task_state(ActorTaskSlot::Secondary);
     let tertiary = cargo.actor_task_state(ActorTaskSlot::Tertiary);
@@ -1000,6 +1000,10 @@ fn assert_type123_living_graph(world: &World, id: u32) {
             (
                 Some(ActorTaskRuntime::SharedRetarget(_)),
                 Some(ActorTaskRuntime::AttractAttentionCandidate(_)),
+                Some(ActorTaskRuntime::AttractAttentionCue(_))
+            ) | (
+                Some(ActorTaskRuntime::SharedRetarget(_)),
+                None,
                 Some(ActorTaskRuntime::AttractAttentionCue(_))
             ) | (Some(ActorTaskRuntime::OrdinaryType9Wander(_)), None, None),
         ),

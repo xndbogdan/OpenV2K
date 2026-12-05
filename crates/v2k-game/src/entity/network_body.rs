@@ -459,7 +459,7 @@ impl EntityManager {
             other => format!("{other:?}"),
         })?;
         if entity_type == HIVE_ENTITY_TYPE {
-            self.finish_peer_hive(id, world.world_fx)?;
+            self.finish_peer_hive(id)?;
         }
         self.mark_peer_copy(id).ok_or("no body published")?;
         Ok(id)
@@ -509,9 +509,10 @@ impl EntityManager {
     }
 
     /// A zeroed record gives a Hive no animation data, so no emitter: what is
-    /// left of its class-46 birth is the selector word, the style and the
-    /// fixed body. Its slot 0 stays empty, as every copy's does here.
-    fn finish_peer_hive(&mut self, id: u32, world_fx: &mut WorldFx) -> Result<(), String> {
+    /// left of its class-46 birth (after the common constructor's selector
+    /// word) is the style and the fixed body. Its slot 0 stays empty, as
+    /// every copy's does here.
+    fn finish_peer_hive(&mut self, id: u32) -> Result<(), String> {
         let entity = self
             .entities
             .iter_mut()
@@ -522,7 +523,6 @@ impl EntityManager {
         };
         let context = BehaviorContextRuntime::from_published_weighted_selection(selection)
             .ok_or("the Hive's behavior")?;
-        world_fx.next_shared_retail_random_u16();
         entity.current_behavior_context = RetailRuntimeValue::Known(Some(context));
         entity.collision.state_flags_at_0x08.overwrite(
             IMPACT_REACTION_SUPPRESSED_STATE_BIT,

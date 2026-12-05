@@ -3749,6 +3749,7 @@ pub enum CapturedIntro2EntityConstructionError {
     Type30Publication(crate::native_type30::Type30Block),
     Type40Publication(crate::native_type40::Type40Error),
     Type122Publication(crate::native_type122::Type122Error),
+    Type76Publication(crate::native_type76::Type76Error),
     Type16Publication(crate::intro2_type16::Intro2Type16Error),
     Type58Publication(crate::intro2_type58::Intro2Type58Error),
     Type94Publication(crate::intro2_type94::Intro2Type94Error),
@@ -5133,6 +5134,50 @@ impl EntityManager {
                     publication
                         .map_err(CapturedIntro2EntityConstructionError::Type47Publication)?;
                 }
+                // The template took the Hive's binding; only the native
+                // stream's selector word (40AC60 -> 425680) is left.
+                _ if spawn.entity_type == HIVE_ENTITY_TYPE && counters.is_some() => {
+                    next_random();
+                }
+                _ if spawn.entity_type == 77 && counters.is_some() => {
+                    use crate::native_type76::Type76Error;
+                    let error = CapturedIntro2EntityConstructionError::Type76Publication;
+                    let metadata = type_metadata.get(77).ok_or(error(Type76Error::Metadata))?;
+                    let terrain = resources
+                        .terrain
+                        .ok_or(error(Type76Error::ComponentStorage))?;
+                    let sub_d = native_sub_d.ok_or(error(Type76Error::ComponentStorage))?;
+                    let tick = counters
+                        .as_ref()
+                        .expect("native constructor clock")
+                        .retail_tick;
+                    let constructor_surface_bits =
+                        crate::entity_initializer::constructor_surface_bits_at_tick(
+                            spawn.position_raw(),
+                            terrain,
+                            tick,
+                            level_desc.raw_u32(0x84).unwrap_or(0) != 0,
+                        )
+                        .ok_or(error(Type76Error::Runtime("constructor surface")))?;
+                    crate::native_type76::publish_native_type76(
+                        crate::native_type76::NativeType76ConstructionRequest {
+                            allocation: observe_main_base_abort_actor(
+                                entity,
+                                manager.allocation_generation,
+                            )
+                            .lease,
+                            entity,
+                            metadata,
+                            record: NativeCreationRecord::authored(spawn),
+                            resources,
+                            constructor_surface_bits,
+                            retail_tick: tick,
+                            sub_d,
+                        },
+                        next_random,
+                    )
+                    .map_err(error)?;
+                }
                 index if INTRO2_TYPE26_SPAWN_INDICES.contains(&index) => {
                     let metadata = type_metadata
                         .get(INTRO2_DEFECATE_VIRUS_ENTITY_TYPE as usize)
@@ -6173,6 +6218,13 @@ impl EntityManager {
                 id,
                 LEVEL_ONE_TYPE54_INITIAL_BEHAVIOR_CLASS,
             );
+        }
+        if spawn.entity_type == HIVE_ENTITY_TYPE {
+            // 40AC60 -> 425680 draws the selector's word for the Hive's sole
+            // Always choice, an authored record's or a peer's copy alike.
+            if let Some((_, world_fx)) = fresh_initial_runtime.as_mut() {
+                world_fx.next_shared_retail_random_u16();
+            }
         }
         let _ = manager.bind_alien_hive_initializer_success(id);
         if restored_world_flags & 3 != 0 {

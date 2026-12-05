@@ -273,6 +273,8 @@ fn intro2_births_its_warp_helper_before_the_records() {
         &mut fx,
     )
     .unwrap();
+    // Lab: the build's 169 words end at 1B5879D4.
+    assert_eq!(fx.shared_retail_random_state(), 0x1B58_79D4);
     let helper = manager.iter_all().next().unwrap();
     assert_eq!(helper.position_raw(), [-27264, -1600, -4224]);
     let types: Vec<u32> = manager

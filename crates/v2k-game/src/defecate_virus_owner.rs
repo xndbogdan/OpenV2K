@@ -138,10 +138,9 @@ pub fn apply_defecate_virus_setup<T, E>(
     sub_a: DefecateVirusSubATopology<'_>,
     mut prepare: impl FnMut(DefecateVirusTaskPreparation) -> Result<PreparedActorTask<T>, E>,
 ) -> Result<(), DefecateVirusSetupError<E>> {
-    // Existing Type16/26 preparers retain their bounded family-state policy:
-    // clear 1 -> prepare/publish 2 -> prepare 0 -> A literal1 -> publish 0.
-    // They do not supply 406070's H/RNG/A suffix. That remains their explicit
-    // integration boundary; delegating here does not grant native parity.
+    // Clear 1 -> prepare/publish 2 -> prepare 0 -> A literal1 -> publish 0,
+    // without 406070's H/RNG/A suffix that retail runs after each preparation:
+    // only Type26's captured receipt and unit fixtures use this form.
     apply_defecate_virus_setup_with_component_suffix(owner, request, sub_a, |phase, _| {
         prepare(phase)
     })

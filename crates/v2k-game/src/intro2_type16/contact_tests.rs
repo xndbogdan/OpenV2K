@@ -22,7 +22,7 @@ fn native_defecate_wander_pair_uses_shared_descriptor_without_advancing_task() {
     let mut entities = native::tests::generic(&session, &metadata);
     let id = 6;
     let opposite = 1;
-    let mut words = [0x1700, 0xffff].into_iter();
+    let mut words = [0x1700, 0xffff, 0x1234, 0x1234].into_iter();
     let publication = publish_intro2_type16(
         entities.entity_mut(id).unwrap(),
         &metadata[16],

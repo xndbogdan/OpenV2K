@@ -101,6 +101,7 @@ fn distant_unknown_callbacks_do_not_block_a_later_peasant_conversion() {
         .unwrap();
     let base_id = base.id;
     let contact_position = base.position;
+    let base_raw = base.position_raw();
     let peasants: Vec<_> = entities
         .iter_all()
         .filter(|e| e.entity_type == 9)
@@ -108,8 +109,9 @@ fn distant_unknown_callbacks_do_not_block_a_later_peasant_conversion() {
         .collect();
     let distant_id = peasants[0];
     let contact_id = peasants[1];
-    let distant_position = entities.entity_mut(distant_id).unwrap().position;
-    assert!((distant_position[0] - contact_position[0]).abs() > 100.0);
+    // Raw coordinates wrap with the world; a float copy may sit a world away.
+    let distant_raw = entities.entity_mut(distant_id).unwrap().position_raw();
+    assert!(distant_raw[0].wrapping_sub(base_raw[0]).unsigned_abs() > 50 * 256);
     let distant = entities.entity_mut(distant_id).unwrap();
     distant.current_behavior_context = RetailRuntimeValue::Unresolved;
     distant.collision.pair_callbacks.component_contact = RetailRuntimeValue::Unresolved;
