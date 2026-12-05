@@ -6682,6 +6682,12 @@ fn run_game(
                     continue;
                 }
 
+                // 44FFA0 calls 429240 (004500C0) on every tick it does not
+                // leave, Intro2's included: the HUD clocks are process-wide.
+                gameplay_hud_elapsed_micros =
+                    advance_retail_bar_clock(gameplay_hud_elapsed_micros, elapsed_micros);
+                gameplay_hud.advance_spins(elapsed_micros);
+
                 stage.advance(
                     elapsed,
                     elapsed_micros,
