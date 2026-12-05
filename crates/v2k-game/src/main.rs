@@ -130,10 +130,10 @@ use v2k_game::native_entity_weapons::{
 };
 use v2k_game::native_model_frame::NativeModelFrame;
 use v2k_game::opening::{
-    active_captions, intro2_backdrop, intro2_finished, intro2_uses_live_actor_pose,
-    intro_actor_heading, intro_actor_pose, intro_actor_visible, story_caption_cursor_visible,
-    Intro2Backdrop, IntroCameraController, IntroCameraEyeUpdate, FIRST_WORLD_LEVEL_ID,
-    INTRO2_DURATION_SECS, INTRO2_LEVEL_ID, POST_INTRO_SOUND_ID, STORY_CAPTION_CURSOR,
+    active_captions, intro2_backdrop, intro2_finished, intro_actor_visible,
+    story_caption_cursor_visible, Intro2Backdrop, IntroCameraController, IntroCameraEyeUpdate,
+    FIRST_WORLD_LEVEL_ID, INTRO2_DURATION_SECS, INTRO2_LEVEL_ID, POST_INTRO_SOUND_ID,
+    STORY_CAPTION_CURSOR,
 };
 use v2k_game::overlay_51_backdrop::Overlay51Backdrop;
 use v2k_game::pad_layout::{PadAction, PadBindings, PadContext};
@@ -3673,7 +3673,7 @@ fn run_game(
         // The closing leg's presentation: the Intro2 world as it stands
         // under Klaus and the skip's flash (or the final card's black).
         macro_rules! draw_post_intro_leg {
-            ($shell:expr, $elapsed:expr) => {{
+            ($shell:expr) => {{
                 let prepared_full_frame_sprite = prepare_full_frame_sprite_command(
                     &*renderer,
                     &session.cache,
@@ -3696,7 +3696,6 @@ fn run_game(
                             .as_mut()
                             .expect("retained Intro2 entity manager"),
                         &camera,
-                        $elapsed,
                         menu_fonts.as_ref(),
                         sky_background.as_ref(),
                         terrain_frames.as_ref(),
@@ -6757,7 +6756,7 @@ fn run_game(
                     // 44FFA0 consumes +290, dispatches event 2 and returns
                     // before any actor; the same pass still presents the
                     // world as it stood, under the flash's first sprite.
-                    draw_post_intro_leg!(&shell, *elapsed);
+                    draw_post_intro_leg!(&shell);
                     // 453BA0 selects world[4]; its 44FE20 callback consumes
                     // world+274 and resets the 50 Hz clock through 428AD0
                     // before the first closing actor callback.
@@ -7229,7 +7228,6 @@ fn run_game(
                             &face_colors,
                             em,
                             &camera,
-                            *elapsed,
                             menu_fonts.as_ref(),
                             sky_background.as_ref(),
                             terrain_frames.as_ref(),
@@ -7262,7 +7260,6 @@ fn run_game(
                             &face_colors,
                             em,
                             &camera,
-                            *elapsed,
                             menu_fonts.as_ref(),
                             sky_background.as_ref(),
                             terrain_frames.as_ref(),
@@ -7315,7 +7312,7 @@ fn run_game(
                 *exit_pending = intro2_finished(retail_tick);
             }
 
-            GameState::PostIntro { shell, elapsed } => {
+            GameState::PostIntro { shell, .. } => {
                 retail_tick = retail_clock.advance(u64::from(elapsed_micros));
                 for event in &events {
                     match event {
@@ -7332,7 +7329,7 @@ fn run_game(
                 // skips the draw chain of a pass whose tick switched.
                 let switched = shell.take_transition_ready();
                 if !switched {
-                    draw_post_intro_leg!(shell, *elapsed);
+                    draw_post_intro_leg!(shell);
                 }
                 play_world_audio(
                     WorldAudioFrame {
@@ -15070,7 +15067,6 @@ fn render_opening_cinematic(
     face_colors: &v2k_game::model_color::ModelMaterialCache,
     entities: &mut v2k_game::entity::EntityManager,
     camera: &Camera,
-    elapsed: f32,
     fonts: Option<&v2k_game::menu_text::MenuFonts>,
     sky: Option<&v2k_game::sky::SkyBackground>,
     terrain_frames: Option<&v2k_render::TerrainFrames>,
@@ -15228,29 +15224,14 @@ fn render_opening_cinematic(
                 break 'draw_actor;
             }
             let intro_anim_vars = entity.presentation_anim_vars(retail_tick);
-            let live_actor_pose = intro2_uses_live_actor_pose(entity);
-            let (model_id, position, body_orientation) = if live_actor_pose {
-                let Some(model_id) = entity.model_index else {
-                    break 'draw_actor;
-                };
-                (
-                    model_id,
-                    entity.position,
-                    non_player_entity_orientation(entity.heading, entity.physical_body_basis_q31()),
-                )
-            } else {
-                let pose = intro_actor_pose(entity_index, entity.position, elapsed);
-                let Some(model_id) = entity.model_in_slot(pose.model_slot) else {
-                    break 'draw_actor;
-                };
-                (
-                    model_id,
-                    pose.position,
-                    non_player_model_orientation(
-                        entity.heading + intro_actor_heading(entity_index),
-                    ),
-                )
+            // Every actor draws from its own pose, as retail's do, a meteor on
+            // the frame its death finishes included.
+            let Some(model_id) = entity.model_index else {
+                break 'draw_actor;
             };
+            let position = entity.position;
+            let body_orientation =
+                non_player_entity_orientation(entity.heading, entity.physical_body_basis_q31());
             let draw_position = camera_relative(camera, position);
             let walk = match native_viewport {
                 Some(viewport) => world_model_walk(
@@ -15276,7 +15257,7 @@ fn render_opening_cinematic(
                 RetailRuntimeValue::Unresolved => None,
             };
             let mut sub_m_product_write = None;
-            let sub_m_presentation = if live_actor_pose && descriptor.is_none() {
+            let sub_m_presentation = if descriptor.is_none() {
                 v2k_game::sub_m_external_frame::SubMPresentation::for_entity(
                     entity,
                     draw_position,
@@ -15372,15 +15353,11 @@ fn render_opening_cinematic(
                 Some(terrain_lights),
             ));
             // A plain body at its physical pose keeps 4138F0's integer frame
-            // for its VIEW points; a cinematic pose proxy is not that frame.
-            if live_actor_pose {
-                tree =
-                    tree.with_native_external_frame(ExternalFrameMode::Raw, native_context.clone());
-            }
+            // for its VIEW points.
+            tree = tree.with_native_external_frame(ExternalFrameMode::Raw, native_context.clone());
             // D360 writes persistent caches in the physical actor's coordinate
-            // system. A remaining cinematic pose proxy cannot own those writes.
-            if let (true, Some(descriptor), Some(model), RetailRuntimeValue::Known(Some(runtime))) = (
-                live_actor_pose,
+            // system.
+            if let (Some(descriptor), Some(model), RetailRuntimeValue::Known(Some(runtime))) = (
                 descriptor.as_ref(),
                 cache.global_model(model_id),
                 detached_sub_h

@@ -98,9 +98,8 @@ then copies+90. The selected model extent is a required live cache resource.
 The main load boundary adopts their class0 owners before the first cinematic
 scheduler pass. Flags retain their disabled callback and invisible800 gates;
 their timer is not artificially advanced. Camera commands and beacon consumers
-read the grounded live positions directly. Intro2 presentation submits those
-anchors through `intro2_uses_live_actor_pose`; they remain invisible
-(`intro_actor_visible` is false) and are not `intro_actor_pose` subjects. `tests/intro2_class0.rs` covers both
+read the grounded live positions directly. Those anchors stay invisible
+(`intro_actor_visible` is false). `tests/intro2_class0.rs` covers both
 entry policies, manager/task custody, first actor visits, the initial camera
 anchor and missing-header failure before its selector with the reached RNG
 prefix retained. Whole-scene retail comparison remains a separate requirement.

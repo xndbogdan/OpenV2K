@@ -108,8 +108,7 @@ the marker in its own current frame. The returned selector point also supplies
 the renderer's tf14 geometry; the product write uses the same point plus world
 offsets and state bit20. Ordinary gameplay installs that presentation and
 commits its tracked-product suffix after the owning actor draw. Intro2 installs
-the same policy for native physical actors; a cinematic pose proxy cannot own
-these writes. The installation requires proven absence of preceding Sub-H/I
+the same policy, every actor drawing from its own pose. The installation requires proven absence of preceding Sub-H/I
 selectors and retains fallback for unresolved/composite policies. Simulation no
 longer repositions the product before contacts through a name-based scan.
 

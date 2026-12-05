@@ -488,16 +488,11 @@ do not invent a second copy.
 | **Model painter groups** | Signed camera-Z queue keys; sorted/unsorted nested lists | `MaterializedModel.painter_program` → tree queue; isolated `Painter` or validated `OpaqueSceneGroup` → `PainterGroup` depth | Handoff mattes hide Klaus's body; frontend body clips the emblem | Move vertices in Z, draw every black face first, or flatten descendant Z into the enclosing queue |
 | **Klaus matte extent** | Logical aspect expands only outer linked supports in Native | `ModelTreeRootLinkPolicy::KlausMatte`, root slots 2–5 | World leaks at widescreen edges while Klaus is closed | Zoom the camera or stretch the body |
 
-Intro2 may mix **live entity pose** (types whose visit already commits
-`FUN_00401430`) with **presentation proxies** (`intro_actor_pose`) for
-everyone else. Mixed ownership looks chaotic; it is not a GL convention
-bug. Type-13 B6C0 now commits its normal Sub-G component, angle, velocity,
-sound, and Entity animation-selector state. The current Intro2 presentation
-controller may overwrite those selector outputs. The post-task DCA0/E870
-basis refresh is live, with same-pass Aim using the retained pre-refresh
-matrix. Normal Intro2 scheduler/environment/master-motion integration and
-detailed Sub-K/Sub-L outputs are now live. It stays on the proxy until
-selector presentation ownership and matched visual acceptance close.
+Intro2 draws every actor from its live entity pose, model and basis, as
+retail does. The scripted presentation proxies are gone: over the whole
+86-second Intro2 (New Game, no skip) every drawn actor already had its
+native owner except the four meteors (spawns 31, 33, 34 and 35), each for
+the one frame on which its death finishes, already at its live position.
 
 The dual-space formulas, fill-space dump (`V2000_EDGE_FILL_DIAG`), and
 ground-overlay policy are expanded below.

@@ -19,7 +19,7 @@ use v2k_game::{
     opening::{
         intro2_type52_class0_allocation_authenticates, intro2_type67_hive_allocation_authenticates,
         intro2_type77_dormant_allocation_authenticates, intro2_uses_live_actor_pose,
-        intro_actor_heading, intro_actor_pose, intro_actor_visible, INTRO2_DURATION_SECS,
+        intro_actor_visible,
     },
     radial_damage::RadialDamageTemplate,
     session::GameSession,
@@ -166,7 +166,7 @@ fn captured_intro2_retains_explicit_type122_presentation_fallback() {
             _ => {
                 assert!(
                     live,
-                    "spawn {spawn} type {} authenticates a native owner and must not use intro_actor_pose",
+                    "spawn {spawn} type {} authenticates a native owner",
                     entity.entity_type
                 );
             }
@@ -587,11 +587,6 @@ fn type77_spawn45_stays_at_authored_pose_and_never_receives_operation_2() {
         RetailRuntimeValue::Known(0)
     );
     let authored = insect.position_raw();
-    let base = insect.position;
-    for elapsed in [0.0, 1.0, 5.5, 6.0, 22.0, INTRO2_DURATION_SECS] {
-        assert_eq!(intro_actor_pose(45, base, elapsed).position, base);
-        assert_eq!(intro_actor_heading(45), 0.0);
-    }
     let mut commands = Intro2Commands::from_cache(&session.cache).unwrap();
     commands.present(&mut manager, 1100);
     commands.present(&mut manager, 2500);
