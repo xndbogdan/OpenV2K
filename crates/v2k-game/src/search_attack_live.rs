@@ -1012,11 +1012,17 @@ pub(crate) fn apply_search_attack_acquisition_live(
                 reason: SearchAttackLiveAcquisitionBlock::Selection(error),
             };
         }
+        // Radius 0 and no candidate: 402080 hands the slot's old word on,
+        // which names no body (the retail lab's attract craft, every tick).
         Err(TargetAcquisitionCallbackError::SuccessWithoutOutput) => {
-            return SearchAttackLiveAcquisitionOutcome::Blocked {
-                entity_id: owner_id,
-                reason: SearchAttackLiveAcquisitionBlock::SuccessWithoutOutput,
-            };
+            TargetAcquisitionCallbackResult::Zero(
+                TargetAcquisitionZeroReason::BehaviorHandoffAbsent {
+                    target: crate::search_attack::SearchAttackTarget {
+                        id: crate::search_attack_acquisition::UNWRITTEN_TARGET_ID,
+                        scaled_distance_squared_raw: 0,
+                    },
+                },
+            )
         }
     };
     let result = match selected {

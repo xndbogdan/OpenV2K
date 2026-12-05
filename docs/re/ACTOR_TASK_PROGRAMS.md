@@ -614,9 +614,19 @@ mask zero before `FUN_00422CD0`. The selector's `0x004BE8C0` no-target tag is
 consumed and returns zero without invoking the behavior callback. A successful
 selection with no behavior callback also returns zero. If the callback exists,
 its zero return maps to singleton `0x004BE1B0` (generic-owner tag `0x9C02`);
-every nonzero result propagates unchanged. Retail's unbounded
-success-without-output edge retains stale stack storage, so portable code fails
-closed instead of inventing a handle. The behavior handoff is synchronous and
+every nonzero result propagates unchanged. On the unbounded
+success-without-output edge the callback receives the output slot's old word,
+the task's own address: a nonzero word `FUN_0043A580` never resolves. The
+class-7 handoff (C7D0, C6B0 variant 1, ADE0's Aim and Chase constructors) takes
+it like a target; the same-pass Aim (`FUN_00402300`) misses it and returns tag
+`0x9C00`, and `FUN_00425680`'s weighted pick puts the owner back in variant 0.
+The retail lab sees this on attract row 10 (logical world 24), whose craft
+searches with radius 0 and mask 8 every tick once no such body is left: 169 of
+its 185 searches, each 9 random words from the search to the end of the
+reselection (406070 twice, the pick, 406070 twice). The port hands
+`UNWRITTEN_TARGET_ID`, an id it never allocates, to the class-7 handoff; the
+Run Away and capture-pursuit acquisitions still stop on this edge, which no
+retail run has shown them reach. The behavior handoff is synchronous and
 may replace slot 1 and publish slot 2 while the callback is unwinding; stale
 output from the retired wrapper is discarded and the newly published later
 slot is still visited in the same owner pass.

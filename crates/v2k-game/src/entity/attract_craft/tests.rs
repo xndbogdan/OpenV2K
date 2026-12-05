@@ -811,3 +811,81 @@ fn a_lethal_pair_hit_wrecks_the_attract_craft_as_retails() {
         RetailRuntimeValue::Known(26_999)
     );
 }
+
+/// P116, retail's lab row 10 (logical world 24): once no body is left for the
+/// craft's radius-0, filter-8 search, `FUN_00422CD0` succeeds without a write
+/// and 402080 hands the slot's old word to C7D0/C6B0(1). ADE0 builds Aim and
+/// Chase, the same-pass Aim misses that handle, and 425680's pick puts the
+/// craft back in its search: every tick (169 of the world's 185 searches),
+/// 9 draws from the search (the lab's 406070 x2, the pick, 406070 x2).
+#[v2k_test_support::retail_test]
+fn an_empty_search_puts_the_attract_craft_back_in_its_search() {
+    use crate::aim_and_fire::AimAndFireFrameOutcome;
+    use crate::intro2_flyers_live::Intro2FlyerSchedulerProductionOutcome;
+    use crate::search_attack_acquisition::{
+        TargetAcquisitionCallbackResult, TargetAcquisitionTaggedSingleton, UNWRITTEN_TARGET_ID,
+    };
+    use crate::search_attack_live::SearchAttackLiveAcquisitionOutcome;
+    let (session, mut manager, mut fx, craft) = attract_world(10, 24);
+    let others: Vec<u32> = manager
+        .iter_all()
+        .filter(|entity| entity.id != craft)
+        .map(|entity| entity.id)
+        .collect();
+    for id in others {
+        manager.entity_mut(id).unwrap().capability_flags &= !8;
+    }
+    let mut owner = Intro2FlyerSchedulerOwner::adopt_published(
+        manager
+            .iter_all()
+            .find(|entity| entity.id == craft)
+            .unwrap(),
+    )
+    .unwrap();
+    for tick in 1..=20 {
+        let visit = tick_intro2_flyer_scheduler_owner(
+            &mut manager,
+            owner,
+            Intro2FlyerFrame {
+                resources: &session.cache,
+                elapsed_micros: 20_000,
+                global_elapsed_micros: 20_000,
+                retail_tick: tick,
+            },
+            &mut fx,
+        );
+        let Intro2FlyerSchedulerProductionOutcome::B6c0Visit {
+            reselected: true,
+            acquisition:
+                SearchAttackLiveAcquisitionOutcome::Applied {
+                    result:
+                        TargetAcquisitionCallbackResult::TaggedTargetAccepted {
+                            target,
+                            singleton: TargetAcquisitionTaggedSingleton::TargetAccepted,
+                        },
+                    ..
+                },
+            aim: Some(aim),
+            ..
+        } = visit.outcome
+        else {
+            panic!("tick {tick}: {:?}", visit.outcome);
+        };
+        assert_eq!(target.id, UNWRITTEN_TARGET_ID);
+        assert!(matches!(
+            aim.resolution.outcome,
+            AimAndFireFrameOutcome::RequestOwnerTransition { .. }
+        ));
+        owner = visit.retained_owner.unwrap();
+        let body = manager
+            .iter_all()
+            .find(|entity| entity.id == craft)
+            .unwrap();
+        assert!(matches!(
+            body.actor_tasks
+                .task_in_slot(ActorTaskSlot::Secondary)
+                .and_then(|task| body.actor_tasks.task_state(task)),
+            Some(crate::actor_task_dispatcher::ActorTaskRuntime::TargetAcquisition(_))
+        ));
+    }
+}

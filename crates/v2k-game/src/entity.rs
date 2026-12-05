@@ -6542,14 +6542,18 @@ impl EntityManager {
     /// The id is independent of the allocation's current vector index.
     ///
     /// Zero is retail's null entity handle (`FUN_0043a580` miss / Chase
-    /// `tracked_entity_handle == 0`). Never allocate it to a live actor.
+    /// `tracked_entity_handle == 0`). Never allocate it to a live actor, nor
+    /// [`crate::search_attack_acquisition::UNWRITTEN_TARGET_ID`].
     fn allocate_live_entity_id(&mut self) -> u32 {
         if self.next_entity_id == 0 {
             self.next_entity_id = 1;
         }
         let id = self.next_entity_id;
         self.next_entity_id = self.next_entity_id.wrapping_add(1);
-        if self.next_entity_id == 0 {
+        if matches!(
+            self.next_entity_id,
+            0 | crate::search_attack_acquisition::UNWRITTEN_TARGET_ID
+        ) {
             self.next_entity_id = 1;
         }
         id

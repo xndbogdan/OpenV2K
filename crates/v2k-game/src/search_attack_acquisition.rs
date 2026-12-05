@@ -8,10 +8,11 @@
 //! behavior storage to a live entity.
 //!
 //! The retail callback uses its incoming stack argument as selector output.
-//! An unbounded search can therefore return success without writing a target,
-//! leaving a stale pointer in that slot. That is outside the authored class-7
-//! domain and cannot be reproduced safely in portable Rust, so this module
-//! fails closed on that edge instead of inventing a target handle.
+//! An unbounded search (radius 0) with no candidate therefore returns success
+//! without writing a target, and the handoff reads the slot's old word: the
+//! callback's first argument, the task's own address. The evaluator reports
+//! that edge as [`TargetAcquisitionCallbackError::SuccessWithoutOutput`]; the
+//! live class-7 path hands [`UNWRITTEN_TARGET_ID`] on, as retail does.
 
 use std::num::NonZeroU32;
 
@@ -26,6 +27,11 @@ pub const TARGET_ACQUISITION_CONSTRUCTOR_ADDRESS: u32 = 0x0040_2050;
 pub const TARGET_ACQUISITION_TICK_ADDRESS: u32 = 0x0040_2080;
 pub const TARGET_ACQUISITION_TARGET_ACCEPTED_SINGLETON_ADDRESS: u32 = 0x004B_E1B0;
 pub const TARGET_ACQUISITION_OWNER_TRANSITION_TAG: u32 = 0x0000_9C02;
+
+/// The target `FUN_00402080`'s handoff takes when `FUN_00422CD0` succeeds
+/// without a write: retail's word is the task's address, nonzero and never a
+/// live handle (`FUN_0043A580` misses it). The port never gives a body this id.
+pub const UNWRITTEN_TARGET_ID: u32 = u32::MAX;
 
 /// `FUN_00402080` maps this nonzero constructor value back to mask zero.
 ///
@@ -155,7 +161,7 @@ impl TargetAcquisitionCallbackResult {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TargetAcquisitionCallbackError {
     Selection(SearchAttackSelectionError),
-    /// Portable fail-closed boundary for retail's stale-stack output edge.
+    /// `FUN_00422CD0` succeeded without writing the output slot.
     SuccessWithoutOutput,
 }
 
