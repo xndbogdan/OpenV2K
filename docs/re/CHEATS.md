@@ -145,7 +145,10 @@ and F12 (debug panel) give way to these while cheat 2 is on in play.
 A native save keeps the word whole at state `+1B0` (session `+1C4`). New
 Game (`FUN_0044F650`) clears it; loading a save restores it, then
 `FUN_0044F830` passes each of the six bits back through `FUN_00450FC0`, so
-every cheat on plays its sound again. The retail settings (the 15
+every cheat on plays its sound again. Every death's `FUN_00450980` does the
+same when the wreck is gone, the last craft's included (the lab's world-22
+respawn with all six on draws six pitch words before the new body's), and a
+network game switches every cheat off there. The retail settings (the 15
 registry words) hold no cheat. A world change keeps the word, as does the
 Queen's closing scene.
 

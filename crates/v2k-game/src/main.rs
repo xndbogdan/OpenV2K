@@ -12584,6 +12584,23 @@ fn run_game(
                 // walk's sweep freed it; a spare craft, a network re-entry or
                 // the frontend follows.
                 if matches!(player_death_tick, PlayerDeathTick::ExpiredNow { .. }) {
+                    // FUN_00450980 keeps the cheat word through the checkpoint
+                    // and passes it to FUN_0044F830 on every expiry, the last
+                    // craft's too: each cheat on plays its sound again (its
+                    // pitch word before the new body's), and a network game
+                    // switches them off.
+                    for cheat in v2k_game::cheats::reapply_cheats(
+                        &mut session_cheats,
+                        network_game.is_some(),
+                    ) {
+                        log!("Cheat {cheat} on again after the death");
+                        GlobalSoundRuntime::new(
+                            &session.cache,
+                            &mut world_fx,
+                            sound_manager.as_mut(),
+                        )
+                        .play_global_sound(v2k_game::queen::CHEAT_ENABLE_SOUND_ID);
+                    }
                     match player_death_tick {
                         PlayerDeathTick::ExpiredNow { .. } if network_game.is_some() => {
                             // FUN_00450980 then FUN_00451AF0: the body at the
