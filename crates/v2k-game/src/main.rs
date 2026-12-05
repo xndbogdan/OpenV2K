@@ -15132,7 +15132,6 @@ fn draw_gameplay_world(
         face_colors,
         camera,
         static_objects,
-        Some(terrain_lights),
         retail_tick,
         world_fx,
         native_viewport,
@@ -15702,7 +15701,6 @@ fn render_opening_cinematic(
         face_colors,
         camera,
         static_objects,
-        Some(terrain_lights),
         retail_tick,
         world_fx,
         native_viewport,
@@ -19489,7 +19487,10 @@ fn emit_static_terrain_object_particles(
 /// footprint as opaque terrain. `FUN_0042F650` uses an identity root basis,
 /// raw cell centre `+0x80`, and exposes only the global 50 Hz tick on dynamic
 /// animation channel zero (the static draw context's channel callback,
-/// FUN_00427030).
+/// FUN_00427030). Every object shades from the base light table:
+/// `FUN_00464F90` copies the view's table into the traversal's one context
+/// before `FUN_0042F650` writes a cell's shifted copy to the view, and
+/// `FUN_00465390` places each object on that context.
 #[allow(clippy::too_many_arguments)]
 fn draw_static_terrain_objects(
     renderer: &mut dyn v2k_render::Renderer,
@@ -19497,7 +19498,6 @@ fn draw_static_terrain_objects(
     colors: &v2k_game::model_color::ModelMaterialCache,
     camera: &Camera,
     visible_objects: Vec<v2k_game::static_objects::StaticTerrainObjectInstance>,
-    terrain_lights: Option<&v2k_render::TerrainLightWindow>,
     retail_tick: u32,
     world_fx: &mut WorldFx,
     native_viewport: Option<v2k_game::native_model_frame::NativeWorldViewport>,
@@ -19554,11 +19554,6 @@ fn draw_static_terrain_objects(
                 ExternalFrameMode::WorldPoint(object.external_frame_world_point()),
                 native,
             )
-            .with_shade_shift(world_model_shade_shift(
-                object.position,
-                cache.terrain(),
-                terrain_lights,
-            ))
             .draw_linked(
                 usize::from(object.model_id),
                 orientation,
@@ -24586,8 +24581,8 @@ mod menu_visual_tests {
         assert!(frame_value > 0);
 
         // 53570 precedes actors; pre-actor light writers survive 53A60.
-        // A buffered actor keeps its captured shade while terrain/static
-        // consumers see the additional current-frame particle contribution.
+        // A buffered actor keeps its captured shade while the terrain sees
+        // the additional current-frame particle contribution.
         begin_particle_terrain_lights(&mut lights, &camera);
         lights.add_point(16, 16, 1);
         let actor_shade = world_model_shade_shift([16.0, 0.0, 16.0], Some(&terrain), Some(&lights));

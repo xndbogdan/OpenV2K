@@ -1622,13 +1622,19 @@ orientation; substituting an upward normal incorrectly selects a brighter bin.
 World model draws shift that table contextually. `FUN_004136C0` and
 `FUN_004138F0` sample the signed scrolling 32×32 terrain-light byte at the
 entity cell and, when terrain is active, subtract `FUN_004336E0`'s exact 0..8
-underwater-darkness step. `FUN_0042F650` performs the corresponding darkness
-shift for static terrain-object models. For each conceptual signed slot -8..7,
+underwater-darkness step. `FUN_0042F650` builds the same shifted table for
+each static terrain object and writes it to the view's `+0x48`, but no static
+model reads it: `FUN_00464F90` copied the view's table into the traversal's
+one context (`+0x50`) before the walk, and `FUN_00465390` places every object
+on that context. In the lab's Intro2 every placement reads the base table
+`0x004DC638`, the hut at cell (143,129) on pass 722 included, while
+`FUN_0042F650` had shifted its table by +7; the port with no static shift
+matches that frame exactly. For each conceptual signed slot -8..7,
 retail then selects `clamp(slot + shift, -8, 7)` from the base table. This
 changes both uniformly lit and Gouraud Section-6 lookup, including slot 0;
 only the explicit unlit families ignore it. The port carries the same signed
-shift on each world `ModelMesh`, while
-menu and viewer submissions retain zero.
+shift on each actor's `ModelMesh`, while static objects, menu and viewer
+submissions retain zero.
 
 ### Terrain shade input
 
