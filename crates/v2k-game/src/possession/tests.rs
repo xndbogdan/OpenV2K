@@ -364,7 +364,14 @@ fn replay_lab(
         }
         // The particle walk follows the actors'.
         for &particle in &gas[pass] {
-            gas_hit(manager, cache, &mut fx, id, start_tick + pass as u32, particle);
+            gas_hit(
+                manager,
+                cache,
+                &mut fx,
+                id,
+                start_tick + pass as u32,
+                particle,
+            );
         }
         // K and L: the bank words as the next visit enters them, the rest as
         // this one did. The first visit only takes retail's words.
@@ -2302,8 +2309,7 @@ fn a_possessed_crafts_pairs_take_passive_players_pair_hook() {
     use crate::entity_collision_state::RetailRuntimeValue;
     use crate::intro2_contacts::Intro2ContactFrame;
     use crate::native_actor_capture::pair::{
-        ActivePairHoldReason, CaptureFeedbackPolicy, NativeCaptorPairOutcome,
-        NativeCaptorPairStage, PlayingPlayerContact,
+        CaptureFeedbackPolicy, NativeCaptorPairOutcome, NativeCaptorPairStage, PlayingPlayerContact,
     };
     use crate::player_active_contact::{
         active_pair_body_from_entity, classify_oriented_active_pair_contact,
@@ -2315,6 +2321,12 @@ fn a_possessed_crafts_pairs_take_passive_players_pair_hook() {
     let mut scheduler =
         crate::specialized_actor_task_production::SpecializedActorTaskScheduler::new();
     assert!(scheduler.adopt_intro2_type17(&entities) > 0);
+    assert!(
+        scheduler
+            .adopt_fresh_level1_type9_selected(&mut entities)
+            .unwrap()
+            > 0
+    );
     let craft = entities.player().expect("a player").id;
     let order = entities.retail_live_order_ids().collect::<Vec<_>>();
     let rank = |id: u32| order.iter().position(|at| *at == id).unwrap();
@@ -2326,13 +2338,14 @@ fn a_possessed_crafts_pairs_take_passive_players_pair_hook() {
     assert!(!spiders.is_empty(), "world 14 authors a spider");
     let spider = spiders[0];
     // A person after the craft: capability `0xC00`, so the craft's pair with
-    // it keeps the held stop while the spider's pair resolves.
-    let person = entities
+    // it is ordinary while the spider's ends the pass.
+    let people: Vec<u32> = entities
         .iter_all()
         .filter(|entity| entity.entity_type == 9 && rank(entity.id) > rank(craft))
         .map(|entity| entity.id)
-        .next()
-        .expect("a person after the craft");
+        .collect();
+    // The second one meets the parked craft alone.
+    let (person, lone_person) = (people[0], people[1]);
     // Both touchers after the craft, so the craft's own walk meets them in
     // rank order.
     assert!(
@@ -2376,7 +2389,9 @@ fn a_possessed_crafts_pairs_take_passive_players_pair_hook() {
             [0; 3],
         );
     }
-    let probe = |entities: &crate::entity::EntityManager, candidate: u32| {
+    let probe = |entities: &crate::entity::EntityManager,
+                 cache: &crate::resource_cache::ResourceCache,
+                 candidate: u32| {
         let subject = entities
             .iter_all()
             .find(|entity| entity.id == craft)
@@ -2389,25 +2404,27 @@ fn a_possessed_crafts_pairs_take_passive_players_pair_hook() {
             crate::player_active_contact::OrientedActivePairContactRequest {
                 subject,
                 candidate,
-                subject_entry: &active_pair_body_from_entity(subject, &session.cache),
+                subject_entry: &active_pair_body_from_entity(subject, cache),
                 retail_tick: 4794,
             },
-            &session.cache,
+            cache,
         )
         .unwrap()
     };
-    for (side, toucher) in touchers.iter().enumerate() {
-        let sign = if side == 0 { 1i16 } else { -1i16 };
+    let touch = |entities: &mut crate::entity::EntityManager,
+                 cache: &crate::resource_cache::ResourceCache,
+                 toucher: u32,
+                 sign: i16| {
         let mut touched = false;
         'scan: for dy in [-150i16, -75, 0, 75, 150] {
             for step in [80i16, 160, 240, 320, 400] {
                 for dz in [80i16, 160, -80, -160, 0] {
-                    entities.entity_mut(*toucher).unwrap().set_position_raw([
+                    entities.entity_mut(toucher).unwrap().set_position_raw([
                         center[0].wrapping_add(sign * step),
                         center[1].wrapping_add(dy),
                         center[2].wrapping_add(dz),
                     ]);
-                    if probe(&entities, *toucher)
+                    if probe(entities, cache, toucher)
                         .is_some_and(|contact| contact.penetration_raw >= 32)
                     {
                         touched = true;
@@ -2417,7 +2434,9 @@ fn a_possessed_crafts_pairs_take_passive_players_pair_hook() {
             }
         }
         assert!(touched, "toucher {toucher} overlaps the craft");
-    }
+    };
+    touch(&mut entities, &session.cache, spider, 1);
+    touch(&mut entities, &session.cache, person, -1);
 
     // A head-on pass so the response separates the pair.
     let at = entities
@@ -2480,42 +2499,32 @@ fn a_possessed_crafts_pairs_take_passive_players_pair_hook() {
     let NativeCaptorPairOutcome::Resolved { visits } = &outcome else {
         panic!("the walk resolves: {outcome:?}");
     };
-    // The person keeps the PassivePlayer hold while the spider's pair
-    // resolves with the response. Whoever the walk meets first decides the
-    // record: a held person lets the walk go on to the spider, while the
-    // resolved spider ends the walk and the person stays unvisited.
+    // The spider lacks 0xC00: 447D70 returns 0x4C20C0 and ends the pass. The
+    // person has it: 447D70 returns null and the walk goes on. So the walk
+    // reaches the spider alone, or the person and then the spider.
     let reached: Vec<u32> = visits.iter().map(|visit| visit.candidate_id).collect();
     if rank(spider) < rank(person) {
         assert_eq!(reached, [spider], "the walk ends: {reached:?}");
     } else {
         assert_eq!(reached, [person, spider], "{reached:?}");
-        let held = &visits[0];
-        assert!(
-            held.stages.iter().any(|stage| matches!(
-                stage,
-                NativeCaptorPairStage::Held(ActivePairHoldReason::PassivePlayer)
-            )),
-            "the person keeps the hold: {held:?}"
-        );
     }
-    let visit = visits
-        .iter()
-        .find(|visit| visit.candidate_id == spider)
-        .expect("the spider pair is visited");
-    assert!(
-        !visit.stages.iter().any(|stage| matches!(
-            stage,
-            NativeCaptorPairStage::Held(ActivePairHoldReason::PassivePlayer)
-        )),
-        "no PassivePlayer hold: {visit:?}"
-    );
-    assert!(
-        visit
-            .stages
-            .iter()
-            .any(|stage| matches!(stage, NativeCaptorPairStage::Physical { .. })),
-        "the response runs: {visit:?}"
-    );
+    let resolved = |visit: &crate::native_actor_capture::pair::NativeCaptorPairVisit| {
+        assert!(
+            !visit
+                .stages
+                .iter()
+                .any(|stage| matches!(stage, NativeCaptorPairStage::Held(_))),
+            "{visit:?}"
+        );
+        assert!(
+            visit
+                .stages
+                .iter()
+                .any(|stage| matches!(stage, NativeCaptorPairStage::Physical { .. })),
+            "the response runs: {visit:?}"
+        );
+    };
+    visits.iter().for_each(resolved);
     let after = entities
         .iter_all()
         .find(|entity| entity.id == spider)
@@ -2525,6 +2534,70 @@ fn a_possessed_crafts_pairs_take_passive_players_pair_hook() {
     // 11A80 stops at the first non-null 11AD0: the lab's pass ran 3 walks
     // on those ticks, not ~40.
     assert!(scheduler.possession_pair_pass_ended, "the whole pass ends");
+
+    // A person's pair alone leaves the pass running (the lab's pass ran
+    // its ~40 walks, and 447D70 returned zero).
+    let mut away = center;
+    away[0] = away[0].wrapping_add(0x4000);
+    entities
+        .entity_mut(spider)
+        .unwrap()
+        .set_motion_raw(away, [0; 3]);
+    entities
+        .entity_mut(craft)
+        .unwrap()
+        .set_motion_raw(center, [0; 3]);
+    entities
+        .entity_mut(person)
+        .unwrap()
+        .set_motion_raw(away, [0; 3]);
+    entities
+        .entity_mut(lone_person)
+        .unwrap()
+        .set_motion_raw(center, [0; 3]);
+    touch(&mut entities, &session.cache, lone_person, -1);
+    let at = entities
+        .iter_all()
+        .find(|entity| entity.id == lone_person)
+        .unwrap()
+        .position_raw();
+    entities
+        .entity_mut(lone_person)
+        .unwrap()
+        .set_motion_raw(at, [-8_000, 0, 0]);
+    scheduler.possession_pair_pass_ended = false;
+    // The head-on pass killed the spider, which released the possession.
+    scheduler.possession = Some(PossessionCustody {
+        state: Possession::take_over(craft, spider),
+        native_owner: true,
+        previous_context,
+    });
+    let outcome =
+        crate::native_actor_capture::pair::resolve_native_captor_active_contacts_with_playing(
+            &mut Intro2ContactFrame {
+                entities: &mut entities,
+                resources: &mut session.cache,
+                world_fx: &mut fx,
+                static_damage: &mut crate::static_damage::StaticDamageScheduler::new(),
+                notifications: &mut crate::gameplay_notifications::GameplayNotifications::new(),
+                retail_tick: 4794,
+                actor_tasks: &mut scheduler,
+            },
+            craft,
+            CaptureFeedbackPolicy::Gameplay,
+            Some(PlayingPlayerContact {
+                craft: None,
+                hull: &mut hull,
+                extra_lives: RetailRuntimeValue::Known(3),
+            }),
+        );
+    let NativeCaptorPairOutcome::Resolved { visits } = &outcome else {
+        panic!("the walk resolves: {outcome:?}");
+    };
+    let reached: Vec<u32> = visits.iter().map(|visit| visit.candidate_id).collect();
+    assert_eq!(reached, [lone_person]);
+    visits.iter().for_each(resolved);
+    assert!(!scheduler.possession_pair_pass_ended, "the pass goes on");
 }
 
 /// A death's explosion context.

@@ -287,6 +287,17 @@ fn touching_the_prey_ahead_bites_through_the_checked_hull_path() {
 
 #[v2k_test_support::retail_test]
 fn the_player_pass_lane_runs_the_bite_on_an_overlapping_shark() {
+    bite_through_the_player_pass(false);
+}
+
+/// The parked craft of a possession is still bitten: its `0x4C20C0` leaves the
+/// A900 hooks and the response, and ends the pass.
+#[v2k_test_support::retail_test]
+fn a_possessed_crafts_shark_pair_bites_and_ends_the_pass() {
+    bite_through_the_player_pass(true);
+}
+
+fn bite_through_the_player_pass(possessing: bool) {
     use crate::native_actor_capture::pair::{
         resolve_native_captor_active_contacts_with_playing, CaptureFeedbackPolicy,
         NativeCaptorPairOutcome, NativeCaptorPairStage,
@@ -326,6 +337,22 @@ fn the_player_pass_lane_runs_the_bite_on_an_overlapping_shark() {
     hull.readback_entity_damage_state(&manager.player().unwrap().collision);
     let before = (hull.health_raw, hull.pre_health_damage_buffer_raw);
     fx.set_global_elapsed_micros(20_000);
+    if possessing {
+        let body = sharks(&manager)[1];
+        let RetailRuntimeValue::Known(Some(previous_context)) = manager
+            .iter_all()
+            .find(|e| e.id == body)
+            .unwrap()
+            .current_behavior_context
+        else {
+            panic!("a context")
+        };
+        scheduler.possession = Some(crate::possession::PossessionCustody {
+            state: crate::possession::Possession::take_over(player, body),
+            native_owner: false,
+            previous_context,
+        });
+    }
     let result = resolve_native_captor_active_contacts_with_playing(
         &mut crate::intro2_contacts::Intro2ContactFrame {
             entities: &mut manager,
@@ -361,6 +388,7 @@ fn the_player_pass_lane_runs_the_bite_on_an_overlapping_shark() {
         visit.stages
     );
     assert_ne!((hull.health_raw, hull.pre_health_damage_buffer_raw), before);
+    assert_eq!(scheduler.possession_pair_pass_ended, possessing);
 }
 
 #[v2k_test_support::retail_test]

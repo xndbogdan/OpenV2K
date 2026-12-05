@@ -258,10 +258,6 @@ pub enum ActivePairHoldReason {
     /// The player adapter's pair stopped before its commit (or came after
     /// the craft's death, whose wreck's pairs the port does not model).
     PlayerPair(crate::player_active_contact::PlayerActivePairError),
-    /// The craft while a body is possessed: Passive Player's `447D70` fails
-    /// `443AF0` and returns `4C20C0` against a body without `0xC00`, which
-    /// skips the other body's hook and ends the walk after the response.
-    PassivePlayer,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -773,37 +769,6 @@ fn resolve(
         let possession = frame.actor_tasks.possession.map(|custody| custody.state);
         let craft_pair =
             possession.is_some_and(|state| state.craft == id || state.craft == candidate_id);
-        // Passive Player's `447D70` fails `443AF0` and returns `0x4C20C0`
-        // against a body without `0xC00`: the other hook is skipped, the
-        // response and collision damage run, and the walk ends there. Weapon
-        // and shark pairs keep the held stop: their lanes assume the craft's
-        // own controller.
-        if craft_pair
-            && (pair_weapon
-                || is_native_shark_player_pair(frame.entities, subject, candidate)
-                || is_native_type29_player_pair(frame.entities, subject, candidate))
-        {
-            if let Ok(Some(contact)) = classify_oriented_active_pair_contact(
-                crate::player_active_contact::OrientedActivePairContactRequest {
-                    subject,
-                    candidate,
-                    subject_entry,
-                    retail_tick: frame.retail_tick,
-                },
-                frame.resources,
-            ) {
-                visits.push(NativeCaptorPairVisit {
-                    candidate_id,
-                    contact,
-                    stages: vec![NativeCaptorPairStage::Held(
-                        ActivePairHoldReason::PassivePlayer,
-                    )],
-                    physical_suppressed: true,
-                    general_types: Some([subject.entity_type, candidate.entity_type]),
-                });
-            }
-            continue;
-        }
         let possessed = possession.map(|state| state.body);
         // A possessed craft's pairs take the general visit below with
         // Passive Player's `447D70`, not the player adapter (which assumes
@@ -967,7 +932,10 @@ fn resolve(
         // hook when it is the subject and ends 11AD0 after the response: the
         // possessing craft, or a peer's wreck (a copy's 443AF0 fails).
         let ending_hook = if craft_pair {
-            possession.map(|state| state.craft)
+            possession.map(|state| state.craft).filter(|&craft| {
+                let other = if craft == id { candidate } else { subject };
+                passive_craft_ends_walk(other)
+            })
         } else {
             peer.then(|| peer_ending_hook(subject, candidate)).flatten()
         };
@@ -1147,6 +1115,15 @@ fn resolve(
     Ok(true)
 }
 
+/// The craft while a body is possessed: Passive Player's `447D70` fails
+/// `443AF0` (the controller's `+68` is the possessed body) against a body
+/// without `0xC00` and returns `0x4C20C0`, which skips the other body's hook
+/// when the craft is the subject and ends the walk after the response.
+/// Against a body with `0xC00` it returns null: an ordinary pair.
+fn passive_craft_ends_walk(other: &Entity) -> bool {
+    other.capability_flags & 0xc00 == 0
+}
+
 /// A peer's dying craft (class 25) keeps `447D70`, which fails `443AF0` for
 /// a copy and returns `0x4C20C0` against a body without `0xC00`.
 fn peer_ending_hook(first: &Entity, second: &Entity) -> Option<u32> {
@@ -1275,24 +1252,19 @@ fn general_pair_hold(
         {
             continue;
         }
-        // Passive Player's `447D70` fails `443AF0` (the controller's `+68`
-        // is the possessed body) and returns `0x4C20C0` against a body
-        // without `0xC00`. The other body's hook is skipped. A body with
-        // `0xC00` keeps the held stop: that branch is not ported.
+        // The parked craft's own hook writes nothing; see
+        // [`passive_craft_ends_walk`].
         if let Some(craft) = frame
             .actor_tasks
             .possession
             .map(|custody| custody.state.craft)
         {
             if owner == craft {
-                if opposite.capability_flags & 0xc00 != 0 {
-                    return Ok(Some(ActivePairHoldReason::PassivePlayer));
-                }
                 continue;
             }
             // Only a subject craft's 0x4C20C0 skips the other hook; a
             // candidate craft's comes after the subject's own.
-            if opposite.id == craft && craft == id {
+            if opposite.id == craft && craft == id && passive_craft_ends_walk(entity) {
                 continue;
             }
         }
@@ -1570,11 +1542,8 @@ fn behavior(
     if entity.is_network_remote() {
         return Ok(NativeCaptorPairBehaviorResult::Null);
     }
-    // Passive Player's `447D70` while a body is possessed: `443AF0` fails
-    // (the controller's `+68` is the body), so it returns `0x4C20C0`
-    // without feedback against a body without `0xC00`. The general
-    // preflight holds the `0xC00` branch; the caller skips the candidate's
-    // hook after a subject craft's.
+    // Passive Player's `447D70` while a body is possessed writes nothing and
+    // gives no feedback ([`passive_craft_ends_walk`]).
     if frame
         .actor_tasks
         .possession

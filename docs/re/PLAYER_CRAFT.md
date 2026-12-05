@@ -1968,11 +1968,22 @@ Held, each with one logged stop a run:
   directions (to the craft through the player path, to the possessed body
   through its release path), and the pass ends after the pair. The port's
   split-off pair passes after its walk (the Main Base conversion, factory
-  arrivals and the craft's Power-Up pickups) still run on such a tick. A retail-backed test
-  runs this on world 14's craft against a second spider, with a person
-  holding the `0xC00` stop in the same walk. Held: the craft's pairs with
-  weapons and sharks, whose lanes assume the craft's own controller, and
-  against a body with `0xC00`, whose branch is not ported (`PassivePlayer`).
+  arrivals and the craft's Power-Up pickups) still run on such a tick.
+
+  Weapons and sharks are bodies without `0xC00` and take the same rule. A
+  shark's bite is an A900 hook, so the parked craft is still bitten. A weapon
+  born after the craft follows it in the live list, so the craft is the
+  subject and the weapon's `+18` hook does not run from this pair.
+
+  Against a body with `0xC00` (a person) `447D70` returns null: an ordinary
+  pair, both behaviour hooks, and the pass goes on. The retail lab shows
+  both rules with a body moved onto the parked craft: a Type25 and a Type20
+  in world 22 (`0x4C20C0`, collision damage to both, 3 walks on the tick)
+  and a Type9 on Level 1 (the hook returns 0, collision damage to both, the
+  usual 39 or 40 walks).
+
+  Retail-backed tests run the spider and two people on world 14, a shark on
+  world 22 and a grenade; the lab did not move a weapon onto the craft.
 
 **Types 2, 12, 30, 32, 33, 38, 119, 127 and 129.** These armed bodies also
 run the two steps that follow Sub-H on a possessed visit: Sub-L

@@ -737,22 +737,12 @@ fn full_water_pass_transfers_real_type60_primary_to_scheduler_before_later_conta
     );
 }
 
-#[v2k_test_support::retail_test]
-fn player_first_weapon_pair_uses_strict_source_grace_and_real_playing_hull() {
-    use crate::{
-        gameplay_notifications::GameplayNotifications,
-        native_actor_capture::pair::{
-            resolve_native_captor_active_contacts_with_playing, CaptureFeedbackPolicy,
-            NativeCaptorPairOutcome, NativeCaptorPairStage, PlayingPlayerContact,
-        },
-        player_active_contact::{
-            active_pair_body_from_entity, classify_oriented_active_pair_contact,
-            OrientedActivePairContactRequest,
-        },
-        specialized_actor_task_production::SpecializedActorTaskScheduler,
-        static_damage::StaticDamageScheduler,
+/// A grenade overlapping the player at expired source grace; the player's id.
+fn grenade_on_player(f: &mut Fixture) -> u32 {
+    use crate::player_active_contact::{
+        active_pair_body_from_entity, classify_oriented_active_pair_contact,
+        OrientedActivePairContactRequest,
     };
-    let mut f = Fixture::new();
     let player_id = f.manager.player().unwrap().id;
     f.isolate_terminal(&[f.owner.entity_id(), player_id]);
     for (id, flags) in [(f.owner.entity_id(), 0x0206_8005), (player_id, 0x0006_8005)] {
@@ -803,6 +793,101 @@ fn player_first_weapon_pair_uses_strict_source_grace_and_real_playing_hull() {
         found,
         "actual model41/model128contact at expired source grace"
     );
+    player_id
+}
+
+/// While a body is possessed the parked craft's 447D70 returns `0x4C20C0`
+/// against a weapon. A weapon born after the craft follows it in the live
+/// list, so the craft is the subject: the weapon's CEF0 is skipped, the
+/// response runs and the pass ends.
+#[v2k_test_support::retail_test]
+fn a_parked_crafts_weapon_pair_ends_the_pass() {
+    use crate::{
+        gameplay_notifications::GameplayNotifications,
+        native_actor_capture::pair::{
+            resolve_native_captor_active_contacts_with_playing, CaptureFeedbackPolicy,
+            NativeCaptorPairOutcome, NativeCaptorPairStage, PlayingPlayerContact,
+        },
+        possession::{Possession, PossessionCustody},
+        specialized_actor_task_production::SpecializedActorTaskScheduler,
+        static_damage::StaticDamageScheduler,
+    };
+    let mut f = Fixture::new();
+    let craft = grenade_on_player(&mut f);
+    let weapon = f.owner.entity_id();
+    let body = f
+        .manager
+        .iter_all()
+        .map(|e| e.id)
+        .find(|&id| id != craft && id != weapon)
+        .unwrap();
+    let RetailRuntimeValue::Known(Some(previous_context)) = f
+        .manager
+        .iter_all()
+        .find(|e| e.id == weapon)
+        .unwrap()
+        .current_behavior_context
+    else {
+        panic!("a context")
+    };
+    let mut scheduler = SpecializedActorTaskScheduler::new();
+    scheduler
+        .register_native_weapon(&f.manager, f.owner)
+        .unwrap();
+    scheduler.possession = Some(PossessionCustody {
+        state: Possession::take_over(craft, body),
+        native_owner: false,
+        previous_context,
+    });
+    let mut hull = crate::player_hull::PlayerHull::default();
+    f.manager.sync_player_hull_collision_state(&hull);
+    let result = resolve_native_captor_active_contacts_with_playing(
+        &mut crate::intro2_contacts::Intro2ContactFrame {
+            entities: &mut f.manager,
+            resources: &mut f.session.cache,
+            world_fx: &mut f.fx,
+            static_damage: &mut StaticDamageScheduler::new(),
+            notifications: &mut GameplayNotifications::new(),
+            retail_tick: 2,
+            actor_tasks: &mut scheduler,
+        },
+        craft,
+        CaptureFeedbackPolicy::Gameplay,
+        Some(PlayingPlayerContact {
+            craft: None,
+            hull: &mut hull,
+            extra_lives: RetailRuntimeValue::Known(3),
+        }),
+    );
+    let NativeCaptorPairOutcome::Resolved { visits } = result else {
+        panic!("{result:?}")
+    };
+    let [visit] = visits.as_slice() else {
+        panic!("{visits:?}")
+    };
+    assert!(matches!(
+        visit.stages.last(),
+        Some(NativeCaptorPairStage::Physical { .. })
+    ));
+    assert!(scheduler.possession_pair_pass_ended);
+    assert!(!crate::class49_death::finished_terminal_hit_authenticates(
+        &f.manager, weapon
+    ));
+}
+
+#[v2k_test_support::retail_test]
+fn player_first_weapon_pair_uses_strict_source_grace_and_real_playing_hull() {
+    use crate::{
+        gameplay_notifications::GameplayNotifications,
+        native_actor_capture::pair::{
+            resolve_native_captor_active_contacts_with_playing, CaptureFeedbackPolicy,
+            NativeCaptorPairOutcome, NativeCaptorPairStage, PlayingPlayerContact,
+        },
+        specialized_actor_task_production::SpecializedActorTaskScheduler,
+        static_damage::StaticDamageScheduler,
+    };
+    let mut f = Fixture::new();
+    let player_id = grenade_on_player(&mut f);
     let mut scheduler = SpecializedActorTaskScheduler::new();
     scheduler
         .register_native_weapon(&f.manager, f.owner)
