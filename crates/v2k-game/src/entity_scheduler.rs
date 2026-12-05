@@ -525,4 +525,53 @@ mod tests {
             RetailRuntimeValue::Known(77)
         );
     }
+
+    /// Lab, world 14 save: Hive `04D40001`'s first visit after the load is
+    /// out of view, draws 0x461A and 0xC637 and waits; the next, once the
+    /// view is published, hands its task 40,000 µs.
+    #[test]
+    fn a_hives_first_visit_after_a_load_waits_and_the_next_carries_both_steps() {
+        let mut hive = known_runtime_state();
+        hive.state_flags_at_0x08 = RetailStateWord::exact(0x0846_E805);
+        let mut rng = 0xFE9B_A374;
+        let mut draws = Vec::new();
+        assert_eq!(
+            hive.advance_common_scheduler_prefix(20_000, &mut || {
+                let sample = crate::retail_rng::retail_random_u16(&mut rng);
+                draws.push(sample);
+                u32::from(sample)
+            }),
+            RetailRuntimeValue::Known(CommonSchedulerPrefixFlow::WaitingAtCallbackGate)
+        );
+        assert_eq!(draws, [0x461A, 0xC637]);
+        assert_eq!(
+            hive.subject_scan_gate_at_0x70,
+            RetailRuntimeValue::Known(20_000)
+        );
+        assert_eq!(
+            hive.callback_scheduler_accumulator_us_at_0x6c,
+            RetailRuntimeValue::Known(20_000)
+        );
+        assert_eq!(
+            hive.recent_relation_elapsed_us_at_0x68,
+            RetailRuntimeValue::Known(0)
+        );
+
+        hive.state_flags_at_0x08 = RetailStateWord::exact(0x0A46_E805);
+        assert_eq!(
+            hive.advance_common_scheduler_prefix(20_000, &mut || unreachable!()),
+            RetailRuntimeValue::Known(CommonSchedulerPrefixFlow::Continue {
+                callback_elapsed_us: 40_000
+            })
+        );
+        assert_eq!(
+            hive.recent_relation_elapsed_us_at_0x68,
+            RetailRuntimeValue::Known(40_000)
+        );
+        assert_eq!(
+            hive.callback_scheduler_accumulator_us_at_0x6c,
+            RetailRuntimeValue::Known(0)
+        );
+        assert_eq!(hive.subject_scan_gate_at_0x70, RetailRuntimeValue::Known(0));
+    }
 }
