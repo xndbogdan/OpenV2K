@@ -195,6 +195,41 @@ fn a_craft_goes_out_under_its_run_table_handle() {
     assert_eq!(pair.guest_world.body_handle(host_copy), Some(0x04FB_0001));
 }
 
+/// `FUN_0044FEB0` sweeps the world before it leaves the session: each local
+/// body's removal goes into the open message in list order, a full message
+/// goes out, and what is left stays unsent.
+#[test]
+fn a_closing_world_sends_only_the_removals_that_fill_a_message() {
+    let mut host = NetworkGame::host("HOSTBOX", "ann", 0, tables()).unwrap();
+    for _ in 0..500 {
+        if host.local_slot() != 0 {
+            break;
+        }
+        host.poll(Instant::now());
+        host.advance_timer(20_000);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(host.local_slot(), 1);
+    let bodies = (1..=300)
+        .map(|id| Entity::unresolved_port_entity(id, EntityKind::Player, 61))
+        .collect();
+    let mut world =
+        EntityManager::from_entities_with_type_metadata_for_test(bodies, metadata(), false);
+    world.adopt_body_slots(crate::body_slots::BodySlots::start());
+    world.rehandle_body_slots(1);
+    let handles: Vec<u32> = (1..=300).map(|id| world.body_handle(id).unwrap()).collect();
+    host.sweep_world(&mut world);
+    let message = host.game_out.take().unwrap();
+    let mut unsent = Vec::new();
+    framing::walk_records(&message, 12, KINDS, |kind, data| {
+        assert_eq!(kind, 8);
+        unsent.push(u32::from_le_bytes(data[..4].try_into().unwrap()));
+        4
+    });
+    assert!(!unsent.is_empty() && unsent.len() < handles.len());
+    assert_eq!(unsent, handles[handles.len() - unsent.len()..]);
+}
+
 /// A copy takes its owner's four models, not its type row's: an arena's
 /// Hives are buildings of that world's style.
 #[test]

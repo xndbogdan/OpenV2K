@@ -6594,6 +6594,12 @@ impl EntityManager {
     /// (types 0 and 1, which the port does not hold) is marked in list
     /// order, and the sweep frees them in that order.
     pub fn retire_body_slots(&mut self) -> Option<crate::body_slots::BodySlots> {
+        self.release_body_slots();
+        self.body_slots.take()
+    }
+
+    /// `FUN_0042E980`'s sweep: every body gives its handle back, in list order.
+    pub fn release_body_slots(&mut self) {
         for id in self
             .entities
             .iter()
@@ -6602,7 +6608,6 @@ impl EntityManager {
         {
             self.body_slots.release(id);
         }
-        self.body_slots.take()
     }
 
     pub fn body_slots(&self) -> Option<&crate::body_slots::BodySlots> {

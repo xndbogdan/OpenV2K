@@ -280,6 +280,27 @@ impl NetworkGame {
         self.session.close();
     }
 
+    /// `FUN_0044FEB0` sweeps the world (`FUN_0042E980`) while the session is
+    /// still open, so each local body's removal goes into the channel's
+    /// message; `FUN_0046BFC0` then leaves without sending what is left of
+    /// it, so only removals that filled a message reach the peers.
+    pub fn close_world(mut self, entities: Option<&mut EntityManager>) {
+        if let Some(entities) = entities {
+            self.sweep_world(entities);
+        }
+        self.close();
+    }
+
+    fn sweep_world(&mut self, entities: &mut EntityManager) {
+        if self.slots.local == 0 {
+            return;
+        }
+        let pending = entities.take_released_body_handles();
+        entities.release_body_slots();
+        let swept = entities.take_released_body_handles();
+        self.send_removals(pending.into_iter().chain(swept));
+    }
+
     /// The receive thread (`FUN_0046C570`): system messages update the slot
     /// table and flags at once, session records apply at once, game
     /// messages wait in the ring for the frame's drain.
@@ -467,26 +488,31 @@ impl NetworkGame {
         departed
     }
 
+    /// Each freed handle leaves the table; a local body's sends its removal
+    /// (kind 8), a peer's nothing.
+    fn send_removals(&mut self, freed: impl IntoIterator<Item = u32>) {
+        for handle in freed {
+            if let Some(id) = self.handles.lookup(handle) {
+                self.local.remove(&id);
+                self.peers.remove(&id);
+            }
+            self.handles.free(handle);
+            if handles::slot_of(handle) == self.slots.local {
+                self.send(GameRecord::Removed(handle));
+            }
+        }
+    }
+
     /// The run's table names every body (`FUN_004104B0`): each local body
     /// takes its handle from there, and a new one sends its whole record
     /// first. Each handle the sweep freed since (`FUN_004149F0`) leaves, in
     /// the order freed; a local body's sends its removal (kind 8), a peer's
     /// nothing (a power-up picked up here).
     fn assign_handles(&mut self, entities: &mut EntityManager) {
-        let slot = self.slots.local;
-        if slot == 0 {
+        if self.slots.local == 0 {
             return;
         }
-        for handle in entities.take_released_body_handles() {
-            if let Some(id) = self.handles.lookup(handle) {
-                self.local.remove(&id);
-                self.peers.remove(&id);
-            }
-            self.handles.free(handle);
-            if handles::slot_of(handle) == slot {
-                self.send(GameRecord::Removed(handle));
-            }
-        }
+        self.send_removals(entities.take_released_body_handles());
         for id in entities.network_local_ids() {
             let Some(handle) = entities.body_handle(id) else {
                 continue;

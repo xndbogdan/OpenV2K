@@ -4929,7 +4929,7 @@ fn run_game(
                 network_pause = None;
                 let session_closed = network_game.is_some();
                 if let Some(net) = network_game.take() {
-                    net.close();
+                    net.close_world(entity_manager.as_mut());
                     world_fx.set_network_sends(false);
                     world_fx.set_network_client(false);
                     session.cache.set_network_cell_journal(None);
