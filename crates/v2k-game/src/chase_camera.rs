@@ -118,13 +118,17 @@ pub struct ChaseCameraState {
     focus: SpringPoint,
     eye: SpringPoint,
     initialized: bool,
+    /// `FUN_0040F3A0` has run, so its view words exist; `FUN_0040F390`
+    /// leaves them.
+    stepped: bool,
 }
 
 impl ChaseCameraState {
     /// Retail FUN_0040F390: clear both springs' initialized flags so the next
-    /// update starts them on their targets.
+    /// update starts them on their targets. It writes nothing else: the
+    /// springs and the view words stay as the last update left them.
     pub fn reset(&mut self) {
-        *self = Self::default();
+        self.initialized = false;
     }
 
     /// Current signed-8.8 position of retail's first camera spring
@@ -151,7 +155,7 @@ impl ChaseCameraState {
     /// reconstructing them from the floating-point presentation pose loses
     /// the two integer transform stages used by 46D610 and 199B0.
     pub fn native_viewport(&self) -> Option<NativeWorldViewport> {
-        self.initialized
+        self.stepped
             .then(|| native_viewport_from_spring_points(self.eye.position, self.focus.position))
     }
 
@@ -172,9 +176,17 @@ impl ChaseCameraState {
         );
 
         if !self.initialized {
-            self.focus.position = targets.focus;
-            self.eye.position = targets.eye;
+            // F3A0 zeroes each spring before placing it on its target.
+            self.focus = SpringPoint {
+                position: targets.focus,
+                velocity: [0; 3],
+            };
+            self.eye = SpringPoint {
+                position: targets.eye,
+                velocity: [0; 3],
+            };
             self.initialized = true;
+            self.stepped = true;
         }
 
         // FUN_0040F3A0 receives microseconds shifted into its signed-Q31 time
@@ -962,13 +974,18 @@ mod tests {
     }
 
     #[test]
-    fn reset_camera_has_no_native_viewport_until_authentic_initialization() {
+    fn a_reset_keeps_the_last_view_until_the_next_update() {
         let mut camera = ChaseCameraState::default();
         assert_eq!(camera.native_viewport(), None);
         camera.update(identity_target([0.0, 0.0, 0.0], 0), None, 16_667);
-        assert!(camera.native_viewport().is_some());
+        let view = camera.native_viewport();
+        assert!(view.is_some());
+        // 0040F390 zeroes only 004DAF40 and 004DAF6C, the two springs'
+        // initialized words: Intro2's tick-2 snap renders this view.
+        let focus = camera.focus_position_raw();
         camera.reset();
-        assert_eq!(camera.native_viewport(), None);
+        assert_eq!(camera.native_viewport(), view);
+        assert_eq!(camera.focus_position_raw(), focus);
     }
 
     #[test]
@@ -1271,6 +1288,7 @@ mod tests {
                     velocity: words(&before, 9),
                 },
                 initialized: true,
+                stepped: true,
             };
             camera.update(
                 ChaseCameraTarget {
