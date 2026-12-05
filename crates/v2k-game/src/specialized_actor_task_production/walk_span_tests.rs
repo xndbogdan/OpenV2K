@@ -1,5 +1,6 @@
 //! A walk stopped at a body for the frame's own visit, then resumed, visits
-//! every owner once in live order, as one uninterrupted `FUN_00413500` does.
+//! every owner once in live order, as one uninterrupted `FUN_00413500` does;
+//! a body without an owner still gets its `FUN_00412DA0` visit's tail.
 
 use super::*;
 use crate::{
@@ -121,4 +122,50 @@ fn a_walk_stopped_mid_list_and_resumed_matches_one_pass() {
         assert_eq!(poses(&split), poses(&whole), "tick {t}");
     }
     assert!(visited > 60, "the world's owners ran");
+}
+
+/// 12DA0's tail runs master motion only on the callback's zero result. With
+/// no port callback, only a disabled one (bit 0x20000 clear) gives it.
+#[v2k_test_support::retail_test]
+fn an_ownerless_visit_moves_its_body_only_when_the_callback_is_disabled() {
+    use crate::entity_collision_state::RetailStateWord;
+    let (mut session, mut manager, mut fx) = crate::native_type28::tests::fixture(30);
+    let ids: Vec<u32> = manager.retail_live_order_ids().collect();
+    for &id in &ids {
+        manager
+            .entity_mut(id)
+            .unwrap()
+            .collision
+            .zero_scheduler_words_in_view();
+    }
+    let (disabled, enabled) = (ids[ids.len() - 2], ids[ids.len() - 1]);
+    let mut before = Vec::new();
+    for (id, state) in [(disabled, 0x0204_0000), (enabled, 0x0206_0000)] {
+        let entity = manager.entity_mut(id).unwrap();
+        entity.collision.state_flags_at_0x08 = RetailStateWord::exact(state);
+        entity.set_velocity_raw([256, 0, -512]);
+        before.push(entity.position_raw());
+    }
+    let mut damage = StaticDamageScheduler::new();
+    let mut tally = crate::world_complete_results::WorldCompleteTally::default();
+    // Production frames always bring the Hive context, so the walk runs.
+    let mut walk = frame(&mut session.cache, &mut fx, &mut damage, 1);
+    walk.hive_components = Some(hive::HiveComponentProductionContext {
+        world_complete_tally: &mut tally,
+    });
+    SpecializedActorTaskScheduler::new().tick(
+        &mut manager,
+        walk,
+        &mut GameplayNotifications::new(),
+    );
+    let moved = manager.entity_mut(disabled).unwrap();
+    // 20,000 >> 5 = 625 per velocity unit, >> 15.
+    let [x, y, z] = before[0];
+    assert_eq!(moved.position_raw(), [x + 4, y, z - 10]);
+    assert_eq!(
+        moved.collision.state_flags_at_0x08.masked(0x20),
+        RetailRuntimeValue::Known(0x20)
+    );
+    let held = manager.entity_mut(enabled).unwrap();
+    assert_eq!(held.position_raw(), before[1]);
 }

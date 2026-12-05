@@ -51,7 +51,10 @@ use crate::entity::EntityManager;
 use crate::entity_collision_state::RetailRuntimeValue;
 #[cfg(test)]
 use crate::entity_scheduler::SCHEDULER_RANDOM_WAIT_DISABLED_STATE_BIT;
-use crate::entity_scheduler::{commit_common_scheduler_post_callback, CommonSchedulerPrefixFlow};
+use crate::entity_scheduler::{
+    commit_common_scheduler_post_callback, CommonSchedulerPrefixFlow,
+    COMMON_SCHEDULER_CALLBACK_ENABLED_STATE_BIT,
+};
 use crate::entity_view_detail::RetailViewDetailContext;
 use crate::factory_arrival_production::{
     apply_queued_arrival, tick_level_one_factory_arrival_owner, LevelOneFactoryArrivalFrame,
@@ -5615,9 +5618,22 @@ impl SpecializedActorTaskScheduler {
                 );
             }
             if ownerless {
-                // The visit's tail clears +0xB2 after its callbacks.
+                // The visit's tail: +0xB2, then 44C920's sound follow, then
+                // master motion, which needs the callback's zero result: only
+                // a disabled callback gives one without a port callback.
                 if let Some(entity) = manager.entity_mut(entity_id) {
                     commit_common_scheduler_post_callback(&mut entity.collision);
+                    crate::entity_positional_audio::publish_constructor_sound_follow_position(
+                        entity,
+                    );
+                    if entity
+                        .collision
+                        .state_flags_at_0x08
+                        .masked(COMMON_SCHEDULER_CALLBACK_ENABLED_STATE_BIT)
+                        == RetailRuntimeValue::Known(0)
+                    {
+                        crate::entity::commit_known_common_master_motion(entity, visit_elapsed_us);
+                    }
                 }
                 continue;
             }
