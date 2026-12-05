@@ -203,7 +203,10 @@ callback zero, and route rejection return pointer-distinct retail singletons
 `0x004BE118`, `0x004BE120`, `0x004BE128`, and `0x004BE130` with tags `0x9C01`,
 `0x9C01`, `0x9C00`, and `0x9C01`. A nonzero reached-callback result propagates
 unchanged from `403CE0` into the generic scheduler, not automatically out of
-the actor owner. A surviving wrapper reads result-object `+0x04`: `0x9C00`
+the actor owner. The reached callback is the task block's `+0x10`
+(`40D7A0`), which itself calls the style's `+04` (`C690` for `4C7B70`), so
+the behaviour reselects inside the callback (`403DF9`); `01120` then discards
+the retired task's result. A surviving wrapper reads result-object `+0x04`: `0x9C00`
 selects style `+0x04`, `0x9C01` selects style `+0x00`, and `0x9C02` is consumed;
 all other tags propagate the original object. Owner callback admission uses
 state bit `0x1000`, with the exact absent/suppressed fallthrough distinctions
