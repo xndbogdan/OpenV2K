@@ -44,7 +44,10 @@ use crate::{
         target_prelude::CommonMoverTrackedTargetSnapshot,
         type9::OrdinaryType9Topology,
         type9_attitude::{Type9BodyBasis, TERRAIN_ATTITUDE_EFFECTIVE_FLAG},
-        type9_tail::ORDINARY_TYPE9_EFFECTIVE_ENVIRONMENT_FLAGS,
+        type9_tail::{
+            plan_common_master_motion, COMMON_MASTER_MOTION_REQUIRED_STATE_MASK,
+            ORDINARY_TYPE9_EFFECTIVE_ENVIRONMENT_FLAGS,
+        },
         type9_transaction::{OrdinaryType9FrameLease, OrdinaryType9TransactionId},
         SubAPropulsionRuntime,
     },
@@ -61,8 +64,8 @@ use crate::{
         REMOTE_OWNED_STATE_BIT,
     },
     entity_scheduler::{
-        commit_common_scheduler_prefix, common_scheduler_callback_mass,
-        plan_common_scheduler_prefix, CommonSchedulerPrefixFlow,
+        commit_common_scheduler_post_callback, commit_common_scheduler_prefix,
+        common_scheduler_callback_mass, plan_common_scheduler_prefix, CommonSchedulerPrefixFlow,
         COMMON_SCHEDULER_CALLBACK_ENABLED_STATE_BIT, SCHEDULER_RANDOM_WAIT_DISABLED_STATE_BIT,
     },
     go_to_job::GoToJobTaskSpec,
@@ -1032,7 +1035,6 @@ pub enum OrdinaryType9WanderProductionBlock {
     PhysicalBodyBasisUnavailable,
     BehaviorContextUnavailable,
     RemoteSchedulerOwnerUnsupported,
-    SchedulerCallbackDisabled,
     NormalSchedulerOwnerStateUnresolved,
     CallbackMassUnavailable,
     SchedulerModeUnresolved,
@@ -1056,6 +1058,11 @@ pub enum OrdinaryType9WanderProductionBlock {
 pub enum OrdinaryType9WanderProductionOutcome {
     SchedulerWaiting {
         entity_id: u32,
+    },
+    /// `0x20000` clear: the prefix, the `+0xB2` clear and the motion tail.
+    CallbackDisabled {
+        entity_id: u32,
+        callback_elapsed_micros: u32,
     },
     PostBasisTailPending {
         entity_id: u32,
@@ -1124,6 +1131,7 @@ impl OrdinaryType9WanderProductionOutcome {
     pub const fn entity_id(&self) -> u32 {
         match self {
             Self::SchedulerWaiting { entity_id }
+            | Self::CallbackDisabled { entity_id, .. }
             | Self::PostBasisTailPending { entity_id, .. }
             | Self::RootWanderPublished { entity_id, .. }
             | Self::RootInitializerFallbackPublished { entity_id, .. }
@@ -1178,25 +1186,63 @@ pub enum OrdinaryType9WanderAdapterError {
     },
 }
 
+/// Whether `FUN_00412DA0` will run the callback (`0x20000`). A disabled
+/// visit needs the master-motion bits its tail rereads.
 fn preflight_normal_scheduler_owner(
     collision: &EntityCollisionRuntimeState,
-) -> Result<(), OrdinaryType9WanderProductionBlock> {
-    match collision
-        .state_flags_at_0x08
-        .masked(REMOTE_OWNED_STATE_BIT | COMMON_SCHEDULER_CALLBACK_ENABLED_STATE_BIT)
-    {
+) -> Result<bool, OrdinaryType9WanderProductionBlock> {
+    let state = collision.state_flags_at_0x08;
+    match state.masked(REMOTE_OWNED_STATE_BIT | COMMON_SCHEDULER_CALLBACK_ENABLED_STATE_BIT) {
         RetailRuntimeValue::Known(bits) if bits & REMOTE_OWNED_STATE_BIT != 0 => {
             Err(OrdinaryType9WanderProductionBlock::RemoteSchedulerOwnerUnsupported)
         }
         RetailRuntimeValue::Known(bits)
-            if bits & COMMON_SCHEDULER_CALLBACK_ENABLED_STATE_BIT == 0 =>
+            if bits & COMMON_SCHEDULER_CALLBACK_ENABLED_STATE_BIT == 0
+                && matches!(
+                    state.masked(COMMON_MASTER_MOTION_REQUIRED_STATE_MASK),
+                    RetailRuntimeValue::Unresolved
+                ) =>
         {
-            Err(OrdinaryType9WanderProductionBlock::SchedulerCallbackDisabled)
+            Err(OrdinaryType9WanderProductionBlock::NormalSchedulerOwnerStateUnresolved)
         }
-        RetailRuntimeValue::Known(_) => Ok(()),
+        RetailRuntimeValue::Known(bits) => {
+            Ok(bits & COMMON_SCHEDULER_CALLBACK_ENABLED_STATE_BIT != 0)
+        }
         RetailRuntimeValue::Unresolved => {
             Err(OrdinaryType9WanderProductionBlock::NormalSchedulerOwnerStateUnresolved)
         }
+    }
+}
+
+/// `FUN_00412DA0` with `0x20000` clear: after the scheduler prefix it skips
+/// the callback mass, the tasks and the environment, clears `+0xB2` and runs
+/// the master-motion tail.
+fn callback_disabled_visit(
+    owner: OrdinaryType9WanderProductionOwner,
+    entity: &mut Entity,
+    callback_elapsed_micros: u32,
+) -> OrdinaryType9WanderOwnerTick {
+    let RetailRuntimeValue::Known(bits) = entity
+        .collision
+        .state_flags_at_0x08
+        .masked(COMMON_MASTER_MOTION_REQUIRED_STATE_MASK)
+    else {
+        unreachable!("the preflight resolved the master-motion bits");
+    };
+    let motion = plan_common_master_motion(
+        entity.position_raw(),
+        entity.velocity_raw(),
+        bits,
+        callback_elapsed_micros,
+    );
+    commit_common_scheduler_post_callback(&mut entity.collision);
+    crate::entity::commit_common_master_motion(entity, motion);
+    OrdinaryType9WanderOwnerTick {
+        outcome: OrdinaryType9WanderProductionOutcome::CallbackDisabled {
+            entity_id: entity.id,
+            callback_elapsed_micros,
+        },
+        retained_owner: Some(owner),
     }
 }
 
@@ -1909,9 +1955,10 @@ fn tick_wander_published_attract_followup(
     if !post_task_owner_authority_authenticates(&owner, entity) {
         return dropped(entity_id, post_task_authority_mismatch(&owner));
     }
-    if let Err(reason) = preflight_normal_scheduler_owner(&entity.collision) {
-        return blocked(owner, reason);
-    }
+    let callback_enabled = match preflight_normal_scheduler_owner(&entity.collision) {
+        Ok(enabled) => enabled,
+        Err(reason) => return blocked(owner, reason),
+    };
     apply_fresh_level1_ordinary_type9_first_scheduler_state(&mut entity.collision);
     let scheduler_mode = match entity
         .collision
@@ -1927,7 +1974,7 @@ fn tick_wander_published_attract_followup(
             )
         }
     };
-    let callback_mass_before_prefix = if scheduler_mode == 0 {
+    let callback_mass_before_prefix = if callback_enabled && scheduler_mode == 0 {
         match common_scheduler_callback_mass(
             LEVEL_ONE_TYPE9_MASS_RAW,
             entity.collision.animation_offset_at_0xb2,
@@ -1967,6 +2014,9 @@ fn tick_wander_published_attract_followup(
             callback_elapsed_us,
         } => callback_elapsed_us,
     };
+    if !callback_enabled {
+        return callback_disabled_visit(owner, entity, callback_elapsed_micros);
+    }
     let callback_mass_raw = match callback_mass_before_prefix {
         Some(value) => value,
         None => match common_scheduler_callback_mass(
@@ -2282,9 +2332,10 @@ fn tick_wander_published_target_route(
             OrdinaryType9WanderProductionDrop::RootPublicationMismatch,
         );
     }
-    if let Err(reason) = preflight_normal_scheduler_owner(&entity.collision) {
-        return blocked(owner, reason);
-    }
+    let callback_enabled = match preflight_normal_scheduler_owner(&entity.collision) {
+        Ok(enabled) => enabled,
+        Err(reason) => return blocked(owner, reason),
+    };
     apply_fresh_level1_ordinary_type9_first_scheduler_state(&mut entity.collision);
     let expected_actor_common_axis_descriptor = metadata
         .initializer
@@ -2305,7 +2356,7 @@ fn tick_wander_published_target_route(
             )
         }
     };
-    let callback_mass_before_prefix = if scheduler_mode == 0 {
+    let callback_mass_before_prefix = if callback_enabled && scheduler_mode == 0 {
         match common_scheduler_callback_mass(
             LEVEL_ONE_TYPE9_MASS_RAW,
             entity.collision.animation_offset_at_0xb2,
@@ -2342,6 +2393,9 @@ fn tick_wander_published_target_route(
             callback_elapsed_us,
         } => callback_elapsed_us,
     };
+    if !callback_enabled {
+        return callback_disabled_visit(owner, entity, callback_elapsed_micros);
+    }
     let callback_mass = match callback_mass_before_prefix {
         Some(value) => value,
         None => match common_scheduler_callback_mass(
@@ -3825,9 +3879,10 @@ fn tick_ordinary_type9_wander_owner_with_random_and_all_allocators(
     if !owner.task_authority.authenticates_retained_entity(entity) {
         return dropped(entity_id, post_task_authority_mismatch(&owner));
     }
-    if let Err(reason) = preflight_normal_scheduler_owner(&entity.collision) {
-        return blocked(owner, reason);
-    }
+    let callback_enabled = match preflight_normal_scheduler_owner(&entity.collision) {
+        Ok(enabled) => enabled,
+        Err(reason) => return blocked(owner, reason),
+    };
     apply_fresh_level1_ordinary_type9_first_scheduler_state(&mut entity.collision);
     let scheduler_mode = match entity
         .collision
@@ -3843,7 +3898,7 @@ fn tick_ordinary_type9_wander_owner_with_random_and_all_allocators(
             )
         }
     };
-    let callback_mass_before_prefix = if scheduler_mode == 0 {
+    let callback_mass_before_prefix = if callback_enabled && scheduler_mode == 0 {
         match common_scheduler_callback_mass(
             LEVEL_ONE_TYPE9_MASS_RAW,
             entity.collision.animation_offset_at_0xb2,
@@ -3887,6 +3942,9 @@ fn tick_ordinary_type9_wander_owner_with_random_and_all_allocators(
             callback_elapsed_us,
         } => callback_elapsed_us,
     };
+    if !callback_enabled {
+        return callback_disabled_visit(owner, entity, callback_elapsed_micros);
+    }
     let callback_mass_raw = match callback_mass_before_prefix {
         Some(value) => value,
         None => match common_scheduler_callback_mass(
@@ -12434,6 +12492,74 @@ mod tests {
             tick.retained_owner.unwrap().state(),
             OrdinaryType9WanderProductionState::Active
         );
+    }
+
+    /// `0x20000` clear: 12DA0 skips the callback's mass, tasks and every
+    /// callback dependency, clears `+0xB2` and still moves the body.
+    #[test]
+    fn disabled_callback_clears_b2_and_runs_only_the_motion_tail() {
+        let (mut manager, owner, entity_id) = production_owner_fixture();
+        let entity = manager.entity_mut_for_test(entity_id).unwrap();
+        entity.collision.state_flags_at_0x08.overwrite(
+            COMMON_SCHEDULER_CALLBACK_ENABLED_STATE_BIT | SCHEDULER_RANDOM_WAIT_DISABLED_STATE_BIT,
+            SCHEDULER_RANDOM_WAIT_DISABLED_STATE_BIT,
+        );
+        entity.collision.animation_offset_at_0xb2 = RetailRuntimeValue::Known(7);
+        entity.actor_animation_runtime = RetailRuntimeValue::Unresolved;
+        entity.sub_a_propulsion_runtime = RetailRuntimeValue::Unresolved;
+        entity.physical_body_basis_q31 = RetailRuntimeValue::Unresolved;
+        entity.set_velocity_raw([64, 0, -32]);
+        let tasks_before = format!(
+            "{:?}",
+            ActorTaskSlot::IN_RETAIL_TICK_ORDER.map(|slot| entity.actor_task_state(slot))
+        );
+        let RetailRuntimeValue::Known(bits) = entity
+            .collision
+            .state_flags_at_0x08
+            .masked(COMMON_MASTER_MOTION_REQUIRED_STATE_MASK)
+        else {
+            panic!("the fixture's state word is known");
+        };
+        let resources = ResourceCache::new(Vec::new());
+        let expected = plan_common_master_motion(
+            entity.position_raw(),
+            entity.velocity_raw(),
+            bits,
+            frame(&resources).elapsed_micros,
+        );
+        let mut world_fx = WorldFx::new();
+
+        let tick = tick_ordinary_type9_wander_owner_with_random(
+            &mut manager,
+            owner,
+            frame(&resources),
+            &mut world_fx,
+            |_| panic!("a disabled visit with the waits off draws nothing"),
+        );
+
+        assert!(matches!(
+            tick.outcome,
+            OrdinaryType9WanderProductionOutcome::CallbackDisabled { .. }
+        ));
+        assert!(tick.retained_owner.is_some());
+        let entity = manager
+            .iter_all()
+            .find(|entity| entity.id == entity_id)
+            .unwrap();
+        assert_eq!(
+            entity.collision.animation_offset_at_0xb2,
+            RetailRuntimeValue::Known(0)
+        );
+        assert_eq!(
+            format!(
+                "{:?}",
+                ActorTaskSlot::IN_RETAIL_TICK_ORDER.map(|slot| entity.actor_task_state(slot))
+            ),
+            tasks_before
+        );
+        if expected.active {
+            assert_eq!(entity.position_raw(), expected.position_after_raw);
+        }
     }
 
     #[test]
