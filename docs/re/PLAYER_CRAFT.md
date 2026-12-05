@@ -1633,10 +1633,12 @@ at `0x450286`, after every tick, `FUN_00443260` -> `FUN_00443440` copies the
 craft's position, velocity, attitude and hull into controller `+0x74`..`+0x8C`,
 the wreck's too, until the expiry tick's sweep frees it (the lab's Level 1
 craft killed at pass 1119 respawns at 1269 from its pass-1268 pose,
-(19708, -646, 14383)). `FUN_00443560` then gives the body the checkpoint's
-pose, the craft's pose as the world was entered, before the arrival lift
-(Level 1: (19712, -500, 14848) at rest; world 18 reached by Skip to World:
-(19708, -604, 13935) moving at (2, 10, -129)). It is not the session's own
+(19708, -646, 14383)); the record carries that pose's velocity and attitude
+too, which `FUN_004104B0` copies before the constructor. `FUN_00443560` then
+gives the body the checkpoint's pose, the craft's pose as the world was
+entered, before the arrival lift (Level 1: (19712, -500, 14848) at rest; world
+18 reached by Skip to World: (19708, -604, 13935) moving at (2, 10, -129),
+pitch 251, roll -12). It is not the session's own
 `+0x38`, which `0x451800` saves after the lift. `FUN_00451C00` then clears and
 recomputes both surface bits there (`0x451C4C`, `0x451CC3`) and lifts the body
 0x200 above the ground. What the constructor took from the stored cell stays:
@@ -1644,7 +1646,18 @@ its terrain type's infected-model bit (`0x2000`). A network re-entry draws its
 arrival (`0x451B44` X, `0x451B4D` Z) after the body's construction words and
 replaces only the checkpoint's position (the same lab with the network flag
 `004F741C` forced for the respawn tick). The port keeps both poses and does
-the same.
+the same, and gives the craft's own pitch and roll words the new body's.
+
+The new body is at the tail of the live list, so its terrain, water and
+static phases (`FUN_00411AD0`) come at its place there. A retail lab respawn
+on world 18 (an Extra Life from the Repairs cheat, Skip to World, then
+LSHIFT+D) re-enters at (19708, -210, 13935) moving at (2, 10, -129), pitch 251,
+roll -12, and its first tick sets the above-surface bit (`0x400000`). The
+port's respawn there comes one frame late: a death landing before the craft's
+visit in its frame (LSHIFT+D's does, from the key callbacks) starts the port's
+wreck clock on the next visit, where retail's visit charges it in the same
+frame. With its clock charged in that frame, a port run matches the lab's
+respawn tick for tick (position, velocity, pitch and roll).
 
 `FUN_00451C00` runs whole there, as at a world's load. Its hold is the
 controller's last packing: `FUN_00443260` packs only while a body exists, and

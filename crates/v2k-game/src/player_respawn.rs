@@ -120,6 +120,12 @@ pub fn rebuild_player_at_stored_pose(
         terrain,
         Some(retail_tick),
     );
+    // The record carries the stored velocity and attitude too, and
+    // FUN_004104B0 copies them before the constructor.
+    let player = manager.player_mut().expect("placed");
+    player.set_motion_raw(stored.position_raw, stored.velocity_raw);
+    player.set_rotation_heading_pitch_roll_raw(stored.rotation_raw);
+    player.apply_d720_euler_body_basis();
     manager
         .construct_player_propulsion(world_fx)
         .map_err(RespawnRefused::Propulsion)

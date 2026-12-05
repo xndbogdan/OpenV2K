@@ -11,7 +11,9 @@ use v2k_game::{
     entity_collision_state::{RetailRuntimeValue, ACTIVE_MODEL_SLOT_HIGH_STATE_BIT},
     gameplay_notifications::GameplayNotifications,
     player_hull::PlayerHull,
-    player_respawn::{respawn_player_at_entry, CraftPose, RespawnRefused},
+    player_respawn::{
+        rebuild_player_at_stored_pose, respawn_player_at_entry, CraftPose, RespawnRefused,
+    },
     power_up_contact::PlayerCampaignProgress,
     session::GameSession,
     specialized_actor_task_production::SpecializedActorTaskScheduler,
@@ -246,6 +248,43 @@ fn spare_craft_respawns_at_entry_and_costs_a_life() {
         Err(RespawnRefused::NoSpareCraft)
     ));
     assert_eq!(manager.player().unwrap().id, kept, "no life, no new craft");
+}
+
+/// `FUN_004438A0`'s record carries the stored velocity and attitude, which
+/// `FUN_004104B0` copies before the constructor; `FUN_00443560` replaces
+/// them with the entry pose afterwards.
+#[v2k_test_support::retail_test]
+fn the_new_craft_is_built_moving_at_the_stored_pose() {
+    let dir = v2k_test_support::retail_dir();
+    let mut session = GameSession::init(&dir).unwrap();
+    session.load_auxiliary_ovl(3, 1).unwrap();
+    session.load_level_by_id(14, 1).unwrap();
+    let metadata: Vec<_> = (0..session.cache.global_entity_model_table().len())
+        .map(|id| {
+            EntityTypeRuntimeMetadata::from_section12(session.cache.global_entity_type(id).unwrap())
+        })
+        .collect();
+    let mut manager = world(&session, &metadata);
+    let stored = CraftPose {
+        position_raw: [3_000, -700, 4_000],
+        velocity_raw: [5, -7, 9],
+        rotation_raw: [0x4000, 375, 149],
+    };
+    rebuild_player_at_stored_pose(
+        &mut manager,
+        metadata.get(46),
+        stored,
+        session.cache.terrain(),
+        &mut WorldFx::new(),
+        0,
+    )
+    .unwrap();
+    let player = manager.player().unwrap();
+    assert_eq!(player.velocity_raw(), stored.velocity_raw);
+    assert_eq!(
+        player.rotation_heading_pitch_roll_raw(),
+        stored.rotation_raw
+    );
 }
 
 /// World 22 is world style 6. The craft dies carrying its ballast: the

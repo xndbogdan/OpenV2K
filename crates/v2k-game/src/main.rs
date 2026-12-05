@@ -11296,10 +11296,10 @@ fn run_game(
                     }
                     'subject: {
                         // The craft's own terrain, water and static phases
-                        // (FUN_00411AD0), before its pairs.
+                        // (FUN_00411AD0), before its pairs, at its own place in
+                        // the walk (a respawned craft is at the tail).
                         if let Some((mut update, channels)) = craft_contacts
-                            .take()
-                            .filter(|_| em.player().is_some_and(|player| player.id == id))
+                            .take_if(|_| em.player().is_some_and(|player| player.id == id))
                         {
                             // 11AD0 takes the entry model and eligibility here and
                             // retains them through all terrain/water/static suffixes,
@@ -12671,6 +12671,7 @@ fn run_game(
                                 if let Err(error) = reentry {
                                     eprintln!("Network re-entry blocked: {error:?}");
                                 }
+                                restore_craft_attitude_from_body(&mut player_craft, em);
                             } else {
                                 eprintln!("Network re-entry blocked: no stored pose or hold");
                             }
@@ -12777,6 +12778,7 @@ fn run_game(
                                 player_craft.hover_physics(),
                                 hover_target,
                             );
+                            restore_craft_attitude_from_body(&mut player_craft, em);
                             player_hull = player_hull.campaign_world_replacement(
                                 session
                                     .cache
@@ -13667,6 +13669,18 @@ fn run_game(
     }
     log!("Exiting.");
     Ok(())
+}
+
+/// A respawned craft's pitch and roll words: `FUN_00443560` gives the new
+/// body the entry pose's attitude, and the craft's words drive its motion.
+fn restore_craft_attitude_from_body(
+    craft: &mut PlayerCraft,
+    manager: &v2k_game::entity::EntityManager,
+) {
+    if let Some(player) = manager.player() {
+        let [_, pitch, roll] = player.rotation_heading_pitch_roll_raw();
+        craft.restore_body_angle_words([pitch, roll]);
+    }
 }
 
 /// `--snapshot`/`--snapshot-at`: the last presented frame as a PNG.
