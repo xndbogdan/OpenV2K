@@ -3730,6 +3730,91 @@ fn run_game(
                 }
             }};
         }
+        // FUN_004530D0's glide frame: the world under the class-1 proxy,
+        // then Klaus's cover and the full-frame sprite over it.
+        macro_rules! draw_world_start_glide {
+            ($em:expr, $native_viewport:expr, $sprite:expr) => {{
+                let em = $em;
+                draw_gameplay_world(
+                    &mut *renderer,
+                    GameplayWorldFrame {
+                        state: GameplayWorldState::Live(WeaponBirthEnv {
+                            cache: &mut session.cache,
+                            static_damage: &mut static_damage,
+                            notifications: &mut gameplay_notifications,
+                            player_hull: &mut player_hull,
+                            extra_lives: RetailRuntimeValue::Known(
+                                player_campaign_progress.extra_lives(),
+                            ),
+                        }),
+                        face_colors: &face_colors,
+                        em,
+                        camera: &camera,
+                        camera_mode: GameplayWorldCameraMode::RetailChase,
+                        native_viewport: $native_viewport,
+                        world_projection: Some(world_projection),
+                        sky: sky_background.as_ref(),
+                        terrain_frames: terrain_frames.as_ref(),
+                        terrain_lights: &mut terrain_lights,
+                        world_fx: &mut world_fx,
+                        explosion_lights: &[],
+                        static_explosion_lights: &[],
+                        abort_frame: None,
+                        specialized_actor_tasks: &mut specialized_actor_tasks,
+                        pending_player_shots: &mut pending_player_shots,
+                        mind_control_lock: &mut mind_control_lock,
+                        mind_ball: mind_ball.as_ref(),
+                        mind_ball_spin: &mut mind_ball_spin,
+                        frame_us: 0,
+                        entity_weapon_error_reported: &mut native_entity_weapon_error_reported,
+                        player_craft: &player_craft,
+                        player_shield: GameplayWorldShield::Live(&mut player_shield),
+                        particles: GameplayWorldParticles::Live,
+                        player_death: &player_death,
+                        player_model_id,
+                        retail_tick,
+                        elapsed_micros,
+                        targetter: GameplayWorldTargetter {
+                            runtime: &mut targetter,
+                            enabled: config.targetter,
+                        },
+                    },
+                );
+                if let Some(shell) = post_intro_world_cover.as_mut() {
+                    draw_klaus_handoff_overlay(
+                        &mut *renderer,
+                        KlausHandoffFrame {
+                            shell,
+                            cache: &session.cache,
+                            colors: &face_colors,
+                            retail_tick,
+                        },
+                    );
+                    if $sprite.is_some() {
+                        renderer.begin_scene(RenderScene::Menu);
+                    }
+                    if shell.take_transition_ready() {
+                        post_intro_world_cover = None;
+                    }
+                }
+                if let Some(command) = $sprite.as_ref() {
+                    draw_prepared_full_frame_sprite_command(&mut *renderer, command);
+                }
+                play_world_audio(
+                    WorldAudioFrame {
+                        cache: &session.cache,
+                        entities: em,
+                        camera: &camera,
+                        elapsed_micros,
+                        positional_masked: window_suspended || !config.sound_enabled,
+                    },
+                    &mut world_fx,
+                    &mut sound_manager,
+                    &mut entity_positional_audio,
+                );
+                renderer.present();
+            }};
+        }
         let menu_is_paused = matches!(&state, GameState::Paused { .. });
         match &mut state {
             GameState::Intro => {
@@ -6586,7 +6671,24 @@ fn run_game(
                             if glide.visit(player_raw, elapsed_micros)
                                 == v2k_game::world_start_glide::GlideVisit::Stepped
                             {
+                                // The load pass also draws that visit's frame:
+                                // retail's terrain advances the infection
+                                // animation (433530) twice in it.
+                                let native_viewport = glide.camera.native_viewport();
                                 world_start_glide = Some(glide);
+                                let prepared_full_frame_sprite = prepare_full_frame_sprite_command(
+                                    &*renderer,
+                                    &session.cache,
+                                    &mut main_base_level_abort.outer_frame_sequence,
+                                );
+                                let em = entity_manager
+                                    .as_mut()
+                                    .expect("loaded world entity manager");
+                                draw_world_start_glide!(
+                                    em,
+                                    native_viewport,
+                                    prepared_full_frame_sprite
+                                );
                             } else {
                                 glide_first_play_proxy = Some(glide.camera.position_raw());
                                 class1_proxy = glide.camera.clone();
@@ -7599,84 +7701,7 @@ fn run_game(
                         continue;
                     }
                     let native_viewport = glide.camera.native_viewport();
-                    draw_gameplay_world(
-                        &mut *renderer,
-                        GameplayWorldFrame {
-                            state: GameplayWorldState::Live(WeaponBirthEnv {
-                                cache: &mut session.cache,
-                                static_damage: &mut static_damage,
-                                notifications: &mut gameplay_notifications,
-                                player_hull: &mut player_hull,
-                                extra_lives: RetailRuntimeValue::Known(
-                                    player_campaign_progress.extra_lives(),
-                                ),
-                            }),
-                            face_colors: &face_colors,
-                            em,
-                            camera: &camera,
-                            camera_mode: GameplayWorldCameraMode::RetailChase,
-                            native_viewport,
-                            world_projection: Some(world_projection),
-                            sky: sky_background.as_ref(),
-                            terrain_frames: terrain_frames.as_ref(),
-                            terrain_lights: &mut terrain_lights,
-                            world_fx: &mut world_fx,
-                            explosion_lights: &[],
-                            static_explosion_lights: &[],
-                            abort_frame: None,
-                            specialized_actor_tasks: &mut specialized_actor_tasks,
-                            pending_player_shots: &mut pending_player_shots,
-                            mind_control_lock: &mut mind_control_lock,
-                            mind_ball: mind_ball.as_ref(),
-                            mind_ball_spin: &mut mind_ball_spin,
-                            frame_us: 0,
-                            entity_weapon_error_reported: &mut native_entity_weapon_error_reported,
-                            player_craft: &player_craft,
-                            player_shield: GameplayWorldShield::Live(&mut player_shield),
-                            particles: GameplayWorldParticles::Live,
-                            player_death: &player_death,
-                            player_model_id,
-                            retail_tick,
-                            elapsed_micros,
-                            targetter: GameplayWorldTargetter {
-                                runtime: &mut targetter,
-                                enabled: config.targetter,
-                            },
-                        },
-                    );
-                    if let Some(shell) = post_intro_world_cover.as_mut() {
-                        draw_klaus_handoff_overlay(
-                            &mut *renderer,
-                            KlausHandoffFrame {
-                                shell,
-                                cache: &session.cache,
-                                colors: &face_colors,
-                                retail_tick,
-                            },
-                        );
-                        if prepared_full_frame_sprite.is_some() {
-                            renderer.begin_scene(RenderScene::Menu);
-                        }
-                        if shell.take_transition_ready() {
-                            post_intro_world_cover = None;
-                        }
-                    }
-                    if let Some(command) = prepared_full_frame_sprite.as_ref() {
-                        draw_prepared_full_frame_sprite_command(&mut *renderer, command);
-                    }
-                    play_world_audio(
-                        WorldAudioFrame {
-                            cache: &session.cache,
-                            entities: em,
-                            camera: &camera,
-                            elapsed_micros,
-                            positional_masked: window_suspended || !config.sound_enabled,
-                        },
-                        &mut world_fx,
-                        &mut sound_manager,
-                        &mut entity_positional_audio,
-                    );
-                    renderer.present();
+                    draw_world_start_glide!(em, native_viewport, prepared_full_frame_sprite);
                     continue;
                 }
                 let suspend_now = suspend_now || std::mem::take(&mut suspend_after_glide);

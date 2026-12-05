@@ -165,11 +165,13 @@ run the leg's list once more, so that pass draws the leg's 121 words (Klaus's
 pose word and 40 class-20 puffs, three words each) before the world's
 construction (83 words) and its radar coverage (28,357). The port runs the
 leg's update once in its load frame before building the world. The load pass
-also presents the world: retail's terrain draw advances the infection
-animation (`FUN_00433530`, globals `004CAB78..84`) twice in pass 854 with the
-pass's 20 ms, and its selector refill falls at pass 856. The port presents
-nothing on its load frame, so the refill's 128 words come one pass late
-(pass 857).
+also draws the world: after the radar, the glide's first visit is followed
+by its frame, whose terrain advances the infection animation
+(`FUN_00433530`, globals `004CAB78..84`) twice with the pass's 20 ms, so the
+selector refill falls at pass 856. The lab's snapshot takes a pass's first
+present, at 854 the card (Klaus over black and "Loading"), so the glide
+frame after it is not captured; from 855 the frames are Klaus over black.
+The port draws the glide frame after its card in the load frame.
 
 The exact commands, retained task fields, and descriptor transitions are in
 [the Klaus handoff contract](MENU_SYSTEM.md#persistent-klaus-animation-intro-sequence-behavior).
