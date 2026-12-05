@@ -1313,10 +1313,17 @@ pub fn retail_weapon_orientation(spin: u16) -> [[f32; 3]; 3] {
     retail_orientation(DEFAULT_WEAPON_ANGLE_A, DEFAULT_WEAPON_ANGLE_B, spin)
 }
 
+/// The record's vectors are VIEW-space axes of `FUN_004292B0`'s identity
+/// context (+Z away from the eye). The HUD camera is the renderer's identity,
+/// which looks down -Z, so the VIEW-to-camera reflection the world camera's
+/// view supplies lands here: Z is negated, as the model's depth already is.
+/// Without it the eye sits behind the model in model space, so the far faces
+/// draw and the light sees mirrored normals.
 fn retail_orientation(angle_a: u16, angle_b: u16, angle_c: u16) -> [[f32; 3]; 3] {
     let raw = retail_euler_basis_q31(angle_a, angle_b, angle_c);
     std::array::from_fn(|row| {
-        std::array::from_fn(|column| raw[column][row] as f32 / 2_147_483_648.0)
+        let sign = if row == 2 { -1.0 } else { 1.0 };
+        std::array::from_fn(|column| sign * raw[column][row] as f32 / 2_147_483_648.0)
     })
 }
 
@@ -2034,6 +2041,22 @@ mod tests {
         for row in actual {
             let length = row.iter().map(|value| value * value).sum::<f32>().sqrt();
             assert!((length - 1.0).abs() < 0.001);
+        }
+    }
+
+    #[test]
+    fn hud_orientation_maps_each_record_axis_into_the_minus_z_camera() {
+        // Lab New Game, Level 1 pass 6000: retail draws the weapon at spin
+        // 0xC4C2. Taking the camera's -Z back to VIEW must give the record's
+        // own vectors, so the eye stays in front of the model.
+        let raw = retail_euler_basis_q31(DEFAULT_WEAPON_ANGLE_A, DEFAULT_WEAPON_ANGLE_B, 0xC4C2);
+        let camera = retail_weapon_orientation(0xC4C2);
+        for (axis, vector) in raw.iter().enumerate() {
+            let view = [camera[0][axis], camera[1][axis], -camera[2][axis]];
+            for component in 0..3 {
+                let expected = vector[component] as f32 / 2_147_483_648.0;
+                assert!((view[component] - expected).abs() < 1e-6, "axis {axis}");
+            }
         }
     }
 }
