@@ -267,7 +267,10 @@ impl SoftwareRenderer {
                 } else {
                     0
                 };
-                let material = OwnedMaterial::raw_from_rgba(rgba, width, height, flags);
+                // Indexed when the colours fit, as retail's screen sprites
+                // are: index 0 is the key, so an opaque black texel still
+                // writes 0x0000 (the HUD orb's frame at Level 1 pass 6000).
+                let material = overlay_material(rgba, width, height, flags);
                 let mut packet = [0u8; 8];
                 packet[4..6].copy_from_slice(&(x as i16).to_le_bytes());
                 packet[6..8].copy_from_slice(&(y as i16).to_le_bytes());
