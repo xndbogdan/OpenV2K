@@ -1452,6 +1452,7 @@ fn a_possessed_crushing_body_damages_what_it_touches() {
             &mut GameplayNotifications::new(),
             contact,
             custody,
+            true,
         )
         .expect("delivered");
         assert_eq!(static_damage.contains_cell(cell), crush);
@@ -2378,5 +2379,90 @@ fn blast<'a>(
             crate::entity_collision_state::RetailRuntimeValue::Known(0),
         )),
         active_terminal_calls: Vec::new(),
+    }
+}
+
+/// Retail's lab: a flyer driven into the ground at 8000 with one health left,
+/// beside a building. The ground phase kills and releases it, and the same
+/// walk goes on under its dying style: water, then the building contact.
+/// Each row: world, type, position and angles at the ground phase, then the
+/// position and velocity the walk leaves and whether it touched the building.
+#[v2k_test_support::retail_test]
+fn a_possessed_body_killed_by_the_ground_finishes_its_contact_walk() {
+    use crate::common_mover::type9_attitude::Type9BodyBasis;
+    use crate::entity_collision_state::RetailRuntimeValue;
+    for (level, entity_type, position, angles, after, velocity, building) in [
+        // Class11: no building once the ground has pushed it out.
+        (
+            19,
+            55,
+            [21888, -497, 21888],
+            [2037, 1207, 55],
+            [21888, -393, 21888],
+            Some([0, -1, 0]),
+            false,
+        ),
+        // Class63 explodes inside the ground phase, then enters the water.
+        (
+            25,
+            126,
+            [2944, -777, -26240],
+            [-3532, 784, -33],
+            [2926, -639, -26258],
+            None,
+            false,
+        ),
+        // Class12: the dying body takes the building contact.
+        (
+            22,
+            41,
+            [2944, -113, -10624],
+            [-2482, 607, 527],
+            [2944, 15, -10624],
+            Some([0, 500, 0]),
+            true,
+        ),
+    ] {
+        let (mut session, mut manager, mut fx) = crate::native_type28::tests::fixture(level);
+        let mut tasks = crate::native_type28::tests::adopt_world(&mut manager);
+        let body = manager
+            .iter_all()
+            .find(|entity| entity.entity_type == entity_type)
+            .expect("placed")
+            .id;
+        let custody = possess(&mut manager, &mut tasks, body);
+        let entity = manager.entity_mut(body).unwrap();
+        entity.set_motion_raw(position, [0, -8010, 0]);
+        entity.set_rotation_heading_pitch_roll_raw(angles);
+        entity.physical_body_basis_q31 = RetailRuntimeValue::Known(
+            Type9BodyBasis::from_angle_words(angles[0], angles[1], angles[2]),
+        );
+        entity.collision.health_raw = RetailRuntimeValue::Known(1);
+        let (released, touched) = crate::possession::live::resolve_possessed_contact(
+            &mut crate::intro2_contacts::Intro2ContactFrame {
+                entities: &mut manager,
+                resources: &mut session.cache,
+                world_fx: &mut fx,
+                static_damage: &mut Default::default(),
+                notifications: &mut Default::default(),
+                retail_tick: 5000,
+                actor_tasks: &mut tasks,
+            },
+            custody,
+            crate::native_actor_capture::pair::PlayingPlayerContact {
+                craft: None,
+                hull: &mut Default::default(),
+                extra_lives: RetailRuntimeValue::Known(2),
+            },
+        )
+        .unwrap_or_else(|block| panic!("world{level} type{entity_type}: {block:?}"));
+        let released = released.expect("released");
+        assert_eq!(released.behavior_stop, None, "type{entity_type}");
+        assert_eq!(touched, building, "type{entity_type}");
+        let entity = manager.iter_all().find(|entity| entity.id == body).unwrap();
+        assert_eq!(entity.position_raw(), after, "type{entity_type}");
+        if let Some(velocity) = velocity {
+            assert_eq!(entity.velocity_raw(), velocity, "type{entity_type}");
+        }
     }
 }

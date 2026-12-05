@@ -1789,6 +1789,18 @@ and capability bit 3's class 5 particle at the model's front). A blast
 body's death inside the damage call, which releases it as below; the
 session's MindBall flight then starts at the next possession visit.
 
+`FUN_00411AD0` never rereads the body between its phases. A flyer or swimmer
+killed by the ground hit (or by `FUN_00448280`'s lava packet) is released
+inside that damage call, and the walk goes on with it under the style its
+release installed, with the entry model and entry flags: the water phase (only
+a class11 tumble holds a `+14` hook, which explodes it), the building contact
+(`FUN_00412CF0`; the tumble's `+1C` explodes it, the other dying styles hold
+null, so there is no force feedback and no `FUN_00427B20`) and then its pairs.
+A body killed by the building contact itself takes its pairs too. The retail
+lab drove a possessed Type55 (world 19), Type126 (25) and Type41 (22) into the
+ground beside a building with one health left, and a retail-backed test lands
+on retail's positions; the Type41 takes the building contact while dying.
+
 The body's loss takes retail's two paths, both seen in the retail lab (the
 Level 1 possession above):
 

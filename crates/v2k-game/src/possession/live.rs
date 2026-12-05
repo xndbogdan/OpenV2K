@@ -400,9 +400,10 @@ pub enum PossessedContactBlock {
 /// (force feedback and the selector-7 ground's damage) and nothing at `+14`.
 ///
 /// A death releases the body: the release is returned for the session's
-/// MindBall. The flag says whether the static phase found a contact.
-// shortcut: a ground or water death skips that visit's building contact, which
-// retail still runs on the dying body; add it with the dying style's hooks.
+/// MindBall. `FUN_00411AD0` never rereads the body, so after a ground death its
+/// water phase, building contact (with the walk's entry model) and, in the
+/// caller, its pairs still run on it, under the style the release installed.
+/// The flag says whether the static phase found a contact.
 pub fn resolve_possessed_contact(
     frame: &mut Intro2ContactFrame<'_>,
     custody: PossessionCustody,
@@ -435,18 +436,23 @@ pub fn resolve_possessed_contact(
     {
         return Ok((None, false));
     }
-    if state & 0x1_0000 != 0 {
-        let released = surface_contact(frame, custody, player.reborrow(), entity_type, model_id)?;
-        if released.is_some() {
-            return Ok((released, false));
-        }
+    let surface_death = if state & 0x1_0000 != 0 {
+        surface_contact(frame, custody, player.reborrow(), entity_type, model_id)?
+    } else {
+        None
+    };
+    if surface_death.is_some() && dying_tumble(frame.entities, id) {
+        // A class11 body's static contact is its tumble's own, whose +1C hook
+        // explodes it.
+        let found = tumble_static_contact(frame, id, entity_type, model_id, player)?;
+        return Ok((surface_death, found));
     }
     let Some(contact) = frame
         .entities
         .possessed_static_contact(id, model_id, frame.resources, frame.retail_tick)
         .map_err(PossessedContactBlock::Static)?
     else {
-        return Ok((None, false));
+        return Ok((surface_death, false));
     };
     let released = deliver_static_contact(
         &mut PossessionWorld {
@@ -464,8 +470,98 @@ pub fn resolve_possessed_contact(
         &mut *frame.notifications,
         contact,
         custody,
+        surface_death.is_none(),
     )?;
-    Ok((released, true))
+    Ok((surface_death.or(released), true))
+}
+
+/// Whether `id` now holds a class11 tumble style, falling or finished.
+fn dying_tumble(entities: &EntityManager, id: u32) -> bool {
+    entities.iter_all().any(|entity| {
+        entity.id == id
+            && matches!(entity.current_behavior_context,
+                RetailRuntimeValue::Known(Some(context))
+                    if matches!(context.active_style().style_address(), 0x4c7f60 | 0x4c7fa8))
+    })
+}
+
+fn tumble_static_contact(
+    frame: &mut Intro2ContactFrame<'_>,
+    id: u32,
+    entity_type: usize,
+    model_id: usize,
+    player: PlayingPlayerContact<'_>,
+) -> Result<bool, PossessedContactBlock> {
+    let blocked =
+        |reason: String| PossessedContactBlock::Damage(format!("dying static contact: {reason}"));
+    if entity_type == 57 {
+        use crate::intro2_type57::contact::{
+            resolve_intro2_type57_tumble_static_continuation_with_playing as resume,
+            Intro2Type57ContactOutcome as Outcome,
+        };
+        match resume(frame, id, model_id, Some(player)) {
+            Outcome::Applied(report) => Ok(report.static_contact.is_some()),
+            other => Err(blocked(format!("{other:?}"))),
+        }
+    } else {
+        use crate::intro2_type10::contact::{
+            resolve_intro2_type10_tumble_static_continuation_with_playing as resume,
+            Intro2Type10ContactOutcome as Outcome,
+        };
+        match resume(frame, id, model_id, Some(player)) {
+            Outcome::Applied(report) => Ok(report.static_contact.is_some()),
+            other => Err(blocked(format!("{other:?}"))),
+        }
+    }
+}
+
+/// The water phase's `+14` hook after a ground death: only the tumble's, which
+/// explodes the body. Player Control and the other dying styles hold null.
+fn dying_water_hook(
+    frame: &mut Intro2ContactFrame<'_>,
+    id: u32,
+    player: Option<PlayingPlayerContact<'_>>,
+    committed: &mut bool,
+) -> Result<(), PossessedContactBlock> {
+    if !dying_tumble(frame.entities, id) {
+        return Ok(());
+    }
+    let blocked =
+        |reason: String| PossessedContactBlock::Damage(format!("dying water hook: {reason}"));
+    let mut player = player;
+    let type57 = frame
+        .entities
+        .iter_all()
+        .any(|entity| entity.id == id && entity.entity_type == 57);
+    if type57 {
+        use crate::intro2_type57::{contact, death};
+        let owner = death::Intro2Type57TumbleOwner::adopt(frame.entities, id)
+            .map_err(|block| blocked(format!("{block:?}")))?;
+        contact::terminal_callback(
+            frame,
+            id,
+            owner,
+            death::Intro2Type57TumbleContact::Water,
+            &mut Default::default(),
+            &mut player,
+            committed,
+        )
+        .map_err(|block| blocked(format!("{block:?}")))
+    } else {
+        use crate::intro2_type10::{contact, death};
+        let owner = death::Intro2Type10TumbleOwner::adopt(frame.entities, id)
+            .map_err(|block| blocked(format!("{block:?}")))?;
+        contact::terminal_callback(
+            frame,
+            id,
+            owner,
+            death::Intro2Type10TumbleContact::Water,
+            &mut Default::default(),
+            &mut player,
+            committed,
+        )
+        .map_err(|block| blocked(format!("{block:?}")))
+    }
 }
 
 /// `FUN_00412870` and `FUN_004129B0` for the possessed body.
@@ -525,7 +621,7 @@ fn surface_contact(
             })
         },
         |_, _| {},
-        |_, _, _, _| Ok(()),
+        dying_water_hook,
         |frame, id, normal_q12, player, _| {
             let player = player.ok_or(PossessedContactBlock::Death("Playing world"))?;
             let entity = frame
@@ -588,7 +684,8 @@ fn surface_contact(
 /// over `0x200`, and `FUN_00427B20`'s destruction of a kind-9 object), then
 /// `FUN_00411760`'s collision packet, first to the touched object's cell and
 /// then to the body (`FUN_00415040`). A lethal hit runs the body's death,
-/// whose initializer releases it: the returned release.
+/// whose initializer releases it: the returned release. A body already
+/// released (`player_control` false) holds a dying style with a null `+1C`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn deliver_static_contact(
     world: &mut PossessionWorld<'_>,
@@ -597,6 +694,7 @@ pub(crate) fn deliver_static_contact(
     notifications: &mut GameplayNotifications,
     contact: PossessedStaticContact,
     custody: PossessionCustody,
+    player_control: bool,
 ) -> Result<Option<Released>, PossessedContactBlock> {
     let static_damage = &mut *blast.static_damage;
     if let Some((sound, position)) = contact.contact_sound {
@@ -609,7 +707,7 @@ pub(crate) fn deliver_static_contact(
         contact.velocity_before_raw,
         HAPTIC_SCALE_RAW,
     );
-    if let Some(haptic) = haptic {
+    if let Some(haptic) = haptic.filter(|_| player_control) {
         crate::pad_vibration::submit(haptic.strength_raw);
     }
     if contact.crush {
@@ -626,7 +724,8 @@ pub(crate) fn deliver_static_contact(
             },
         )?;
     }
-    if contact.contact.kind_index == CRATER_KIND
+    if player_control
+        && contact.contact.kind_index == CRATER_KIND
         && matches!(
             static_damage.submit_crater_destruction(contact.contact.cell, CRATER_KIND),
             StaticCraterOutcome::UnsupportedKind { .. }

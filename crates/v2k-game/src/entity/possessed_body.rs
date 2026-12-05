@@ -43,8 +43,7 @@ use crate::native_entity_weapons::launch::emitter_basis_q31;
 use crate::player::{fly_manual_pitch_delta_raw, FuelWarningCadence};
 use crate::resource_cache::ResourceCache;
 use crate::static_contact::{
-    apply_contact_response_raw, scan_deepest_static_contact, static_contact_subject_eligible,
-    StaticContactQuery,
+    apply_contact_response_raw, scan_deepest_static_contact, StaticContactQuery,
 };
 use crate::sub_g_runtime::{plan_type13_sub_g_frame, Type13SubGFrameRequest};
 use crate::sub_h_external_frame::completion_sound_pitch_16_16;
@@ -162,8 +161,8 @@ impl EntityManager {
     }
 
     /// `00411AD0 -> 00412CF0 -> 0040D920`, after the body's terrain and water
-    /// contact: the deepest static-model contact of the walk's entry model
-    /// gets `FUN_00411760`'s response; the Hovering style has no `+20` task
+    /// contact, under the walk's entry gates, which the caller applies: the
+    /// deepest static-model contact of the walk's entry model gets `FUN_00411760`'s response; the Hovering style has no `+20` task
     /// hook, and its `+1C` hook (`FUN_00447C90`) and the deliveries are left
     /// to the caller.
     pub fn possessed_static_contact(
@@ -181,11 +180,6 @@ impl EntityManager {
         let model = resources
             .global_model(model_id)
             .ok_or(PossessedBodyBlock::ActiveModel)?;
-        match static_contact_subject_eligible(&entity.collision, model.collision_radius_raw) {
-            RetailRuntimeValue::Known(true) => {}
-            RetailRuntimeValue::Known(false) => return Ok(None),
-            RetailRuntimeValue::Unresolved => return Err(PossessedBodyBlock::StateFlags),
-        }
         let RetailRuntimeValue::Known(basis) = entity.physical_body_basis_q31() else {
             return Err(PossessedBodyBlock::BodyBasis);
         };

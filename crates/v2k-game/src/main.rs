@@ -11680,10 +11680,10 @@ fn run_game(
                                 },
                             ) {
                                 Ok((None, _)) => {}
+                                // The walk goes on to the released body's pairs.
                                 Ok((released, _)) => {
                                     contact_frame.actor_tasks.possession = None;
                                     contact_frame.actor_tasks.possession_released = released;
-                                    break 'subject;
                                 }
                                 Err(block) => {
                                     if possession_stops_reported.insert("possessed contact") {
