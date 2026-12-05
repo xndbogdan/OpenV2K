@@ -3131,6 +3131,11 @@ fn run_game(
     // player loads and 451AF0's 443560 restores; the closing scene leaves it
     // for world 13.
     let mut world_arrival_pose: Option<v2k_game::entity::AuthoredPlayerArrival> = None;
+    // The record FUN_00448E50 restores for a respawn: the craft's pose as the
+    // world was entered, before FUN_00451C00 lifts it.
+    let mut world_entry_pose: Option<v2k_game::player_respawn::CraftPose> = None;
+    // Controller +0x74 (FUN_00443440): the craft's pose after each tick.
+    let mut player_stored_pose: Option<v2k_game::player_respawn::CraftPose> = None;
     // Resolved player4 hull id for the persistent type-46 player entity.
     let mut player_model_id: Option<usize> = None;
 
@@ -5954,6 +5959,7 @@ fn run_game(
                     continue 'main_loop;
                 }
                 card_yield!("radar");
+                world_entry_pose = em.player().map(v2k_game::player_respawn::CraftPose::of);
                 // 451C00 runs only with a player (FUN_00450390 zero).
                 if purpose.uses_authored_world_publication(lid)
                     && !matches!(
@@ -6059,6 +6065,8 @@ fn run_game(
                         position_raw: player.position_raw(),
                         heading_raw: player.heading_raw(),
                     });
+                    // 451800's FUN_00443260 saves the lifted body.
+                    player_stored_pose = Some(v2k_game::player_respawn::CraftPose::of(player));
                 }
                 if has_player {
                     log!("Player entity found — chase camera active (F11 toggles free-fly)");
@@ -12686,6 +12694,11 @@ fn run_game(
                     }
                 }
 
+                // 0x450286: FUN_00443260 -> FUN_00443440 keeps the craft's pose,
+                // the wreck's too, until the expiry tick's sweep frees it.
+                if let Some(player) = em.player() {
+                    player_stored_pose = Some(v2k_game::player_respawn::CraftPose::of(player));
+                }
                 // FUN_0044FFA0's controller check (FUN_00450980) ends the frame: a
                 // possessed body gone without its death (which would have
                 // released it) leaves the controller bodiless, and
@@ -12708,28 +12721,54 @@ fn run_game(
                 if matches!(player_death_tick, PlayerDeathTick::ExpiredNow { .. }) {
                     match player_death_tick {
                         PlayerDeathTick::ExpiredNow { .. } if network_game.is_some() => {
-                            // FUN_00450980 then FUN_00451AF0: a network player
-                            // re-enters the same world at a random point.
-                            em.remove_player_and_attached_entities();
+                            // FUN_00450980 then FUN_00451AF0: the body at the
+                            // stored pose first (its words), then a random
+                            // arrival (0x451B44 X, 0x451B4D Z) in the entry
+                            // record (the lab's respawn with the network flag
+                            // forced).
                             let metadata = session
                                 .cache
                                 .global_entity_type(46)
                                 .map(EntityTypeRuntimeMetadata::from_section12);
-                            // --start's network position holds for every entry.
-                            if let Some(arrival) = network_test_entry.or_else(|| {
-                                v2k_game::network::arena::entry_arrival(&session.cache, &mut || {
-                                    world_fx.next_shared_retail_random_u16()
-                                })
-                            }) {
-                                em.place_or_spawn_player_at_campaign_arrival(
-                                    metadata.as_ref(),
-                                    arrival.position_raw,
-                                    arrival.heading_raw,
-                                    session.cache.terrain(),
-                                    Some(retail_tick),
-                                );
-                                if let Err(error) = em.construct_player_propulsion(&mut world_fx) {
-                                    eprintln!("Network re-entry blocked: {error}");
+                            let terrain = session.cache.terrain();
+                            if let (Some(stored), Some(entry)) =
+                                (player_stored_pose, world_entry_pose)
+                            {
+                                let reentry =
+                                    v2k_game::player_respawn::rebuild_player_at_stored_pose(
+                                        em,
+                                        metadata.as_ref(),
+                                        stored,
+                                        terrain,
+                                        &mut world_fx,
+                                        retail_tick,
+                                    )
+                                    .and_then(|()| {
+                                        // --start's network position holds for every entry.
+                                        let arrival = network_test_entry
+                                            .or_else(|| {
+                                                v2k_game::network::arena::entry_arrival(
+                                                    &session.cache,
+                                                    &mut || {
+                                                        world_fx.next_shared_retail_random_u16()
+                                                    },
+                                                )
+                                            })
+                                            .ok_or(
+                                                v2k_game::player_respawn::RespawnRefused::Arrival,
+                                            )?;
+                                        v2k_game::player_respawn::place_rebuilt_player_at_entry(
+                                            em,
+                                            v2k_game::player_respawn::CraftPose {
+                                                position_raw: arrival.position_raw,
+                                                ..entry
+                                            },
+                                            terrain,
+                                            retail_tick,
+                                        )
+                                    });
+                                if let Err(error) = reentry {
+                                    eprintln!("Network re-entry blocked: {error:?}");
                                 }
                             }
                             player_hull = PlayerHull::new(
@@ -12758,23 +12797,27 @@ fn run_game(
                             has_player = em.player().is_some();
                         }
                         PlayerDeathTick::ExpiredNow { .. }
-                            if world_arrival_pose.is_some()
+                            if world_entry_pose.is_some()
+                                && player_stored_pose.is_some()
                                 && player_campaign_progress.extra_lives() > 0 =>
                         {
                             // FUN_0044FFA0 -> FUN_00450980 with a spare craft:
-                            // the same, still-damaged world gets a new craft at
-                            // the level-entry arrival (session +0x38). Mode and
-                            // fuel stay with the controller, hull is 40000, the
-                            // weapons are the session's.
+                            // the same, still-damaged world gets a new craft,
+                            // built where the wreck last was and placed at the
+                            // world's entry pose. Mode and fuel stay with the
+                            // controller, hull is 40000, the weapons are the
+                            // session's.
                             let metadata = session
                                 .cache
                                 .global_entity_type(46)
                                 .map(EntityTypeRuntimeMetadata::from_section12);
-                            let entry = world_arrival_pose.expect("guarded above");
+                            let entry = world_entry_pose.expect("guarded above");
+                            let stored = player_stored_pose.expect("set at the world's load");
                             if let Err(reason) = v2k_game::player_respawn::respawn_player_at_entry(
                                 em,
                                 &mut player_campaign_progress,
                                 metadata.as_ref(),
+                                stored,
                                 entry,
                                 session.cache.terrain(),
                                 &mut world_fx,

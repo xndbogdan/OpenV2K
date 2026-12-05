@@ -241,7 +241,8 @@ the sea, with fuel `+4C` 100,000, cargo capacity `+15D` 2, `+159` 0, weapon
 slot 0 selector 0x12 (the Chain Gun with infinite ammunition) and profile
 `+15B` bit 0 (the Targetter). After a death, `FUN_00450980` re-enters the same
 world (mode 3, `+28E` keeping the world) through `FUN_00451AF0` at a new
-random point.
+random point, drawn after the body is built where the wreck last was (see
+[PLAYER_CRAFT.md](PLAYER_CRAFT.md)).
 
 ## Bodies between machines
 

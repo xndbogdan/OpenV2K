@@ -5,9 +5,22 @@
 //! entity at the level-entry arrival (session `+0x38`'s pose); lives drop by
 //! one. Nothing else is rebuilt: bodies killed stay gone, clocks and the
 //! shared random stream run on. With none the game returns to the frontend.
+//!
+//! `FUN_00451AF0` builds the body (`FUN_004438A0`) at the controller's
+//! stored pose: `FUN_00443440` copies the craft's pose into controller
+//! `+0x74` after every tick, the wreck's included, so it is where the wreck
+//! last was (the lab's Level 1 craft killed at pass 1119 respawns at 1269
+//! from its pass-1268 pose). `FUN_00448E50` has reset the session to the
+//! world's entry record, so `FUN_00443560` then gives the body the pose the
+//! world was entered with, before its lift: position, velocity and attitude
+//! (Level 1: (19712, -500, 14848) at rest; world 18 reached by Skip to World:
+//! (19708, -604, 13935) moving at (2, 10, -129)). `FUN_00451C00` classifies
+//! the surface there and lifts the body clear of the ground. What the
+//! constructor took from the stored cell stays: its terrain type's
+//! infected-model bit.
 
 use crate::{
-    entity::{AuthoredPlayerArrival, EntityManager},
+    entity::{Entity, EntityManager},
     entity_collision_state::EntityTypeRuntimeMetadata,
     power_up_contact::PlayerCampaignProgress,
     world_fx::WorldFx,
@@ -21,18 +34,41 @@ pub enum RespawnRefused {
     NoSpareCraft,
     /// The type-46 Sub-A storage or descriptor is missing.
     Propulsion(&'static str),
+    /// No terrain or no body for `FUN_00451C00`'s surface step.
+    Arrival,
 }
 
-/// Replace the dead craft with a new one at `entry`.
+/// A craft pose as the controller and the session keep it (`+0x74`
+/// position, `+0x7A` velocity, `+0x80` heading, pitch and roll words).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CraftPose {
+    pub position_raw: [i16; 3],
+    pub velocity_raw: [i16; 3],
+    pub rotation_raw: [i16; 3],
+}
+
+impl CraftPose {
+    pub fn of(body: &Entity) -> Self {
+        Self {
+            position_raw: body.position_raw(),
+            velocity_raw: body.velocity_raw(),
+            rotation_raw: body.rotation_heading_pitch_roll_raw(),
+        }
+    }
+}
+
+/// Replace the dead craft with a new one at `entry`, built at `stored`.
 ///
 /// The dead craft's weapons, fuel and mode live in the session and are the
 /// caller's to keep; this owns the entity, the lives byte and world word
 /// bit 4 (`FUN_0042EEE0(world, 1)`).
+#[allow(clippy::too_many_arguments)]
 pub fn respawn_player_at_entry(
     manager: &mut EntityManager,
     progress: &mut PlayerCampaignProgress,
     metadata: Option<&EntityTypeRuntimeMetadata>,
-    entry: AuthoredPlayerArrival,
+    stored: CraftPose,
+    entry: CraftPose,
     terrain: Option<&TerrainGrid>,
     world_fx: &mut WorldFx,
     retail_tick: u32,
@@ -40,17 +76,53 @@ pub fn respawn_player_at_entry(
     if !progress.spend_extra_life() {
         return Err(RespawnRefused::NoSpareCraft);
     }
+    rebuild_player_at_stored_pose(manager, metadata, stored, terrain, world_fx, retail_tick)?;
+    place_rebuilt_player_at_entry(manager, entry, terrain, retail_tick)?;
+    // Without a control slot there is no word to mark; the world still plays.
+    let _ = progress.mark_current_world_visited();
+    Ok(())
+}
+
+/// `FUN_004438A0`: the new body at the controller's stored pose, with its
+/// construction words. A network re-entry draws its arrival after these.
+pub fn rebuild_player_at_stored_pose(
+    manager: &mut EntityManager,
+    metadata: Option<&EntityTypeRuntimeMetadata>,
+    stored: CraftPose,
+    terrain: Option<&TerrainGrid>,
+    world_fx: &mut WorldFx,
+    retail_tick: u32,
+) -> Result<(), RespawnRefused> {
     manager.remove_player_and_attached_entities();
     manager.place_or_spawn_player_at_campaign_arrival(
         metadata,
-        entry.position_raw,
-        entry.heading_raw,
+        stored.position_raw,
+        stored.rotation_raw[0] as u16,
         terrain,
         Some(retail_tick),
     );
-    // Without a control slot there is no word to mark; the world still plays.
-    let _ = progress.mark_current_world_visited();
     manager
         .construct_player_propulsion(world_fx)
         .map_err(RespawnRefused::Propulsion)
+}
+
+/// `FUN_00443560` then `FUN_00451C00`: the entry pose, its surface bits,
+/// then the lift to 0x200 above the ground.
+pub fn place_rebuilt_player_at_entry(
+    manager: &mut EntityManager,
+    entry: CraftPose,
+    terrain: Option<&TerrainGrid>,
+    retail_tick: u32,
+) -> Result<(), RespawnRefused> {
+    let player = manager.player_mut().ok_or(RespawnRefused::Arrival)?;
+    player.set_motion_raw(entry.position_raw, entry.velocity_raw);
+    player.set_rotation_heading_pitch_roll_raw(entry.rotation_raw);
+    let waves_enabled = manager.common_environment_physics().waves_enabled;
+    manager
+        .restore_campaign_player_surface(
+            terrain.ok_or(RespawnRefused::Arrival)?,
+            retail_tick,
+            waves_enabled,
+        )
+        .map_err(|_| RespawnRefused::Arrival)
 }

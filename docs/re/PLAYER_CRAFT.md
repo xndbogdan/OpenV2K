@@ -1628,6 +1628,24 @@ burst: each row takes the drop key's `FUN_00443D30` path (a Type93, the
 release, the link, sound 8) from the craft's matrix. A craft whose controller
 drives a possessed body drops nothing (`FUN_00443AF0` fails first).
 
+The respawned body is built (`FUN_004438A0`) at the controller's stored pose:
+at `0x450286`, after every tick, `FUN_00443260` -> `FUN_00443440` copies the
+craft's position, velocity, attitude and hull into controller `+0x74`..`+0x8C`,
+the wreck's too, until the expiry tick's sweep frees it (the lab's Level 1
+craft killed at pass 1119 respawns at 1269 from its pass-1268 pose,
+(19708, -646, 14383)). `FUN_00443560` then gives the body the checkpoint's
+pose, the craft's pose as the world was entered, before the arrival lift
+(Level 1: (19712, -500, 14848) at rest; world 18 reached by Skip to World:
+(19708, -604, 13935) moving at (2, 10, -129)). It is not the session's own
+`+0x38`, which `0x451800` saves after the lift. `FUN_00451C00` then clears and
+recomputes both surface bits there (`0x451C4C`, `0x451CC3`) and lifts the body
+0x200 above the ground. What the constructor took from the stored cell stays:
+its terrain type's infected-model bit (`0x2000`). A network re-entry draws its
+arrival (`0x451B44` X, `0x451B4D` Z) after the body's construction words and
+replaces only the checkpoint's position (the same lab with the network flag
+`004F741C` forced for the respawn tick). The port keeps both poses and does
+the same.
+
 ### Mind control
 
 | Routine | Does |
