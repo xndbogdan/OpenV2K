@@ -618,8 +618,14 @@ impl EntityManager {
     /// The Power-Ups whose pair with the craft `subject`'s `FUN_00411AD0`
     /// visits, as that walk takes the bodies after its subject: every one
     /// after the craft at the craft's place, a Power-Up before it at its own.
-    pub fn power_up_pairs_visited_by(&self, subject: u32) -> Vec<u32> {
-        let Some(craft) = self.player().map(|player| player.id) else {
+    /// While `possessing` there are none to take: `445A90` fails `443AF0` for
+    /// the parked craft, and the general walk has their pairs.
+    pub fn power_up_pairs_visited_by(&self, subject: u32, possessing: bool) -> Vec<u32> {
+        let Some(craft) = self
+            .player()
+            .map(|player| player.id)
+            .filter(|_| !possessing)
+        else {
             return Vec::new();
         };
         let order: Vec<u32> = self.retail_live_order_ids().collect();
@@ -1817,10 +1823,12 @@ mod tests {
         let all = power_ups(&entities);
         assert!(all.len() > 1, "world 13 places Power-Ups");
         let craft = entities.player().unwrap().id;
-        assert_eq!(entities.power_up_pairs_visited_by(craft), all);
+        assert_eq!(entities.power_up_pairs_visited_by(craft, false), all);
         assert!(all
             .iter()
-            .all(|&id| entities.power_up_pairs_visited_by(id).is_empty()));
+            .all(|&id| entities.power_up_pairs_visited_by(id, false).is_empty()));
+        // A possession takes no Power-Up.
+        assert!(entities.power_up_pairs_visited_by(craft, true).is_empty());
 
         let (position_raw, heading_raw) = {
             let player = entities.player().unwrap();
@@ -1840,9 +1848,10 @@ mod tests {
         );
         let craft = entities.player().unwrap().id;
         assert_eq!(entities.retail_live_order_ids().last(), Some(craft));
-        assert!(entities.power_up_pairs_visited_by(craft).is_empty());
+        assert!(entities.power_up_pairs_visited_by(craft, false).is_empty());
         for &id in &all {
-            assert_eq!(entities.power_up_pairs_visited_by(id), [id]);
+            assert_eq!(entities.power_up_pairs_visited_by(id, false), [id]);
+            assert!(entities.power_up_pairs_visited_by(id, true).is_empty());
         }
     }
 }

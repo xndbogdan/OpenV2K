@@ -12318,13 +12318,12 @@ fn run_game(
                     // This suffix is atomic within its own subsystem; a malformed
                     // pickup cannot roll back a solid pass already committed, so
                     // it is attempted only after that earlier pass succeeds.
-                    // A parked craft's pickup (445A90) fails 443AF0, so a
-                    // possession takes no Power-Up; the walk above has their
-                    // pair.
-                    let power_ups = em.power_up_pairs_visited_by(id);
+                    let power_ups = em.power_up_pairs_visited_by(
+                        id,
+                        specialized_actor_tasks.possession.is_some(),
+                    );
                     if !power_ups.is_empty()
                         && has_player
-                        && specialized_actor_tasks.possession.is_none()
                         && (!player_active_solid_pass_required(current_level_id)
                             || !player_hull.dying)
                     {
