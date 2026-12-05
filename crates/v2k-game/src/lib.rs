@@ -54,7 +54,6 @@ pub mod entity_view_detail;
 pub mod factory_activation_live;
 pub mod factory_arrival_production;
 pub mod factory_delivery;
-pub mod factory_pair_live;
 pub mod factory_pair_suffix;
 pub mod factory_product_lift;
 pub mod factory_production;
@@ -128,14 +127,6 @@ pub mod launcher_preferences;
 pub mod level;
 pub mod level_weather;
 pub mod live_actor_checked_damage;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "capture-backed lifecycle executor staged before live callback ownership is complete"
-    )
-)]
-mod live_list_pass;
 pub mod loader;
 pub mod main_base_abort;
 pub mod main_base_abort_production;

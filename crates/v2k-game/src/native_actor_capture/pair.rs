@@ -1030,11 +1030,7 @@ fn resolve(
         let listed = family && !peer;
         // The player adapter owns the player's other pairs. A possessed
         // craft's pairs belong to the general visit below instead.
-        if !listed
-            && !craft_pair
-            && ((!peer && player == Some(candidate_id))
-                || level_one_after_walk_pair(frame.entities, subject, candidate))
-        {
+        if !listed && !craft_pair && !peer && player == Some(candidate_id) {
             continue;
         }
         let (subject_type, candidate_type) = (subject.entity_type, candidate.entity_type);
@@ -1420,7 +1416,10 @@ fn peer_behavior_hold(
             opposite.capability_flags & 0xc00 == 0 || bits(opposite, DYING_STATE_BIT)? != 0
         }
         PairContactCallbackPolicy::LifterDelivery => opposite.capability_flags & 0x400 == 0,
-        PairContactCallbackPolicy::MainBaseConversion => opposite.capability_flags & 0x800 == 0,
+        // 4258DD returns at once for a peer's body.
+        PairContactCallbackPolicy::MainBaseConversion => {
+            opposite.capability_flags & 0x800 == 0 || bits(opposite, REMOTE_OWNED_STATE_BIT)? != 0
+        }
         PairContactCallbackPolicy::PowerUp => power_up_takes_nothing(opposite, None),
         PairContactCallbackPolicy::Hive => matches!(
             hive_pair_callback_branch(opposite.capability_flags),
@@ -1640,31 +1639,6 @@ fn general_pair_hold(
         }
     }
     Ok(None)
-}
-
-/// shortcut: on Level 1's captured world (a fresh New Game's first world) the
-/// Main Base's conversions and Type93 push and the factory's intake still run
-/// in their after-walk passes, which the walk skips; move them into the walk
-/// once it holds Level 1's captured bodies' task owners and the lab checks it.
-fn level_one_after_walk_pair(entities: &EntityManager, first: &Entity, second: &Entity) -> bool {
-    entities.has_captured_first_world_construction()
-        && [(first, second), (second, first)]
-            .into_iter()
-            .any(|(owner, opposite)| match owner.current_behavior_context {
-                RetailRuntimeValue::Known(Some(context)) => {
-                    match context.active_style().pair_contact_callback_policy() {
-                        PairContactCallbackPolicy::MainBaseConversion => {
-                            opposite.capability_flags & 0x800 != 0
-                                || owned_materialiser(entities, opposite.id)
-                        }
-                        PairContactCallbackPolicy::LifterDelivery => {
-                            opposite.capability_flags & 0x400 != 0
-                        }
-                        _ => false,
-                    }
-                }
-                _ => false,
-            })
 }
 
 fn power_up_cancels_response(entity: &Entity, opposite: &Entity, parked: Option<u32>) -> bool {

@@ -76,6 +76,15 @@ pub(crate) fn activate(manager: &mut EntityManager, ids: &[u32]) {
 /// Production's ordinary adoption set: every native owner `main` adopts.
 pub(crate) fn adopt_world(manager: &mut EntityManager) -> SpecializedActorTaskScheduler {
     let mut tasks = SpecializedActorTaskScheduler::new();
+    adopt_world_into(&mut tasks, manager);
+    tasks
+}
+
+/// [`adopt_world`] after owners adopted earlier (Level 1's, in `main`).
+pub(crate) fn adopt_world_into(
+    tasks: &mut SpecializedActorTaskScheduler,
+    manager: &mut EntityManager,
+) {
     tasks.adopt_intro2_type13_search_attack(manager);
     tasks.adopt_intro2_type26(manager);
     tasks.adopt_intro2_type47_guards(manager);
@@ -111,7 +120,6 @@ pub(crate) fn adopt_world(manager: &mut EntityManager) -> SpecializedActorTaskSc
     tasks.adopt_native_type123(manager);
     tasks.adopt_native_type86(manager);
     tasks.adopt_intro2_meteors(manager);
-    tasks
 }
 
 /// 11AD0's pair walk over every subject in live order, as Playing runs it:

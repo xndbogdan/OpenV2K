@@ -118,10 +118,8 @@ separate path and does not authorize later worker types. A factory wreck's
 class 0 style (`0x4C7468`) has a null pair callback, so `FUN_0040D8D0` returns
 0 and its pair walk delivers nothing; the port passes over it the same way.
 The intake runs at the pair's place in the walk
-([pair.rs](../../crates/v2k-game/src/native_actor_capture/pair.rs)); on
-Level 1's captured world it still runs after the walk
-([factory_pair_live.rs](../../crates/v2k-game/src/factory_pair_live.rs)). See
-also [factory_activation_live.rs](../../crates/v2k-game/src/factory_activation_live.rs).
+([pair.rs](../../crates/v2k-game/src/native_actor_capture/pair.rs)), Level 1's
+included. See also [factory_activation_live.rs](../../crates/v2k-game/src/factory_activation_live.rs).
 
 ## Hits, progressive death, and terminal ownership
 

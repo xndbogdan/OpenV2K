@@ -1,6 +1,6 @@
 //! Dynamic worker construction is independent of authored worker admission.
 //! Factory tests enter a controlled late production state on real allocations;
-//! Main Base tests retain real people graphs and use the oriented contact pass.
+//! Main Base tests retain real people graphs and use the pair walk.
 
 use v2k_game::{
     actor_task_dispatcher::ActorTaskRuntime,
@@ -16,10 +16,10 @@ use v2k_game::{
         tick_intro2_type66_owner, Intro2Type66Frame, Intro2Type66Outcome, Intro2Type66Owner,
     },
     intro2_type8::Intro2Type8Outcome,
-    main_base_conversion::MainBaseConversionActionOutcome,
-    main_base_conversion_live::{
-        resolve_first_world_main_base_conversions, FirstWorldMainBaseConversionPass,
-        MainBaseConversionFrame,
+    native_actor_capture::pair::{
+        resolve_native_captor_active_contacts, CaptureFeedbackPolicy,
+        NativeCaptorPairBehaviorResult as Hook, NativeCaptorPairOutcome, NativeCaptorPairStage,
+        NativeCaptorPairVisit,
     },
     session::GameSession,
     specialized_actor_task_production::{
@@ -560,6 +560,48 @@ fn prepare_people_contact(world: &mut World) -> (u32, u32) {
     (base_id, ids[0])
 }
 
+/// The walk's pair of the Main Base and `source`, from whichever comes first.
+fn walk_base_pair(world: &mut World, base: u32, source: u32) -> NativeCaptorPairOutcome {
+    let order: Vec<_> = world.entities.retail_live_order_ids().collect();
+    let place = |id: u32| order.iter().position(|x| *x == id).unwrap();
+    let subject = if place(base) < place(source) {
+        base
+    } else {
+        source
+    };
+    let mut frame = v2k_game::intro2_contacts::Intro2ContactFrame {
+        entities: &mut world.entities,
+        resources: &mut world.session.cache,
+        world_fx: &mut world.fx,
+        static_damage: &mut world.static_damage,
+        notifications: &mut world.notifications,
+        retail_tick: 20,
+        actor_tasks: &mut world.tasks,
+    };
+    resolve_native_captor_active_contacts(&mut frame, subject, CaptureFeedbackPolicy::Gameplay)
+}
+
+fn pair_visit(outcome: &NativeCaptorPairOutcome, base: u32, source: u32) -> &NativeCaptorPairVisit {
+    let NativeCaptorPairOutcome::Resolved { visits } = outcome else {
+        panic!("{outcome:?}")
+    };
+    visits
+        .iter()
+        .find(|visit| [base, source].contains(&visit.candidate_id))
+        .unwrap_or_else(|| panic!("no Main Base pair: {outcome:?}"))
+}
+
+fn hook_of(visit: &NativeCaptorPairVisit, owner: u32) -> Option<Hook> {
+    visit.stages.iter().find_map(|stage| match stage {
+        NativeCaptorPairStage::Behavior {
+            owner: hook,
+            result,
+            ..
+        } if *hook == owner => Some(*result),
+        _ => None,
+    })
+}
+
 #[v2k_test_support::retail_test]
 fn native_person_cohorts_convert_through_actual_base_contact() {
     // WindyIce32 remains an explicit movement prerequisite; its sole factory
@@ -597,44 +639,18 @@ fn native_person_cohorts_convert_through_actual_base_contact() {
         for _ in 0..3 {
             oracle.fx.next_shared_retail_random_u16();
         }
-        let result = resolve_first_world_main_base_conversions(MainBaseConversionFrame {
-            entities: &mut world.entities,
-            actor_tasks: &mut world.tasks,
-            model_pool: &world.session.cache,
-            terrain: world.session.cache.terrain(),
-            world_fx: &mut world.fx,
-            notifications: &mut world.notifications,
-            retail_tick: 20,
-            world_style: RetailRuntimeValue::Known(
-                world.session.cache.level_desc().unwrap().world_style,
-            ),
-        })
-        .unwrap_or_else(|error| panic!("world{level}: {error:?}"));
-        let FirstWorldMainBaseConversionPass::Resolved(pass) = result else {
-            panic!("native Base")
-        };
-        let visit = pass.visits.iter().find(|v| v.entity_id == source).unwrap();
-        let [MainBaseConversionActionOutcome::Applied, MainBaseConversionActionOutcome::Applied, MainBaseConversionActionOutcome::ReplacementSpawned {
-            replacement_entity_id: worker,
-        }] = visit.action_outcomes.as_slice()
+        world.tasks.adopt_main_base(&world.entities);
+        let outcome = walk_base_pair(&mut world, base, source);
+        let visit = pair_visit(&outcome, base, source);
+        let Some(Hook::Converted {
+            replacement: Some(worker),
+        }) = hook_of(visit, base)
         else {
             panic!("world{level}: {visit:?}")
         };
-        let worker = *worker;
-        let suffix = visit
-            .suffix_outcome
-            .as_ref()
-            .expect("descriptor and physical suffix run after destruction is queued");
         assert!(
-            matches!(
-                suffix.component,
-                v2k_game::main_base_conversion_live::MainBaseConversionComponentOutcome::Native(_)
-            ),
-            "native person must not borrow the captured Type9 component path"
-        );
-        assert_eq!(
-            world.entity(source).velocity_raw(),
-            suffix.source_velocity_after_raw
+            responded(visit),
+            "4258A0 returns null: the response runs after destruction is queued"
         );
         assert_eq!(world.entity(source).native_type86_runtime, source_receipt);
         assert_eq!(
@@ -675,10 +691,6 @@ fn native_person_cohorts_convert_through_actual_base_contact() {
             oracle.fx.next_shared_retail_random_u16()
         );
         assert_ne!(world.notifications.save_tail_seen_mask() & (1 << 1), 0);
-        assert!(
-            pass.visits.iter().any(|v| v.entity_id == worker),
-            "saved-next walker reaches tail append"
-        );
         assert_eq!(
             world
                 .entities
@@ -713,7 +725,7 @@ fn native_person_cohorts_convert_through_actual_base_contact() {
 
 #[v2k_test_support::retail_test]
 fn foreign_person_receipt_cannot_commit_conversion_notification_or_birth() {
-    for (level, style) in [(19, 4), (24, 3), (40, 2)] {
+    for level in [19, 24, 40] {
         let mut world = World::load(level);
         let mut foreign = World::load(level);
         let (_, source) = prepare_people_contact(&mut world);
@@ -737,19 +749,17 @@ fn foreign_person_receipt_cannot_commit_conversion_notification_or_birth() {
         let seed = world.fx.next_sub_d_allocation_seed();
         let notifications = format!("{:?}", world.notifications);
         let effects = world.fx.pending_event_count();
-        let result = resolve_first_world_main_base_conversions(MainBaseConversionFrame {
-            entities: &mut world.entities,
-            actor_tasks: &mut world.tasks,
-            model_pool: &world.session.cache,
-            terrain: world.session.cache.terrain(),
-            world_fx: &mut world.fx,
-            notifications: &mut world.notifications,
-            retail_tick: 20,
-            world_style: RetailRuntimeValue::Known(style),
-        });
+        world.tasks.adopt_main_base(&world.entities);
+        let base = world
+            .entities
+            .iter_all()
+            .find(|e| e.entity_type == 6)
+            .unwrap()
+            .id;
+        let outcome = walk_base_pair(&mut world, base, source);
         assert!(
-            result.is_err(),
-            "foreign source receipt must block the reached contact"
+            !format!("{outcome:?}").contains("Converted"),
+            "world{level}: a foreign source receipt must block the reached contact: {outcome:?}"
         );
         assert_eq!(world.entity(source).collision, collision);
         assert_eq!(
@@ -862,91 +872,26 @@ fn windy_ice_authors_no_factory_ejection_while_native_people_keep_running() {
 }
 
 #[v2k_test_support::retail_test]
-fn remote_native_type86_contact_skips_conversion_before_local_task_custody() {
-    use v2k_game::entity_collision_state::REMOTE_OWNED_STATE_BIT;
-    use v2k_game::main_base_conversion::{MainBaseConversionPhase, MainBaseConversionUnresolved};
-    use v2k_game::main_base_conversion_live::FirstWorldMainBaseConversionUnresolved;
+fn native_type86_without_its_task_owner_holds_the_base_pair() {
+    use v2k_game::native_actor_capture::pair::ActivePairHoldReason;
 
     let mut world = World::load(24);
-    let mut oracle = World::load(24);
-    let (_, source) = prepare_people_contact(&mut world);
-    prepare_people_contact(&mut oracle);
+    let (base, source) = prepare_people_contact(&mut world);
     world.tasks = SpecializedActorTaskScheduler::new();
-    let local = resolve_first_world_main_base_conversions(MainBaseConversionFrame {
-        entities: &mut world.entities,
-        actor_tasks: &mut world.tasks,
-        model_pool: &world.session.cache,
-        terrain: world.session.cache.terrain(),
-        world_fx: &mut world.fx,
-        notifications: &mut world.notifications,
-        retail_tick: 20,
-        world_style: RetailRuntimeValue::Known(3),
-    })
-    .expect_err("the real local contact requires its completed scheduler owner");
+    world.tasks.adopt_main_base(&world.entities);
+    let count = world.entities.iter_all().count();
+    let outcome = walk_base_pair(&mut world, base, source);
+    let visit = pair_visit(&outcome, base, source);
     assert!(
-        matches!(local.unresolved, MainBaseConversionUnresolved::Host {
-        candidate_id,
-        phase: MainBaseConversionPhase::ExactPairContact,
-        source: FirstWorldMainBaseConversionUnresolved::SourceTaskCustodyUnavailable { entity_id },
-    } if candidate_id == source && entity_id == source)
+        matches!(
+            visit.stages.as_slice(),
+            [NativeCaptorPairStage::Held(
+                ActivePairHoldReason::NoTaskOwner { entity_type: 86 }
+            )]
+        ),
+        "{visit:?}"
     );
-    world
-        .entities
-        .entity_mut(source)
-        .unwrap()
-        .collision
-        .state_flags_at_0x08
-        .overwrite(REMOTE_OWNED_STATE_BIT, REMOTE_OWNED_STATE_BIT);
-    let collision = world.entity(source).collision.clone();
-    let graph = ActorTaskSlot::IN_RETAIL_TICK_ORDER
-        .map(|slot| world.entity(source).actor_task_state(slot).copied());
-    let before_order: Vec<_> = world.entities.retail_live_order_ids().collect();
-    let ordinal = world.ordinal();
-    let seed = world.fx.next_sub_d_allocation_seed();
-    let notifications = format!("{:?}", world.notifications);
-    let effects = world.fx.pending_event_count();
-    let pass = resolve_first_world_main_base_conversions(MainBaseConversionFrame {
-        entities: &mut world.entities,
-        actor_tasks: &mut world.tasks,
-        model_pool: &world.session.cache,
-        terrain: world.session.cache.terrain(),
-        world_fx: &mut world.fx,
-        notifications: &mut world.notifications,
-        retail_tick: 20,
-        world_style: RetailRuntimeValue::Known(3),
-    })
-    .expect("4258DD remote gate precedes local task/metadata custody");
-    let FirstWorldMainBaseConversionPass::Resolved(pass) = pass else {
-        panic!("native Base");
-    };
-    let visit = pass
-        .visits
-        .iter()
-        .find(|visit| visit.entity_id == source)
-        .unwrap();
-    assert!(visit.action_outcomes.is_empty());
-    assert!(
-        visit.suffix_outcome.is_none(),
-        "bounded conversion does not own remote pair effects"
-    );
-    assert_eq!(world.entity(source).collision, collision);
-    assert_eq!(
-        ActorTaskSlot::IN_RETAIL_TICK_ORDER
-            .map(|slot| world.entity(source).actor_task_state(slot).copied()),
-        graph
-    );
-    assert_eq!(
-        world.entities.retail_live_order_ids().collect::<Vec<_>>(),
-        before_order
-    );
-    assert_eq!(world.ordinal(), ordinal);
-    assert_eq!(world.fx.next_sub_d_allocation_seed(), seed);
-    assert_eq!(
-        world.fx.next_shared_retail_random_u16(),
-        oracle.fx.next_shared_retail_random_u16()
-    );
-    assert_eq!(world.fx.pending_event_count(), effects);
-    assert_eq!(format!("{:?}", world.notifications), notifications);
+    assert_eq!(world.entities.iter_all().count(), count);
     assert!(world
         .entities
         .pending_main_base_conversion_destroy_ids()

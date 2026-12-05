@@ -815,11 +815,10 @@ only when traversal already saved its predecessor's old `next` (for example,
 when the converting source itself was the saved tail). The pending-destroy
 source still ran its type-9 component and physical suffix.
 
-The bounded Main Base path owns the mutable saved-next executor, ordered
-non-rollback journal, live selector/RNG evaluation, type-8 task installation,
-tail append, recent relation, component continuation, and physical suffix. The
-general whole-chain preservation proof remains conservative for every identity
-outside that authenticated transaction.
+The pair walk owns that traversal, the component continuation and the
+physical suffix; the Main Base callback owns its ordered non-rollback journal,
+live selector/RNG evaluation, type-8 task installation, tail append and recent
+relation.
 
 The factory's deterministic receiving-side state is bounded first by a pure
 Rust observational replay: exact Section-13 configuration, health-derived

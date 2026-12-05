@@ -723,9 +723,14 @@ normals, penetrations, replacement positions and hook results the port's
 tests check (`converted_worker_runtime.rs`, `factory_pair_live.rs`). A
 Power-Up pair pauses the walk at its place: the player's pickup runs, then
 the pair's A900s and the subject's next candidate, as the retail lab's
-world 19 run orders them. On Level 1's captured world (a fresh New Game's
-first world) the three still run after the walk, which skips them there:
-the walk does not yet hold those captured bodies' task owners.
+world 19 run orders them. Level 1 is no exception: the game builds it
+natively, its peasants under their selected owners and its factory under
+its native Type66 owner, and the retail lab's Level 1 run (a peasant written
+in front of the Main Base) converts it at tick 10 and takes the scientist
+into the factory at tick 98, both in the walk; the port's Level 1 test
+matches both contacts and hook results. `4258A0` checks the body's `0x800`
+capability, then returns null before any write when the body is a peer's
+(state bit `0x80000000`, at `4258DD`); it never checks the Main Base's own.
 
 ### Inventory
 

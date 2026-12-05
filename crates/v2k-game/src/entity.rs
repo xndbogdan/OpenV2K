@@ -234,7 +234,6 @@ use crate::main_base_abort::{
     LEVEL_ONE_TYPE52_QUIET_DEATH_SPAWN_INDICES, LEVEL_ONE_TYPE62_QUIET_DEATH_SPAWN_INDICES,
     LEVEL_ONE_TYPE68_QUIET_DEATH_SPAWN_INDICES, ORDINARY_DEATH_STATE_SKIP_MASK,
 };
-use crate::main_base_conversion_physical::MainBaseType9PhysicalPlan;
 use crate::main_base_type17_abort::{
     actual_type17_style_address, captured_main_base_type17_predecessor_matches,
     MainBaseType17DeathAdvance, MainBaseType17DeathBlock, MainBaseType17DeathOutcome,
@@ -280,9 +279,6 @@ use crate::main_base_type9_abort::{
     LEVEL_ONE_TYPE9_SUB_A_DESCRIPTOR,
 };
 use crate::main_base_type9_component::FIRST_WORLD_TYPE9_PAIR_CALLBACK_ADDRESS;
-use crate::main_base_type9_component::{
-    commit_type9_main_base_component, validate_type9_main_base_component,
-};
 use crate::native_model_frame::NativeModelFrame;
 use crate::ordinary_type47_death_live::{
     publish_fresh_level_one_type47_standard_death, Type47StandardDeathOutcome,
@@ -593,14 +589,6 @@ pub enum MainBaseScientistSpawnError {
     },
     WanderNearSubARuntimeUnavailable,
     NativeWorkerPublication,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum MainBaseType9SuffixCommitError {
-    MainBaseUnavailable { entity_id: u32 },
-    SourceUnavailable { entity_id: u32 },
-    PhysicalSnapshotChanged { entity_id: u32 },
-    ComponentSnapshotChanged,
 }
 
 /// World state required only when a negative beam timer starts retail's
@@ -9193,91 +9181,6 @@ impl EntityManager {
         Ok(self.entities.get(index + 1).map(|entity| entity.id))
     }
 
-    /// Atomically publish the accepted Main Base/type-9 component and
-    /// no-damage physical suffix after the callback journal has committed.
-    ///
-    /// A successful replacement may already have been tail-appended, so this
-    /// validates the two retained allocations rather than requiring the whole
-    /// list topology to remain unchanged. All component and physical
-    /// snapshots are checked before the first write.
-    pub(crate) fn commit_main_base_conversion_suffix(
-        &mut self,
-        main_base_id: u32,
-        source_id: u32,
-        component: crate::main_base_conversion_live::MainBaseConversionComponentPlan,
-        physical: &MainBaseType9PhysicalPlan,
-    ) -> Result<
-        crate::main_base_conversion_live::MainBaseConversionComponentOutcome,
-        MainBaseType9SuffixCommitError,
-    > {
-        use crate::main_base_conversion_live::{
-            MainBaseConversionComponentOutcome as Outcome, MainBaseConversionComponentPlan as Plan,
-        };
-        if let Plan::Native(plan) = &component {
-            crate::main_base_person_contact::validate_native_person_main_base_components(
-                self, plan,
-            )
-            .map_err(|_| MainBaseType9SuffixCommitError::ComponentSnapshotChanged)?;
-        }
-        let main_base_index = self
-            .entities
-            .iter()
-            .position(|entity| entity.id == main_base_id)
-            .ok_or(MainBaseType9SuffixCommitError::MainBaseUnavailable {
-                entity_id: main_base_id,
-            })?;
-        let source_index = self
-            .entities
-            .iter()
-            .position(|entity| entity.id == source_id)
-            .ok_or(MainBaseType9SuffixCommitError::SourceUnavailable {
-                entity_id: source_id,
-            })?;
-        if main_base_index == source_index {
-            return Err(MainBaseType9SuffixCommitError::PhysicalSnapshotChanged {
-                entity_id: source_id,
-            });
-        }
-
-        let main_base = &self.entities[main_base_index];
-        let source = &self.entities[source_index];
-        if !entity_matches_active_pair_body(main_base, physical.expected_main_base()) {
-            return Err(MainBaseType9SuffixCommitError::PhysicalSnapshotChanged {
-                entity_id: main_base_id,
-            });
-        }
-        if !entity_matches_active_pair_body(source, physical.expected_source()) {
-            return Err(MainBaseType9SuffixCommitError::PhysicalSnapshotChanged {
-                entity_id: source_id,
-            });
-        }
-        if let Plan::CapturedType9(Some(component)) = &component {
-            validate_type9_main_base_component(source, *component)
-                .map_err(|_| MainBaseType9SuffixCommitError::ComponentSnapshotChanged)?;
-        }
-
-        let component_outcome = match component {
-            Plan::Native(plan) => Outcome::Native(
-                crate::main_base_person_contact::commit_native_person_main_base_components(
-                    &mut self.entities[source_index],
-                    &plan,
-                )
-                .expect("native component snapshot was validated immediately before commit"),
-            ),
-            Plan::CapturedType9(Some(component)) => Outcome::CapturedType9(Some(
-                commit_type9_main_base_component(&mut self.entities[source_index], component)
-                    .expect("component snapshot was validated immediately before commit"),
-            )),
-            Plan::CapturedType9(None) => Outcome::CapturedType9(None),
-        };
-        apply_active_pair_body(
-            &mut self.entities[main_base_index],
-            physical.resolved_main_base(),
-        );
-        apply_active_pair_body(&mut self.entities[source_index], physical.resolved_source());
-        Ok(component_outcome)
-    }
-
     /// Atomically commit one already-resolved player active-pair pass.
     ///
     /// The caller supplies the complete live-order snapshot taken before any
@@ -15146,31 +15049,6 @@ impl EntityManager {
         }
         contact_result
     }
-}
-
-fn entity_matches_active_pair_body(entity: &Entity, expected: &ActivePairBody) -> bool {
-    if entity.id != expected.id
-        || entity.position_raw() != expected.position_raw
-        || entity.velocity_raw() != expected.velocity_raw
-        || entity.mass_raw != expected.mass_raw
-        || entity.collision != expected.collision
-    {
-        return false;
-    }
-    match expected.active_model {
-        ActivePairModelState::Resolved(model) => {
-            entity.model_in_slot(model.active_slot) == Some(model.global_id)
-        }
-        ActivePairModelState::Missing {
-            active_slot,
-            global_id,
-        } => entity.model_in_slot(active_slot) == global_id,
-    }
-}
-
-fn apply_active_pair_body(entity: &mut Entity, resolved: &ActivePairBody) {
-    entity.set_motion_raw(resolved.position_raw, resolved.velocity_raw);
-    entity.collision = resolved.collision.clone();
 }
 
 /// FUN_00446C80 accepts any entity whose Section-12-derived runtime capability

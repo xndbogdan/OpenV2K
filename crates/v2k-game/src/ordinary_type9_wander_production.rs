@@ -767,6 +767,15 @@ impl OrdinaryType9WanderProductionOwner {
         true
     }
 
+    /// A lab's memory write between visits (see the outer tail's).
+    #[cfg(test)]
+    pub(crate) fn observe_written_body_for_test(&mut self, manager: &EntityManager) -> bool {
+        match self.outer_tail.as_mut() {
+            Some(tail) => tail.observe_written_body_for_test(manager, self.actor_lease),
+            None => self.state == OrdinaryType9WanderProductionState::Active,
+        }
+    }
+
     /// Consume an authenticated completed visit before a native Type9 hit.
     /// Task clocks and the next transaction identity survive this transfer.
     pub(crate) fn into_completed_native_hit(

@@ -57,9 +57,8 @@ use crate::entity_scheduler::{
 };
 use crate::entity_view_detail::RetailViewDetailContext;
 use crate::factory_arrival_production::{
-    apply_queued_arrival, tick_level_one_factory_arrival_owner, LevelOneFactoryArrivalFrame,
-    LevelOneFactoryArrivalOwner, LevelOneFactoryArrivalProductionDrop,
-    LevelOneFactoryArrivalProductionOutcome,
+    tick_level_one_factory_arrival_owner, LevelOneFactoryArrivalOwner,
+    LevelOneFactoryArrivalProductionDrop, LevelOneFactoryArrivalProductionOutcome,
 };
 use crate::gameplay_notifications::{GameplayNotificationPhase, GameplayNotifications};
 use crate::guard_location_owner::acquisition::GuardLocationEntityRef;
@@ -1297,11 +1296,6 @@ pub enum SpecializedActorTaskProductionBlock {
     CurrentLevelCollisionContextUnavailable,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LevelOneFactoryArrivalQueueError {
-    FactoryOwnerUnavailable { factory_id: u32 },
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SpecializedActorTaskProductionPass {
     pub block: Option<SpecializedActorTaskProductionBlock>,
@@ -2451,6 +2445,21 @@ impl SpecializedActorTaskScheduler {
         1
     }
 
+    /// A lab's memory write to a wandering selected Type9 between visits.
+    #[cfg(test)]
+    pub(crate) fn observe_written_type9_for_test(
+        &mut self,
+        manager: &EntityManager,
+        id: u32,
+    ) -> bool {
+        self.owners.iter_mut().any(|owner| match owner {
+            SpecializedActorTaskOwner::OrdinaryType9Wander(owner) if owner.entity_id() == id => {
+                owner.observe_written_body_for_test(manager)
+            }
+            _ => false,
+        })
+    }
+
     /// Drop the live Level-1 factory arrival/production owner so abort can
     /// publish the replacement Working Factory Primary on the same allocation.
     pub(crate) fn release_level_one_factory_arrival(
@@ -2468,93 +2477,6 @@ impl SpecializedActorTaskScheduler {
             SpecializedActorTaskOwner::LevelOneFactoryArrival(owner) => Some(owner),
             _ => None,
         }
-    }
-
-    /// Apply one already-queued factory arrival without ticking production.
-    ///
-    /// The pair walker uses this after `FUN_00411A80` contact so intake happens
-    /// in the pair pass, not on the next factory-task frame.
-    pub fn apply_pending_level_one_factory_arrival(
-        &mut self,
-        manager: &mut EntityManager,
-        world_fx: &mut WorldFx,
-        notifications: &mut GameplayNotifications,
-        retail_tick: u32,
-    ) -> Option<LevelOneFactoryArrivalFrame> {
-        let owner = self.owners.iter_mut().find_map(|owner| match owner {
-            SpecializedActorTaskOwner::LevelOneFactoryArrival(owner) => Some(owner),
-            _ => None,
-        })?;
-        let scientist_id = owner.take_pending_scientist()?;
-        let factory_id = owner.entity_id();
-        Some(apply_queued_arrival(
-            manager,
-            factory_id,
-            scientist_id,
-            world_fx,
-            notifications,
-            retail_tick,
-        ))
-    }
-
-    /// Queue one explicit factory/scientist pair. Does not infer arrival from
-    /// proximity or from a Go-To-Job tagged result.
-    pub fn queue_explicit_level_one_factory_arrival(
-        &mut self,
-        factory_id: u32,
-        scientist_id: u32,
-    ) -> Result<(), LevelOneFactoryArrivalQueueError> {
-        let Some(owner) = self.owners.iter_mut().find_map(|owner| match owner {
-            SpecializedActorTaskOwner::LevelOneFactoryArrival(owner)
-                if owner.entity_id() == factory_id =>
-            {
-                Some(owner)
-            }
-            _ => None,
-        }) else {
-            return Err(LevelOneFactoryArrivalQueueError::FactoryOwnerUnavailable { factory_id });
-        };
-        owner.queue_explicit_scientist(scientist_id);
-        Ok(())
-    }
-
-    /// Apply an actual pair-pass intake while the factory's task owner remains
-    /// in this scheduler. Native production stays with its existing Type66 owner.
-    pub fn apply_factory_pair_arrival(
-        &mut self,
-        manager: &mut EntityManager,
-        world_fx: &mut WorldFx,
-        notifications: &mut GameplayNotifications,
-        factory_id: u32,
-        scientist_id: u32,
-        retail_tick: u32,
-    ) -> Option<LevelOneFactoryArrivalFrame> {
-        let owns_factory = self.owners.iter().any(|owner| match owner {
-            SpecializedActorTaskOwner::Intro2Type66(owner) => {
-                owner.entity_id() == factory_id && owner.completed_pair_boundary(manager)
-            }
-            SpecializedActorTaskOwner::LevelOneFactoryArrival(owner) => {
-                owner.entity_id() == factory_id
-            }
-            _ => false,
-        });
-        let native_worker = manager
-            .iter_all()
-            .find(|entity| entity.id == scientist_id)
-            .is_some_and(|entity| entity.intro2_type8_runtime.is_some());
-        if native_worker && !self.begin_intro2_type8_external_mutation(manager, scientist_id) {
-            return None;
-        }
-        owns_factory.then(|| {
-            apply_queued_arrival(
-                manager,
-                factory_id,
-                scientist_id,
-                world_fx,
-                notifications,
-                retail_tick,
-            )
-        })
     }
 
     /// `FUN_00425850` in the pair walk, the factory touching a 0x400 worker:

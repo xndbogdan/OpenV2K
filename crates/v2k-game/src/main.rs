@@ -82,9 +82,6 @@ use v2k_game::entity_collision_state::{
 };
 use v2k_game::entity_positional_audio::{EntityPositionalAudio, EntityPositionalAudioFrame};
 use v2k_game::entity_view_detail::{RetailViewDetail, RetailViewDetailContext};
-use v2k_game::factory_pair_live::{
-    resolve_factory_pair_arrivals, FactoryPairPassResult, FactoryPairRequest,
-};
 use v2k_game::full_frame_sprite_sequence::{
     decode_full_frame_sprite, FullFrameSpriteFrame, FullFrameSpriteSequence,
 };
@@ -113,10 +110,6 @@ use v2k_game::main_base_abort::{
     MainBaseAbortTransactionId, MainBaseAbortWorldControlLease, MainBaseTerminalAbortOrigin,
 };
 use v2k_game::main_base_abort_production::execute_campaign_abort;
-use v2k_game::main_base_conversion_live::{
-    resolve_first_world_main_base_conversions, FirstWorldMainBaseConversionPass,
-    MainBaseConversionFrame,
-};
 use v2k_game::main_base_type54_abort::MainBaseType54SeaLevelProductionOutcome;
 use v2k_game::main_base_type66_production::MainBaseType66ProductionOutcome;
 use v2k_game::main_base_type9_production::MainBaseType9ExplodingProductionOutcome;
@@ -355,11 +348,6 @@ fn start_display(
     }
     eprintln!("No display mode started; keeping the window as created");
     modes
-}
-
-/// Ordinary worlds run the conversion/intake walkers on authenticated owners.
-fn ordinary_world_pair_pass_required(current_level_id: Option<u32>) -> bool {
-    current_level_id.is_some_and(|id| (13..=49).contains(&id))
 }
 
 /// Whether the session should run the bounded player-solid adapter.
@@ -3058,10 +3046,7 @@ fn run_game(
     let mut static_contact_error_reported = false;
     // Each general active-pair stop line is reported once a world.
     let mut active_pair_stops_reported = std::collections::HashSet::<String>::new();
-    let mut main_base_conversion_error_reported = false;
-    let mut main_base_materialiser_error_reported = false;
     // Type74/person contacts whose 40CAF0 beam the port holds, logged once each.
-    let mut factory_pair_error_reported = false;
     let mut power_up_contact_error_reported = false;
     let mut primary_weapon = PrimaryWeapon::new();
     let mut pending_player_shots = Vec::new();
@@ -6226,9 +6211,6 @@ fn run_game(
                 return_to_frontend_pending = false;
                 static_contact_error_reported = false;
                 active_pair_stops_reported.clear();
-                main_base_conversion_error_reported = false;
-                main_base_materialiser_error_reported = false;
-                factory_pair_error_reported = false;
                 power_up_contact_error_reported = false;
                 log!(
                     "Hover: Section-12 A/B/C/D loaded, drive target {} raw",
@@ -12563,112 +12545,6 @@ fn run_game(
                         ) || matches!(&pairs, v2k_game::intro2_type17::pair::Type17PairOutcome::Resolved { visits } if !visits.is_empty())
                         {
                             log!("Contacts after a Power-Up pickup at subject {id}: {pairs:?}");
-                        }
-                    }
-                }
-
-                // The walk runs 4258A0's conversions, 425850's intakes and the
-                // Main Base's push of a Type93 at their places. On Level 1's
-                // captured world (a fresh New Game's first world) the three
-                // still run here, after the walk.
-                if ordinary_world_pair_pass_required(current_level_id)
-                    && em.has_captured_first_world_construction()
-                {
-                    match resolve_first_world_main_base_conversions(MainBaseConversionFrame {
-                        entities: em,
-                        actor_tasks: &mut specialized_actor_tasks,
-                        model_pool: &session.cache,
-                        terrain: session.cache.terrain(),
-                        world_fx: &mut world_fx,
-                        notifications: &mut gameplay_notifications,
-                        retail_tick,
-                        world_style: session
-                            .cache
-                            .level_desc()
-                            .map_or(RetailRuntimeValue::Unresolved, |level| {
-                                RetailRuntimeValue::Known(level.world_style)
-                            }),
-                    }) {
-                        Ok(FirstWorldMainBaseConversionPass::Resolved(pass)) => {
-                            for visit in pass
-                                .visits
-                                .iter()
-                                .filter(|visit| !visit.action_outcomes.is_empty())
-                            {
-                                log!(
-                                    "Main Base conversion entity {}: actions {:?}, suffix {:?}",
-                                    visit.entity_id,
-                                    visit.action_outcomes,
-                                    visit.suffix_outcome
-                                );
-                            }
-                        }
-                        Ok(FirstWorldMainBaseConversionPass::MainBaseAbsent) => {}
-                        Err(error) if !main_base_conversion_error_reported => {
-                            eprintln!("Main Base conversion stopped at unresolved data: {error:?}");
-                            main_base_conversion_error_reported = true;
-                        }
-                        Err(_) => {}
-                    }
-                    // The same Main Base pass pushes any Type93 out of its body.
-                    match v2k_game::main_base_conversion_live::resolve_main_base_materialiser_contacts(
-                        em,
-                        &session.cache,
-                        retail_tick,
-                    ) {
-                        Ok(_) => {}
-                        Err((id, block)) if !main_base_materialiser_error_reported => {
-                            eprintln!("Main Base contact with Type93 {id} stopped: {block:?}");
-                            main_base_materialiser_error_reported = true;
-                        }
-                        Err(_) => {}
-                    }
-                    let factory_ids: Vec<_> = em
-                        .iter()
-                        // A peer's factory runs on its owner's machine
-                        // (FUN_00412DA0 runs no callbacks for it).
-                        .filter(|entity| {
-                            v2k_game::intro2_type66::is_working_factory_type(entity.entity_type)
-                                && !entity.is_network_remote()
-                        })
-                        .map(|entity| entity.id)
-                        .collect();
-                    for factory_id in factory_ids {
-                        match resolve_factory_pair_arrivals(
-                            em,
-                            &session.cache,
-                            FactoryPairRequest {
-                                factory_id,
-                                retail_tick,
-                            },
-                        ) {
-                            Ok(FactoryPairPassResult::FactoryAbsent) => {}
-                            Ok(FactoryPairPassResult::Resolved(pass)) => {
-                                for contact in pass.contacts {
-                                    if let Some(frame) = specialized_actor_tasks
-                                        .apply_factory_pair_arrival(
-                                            em,
-                                            &mut world_fx,
-                                            &mut gameplay_notifications,
-                                            pass.factory_id,
-                                            contact.scientist_id,
-                                            retail_tick,
-                                        )
-                                    {
-                                        log!(
-                                            "Factory pair arrival scientist {}: {frame:?}",
-                                            contact.scientist_id
-                                        );
-                                    }
-                                }
-                            }
-                            Err(error) if !factory_pair_error_reported => {
-                                eprintln!(
-                                    "Factory pair walker stopped at unresolved data: {error:?}"
-                                );
-                                factory_pair_error_reported = true;
-                            }
-                            Err(_) => {}
                         }
                     }
                 }
@@ -22067,18 +21943,6 @@ mod active_pair_scope_tests {
         frame.world_saved = true;
         frame.census.cap_0x800 = 0;
         assert!(state.casualty.evaluate(&records, frame).unwrap().is_empty());
-    }
-
-    #[test]
-    fn shared_pair_walkers_run_in_ordinary_worlds() {
-        assert!(ordinary_world_pair_pass_required(Some(
-            FIRST_WORLD_LEVEL_ID
-        )));
-        assert!(ordinary_world_pair_pass_required(Some(
-            FIRST_WORLD_LEVEL_ID + 1
-        )));
-        assert!(!ordinary_world_pair_pass_required(Some(INTRO2_LEVEL_ID)));
-        assert!(!ordinary_world_pair_pass_required(None));
     }
 
     #[test]
