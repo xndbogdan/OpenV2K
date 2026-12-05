@@ -365,3 +365,68 @@ fn a_live_hives_mouth_walks_at_the_hives_place_in_the_actor_pass() {
     }
     assert!(!hull.dying);
 }
+
+/// Retail's lab, attract row 10 (world 24): the Hive `0x04700003` is placed
+/// at `(5C00, F400, AA00)` from a spawn record whose Y is 0, and its mouth
+/// (Sub-N `+54`) is `(5D80, F400, AB80)` from the world's start.
+const MOUTH24: [i16; 3] = [23936, -3072, -21632];
+
+/// Row 10's world as the demo builds it, with its craft; the craft and the
+/// Hive whose mouth is [`MOUTH24`].
+fn world24() -> (GameSession, EntityManager, WorldFx, u32, u32) {
+    use crate::entity::{AttractCraftArrival, AttractWorld, AuthoredWorldConstruction};
+    let row = crate::attract_demo::ATTRACT_ROWS[10];
+    let mut session = GameSession::init(&v2k_test_support::retail_dir()).unwrap();
+    session.load_auxiliary_ovl(3, 1).unwrap();
+    session.load_level_by_id(row.overlay_id(), 1).unwrap();
+    let metadata: Vec<_> = (0..session.cache.global_entity_model_table().len())
+        .map(|id| {
+            EntityTypeRuntimeMetadata::from_section12(session.cache.global_entity_type(id).unwrap())
+        })
+        .collect();
+    let terrain = session.cache.terrain().unwrap();
+    let mut world_fx = WorldFx::new();
+    let manager = EntityManager::from_authored_world(
+        AuthoredWorldConstruction {
+            level: session.cache.level_desc().unwrap(),
+            logical_world_index: i32::from(row.logical_world),
+            type_metadata: &metadata,
+            player_arrival: None,
+            retail_tick: 0,
+            resources: EntityConstructionResources {
+                terrain: Some(terrain),
+                terrain_objects: session.cache.terrain_objects(),
+                model_extent_raw: Some(&|id| session.cache.global_model(id).map(|m| m.radius)),
+            },
+        }
+        .with_attract(
+            0,
+            AttractWorld {
+                craft: Some(AttractCraftArrival {
+                    position_raw: row.player_position_raw(terrain),
+                    self_righting: 9,
+                    sub_e_record: None,
+                }),
+            },
+        ),
+        &mut world_fx,
+    )
+    .unwrap();
+    let craft = manager.attract_craft_id().unwrap();
+    let hive = manager
+        .iter_all()
+        .find(|entity| entity.entity_type == 67)
+        .unwrap()
+        .id;
+    (session, manager, world_fx, craft, hive)
+}
+
+/// `FUN_004381F0`'s `FUN_0041BC20` reads the placed body, so the mouth
+/// takes the Hive's height, not its record's.
+#[v2k_test_support::retail_test]
+fn a_hives_mouth_takes_its_placed_height() {
+    let (_, manager, _, _, hive) = world24();
+    let entity = manager.iter_all().find(|entity| entity.id == hive).unwrap();
+    assert_eq!(entity.position_raw(), [23552, -3072, -22016]);
+    assert_eq!(manager.live_hive_mouth(hive), Some(MOUTH24));
+}

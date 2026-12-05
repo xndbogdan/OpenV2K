@@ -378,8 +378,8 @@ fn level_1_hive_uses_its_slower_authored_gameplay_cadence() {
     assert_eq!(sub_n_runtime.cleanup_timer_us(), 0);
     assert_eq!(
         sub_n_runtime.anchor_raw(),
-        RetailRuntimeValue::Known([-17_536, 0, -32_384]),
-        "FUN_0041BC20 runs before later terrain-Y normalization"
+        RetailRuntimeValue::Known([-17_536, -256, -32_384]),
+        "FUN_0040D4A0 places the body before its +B8 FUN_004381F0 runs FUN_0041BC20"
     );
     let terrain_geometry = snapshot_main_base_abort_terrain_geometry(&session.cache)
         .expect("complete current-level Section 10 geometry");

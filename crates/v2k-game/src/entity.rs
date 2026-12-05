@@ -5539,10 +5539,12 @@ impl EntityManager {
                 position = raw_position_world(constructor_position);
             }
         }
+        // FUN_004381F0's FUN_0041BC20 reads the placed body: the mouth
+        // takes its Y, not the record's.
         let sub_n_runtime = entity_sub_n_runtime_from_constructor(
             metadata,
             spawn.animation.is_some(),
-            authored_position_raw,
+            world_position_raw(position),
             terrain
                 .zip(resources.terrain_objects)
                 .map(|(terrain, terrain_objects)| SubNConstructorTerrain {
