@@ -830,6 +830,8 @@ fn hive_world_births(
     let mut static_damage = StaticDamageScheduler::new();
     let mut births = Vec::new();
     let mut passes = std::collections::BTreeMap::<u32, Vec<u32>>::new();
+    // A playing world, so a Hive's mouth walk runs as in the game.
+    let mut hull = PlayerHull::default();
     let hive_words = |manager: &EntityManager| -> Vec<_> {
         manager
             .iter_all()
@@ -851,7 +853,10 @@ fn hive_world_births(
         let pass = scheduler.tick(
             &mut manager,
             SpecializedActorTaskProductionFrame {
-                world: SpecializedActorTaskWorld::Cinematic,
+                world: SpecializedActorTaskWorld::Playing {
+                    player_hull: &mut hull,
+                    extra_lives: RetailRuntimeValue::Known(3),
+                },
                 hive_components: Some(HiveComponentProductionContext {
                     world_complete_tally: &mut tally,
                 }),
@@ -983,7 +988,7 @@ fn world18_hive_births_type77_and_type14_through_their_constructors() {
     let (manager, scheduler, births, ..) = hive_world_births(18, 1100);
     let type77: Vec<_> = births.iter().filter(|birth| birth.1 == 77).collect();
     assert_eq!(type77.len(), 2, "{births:?}");
-    assert_eq!(type77[0].0, 501, "retail's coarse-gated visit lands on 503");
+    assert_eq!(type77[0].0, 503, "{births:?}");
     assert!((990..=1010).contains(&type77[1].0), "{births:?}");
     for birth in &type77 {
         assert_eq!(
@@ -1027,7 +1032,9 @@ fn world18_hive_births_type77_and_type14_through_their_constructors() {
 
 /// Retail (lab, idle player from the default arrival): world19's Hive gives
 /// birth to a Type39 at tick 1502 and world38's at 1002, each through the
-/// B/D/E/G/K flyer constructor.
+/// B/D/E/G/K flyer constructor. The port's land on 1501 and 1001; with the
+/// world start's three words world19's Hive also walks its mouth inside the
+/// run, which needs the playing world.
 #[v2k_test_support::retail_test]
 fn world19_and_world38_hives_birth_type39_through_the_flyer_constructor() {
     for (level, ticks, retail) in [(19, 1600, 1502), (38, 1100, 1002)] {

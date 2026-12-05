@@ -167,6 +167,7 @@ fn spare_craft_respawns_at_entry_and_costs_a_life() {
         .set_motion_raw([death_cell[0], 0, death_cell[1]], [0; 3]);
     let stored = CraftPose::of(manager.player().unwrap());
     let mut progress = PlayerCampaignProgress::from_native_snapshot(0, [0; 37], 2, 0);
+    let mut expected_random_state = host.fx.shared_retail_random_state();
     let cargo = hold(&manager);
     host.respawn(
         &session,
@@ -178,6 +179,11 @@ fn spare_craft_respawns_at_entry_and_costs_a_life() {
         cargo,
     )
     .unwrap();
+    // The world start's three words: Sub-G, Sub-A and the behavior selector.
+    for _ in 0..3 {
+        v2k_game::retail_rng::retail_random_u16(&mut expected_random_state);
+    }
+    assert_eq!(host.fx.shared_retail_random_state(), expected_random_state);
     assert_eq!(progress.extra_lives(), 1);
     let player = manager.player().unwrap();
     assert_ne!(player.id, old, "a new type-46 entity");

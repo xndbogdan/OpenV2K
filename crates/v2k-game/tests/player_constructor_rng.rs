@@ -1,4 +1,5 @@
-//! The retained player's 20450 constructor consumes the process stream once.
+//! The world-start player body draws its Sub-G, Sub-A (20450) and behaviour
+//! words from the process stream once.
 
 use v2k_formats::{levels::LevelDescriptor, terrain::TerrainGrid};
 use v2k_game::{
@@ -113,7 +114,9 @@ fn native_player_constructor_preserves_process_history_and_is_idempotent() {
                 oracle.next_shared_retail_random_u16()
             );
         }
+        oracle.next_shared_retail_random_u16(); // Sub-G
         let expected = fixture.expected_target(oracle.next_shared_retail_random_u16());
+        oracle.next_shared_retail_random_u16(); // behaviour
         let mut manager =
             EntityManager::from_authored_world(fixture.request(true), &mut fx).unwrap();
         assert_eq!(target(&manager), expected);
@@ -123,7 +126,7 @@ fn native_player_constructor_preserves_process_history_and_is_idempotent() {
         assert_eq!(
             fx.next_shared_retail_random_u16(),
             oracle.next_shared_retail_random_u16(),
-            "exactly one 20450 draw, with no replay on binding"
+            "the body's three words, with no replay on binding"
         );
         let physics = v2k_game::hover::HoverPhysicsConfig::from_record(
             fixture.session.cache.global_entity_type(46).unwrap(),
@@ -162,6 +165,7 @@ fn player_draw_precedes_real_marker_helpers_and_authored_actor_constructors() {
             oracle.next_shared_retail_random_u16()
         );
     }
+    oracle.next_shared_retail_random_u16(); // Sub-G
     let expected = fixture.expected_target(oracle.next_shared_retail_random_u16());
     let extent = |id| {
         fixture
@@ -204,7 +208,9 @@ fn native_save_keeps_restored_pose_but_constructs_a_fresh_process_owned_target()
             oracle.next_shared_retail_random_u16()
         );
     }
+    oracle.next_shared_retail_random_u16(); // Sub-G
     let expected = fixture.expected_target(oracle.next_shared_retail_random_u16());
+    oracle.next_shared_retail_random_u16(); // behaviour
     let mut manager = EntityManager::from_authored_world(
         fixture
             .request(false)

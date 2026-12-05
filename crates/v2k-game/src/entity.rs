@@ -5395,10 +5395,10 @@ impl EntityManager {
                     }
                 }
             }
-            // 09A80 constructs Sub-D before Sub-A. 20450 consumes the process
-            // RNG here, before the first authored actor, even on a native load.
+            // 09A80 constructs Sub-D before Sub-A. The body's words consume
+            // the process RNG here, before the first authored actor.
             manager
-                .construct_player_propulsion(world_fx)
+                .construct_world_start_player(world_fx)
                 .map_err(FreshNewGameEntityConstructionError::PlayerComponentConstruction)?;
             let LevelEntityConstructionProvenance::NativeOrdinary {
                 logical_world_index,
@@ -6224,6 +6224,40 @@ impl EntityManager {
         self.player_mut()
             .expect("retained player")
             .sub_a_propulsion_runtime = RetailRuntimeValue::Known(Some(runtime));
+        Ok(())
+    }
+
+    /// The world start's player body (`FUN_00451AF0` -> `FUN_004438A0` ->
+    /// `FUN_004104B0`) draws three words: `FUN_00409A80` reaches Sub-G's
+    /// `FUN_0041B8C0` before Sub-A's `FUN_00420450`, then the type
+    /// constructor's `FUN_004381F0` -> `FUN_0040AC60` -> `FUN_00425680` draws
+    /// one over type 46's single Always choice (Player Control). The port's
+    /// craft flight does not read Sub-G, whose record stays pending (its
+    /// `+0x41` is the controller's Self Righting byte, written after).
+    pub fn construct_world_start_player(
+        &mut self,
+        world_fx: &mut WorldFx,
+    ) -> Result<(), &'static str> {
+        let Some(player) = self.player() else {
+            return Ok(());
+        };
+        let RetailRuntimeValue::Known(Some(propulsion)) = player.sub_a_propulsion_runtime else {
+            return Err("player Sub-A storage");
+        };
+        if matches!(propulsion.target_speed_raw(), RetailRuntimeValue::Known(_)) {
+            return Ok(());
+        }
+        if player.sub_g_06070_runtime
+            != RetailRuntimeValue::Known(Some(SubG06070RuntimeState::pending()))
+        {
+            return Err("player Sub-G storage");
+        }
+        if !matches!(player.initial_behavior, RetailRuntimeValue::Known(Some(_))) {
+            return Err("player behavior selection");
+        }
+        world_fx.next_shared_retail_random_u16();
+        self.construct_player_propulsion(world_fx)?;
+        world_fx.next_shared_retail_random_u16();
         Ok(())
     }
 

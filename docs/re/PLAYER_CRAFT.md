@@ -1290,6 +1290,23 @@ agreement and audited player pair interface. Missing/mismatched metadata or a
 foreign selected descriptor retains its unresolved context rather than acquiring
 Player Control from model identity alone.
 
+The world start's body draws three words before the world's first authored
+body (the lab's Level 1 load after Intro2, pass 854): `FUN_00409A80` reaches
+Sub-G's `FUN_0041B8C0` (`0041B903`) before Sub-A's `FUN_00420450`
+(`00420475`), then the type constructor's `FUN_004381F0` -> `FUN_0040AC60` ->
+`FUN_00425680` (`004256CF`) draws one over type 46's single Always choice,
+Player Control. `FUN_004438A0` has two callers, the world start
+(`FUN_00451AF0`) and the style rebuild (`FUN_00447C20`). The extra-life
+respawn draws the same three after the pass's particle traversal (the lab's
+Level 1 craft killed at pass 1119 respawns at 1269), and the port draws them
+at both. `FUN_00451AF0` draws them before a network entry's two arrival words
+(`00451B44` X, `00451B4D` Z), as the port's re-entry does. The port's first
+network entry still draws the arrival first and only Sub-A's: retail builds
+that body at the pose the controller was made with (`FUN_00443110` copies the
+session's), which the lab cannot reach without the network frontend.
+Its craft flight does not read Sub-G, whose record stays pending: `+0x41` is
+the controller's Self Righting byte, written after the constructor.
+
 The local production death entry authenticates Type46's rule1/class25 alternate,
 its current Player Control context, clean/infected dying model slot1/3, empty
 cargo, null logical sound `+8C`, and the independently retained null pending

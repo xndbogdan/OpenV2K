@@ -43,7 +43,7 @@ use v2k_formats::terrain::TerrainGrid;
 pub enum RespawnRefused {
     /// The lives byte is 0 (`FUN_0044FFA0` goes to `FUN_0044FEB0`).
     NoSpareCraft,
-    /// The type-46 Sub-A storage or descriptor is missing.
+    /// The type-46 body's Sub-G, Sub-A or behavior storage is missing.
     Propulsion(&'static str),
     /// No network entry arrival could be drawn.
     NoArrival,
@@ -126,8 +126,10 @@ pub fn rebuild_player_at_stored_pose(
     player.set_motion_raw(stored.position_raw, stored.velocity_raw);
     player.set_rotation_heading_pitch_roll_raw(stored.rotation_raw);
     player.apply_d720_euler_body_basis();
+    // The world start's three words (lab pass 1269: 0041B903, 00420475,
+    // 004256CF).
     manager
-        .construct_player_propulsion(world_fx)
+        .construct_world_start_player(world_fx)
         .map_err(RespawnRefused::Propulsion)
 }
 
