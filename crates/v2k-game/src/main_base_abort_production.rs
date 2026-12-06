@@ -1735,10 +1735,11 @@ fn type61_request(
         entity_id: entity.id,
         entity_type: entity.entity_type,
     };
-    let logical_owner = if generic_no_op {
+    let logical_owner = if generic_no_op || entity.capability_flags & 0x40 == 0 {
         // The generic-death prefix returns before consulting this request.
         // Source ownership is the exact null/dangling relation fallback and
         // avoids requiring irrelevant relation evidence on that no-op path.
+        // FUN_00416F90 reads +60 only under capability bit 0x40.
         source_owner
     } else {
         match entity.collision.recent_relation_id_at_0x60 {

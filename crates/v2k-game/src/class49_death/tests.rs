@@ -559,24 +559,28 @@ fn native_type102_baf0_uses_resolved_owner_and_dangling_relation_fallback() {
     let Some((session, metadata)) = fixture() else {
         return;
     };
-    for dangling in [false, true] {
+    // 416F90 follows +60 only under capability bit 0x40; without it the
+    // body owns its death even with a live relation.
+    for (relation_bit, dangling) in [(true, false), (true, true), (false, false)] {
         let mut manager = generic(&session, &metadata);
         let id = publish(&mut manager, &session, &metadata, 53);
         prepare(&mut manager, id);
         let other = manager.iter_all().find(|e| e.entity_type == 9).unwrap().id;
-        manager
-            .entity_mut(id)
-            .unwrap()
-            .collision
-            .recent_relation_id_at_0x60 =
+        let entity = manager.entity_mut(id).unwrap();
+        entity.collision.recent_relation_id_at_0x60 =
             RetailRuntimeValue::Known(Some(if dangling { u32::MAX } else { other }));
+        if relation_bit {
+            entity.capability_flags |= 0x40;
+        } else {
+            entity.capability_flags &= !0x40;
+        }
         let mut fx = full_rate_fx();
         let receipt = begin_class49_standard_death(&mut manager, id, &session.cache, &mut fx, 1)
             .unwrap()
             .unwrap();
         assert_eq!(
             receipt.radial_damage.trailing_raw,
-            if dangling {
+            if dangling || !relation_bit {
                 [102, id as i32]
             } else {
                 [9, other as i32]

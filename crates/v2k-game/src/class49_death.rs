@@ -560,8 +560,13 @@ fn state_bits(entity: &Entity, mask: u32) -> Result<u32, Class49DeathBlock> {
     }
 }
 
-/// 416F90 resolves +60, falling back to the source for a null/dangling handle.
+/// 416F90 resolves +60 only for a body whose capability word +64 has bit
+/// 0x40, falling back to the source for a null/dangling handle; any other
+/// body owns its own death (its scatter then spares it under owner grace).
 fn logical_owner(manager: &EntityManager, entity: &Entity) -> Result<(u32, u8), Class49DeathBlock> {
+    if entity.capability_flags & 0x40 == 0 {
+        return Ok((entity.id, entity.entity_type as u8));
+    }
     let owner = match entity.collision.recent_relation_id_at_0x60 {
         RetailRuntimeValue::Unresolved => {
             return Err(Class49DeathBlock::Runtime("logical owner relation"));

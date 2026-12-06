@@ -391,7 +391,12 @@ impl EntityManager {
         {
             return Err(MainBaseType61DeathBlock::ConstructorSoundAttachmentStateMismatch);
         }
+        // FUN_00416F90 reads +60 only under capability bit 0x40.
         let logical_owner = match entity.collision.recent_relation_id_at_0x60 {
+            _ if entity.capability_flags & 0x40 == 0 => MainBaseType61LogicalOwner {
+                entity_id,
+                entity_type: entity.entity_type,
+            },
             RetailRuntimeValue::Unresolved => {
                 return Err(MainBaseType61DeathBlock::LogicalOwnerUnresolved)
             }
