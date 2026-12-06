@@ -1332,7 +1332,7 @@
 <rect x="1058" y="164" width="8" height="8" fill="#8e3b46"/>
 <rect x="1068" y="164" width="8" height="8" fill="#388bfd"/>
 </g>
-<g><title>Render pipeline: 124/124 validated</title>
+<g><title>Render pipeline: 123/123 validated</title>
 <text x="8" y="267" fill="#8b949e" font-size="9">Render pipeli…</text>
 <rect x="8" y="270" width="8" height="8" fill="#388bfd"/>
 <rect x="18" y="270" width="8" height="8" fill="#388bfd"/>
@@ -1349,8 +1349,8 @@
 <rect x="128" y="270" width="8" height="8" fill="#388bfd"/>
 <rect x="138" y="270" width="8" height="8" fill="#388bfd"/>
 <rect x="8" y="280" width="8" height="8" fill="#388bfd"/>
-<rect x="18" y="280" width="8" height="8" fill="#388bfd"/>
-<rect x="28" y="280" width="8" height="8" fill="#8e3b46"/>
+<rect x="18" y="280" width="8" height="8" fill="#8e3b46"/>
+<rect x="28" y="280" width="8" height="8" fill="#388bfd"/>
 <rect x="38" y="280" width="8" height="8" fill="#388bfd"/>
 <rect x="48" y="280" width="8" height="8" fill="#388bfd"/>
 <rect x="58" y="280" width="8" height="8" fill="#388bfd"/>
@@ -1375,15 +1375,15 @@
 <rect x="108" y="290" width="8" height="8" fill="#388bfd"/>
 <rect x="118" y="290" width="8" height="8" fill="#388bfd"/>
 <rect x="128" y="290" width="8" height="8" fill="#388bfd"/>
-<rect x="138" y="290" width="8" height="8" fill="#388bfd"/>
-<rect x="8" y="300" width="8" height="8" fill="#8e3b46"/>
+<rect x="138" y="290" width="8" height="8" fill="#8e3b46"/>
+<rect x="8" y="300" width="8" height="8" fill="#388bfd"/>
 <rect x="18" y="300" width="8" height="8" fill="#388bfd"/>
 <rect x="28" y="300" width="8" height="8" fill="#388bfd"/>
 <rect x="38" y="300" width="8" height="8" fill="#388bfd"/>
 <rect x="48" y="300" width="8" height="8" fill="#388bfd"/>
 <rect x="58" y="300" width="8" height="8" fill="#388bfd"/>
-<rect x="68" y="300" width="8" height="8" fill="#388bfd"/>
-<rect x="78" y="300" width="8" height="8" fill="#8e3b46"/>
+<rect x="68" y="300" width="8" height="8" fill="#8e3b46"/>
+<rect x="78" y="300" width="8" height="8" fill="#388bfd"/>
 <rect x="88" y="300" width="8" height="8" fill="#388bfd"/>
 <rect x="98" y="300" width="8" height="8" fill="#388bfd"/>
 <rect x="108" y="300" width="8" height="8" fill="#388bfd"/>
@@ -1460,8 +1460,7 @@
 <rect x="118" y="350" width="8" height="8" fill="#388bfd"/>
 <rect x="128" y="350" width="8" height="8" fill="#388bfd"/>
 <rect x="138" y="350" width="8" height="8" fill="#388bfd"/>
-<rect x="8" y="360" width="8" height="8" fill="#388bfd"/>
-<rect x="18" y="360" width="8" height="8" fill="#8e3b46"/>
+<rect x="8" y="360" width="8" height="8" fill="#8e3b46"/>
 </g>
 <g><title>Actor task programs: 112/114 validated</title>
 <text x="162" y="267" fill="#8b949e" font-size="9">Actor task pr…</text>
@@ -2013,7 +2012,7 @@
 <rect x="936" y="320" width="8" height="8" fill="#388bfd"/>
 <rect x="946" y="320" width="8" height="8" fill="#388bfd"/>
 </g>
-<g><title>Hud rendering: 42/43 validated</title>
+<g><title>Hud rendering: 43/44 validated</title>
 <text x="1040" y="267" fill="#8b949e" font-size="9">Hud rendering</text>
 <rect x="1040" y="270" width="8" height="8" fill="#388bfd"/>
 <rect x="1050" y="270" width="8" height="8" fill="#388bfd"/>
@@ -2029,8 +2028,8 @@
 <rect x="1060" y="280" width="8" height="8" fill="#388bfd"/>
 <rect x="1070" y="280" width="8" height="8" fill="#388bfd"/>
 <rect x="1080" y="280" width="8" height="8" fill="#388bfd"/>
-<rect x="1090" y="280" width="8" height="8" fill="#8e3b46"/>
-<rect x="1100" y="280" width="8" height="8" fill="#388bfd"/>
+<rect x="1090" y="280" width="8" height="8" fill="#388bfd"/>
+<rect x="1100" y="280" width="8" height="8" fill="#8e3b46"/>
 <rect x="1110" y="280" width="8" height="8" fill="#388bfd"/>
 <rect x="1120" y="280" width="8" height="8" fill="#388bfd"/>
 <rect x="1040" y="290" width="8" height="8" fill="#388bfd"/>
@@ -2040,8 +2039,8 @@
 <rect x="1080" y="290" width="8" height="8" fill="#388bfd"/>
 <rect x="1090" y="290" width="8" height="8" fill="#388bfd"/>
 <rect x="1100" y="290" width="8" height="8" fill="#388bfd"/>
-<rect x="1110" y="290" width="8" height="8" fill="#2ea043"/>
-<rect x="1120" y="290" width="8" height="8" fill="#388bfd"/>
+<rect x="1110" y="290" width="8" height="8" fill="#388bfd"/>
+<rect x="1120" y="290" width="8" height="8" fill="#2ea043"/>
 <rect x="1040" y="300" width="8" height="8" fill="#388bfd"/>
 <rect x="1050" y="300" width="8" height="8" fill="#388bfd"/>
 <rect x="1060" y="300" width="8" height="8" fill="#388bfd"/>
@@ -2054,12 +2053,13 @@
 <rect x="1040" y="310" width="8" height="8" fill="#388bfd"/>
 <rect x="1050" y="310" width="8" height="8" fill="#388bfd"/>
 <rect x="1060" y="310" width="8" height="8" fill="#388bfd"/>
-<rect x="1070" y="310" width="8" height="8" fill="#8e3b46"/>
-<rect x="1080" y="310" width="8" height="8" fill="#388bfd"/>
+<rect x="1070" y="310" width="8" height="8" fill="#388bfd"/>
+<rect x="1080" y="310" width="8" height="8" fill="#8e3b46"/>
 <rect x="1090" y="310" width="8" height="8" fill="#388bfd"/>
 <rect x="1100" y="310" width="8" height="8" fill="#388bfd"/>
 <rect x="1110" y="310" width="8" height="8" fill="#388bfd"/>
 <rect x="1120" y="310" width="8" height="8" fill="#388bfd"/>
+<rect x="1040" y="320" width="8" height="8" fill="#388bfd"/>
 </g>
 <g><title>Entity static damage programs: 29/31 validated</title>
 <text x="8" y="393" fill="#8b949e" font-size="9">Entity static…</text>

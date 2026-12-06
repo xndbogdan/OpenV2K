@@ -108,7 +108,12 @@ spacing, shortcuts last/first wraparound to one step, then approaches zero by
 descriptor before the selected one. The two `FUN_0042A570` sprite calls receive
 `min(abs(offset)*3,100)` and its complement as centered size percentages
 (raw zero is the full-size bypass); `FUN_0042A6F0`'s Section-8 model branch
-intentionally ignores that size argument.
+intentionally ignores that size argument. It draws through `FUN_004292B0`'s
+own record, so a weapon takes the cargo's `0042A520` channels and `0042A560`'s
+zero point for type-14 records. The laser guns (models 117, 118 and 119) move
+their glow with those channels: in the lab's Level 1 weapon cycle (passes
+1640-1870, port frame = pass + 400) the port's ball now sits where retail's
+does, the red gun's hidden as there.
 
 The selector-1 descriptor has byte `+0x0C = 7`, so bit zero takes the infinite-
 ammo branch: no digits are drawn; `DAT_004CA6B0` advances
@@ -399,6 +404,15 @@ owns global Section-0 base zero; its high-tier focal lengths are 512, 640 and
 820. The trophybody's raw Y extent is 0..114 at depth 2000, so the tier-3
 lens can extend its top above the retained y=30 origin. The callback at
 `0042A520` supplies only animation channels; it adds no anchor or scale offset.
+The record's next word (`+0x40`) is the type-14 callback `0042A560`, the zero
+point. The context template (`0x004CA628`) is the frontend props'
+(`0x004CB460`) word for word, the default type-flag table (`0x004D4A78`,
+`+0x64`) included, so type 13 pins VIEW Y as it does there. The trophybody's
+two type-13 faces never reach the screen: two full turns in world 24 drew the
+same frames with or without them. With the spin matched (port frame = lab
+pass + 272), the port's trophy equals retail's at pass 2400 and differs on the
+red V alone at passes 2290 (35 pixels) and 2300 (73): retail draws it red, the
+port a darker gold.
 
 Above the original output sizes, High Native uses normal 640-tier art pixel
 metrics for this trophy's model lens before applying the shared HUD readability

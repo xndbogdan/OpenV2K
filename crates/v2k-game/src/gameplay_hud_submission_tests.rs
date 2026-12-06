@@ -253,7 +253,7 @@ fn modern_time_trophy_keeps_normal_high_art_bounds_visible_through_a_full_spin()
                     trophy.model_position,
                     trophy.basis_q31(),
                     trophy.depth_raw(),
-                    GameplayHudModelMaterialization::Linked(&vars),
+                    &vars,
                     GameplayHudModelView::time_trophy(UiMappingRequest {
                         viewport,
                         authored_canvas: [layout.virtual_width, layout.virtual_height],

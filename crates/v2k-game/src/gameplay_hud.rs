@@ -447,6 +447,9 @@ pub struct GameplayHudWeaponFrame {
     /// centre by this percentage. Section-8 models ignore this argument.
     pub sprite_size_percent_raw: u32,
     pub spin_raw: u16,
+    /// `FUN_0042A6F0` draws through `FUN_004292B0`'s record, whose callback
+    /// is `FUN_0042A520`, as cargo's is.
+    pub animation: GameplayHudCargoAnimation,
 }
 
 impl GameplayHudWeaponFrame {
@@ -458,6 +461,10 @@ impl GameplayHudWeaponFrame {
     /// The record's basis: `FUN_0042A2E0(0x9000, 0x0C00, spin)`.
     pub fn basis_q31(self) -> [[i32; 3]; 3] {
         retail_weapon_basis_q31(self.spin_raw)
+    }
+
+    pub fn animation_vars(self) -> AnimVars {
+        self.animation.anim_vars()
     }
 }
 
@@ -892,6 +899,7 @@ impl GameplayHud {
             weapon_roster,
             self.weapon_carousel_offset_y,
             self.weapon_spin_raw,
+            GameplayHudCargoAnimation::from_retail_tick(retail_tick),
         );
 
         GameplayHudFrame {
@@ -981,6 +989,7 @@ fn weapon_carousel_frames(
     roster: &GameplayHudWeaponRoster,
     selected_offset_y: i32,
     spin_raw: u16,
+    animation: GameplayHudCargoAnimation,
 ) -> Vec<GameplayHudWeaponFrame> {
     let Some(selected) = roster.selected() else {
         return Vec::new();
@@ -1012,6 +1021,7 @@ fn weapon_carousel_frames(
             offset_y,
             transition_percent,
             spin_raw,
+            animation,
         ));
     }
     frames.push(weapon_frame(
@@ -1024,6 +1034,7 @@ fn weapon_carousel_frames(
             100 - transition_percent
         },
         spin_raw,
+        animation,
     ));
     frames
 }
@@ -1034,6 +1045,7 @@ fn weapon_frame(
     offset_y: i32,
     sprite_size_percent_raw: u32,
     spin_raw: u16,
+    animation: GameplayHudCargoAnimation,
 ) -> GameplayHudWeaponFrame {
     let offset = GameplayHudPoint { x: 0, y: offset_y };
     GameplayHudWeaponFrame {
@@ -1045,6 +1057,7 @@ fn weapon_frame(
         carousel_offset_y: offset_y,
         sprite_size_percent_raw,
         spin_raw,
+        animation,
     }
 }
 

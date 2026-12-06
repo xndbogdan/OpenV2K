@@ -17429,7 +17429,7 @@ fn draw_gameplay_hud(
             trophy.model_position,
             trophy.basis_q31(),
             trophy.depth_raw(),
-            GameplayHudModelMaterialization::Linked(&animation_vars),
+            &animation_vars,
             GameplayHudModelView::time_trophy(trophy_request),
         );
         if let Some(font) = timer_font {
@@ -17470,7 +17470,7 @@ fn draw_gameplay_hud(
                 cargo.model_position,
                 cargo.basis_q31(),
                 cargo.depth_raw(),
-                GameplayHudModelMaterialization::Linked(&animation_vars),
+                &animation_vars,
                 GameplayHudModelView::selected_canvas(ui_request),
             );
         }
@@ -17491,7 +17491,7 @@ fn draw_gameplay_hud(
                 // made the weapon almost disappear; variant 1's authored width is
                 // 640 and therefore retains the normal depth-3000 branch.
                 weapon.depth_raw(frame.virtual_width),
-                GameplayHudModelMaterialization::Static,
+                &weapon.animation_vars(),
                 GameplayHudModelView::selected_canvas(ui_request),
             )
         });
@@ -17533,16 +17533,6 @@ fn draw_gameplay_hud(
         renderer.draw_material_sprite(&scaled, width, height, x, y, sprite.blend);
     }
     renderer.set_sprite_clip(None);
-}
-
-/// Section-8 materialization policy for the HUD model callers.
-///
-/// Retail installs callback `0x42A520` for cargo and the timer trophy. The selected weapon
-/// retains its independently recovered static submission until its own
-/// callback contract is established.
-enum GameplayHudModelMaterialization<'a> {
-    Static,
-    Linked(&'a AnimVars),
 }
 
 /// Model pixel metrics are separate from the selected layout's edge anchors.
@@ -17715,9 +17705,10 @@ fn draw_identity_context_model(
 }
 
 /// Submit one Section-8 object into retail's dedicated HUD model context.
-/// Cargo and the selected weapon share this geometry path but retain their
-/// independently recovered transforms, depths, and materialization policies
-/// at the call site.
+/// The trophy, cargo and the weapons share `FUN_004292B0`'s record and its
+/// callbacks: `FUN_0042A520` for the channels (`vars`) and `FUN_0042A560`,
+/// the zero point, for type-14 records; each keeps its own transform and
+/// depth at the call site.
 fn draw_gameplay_hud_model(
     renderer: &mut dyn v2k_render::Renderer,
     cache: &v2k_game::resource_cache::ResourceCache,
@@ -17726,7 +17717,7 @@ fn draw_gameplay_hud_model(
     model_position: v2k_game::gameplay_hud::GameplayHudPoint,
     basis_q31: [[i32; 3]; 3],
     depth_raw: i32,
-    materialization: GameplayHudModelMaterialization<'_>,
+    vars: &AnimVars,
     view: GameplayHudModelView,
 ) -> bool {
     if !renderer.supports_models() || cache.global_model(global_model_id).is_none() {
@@ -17747,32 +17738,27 @@ fn draw_gameplay_hud_model(
         [0, 0, depth_raw],
         basis_q31,
         |renderer, pose| {
-            let mut tree = ModelTreeRenderer::new(
+            ModelTreeRenderer::new(
                 renderer,
                 cache,
                 colors,
                 GAMEPLAY_MODEL_SCALE,
                 Some(MenuSceneLight::NEUTRAL),
-                ViewPinMode::Disabled,
+                ViewPinMode::CameraFacing,
             )
             .with_near_clip(ModelNearClip::RetailFrontend)
             .with_view((&lens.1).into())
-            .with_native_external_frame(ExternalFrameMode::Raw, Some(pose.native));
-            match materialization {
-                GameplayHudModelMaterialization::Static => {
-                    tree.draw_static(global_model_id, pose.orientation, pose.position, 0, None)
-                }
-                GameplayHudModelMaterialization::Linked(vars) => tree.draw_linked(
-                    global_model_id,
-                    pose.orientation,
-                    pose.position,
-                    // 42A520 materializes the complete linked hierarchy. Model138
-                    // is a face-free trophy root whose visible body is child139.
-                    8,
-                    None,
-                    vars,
-                ),
-            }
+            .with_native_external_frame(ExternalFrameMode::WorldPoint([0.0; 3]), Some(pose.native))
+            .draw_linked(
+                global_model_id,
+                pose.orientation,
+                pose.position,
+                // Model138 is a face-free trophy root whose visible body is
+                // child139.
+                8,
+                None,
+                vars,
+            );
         },
     );
     true
