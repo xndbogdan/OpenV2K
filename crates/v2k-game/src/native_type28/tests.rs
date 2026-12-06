@@ -484,12 +484,15 @@ fn type28_worlds_run_a_minute_with_pairs() {
         }
         println!("world{level} classes {classes:?} captured-ticks {captures} drowned {drowned:?}");
         if level == 36 {
-            assert!(drowned.contains(&(20, 50)), "world36 drowned {drowned:?}");
+            // This setup's own outcome, not a retail capture: it moves
+            // whenever the world's random stream does.
+            assert!(drowned.contains(&(26, 50)), "world36 drowned {drowned:?}");
         }
     }
 }
 
-/// World 36's person 20 drowns in Type18 captor 50's grip. Its own E370 runs
+/// World 36's person 26 drowns in Type18 captor 50's grip (this setup's own
+/// outcome, not a retail capture). Its own E370 runs
 /// 16750 and CE90, then 10C10: the corpse lets go of the captor, whose row
 /// keeps it until 18640 compacts it. Neither owner parks afterwards.
 #[v2k_test_support::retail_test]
@@ -526,11 +529,11 @@ fn a_carried_person_drowns_and_its_captor_drops_the_corpse() {
                 panic!("tick{t}: {outcome:?}");
             }
         }
-        if drowned_at.is_none() && drowned_in_custody(&manager, &carried).contains(&(20, 50)) {
+        if drowned_at.is_none() && drowned_in_custody(&manager, &carried).contains(&(26, 50)) {
             drowned_at = Some(t);
-            let person = entity(&manager, 20);
+            let person = entity(&manager, 26);
             assert!(person.position_raw()[1] < sea, "under the sea");
-            assert_eq!(class(&manager, 20), 14, "class14 replaced CE90's graph");
+            assert_eq!(class(&manager, 26), 14, "class14 replaced CE90's graph");
             assert_eq!(person.collision.health_raw, RetailRuntimeValue::Known(0));
         }
         walk_pairs(
@@ -549,13 +552,13 @@ fn a_carried_person_drowns_and_its_captor_drops_the_corpse() {
             else {
                 panic!("captor Sub-J");
             };
-            assert!(!rows.contains(20), "tick{t}: the corpse left the row");
+            assert!(!rows.contains(26), "tick{t}: the corpse left the row");
         }
         if drowned_at.is_some_and(|drowned| t >= drowned + 250) {
             return;
         }
     }
-    panic!("person 20 never drowned in custody: {drowned_at:?}");
+    panic!("person 26 never drowned in custody: {drowned_at:?}");
 }
 
 /// With a person beside it, PeopleNearby weighs Capture9 against Follow3.

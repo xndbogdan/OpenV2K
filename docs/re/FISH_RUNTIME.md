@@ -19,7 +19,15 @@ The [native owner](../../crates/v2k-game/src/shared_fish.rs) runs for each
 authored instance, preserving its allocation generation, spawn identity,
 four model slots, Euler angles and immutable +90 anchor. Neither the level
 number nor a captured spawn/seed admits construction. D4A0 bit20 is clear:
-authored Y0 and above-sea positions remain unchanged at birth.
+authored Y0 and above-sea positions remain unchanged at birth. The +90
+anchor is not that position: right after Sub-F's constructor, 09A80 writes
+the authored X/Z with the terrain's bilinear height plus Sub-F's clearance
+word (+34) as Y. Wander retargets copy that Y, so a fish swims toward a
+point its clearance above the seabed. The lab's eleven Type62 fish of
+logical world 24 (`row10-fish-anchor`, `row10-fish-clearance`) all fit,
+for example (15104, -66, -28160) at clearance 62 for a body authored at Y 0.
+With Y 0 instead, fish 04F40001's sideways target projection at pass 3089
+summed past `i32::MAX`, so it turned the wrong way for a step.
 
 Sub-D retains process allocation history. The
 [Sub-F constructor](SWIMMING_COMPONENT.md) consumes its two or three words
