@@ -1876,7 +1876,16 @@ Level 1 possession above):
 - Its removal without a death (the lab's direct `FUN_00410B70` at pass
   2100): the controller has no body at the frame's end, and `FUN_0044FFA0`
   runs `FUN_00450980`, the player's death, at the next tick, as at the end of
-  the craft's own Dying bounce; the port ends the world the same way.
+  the craft's own Dying bounce: the cheats sound again, then a spare craft
+  respawns, else the frontend. `FUN_00443440` keeps the possessed body's last
+  pose at `+74`. With two spare craft (lab `g119-vanish-lives2`) the lives
+  byte falls to 1 and a new craft (`04950001`) stands at the world's entry
+  pose, (19712, -256, 14848) at rest, then -257 and -259 as it settles;
+  session `+2A8` follows it. The craft that waited at `+6C` stays in the world
+  (`04BE0001` still resolves at pass 2390) and `+6C` keeps naming it, `+70`
+  zero. The port respawns the same way and keeps that craft, but runs Passive
+  Player only for the controller's own craft, so the abandoned one stays
+  where it was (held).
 
 At zero, or after TAB, the release (`FUN_00446D70`) draws the craft's
 behavior word, gives the Type17 its own behavior again (the native owner's

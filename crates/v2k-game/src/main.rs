@@ -12823,27 +12823,39 @@ fn run_game(
                     }
                 }
 
-                // 0x450286: FUN_00443260 -> FUN_00443440 keeps the craft's pose,
-                // the wreck's too, until the expiry tick's sweep frees it.
-                if let Some(player) = em.player() {
-                    player_stored_pose = Some(v2k_game::player_respawn::CraftPose::of(player));
+                // 0x450286: FUN_00443260 -> FUN_00443440 keeps the pose of the
+                // controller's body (+68: a possessed body while one runs), the
+                // wreck's too, until the expiry tick's sweep frees it; with no
+                // body the last pose stays.
+                let controlled_body = match specialized_actor_tasks.possession {
+                    Some(custody) => em
+                        .iter_all()
+                        .find(|entity| entity.id == custody.state.body && entity.active),
+                    None => em.player(),
+                };
+                if let Some(body) = controlled_body {
+                    player_stored_pose = Some(v2k_game::player_respawn::CraftPose::of(body));
+                }
+                if em.player().is_some() {
                     player_stored_cargo = em.campaign_cargo_controller_state();
                 }
-                // FUN_0044FFA0's controller check (FUN_00450980) ends the frame: a
-                // possessed body gone without its death (which would have
-                // released it) leaves the controller bodiless, and
-                // FUN_00450980 kills the player as the craft's own end does (updating bit 4 via FUN_0042EEE0).
+                // FUN_0044FFA0's controller check: a possessed body gone without
+                // its death (which would have released it) leaves the controller
+                // bodiless, and FUN_00450980 runs as at the craft's own end: a
+                // spare craft respawns, else the frontend. The craft that waited
+                // at +6C stays in the world, no longer the controller's body.
                 if specialized_actor_tasks.possession.is_some_and(|custody| {
                     !em.iter_all()
                         .any(|entity| entity.id == custody.state.body && entity.active)
                 }) && network_game.is_none()
                 {
                     log!("Possession: the possessed body is gone; the player dies");
-                    em.remove_player_and_attached_entities();
-                    has_player = false;
-                    chase_mode = false;
-                    return_to_frontend_pending = true;
-                    continue 'main_loop;
+                    specialized_actor_tasks.possession = None;
+                    em.release_player_craft();
+                    player_death_tick = PlayerDeathTick::ExpiredNow {
+                        elapsed_ms: 0,
+                        control_output_7_raw: 0,
+                    };
                 }
                 // FUN_00450980: the wreck's dwell ran out in its visit and the
                 // walk's sweep freed it; a spare craft, a network re-entry or
@@ -13074,6 +13086,8 @@ fn run_game(
                             }
                             has_player = em.player().is_some();
                             chase_mode = has_player;
+                            // Session +2A8 follows the new craft.
+                            followed_body = None;
                         }
                         PlayerDeathTick::ExpiredNow { .. } => {
                             // Expiry runs the Dying bounce style's +00, FUN_00447AC0, which
