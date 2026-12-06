@@ -28,34 +28,6 @@ enum DrawRecord {
 }
 
 impl WorldFx {
-    /// The records `FUN_00442CB0` shows a model for.
-    pub fn attached_particle_models(&self) -> impl Iterator<Item = AttachedParticleModel> + '_ {
-        self.particles
-            .slots
-            .iter()
-            .flatten()
-            .filter_map(|particle| {
-                let descriptor = particle_descriptor(particle.source_class)?;
-                if descriptor.raw_u32(0x30) != ATTACHED_MODEL_DRAW_CALLBACK_VA
-                    || particle.pending_destruction
-                {
-                    return None;
-                }
-                Some(AttachedParticleModel {
-                    // The draw record's model word: 3 for class 86's 004CC048.
-                    model_id: if descriptor.raw_u32(0x20) == 0x004C_C048 {
-                        3
-                    } else {
-                        6
-                    },
-                    owner_id: particle.attached_owner_handle?,
-                    position: particle.position,
-                    fade_raw: (0xffff - ((u32::from(particle.retail_age_byte()) * 0xffff) >> 8))
-                        as u16,
-                })
-            })
-    }
-
     /// `FUN_00442CB0`'s first branch, before the draw walk: an attached record
     /// whose owner no longer resolves sets `+0x1D` bit `0x80` for the next
     /// traversal.
@@ -105,6 +77,7 @@ impl WorldFx {
             .map(|presented| (presented.slot, *presented.particle))
             .collect();
         let mut particles = Vec::with_capacity(candidates.len());
+        let mut attached = Vec::new();
         for (slot, particle) in candidates {
             // DCD0 clears +1D bit 0x10 on every record before its callback;
             // the sprite pass sets it again (`mark_particles_on_screen`).
@@ -116,6 +89,24 @@ impl WorldFx {
                 continue;
             };
             if descriptor.raw_u32(0x30) == ATTACHED_MODEL_DRAW_CALLBACK_VA {
+                // 442CB0 queues its model here, between the sprites around it.
+                if let Some(owner_id) = particle
+                    .attached_owner_handle
+                    .filter(|_| !particle.pending_destruction)
+                {
+                    attached.push((
+                        particles.len(),
+                        AttachedParticleModel {
+                            // The descriptor's +4 word indexes DAT_004FE640.
+                            model_id: usize::from(descriptor.raw_u16(4)),
+                            owner_id,
+                            position: particle.position,
+                            fade_raw: (0xffff
+                                - ((u32::from(particle.retail_age_byte()) * 0xffff) >> 8))
+                                as u16,
+                        },
+                    ));
+                }
                 continue;
             }
             let record = match descriptor.raw_u32(0x30) {
@@ -225,6 +216,7 @@ impl WorldFx {
         }
         ParticlePresentationFrame {
             particles,
+            attached,
             viewport,
             far_depth_raw,
         }

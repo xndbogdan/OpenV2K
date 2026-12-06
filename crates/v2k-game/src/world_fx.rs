@@ -1785,6 +1785,8 @@ impl PreparedParticle {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ParticlePresentationFrame {
     particles: Vec<PreparedParticle>,
+    /// `FUN_00442CB0`'s models, each after the first `at` sprite records.
+    attached: Vec<(usize, AttachedParticleModel)>,
     viewport: [u32; 2],
     far_depth_raw: i32,
 }
@@ -1792,6 +1794,11 @@ pub struct ParticlePresentationFrame {
 impl ParticlePresentationFrame {
     pub fn particles(&self) -> impl ExactSizeIterator<Item = &PreparedParticle> {
         self.particles.iter()
+    }
+
+    /// The attached models, in walk order, with how many records precede each.
+    pub fn attached_models(&self) -> impl Iterator<Item = &(usize, AttachedParticleModel)> {
+        self.attached.iter()
     }
 
     /// The logical viewport the records were projected into.
@@ -1817,6 +1824,7 @@ impl ParticlePresentationFrame {
                     ..*prepared
                 })
                 .collect(),
+            attached: self.attached.clone(),
             viewport,
             far_depth_raw: self.far_depth_raw,
         }

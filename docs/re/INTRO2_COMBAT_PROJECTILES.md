@@ -512,8 +512,8 @@ owner handle no longer resolves. Otherwise, for an owner with state bit
 `0x02000000` (the detailed view), it submits the descriptor's model (`+04`:
 models 20, 22 and 23) at the particle with the owner's basis and an alpha that
 fades with age (`FUN_00465840`). The port applies the orphan mark before its
-draw walk and skips these records in it. The attached model is not presented
-yet; the first record to survive the walk logs that boundary. Before, the walk
+draw walk, and the walk queues each surviving record's model where the record
+stands (docs/re/RENDER_PIPELINE.md, the particle walk). Before, the walk
 deleted every attached record as a null-frame `D410` sprite, so each lived for
 one attached update at most: a Type122 class68 hit on the player in world 24
 dealt one 22-point tick instead of retail's 255.

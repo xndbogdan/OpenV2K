@@ -528,14 +528,17 @@ fn attached_records_survive_the_draw_walk_and_only_orphans_are_marked() {
     assert_eq!(frame.particles().len(), 0);
     let pending = slots.map(|slot| fx.particles.slots[slot].map(|p| p.pending_destruction));
     assert_eq!(pending, [Some(false), Some(false), Some(true)]);
-    // The two on a live owner show their draw record's model, unfaded at birth.
+    // The two on a live owner queue their descriptor's model (+4: 22, 20)
+    // in walk order, newest first, unfaded at birth.
     assert_eq!(
-        fx.attached_particle_models()
-            .map(|model| (model.owner_id, model.fade_raw))
+        frame
+            .attached_models()
+            .map(|&(at, model)| (at, model.model_id, model.owner_id, model.fade_raw))
             .collect::<Vec<_>>(),
-        [(7, 0xffff); 2]
+        [(0, 22, 7, 0xffff), (0, 20, 7, 0xffff)]
     );
     fx.mark_orphaned_attached_particles(|_| false);
-    assert_eq!(fx.attached_particle_models().count(), 0);
+    let frame = fx.prepare_presentation(VIEWPORT, FAR, |_| center(0x100, 0));
+    assert_eq!(frame.attached_models().count(), 0);
     fx.particles.assert_valid_topology();
 }

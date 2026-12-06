@@ -562,6 +562,17 @@ precedes the quad's (`0x28244BEC`), so the ground paints over the smoke along
 the screen's bottom right. The port queues in that order in Intro2 and in
 gameplay (564 differing pixels at that pass before, 7 after).
 
+The particle walk also queues the attached models: `FUN_00442CB0` draws its
+record's model through `FUN_00465840` at the record's place in the walk, so
+the model's faces sit between the sprites queued before and after it (in the
+lab's world 24 at pass 2288, a class 84 record's model is call 190 of the
+walk's 191). The descriptor's `+4` word picks the model from `DAT_004FE640`
+(22 for class 84: the record's model pointer is that slot's), and the view's
+light table during the walk is the base one (`0x004DC638`; lab: every
+particle draw in Intro2, Level 1 and world 24), so the model shades without
+the cell's light or underwater step. The port queues each attached model
+where its record stands in the walk, from the base table, with that model.
+
 **Port:** there is no z-buffer in the original. Hardware depth is not generally
 equivalent even for opaque faces: Klaus's black cover polygons are physically
 nearer than parts of his body but belong to deferred groups behind it. Ordinary

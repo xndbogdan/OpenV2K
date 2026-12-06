@@ -226,11 +226,11 @@ use v2k_game::world_complete_results::{
     WorldCompleteTally,
 };
 use v2k_game::world_fx::{
-    particle_uses_fun_0043f780_entity_hit, EntityCollisionModel, ParticleCollisionCacheRefresh,
-    ParticleEnvironment, ParticleOwnerMotion, ParticlePresentationFrame, PrimaryImpact,
-    TerrainCollisionContext, TerrainExplosionLight, WorldFx, FUEL_EXHAUSTED_SOUND_ID,
-    FUEL_LOW_SOUND_ID, HULL_LOW_SOUND_GAIN, HULL_LOW_SOUND_ID, PLAYER_PICKUP_SOUND_ID,
-    VIRUS_CRITICAL_SOUND_ID,
+    particle_uses_fun_0043f780_entity_hit, AttachedParticleModel, EntityCollisionModel,
+    ParticleCollisionCacheRefresh, ParticleEnvironment, ParticleOwnerMotion,
+    ParticlePresentationFrame, PrimaryImpact, TerrainCollisionContext, TerrainExplosionLight,
+    WorldFx, FUEL_EXHAUSTED_SOUND_ID, FUEL_LOW_SOUND_ID, HULL_LOW_SOUND_GAIN, HULL_LOW_SOUND_ID,
+    PLAYER_PICKUP_SOUND_ID, VIRUS_CRITICAL_SOUND_ID,
 };
 use v2k_game::world_projection::WorldProjection;
 use v2k_render::config::GraphicsDetail;
@@ -15095,19 +15095,6 @@ fn draw_gameplay_world(
         root_lens,
     );
 
-    draw_attached_particle_models(
-        renderer,
-        cache,
-        face_colors,
-        camera,
-        terrain_lights,
-        world_fx,
-        em,
-        retail_tick,
-        native_viewport,
-        root_lens,
-    );
-
     let sprites = match cache.level_desc() {
         Some(descriptor) => Some(draw_world_fx(
             renderer,
@@ -15119,6 +15106,19 @@ fn draw_gameplay_world(
                 descriptor.terrain_draw_depth,
                 descriptor.fog_width_cells(),
             ),
+            &mut |renderer, attached| {
+                draw_attached_particle_model(
+                    renderer,
+                    cache,
+                    face_colors,
+                    camera,
+                    em,
+                    retail_tick,
+                    native_viewport,
+                    root_lens,
+                    attached,
+                )
+            },
         )),
         None => {
             eprintln!("Gameplay particle draw missing authored Section13 fog planes");
@@ -15713,6 +15713,19 @@ fn render_opening_cinematic(
         camera,
         &particle_presentation.shown,
         ParticleSpriteFogPlanes::INTRO2,
+        &mut |renderer, attached| {
+            draw_attached_particle_model(
+                renderer,
+                cache,
+                face_colors,
+                camera,
+                entities,
+                retail_tick,
+                native_viewport,
+                root_lens,
+                attached,
+            )
+        },
     );
 
     draw_authored_sky_model(
@@ -16280,13 +16293,21 @@ fn draw_world_fx(
     camera: &Camera,
     presentation: &ParticlePresentationFrame,
     fog_planes: ParticleSpriteFogPlanes,
+    draw_attached: &mut dyn FnMut(&mut dyn v2k_render::Renderer, &AttachedParticleModel),
 ) -> (u32, Vec<usize>) {
     let mut sprites = Vec::with_capacity(presentation.particles().len());
     let mut spray_presented = 0u32;
     let mut on_screen = Vec::new();
     let (viewport_width, viewport_height) = renderer.viewport_size();
     let viewport = [viewport_width, viewport_height];
-    for presented in presentation.particles() {
+    let mut attached = presentation.attached_models().peekable();
+    for (index, presented) in presentation.particles().enumerate() {
+        // 442CB0's model queues between the records around it in the walk.
+        while let Some((_, model)) = attached.next_if(|(at, _)| *at == index) {
+            renderer.draw_world_sprites(&sprites);
+            sprites.clear();
+            draw_attached(renderer, model);
+        }
         let particle = &presented.particle;
         let frame = particle.current_frame();
         let Some((size, half_extent)) =
@@ -16361,6 +16382,9 @@ fn draw_world_fx(
         });
     }
     renderer.draw_world_sprites(&sprites);
+    for (_, model) in attached {
+        draw_attached(renderer, model);
+    }
     (spray_presented, on_screen)
 }
 
@@ -16688,81 +16712,72 @@ fn draw_exploding_rings(
 }
 
 /// `FUN_00442CB0`: the model a stuck class 83/84/86 particle shows on a
-/// detailed owner, at the particle in the owner's basis.
+/// detailed owner, at the particle in the owner's basis. It shades from the
+/// base light table: the particle walk runs with the view's own (`0x4DC638`).
 #[allow(clippy::too_many_arguments)]
-fn draw_attached_particle_models(
+fn draw_attached_particle_model(
     renderer: &mut dyn v2k_render::Renderer,
     cache: &v2k_game::resource_cache::ResourceCache,
     colors: &v2k_game::model_color::ModelMaterialCache,
     camera: &Camera,
-    terrain_lights: &v2k_render::TerrainLightWindow,
-    world_fx: &WorldFx,
     entities: &EntityManager,
     retail_tick: u32,
     native_viewport: Option<v2k_game::native_model_frame::NativeWorldViewport>,
     root_lens: Option<[i32; 6]>,
+    attached: &AttachedParticleModel,
 ) {
-    for attached in world_fx.attached_particle_models() {
-        let Some(owner) = entities.iter().find(|entity| {
-            entity.id == attached.owner_id
-                && entity
-                    .collision
-                    .state_flags_at_0x08
-                    .masked(v2k_game::entity_view_detail::BROADER_DETAIL_STATE_BIT)
-                    == RetailRuntimeValue::Known(
-                        v2k_game::entity_view_detail::BROADER_DETAIL_STATE_BIT,
-                    )
-        }) else {
-            continue;
-        };
-        let RetailRuntimeValue::Known(orientation) = entity_pair_to_world(owner) else {
-            continue;
-        };
-        if cache.global_model(attached.model_id).is_none() {
-            continue;
-        }
-        let origin_raw = v2k_game::entity::world_position_raw(attached.position);
-        if let Some(viewport) = native_viewport {
-            let point = viewport.actor_origin_view(origin_raw);
-            if !world_model_root_in_view(cache, attached.model_id, point, root_lens) {
-                continue;
-            }
-        }
-        // 442CB0's record carries the owner's `+0x0C` matrix.
-        let native = match owner.physical_body_basis_q31() {
-            RetailRuntimeValue::Known(basis) => native_actor_frame(
-                native_viewport,
-                origin_raw,
-                [basis.lateral, basis.up, basis.forward],
-            ),
-            RetailRuntimeValue::Unresolved => None,
-        };
-        let mut vars = AnimVars::default();
-        vars.dynamic[1] = i32::from(attached.fade_raw);
-        ModelTreeRenderer::new_world(
-            renderer,
-            cache,
-            colors,
-            GAMEPLAY_MODEL_SCALE,
-            Some(MenuSceneLight::NEUTRAL),
-            retail_tick as i32,
-        )
-        .with_view(camera.into())
-        .with_shade_shift(world_model_shade_shift(
-            attached.position,
-            cache.terrain(),
-            Some(terrain_lights),
-        ))
-        .with_native_external_frame(ExternalFrameMode::Raw, native)
-        .draw_linked(
-            attached.model_id,
-            orientation,
-            camera_relative(camera, attached.position),
-            8,
-            None,
-            &vars,
-        );
+    let Some(owner) = entities.iter().find(|entity| {
+        entity.id == attached.owner_id
+            && entity
+                .collision
+                .state_flags_at_0x08
+                .masked(v2k_game::entity_view_detail::BROADER_DETAIL_STATE_BIT)
+                == RetailRuntimeValue::Known(v2k_game::entity_view_detail::BROADER_DETAIL_STATE_BIT)
+    }) else {
+        return;
+    };
+    let RetailRuntimeValue::Known(orientation) = entity_pair_to_world(owner) else {
+        return;
+    };
+    if cache.global_model(attached.model_id).is_none() {
+        return;
     }
+    let origin_raw = v2k_game::entity::world_position_raw(attached.position);
+    if let Some(viewport) = native_viewport {
+        let point = viewport.actor_origin_view(origin_raw);
+        if !world_model_root_in_view(cache, attached.model_id, point, root_lens) {
+            return;
+        }
+    }
+    // 442CB0's record carries the owner's `+0x0C` matrix.
+    let native = match owner.physical_body_basis_q31() {
+        RetailRuntimeValue::Known(basis) => native_actor_frame(
+            native_viewport,
+            origin_raw,
+            [basis.lateral, basis.up, basis.forward],
+        ),
+        RetailRuntimeValue::Unresolved => None,
+    };
+    let mut vars = AnimVars::default();
+    vars.dynamic[1] = i32::from(attached.fade_raw);
+    ModelTreeRenderer::new_world(
+        renderer,
+        cache,
+        colors,
+        GAMEPLAY_MODEL_SCALE,
+        Some(MenuSceneLight::NEUTRAL),
+        retail_tick as i32,
+    )
+    .with_view(camera.into())
+    .with_native_external_frame(ExternalFrameMode::Raw, native)
+    .draw_linked(
+        attached.model_id,
+        orientation,
+        camera_relative(camera, attached.position),
+        8,
+        None,
+        &vars,
+    );
 }
 
 /// Retail Section-3 fixed-billboard material flags. The meteor scatter family
