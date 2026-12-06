@@ -18961,6 +18961,11 @@ fn render_menu_scene(
         let billboard = billboard.expect("frontend scene requires its render snapshot");
         let (vw, vh) = renderer.viewport_size();
         clear_to_frontend_colour(renderer, cache);
+        // 42BA30's FUN_0042B040 writes the bottom sprites to the surface before
+        // 42AA90 drains the queued Klaus and billboard over them.
+        if shell.frontend_branding_visible() {
+            draw_menu_branding(renderer, system_strings, menu_resources, vw, vh);
+        }
         renderer.set_camera(&menu_camera(vw as f32 / vh as f32));
         if renderer.supports_models() {
             let ui_request = UiMappingRequest {
@@ -18996,9 +19001,6 @@ fn render_menu_scene(
             billboard,
             shell.menu_billboard_pose(),
         );
-        if shell.frontend_branding_visible() {
-            draw_menu_branding(renderer, system_strings, menu_resources, vw, vh);
-        }
         notice.draw(renderer, fonts);
         renderer.present();
         return;
