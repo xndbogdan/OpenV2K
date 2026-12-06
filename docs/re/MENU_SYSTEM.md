@@ -399,7 +399,14 @@ the play tick, then draws through `0x4D0768`: that tick's world and HUD
 without the captions (`452CB0`), with the menu's first frame over it. No tick
 runs again until the menu has flown out after Continue (lab: Escape at pass
 1100 runs tick 598 and shows that world without its caption; Return at 1200
-resumes with tick 599 at pass 1232).
+resumes with tick 599 at pass 1232). That tick's own outcome wins over the
+request, as `FUN_00494050` keeps only the last mode asked for: a game over
+(`FUN_0044FEB0`) goes to the frontend and a spare craft (event 3) respawns,
+neither opening the menu (lab: the respawn's frames and random words match
+the run without Escape); a route's `+290` waits under the menu and leaves
+for the closing leg on the first tick after Continue; a Cheats skip's event 2
+goes straight to the leg. Each keeps the sound mask (see
+[FACTORY_AUDIO.md](FACTORY_AUDIO.md#map-and-pause-masking)).
 
 **Typewriter reveal** (row flag 8): each item's text truncated to
 `(strlen+1)·reveal >> 15` chars, `reveal = clamp((DCEC4_ms − idx·100)·100,

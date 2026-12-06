@@ -2714,6 +2714,10 @@ fn run_game(
     let mut network_pause_shift = false;
     // FUN_00495940: the window is inactive (`004FE60C`, the suspended flag).
     let mut window_suspended = false;
+    // `DAT_004F72D0` bit 8: FUN_0044F600 sets it before the Escape pass's
+    // tick; only the resume (FUN_004512AE/FUN_004512E0) and the map's exit
+    // (FUN_004556A0) clear it, so a tick that leaves play keeps it.
+    let mut pause_sound_masked = false;
     // The CD track is paused by a mode (the pause, suspended and M map
     // modes' entries, `FUN_00456AC0`) until its exit runs `FUN_00456A00`; an
     // Ambient change meanwhile waits for that exit.
@@ -3225,6 +3229,7 @@ fn run_game(
     macro_rules! resume_play_after_pause {
         () => {{
             music_held = false;
+            pause_sound_masked = false;
             if let Some(ref mp) = music_player {
                 apply_session_music_gate(&config, mp, false);
             }
@@ -3870,7 +3875,9 @@ fn run_game(
                         entities: em,
                         camera: &camera,
                         elapsed_micros,
-                        positional_masked: window_suspended || !config.sound_enabled,
+                        positional_masked: window_suspended
+                            || pause_sound_masked
+                            || !config.sound_enabled,
                     },
                     &mut world_fx,
                     &mut sound_manager,
@@ -4535,10 +4542,16 @@ fn run_game(
                                 });
                             if matches!(next_state, Some(GameState::Playing)) {
                                 resume_play_after_pause!();
+                            } else {
+                                // FUN_004556A0, the map's exit, clears bit 8.
+                                pause_sound_masked = false;
                             }
                             map_save_checkpoint = None;
                         }
                         ShellEvent::QuitToFrontend if menu_is_paused => {
+                            // FUN_00456170's +297 runs FUN_004512E0 before
+                            // FUN_0044FEB0, clearing bit 8.
+                            pause_sound_masked = false;
                             keys_down.clear();
                             mouse_buttons_down.clear();
                             next_state = Some(GameState::ReturningToFrontend);
@@ -4591,6 +4604,7 @@ fn run_game(
                             // at once and FUN_004512E0 resumes play; the
                             // gameplay frame then consumes +28C.
                             log!("Cheat: skip to logical world {world}");
+                            pause_sound_masked = false;
                             keys_down.clear();
                             mouse_buttons_down.clear();
                             pending_cheat_skip = Some(world);
@@ -4953,6 +4967,9 @@ fn run_game(
                         });
                         if matches!(next_state, Some(GameState::Playing)) {
                             resume_play_after_pause!();
+                        } else {
+                            // FUN_004556A0, the map's exit, clears bit 8.
+                            pause_sound_masked = false;
                         }
                         // PAUSE_SIMPLE's switch-away callback ends the map's
                         // save branch (FUN_00450E60).
@@ -7501,6 +7518,7 @@ fn run_game(
                         elapsed_micros,
                         positional_masked: intro2_final_card
                             || window_suspended
+                            || pause_sound_masked
                             || !config.sound_enabled,
                     },
                     &mut world_fx,
@@ -7550,6 +7568,7 @@ fn run_game(
                         elapsed_micros,
                         positional_masked: intro2_final_card
                             || window_suspended
+                            || pause_sound_masked
                             || !config.sound_enabled,
                     },
                     &mut world_fx,
@@ -7654,7 +7673,9 @@ fn run_game(
                         entities: em,
                         camera: &camera,
                         elapsed_micros,
-                        positional_masked: window_suspended || !config.sound_enabled,
+                        positional_masked: window_suspended
+                            || pause_sound_masked
+                            || !config.sound_enabled,
                     },
                     &mut world_fx,
                     &mut sound_manager,
@@ -8714,7 +8735,7 @@ fn run_game(
                 // 455D60's Escape or P takes effect after this frame's tick:
                 // the pass still ticks, then draws through the pause list
                 // (0x4D0768), which has no 453AA0 sounds or 452CB0 captions.
-                let pause_after_tick = interruption == Some(GameplayInterruption::Pause);
+                let mut pause_after_tick = interruption == Some(GameplayInterruption::Pause);
                 match interruption {
                     Some(GameplayInterruption::QuitApplication) => break 'main_loop,
                     Some(GameplayInterruption::ReturnToFrontend) => {
@@ -8730,6 +8751,17 @@ fn run_game(
                         continue;
                     }
                     Some(GameplayInterruption::Pause) => {
+                        // FUN_0044F600 sets bit 8 before this pass's tick, so
+                        // the tick's world sounds are already masked.
+                        if !pause_sound_masked {
+                            suspend_world_audio(
+                                &mut world_fx,
+                                &mut sound_manager,
+                                &mut entity_positional_audio,
+                                &mut player_fan_audio,
+                            );
+                        }
+                        pause_sound_masked = true;
                         // FUN_0044F600's event 5 hands the keys after the
                         // pause key to the menu's table.
                         if let Some(at) = events.iter().position(|event| {
@@ -9443,11 +9475,13 @@ fn run_game(
                                 // layers inside the controlled-player callback, before
                                 // entity force/contact integration moves the emitter.
                                 if let (Some(sound_manager), Some(player)) = (
-                                    // Pause reason 4 (an inactive window) masks the
-                                    // fan's positional rows too.
-                                    sound_manager
-                                        .as_mut()
-                                        .filter(|_| !player_hull.dying && !window_suspended),
+                                    // Pause reasons 4 (an inactive window) and 8
+                                    // (the pause) mask the fan's positional rows too.
+                                    sound_manager.as_mut().filter(|_| {
+                                        !player_hull.dying
+                                            && !window_suspended
+                                            && !pause_sound_masked
+                                    }),
                                     em.player(),
                                 ) {
                                     player_fan_audio.update(
@@ -12944,7 +12978,10 @@ fn run_game(
                             // built where the wreck last was and placed at the
                             // world's entry pose. Mode and fuel stay with the
                             // controller, hull is 40000, the weapons are the
-                            // session's.
+                            // session's. Its event 3 replaces an Escape's
+                            // pending pause mode (FUN_00494050 keeps the last
+                            // request): no menu opens and bit 8 stays set.
+                            pause_after_tick = false;
                             let metadata = session
                                 .cache
                                 .global_entity_type(46)
@@ -13375,10 +13412,14 @@ fn run_game(
                     // +28C dispatches at the end of this one.
                     if matches!(route, CampaignTransition::CheatSkip(_)) {
                         enter_closing_leg!(ClosingSceneDestination::ProgressMap(route));
-                    } else {
-                        closing_scene_exit = Some(ClosingSceneDestination::ProgressMap(route));
+                        continue 'main_loop;
                     }
-                    continue 'main_loop;
+                    closing_scene_exit = Some(ClosingSceneDestination::ProgressMap(route));
+                    // An Escape this pass still opens the pause over this
+                    // frame; +290 waits for the first visit after Continue.
+                    if !pause_after_tick {
+                        continue 'main_loop;
+                    }
                 }
 
                 // Cargo callbacks run in the entity pass. Queue their visual
@@ -13519,8 +13560,9 @@ fn run_game(
                         },
                     );
                     specialized_actor_tasks.requested_detail = net.requested_detail();
-                    if let Some(sound_manager) =
-                        sound_manager.as_mut().filter(|_| !window_suspended)
+                    if let Some(sound_manager) = sound_manager
+                        .as_mut()
+                        .filter(|_| !window_suspended && !pause_sound_masked)
                     {
                         player_fan_audio.update_peers(
                             sound_manager,
@@ -13636,7 +13678,9 @@ fn run_game(
                             entities: em,
                             camera: &camera,
                             elapsed_micros,
-                            positional_masked: window_suspended || !config.sound_enabled,
+                            positional_masked: window_suspended
+                                || pause_sound_masked
+                                || !config.sound_enabled,
                         },
                         &mut world_fx,
                         &mut sound_manager,

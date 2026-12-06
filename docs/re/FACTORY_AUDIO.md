@@ -72,8 +72,13 @@ primary through `44CC90` when Sub-M is released.
 ## Map and pause masking
 
 Normal map initialization `454EE0` calls `44F3E0(8)` before loading overlay 51;
-map exit `4556A0` clears bit 8 through `44F400`. The gameplay pause entry
-`4513E0` likewise sets mask bit 8, and `4512E0` clears it. The M map's
+map exit `4556A0` clears bit 8 through `44F400`. The pause request `44F600`
+sets bit 8 before the Escape pass's tick, and only the resume
+(`4512AE`/`4512E0`) and the map exit clear it, so when that tick ends the
+life (`44FEB0`), respawns (event 3) or a Cheats skip leaves for the closing
+leg, the frontend, the next game or the leg stays masked until a resume or a
+map exit (lab: an Escape on the game-over pass keeps `0x08` through pass
+1360, and the frontend's random words part from pass 1271). The M map's
 entry `453F70` sets bit 2 and its exit `454330` clears it; an inactive
 window sets bit 4 (`44E6A0`) until it is active again (`44E6E0`), wherever
 the game is, so loops stay silent in play after the map closes if the window
