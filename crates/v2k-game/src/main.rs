@@ -5428,57 +5428,59 @@ fn run_game(
                 // controller snapshot before any destination actor is born.
                 // The Cheats world selector stages nothing: the snapshot's
                 // own pose, velocity and health come back.
-                let campaign_restore =
-                    if let LoadingPurpose::CampaignWarp { arrival, .. } = &purpose {
-                        let restored = (|| -> Result<_, String> {
-                            let manager = entity_manager.as_ref().ok_or("source manager absent")?;
-                            let player = manager.player().ok_or("source player absent")?;
-                            let RetailRuntimeValue::Known(cargo) =
-                                manager.campaign_cargo_controller_state()
-                            else {
-                                return Err("player Sub-J state unresolved".into());
-                            };
-                            let logical_level_id = lid
-                                .checked_sub(WORLD_OVERLAY_CONTROL_SLOT_OFFSET)
-                                .ok_or("invalid campaign destination")?;
-                            let name = session
-                                .cache
-                                .global_string(152 + logical_level_id as usize)
-                                .or_else(|| session.cache.global_string(128))
-                                .ok_or("campaign destination name unavailable")?;
-                            let checkpoint = v2k_game::save::NativeSaveSnapshot {
-                                logical_level_id,
-                                player: SavedPlayerState {
-                                    position_raw: player.position_raw(),
-                                    velocity_raw: player.velocity_raw(),
-                                    heading_raw: player.heading_raw(),
-                                    pitch_raw: 0,
-                                    roll_raw: 0,
-                                    health_raw: player_hull.health_raw,
-                                },
-                                craft: &player_craft,
-                                hull: &player_hull,
-                                inventory: &weapon_inventory,
-                                capabilities: &player_capabilities,
-                                cargo: &cargo,
-                                campaign: &player_campaign_progress,
-                            }
-                            .encode_campaign_checkpoint(&save_baseline, *arrival, name)
-                            .map_err(|error| format!("controller checkpoint: {error:?}"))?;
-                            v2k_game::save::NativeSaveRestore::decode(&checkpoint)
-                                .map_err(|error| format!("controller restore: {error:?}"))
-                        })();
-                        match restored {
-                            Ok(restore) => Some(restore),
-                            Err(error) => {
-                                eprintln!("Campaign warp cancelled: {error}");
-                                state = GameState::Playing;
-                                continue;
-                            }
+                let campaign_restore = if let LoadingPurpose::CampaignWarp { arrival, .. } =
+                    &purpose
+                {
+                    let restored = (|| -> Result<_, String> {
+                        let manager = entity_manager.as_ref().ok_or("source manager absent")?;
+                        manager.player().ok_or("source player absent")?;
+                        let pose = player_stored_pose.ok_or("controller pose absent")?;
+                        let RetailRuntimeValue::Known(cargo) =
+                            manager.campaign_cargo_controller_state()
+                        else {
+                            return Err("player Sub-J state unresolved".into());
+                        };
+                        let logical_level_id = lid
+                            .checked_sub(WORLD_OVERLAY_CONTROL_SLOT_OFFSET)
+                            .ok_or("invalid campaign destination")?;
+                        let name = session
+                            .cache
+                            .global_string(152 + logical_level_id as usize)
+                            .or_else(|| session.cache.global_string(128))
+                            .ok_or("campaign destination name unavailable")?;
+                        // 443560 rebuilds from the controller's 443440 copy.
+                        // shortcut: health and cargo are the live hull's and
+                        // list's; a hit or a cargo change on the Cheats
+                        // selector's undrawn tick would reach the destination
+                        // here, not in retail. Upgrade if a skip run shows one.
+                        let (player, craft) =
+                            controller_pose_snapshot(pose, &player_craft, player_hull.health_raw);
+                        let checkpoint = v2k_game::save::NativeSaveSnapshot {
+                            logical_level_id,
+                            player,
+                            craft: &craft,
+                            hull: &player_hull,
+                            inventory: &weapon_inventory,
+                            capabilities: &player_capabilities,
+                            cargo: &cargo,
+                            campaign: &player_campaign_progress,
                         }
-                    } else {
-                        None
-                    };
+                        .encode_campaign_checkpoint(&save_baseline, *arrival, name)
+                        .map_err(|error| format!("controller checkpoint: {error:?}"))?;
+                        v2k_game::save::NativeSaveRestore::decode(&checkpoint)
+                            .map_err(|error| format!("controller restore: {error:?}"))
+                    })();
+                    match restored {
+                        Ok(restore) => Some(restore),
+                        Err(error) => {
+                            eprintln!("Campaign warp cancelled: {error}");
+                            state = GameState::Playing;
+                            continue;
+                        }
+                    }
+                } else {
+                    None
+                };
                 // A copy, so the card's callbacks can reach Klaus in `purpose`.
                 let native_save_restore = match &purpose {
                     LoadingPurpose::NativeSave { restore } => Some(restore.clone()),
@@ -8043,7 +8045,9 @@ fn run_game(
                                 let manager = entity_manager
                                     .as_ref()
                                     .ok_or("player manager unavailable")?;
-                                let player = manager.player().ok_or("player unavailable")?;
+                                manager.player().ok_or("player unavailable")?;
+                                let pose =
+                                    player_stored_pose.ok_or("controller pose unavailable")?;
                                 let v2k_game::entity_collision_state::RetailRuntimeValue::Known(
                                     cargo,
                                 ) = manager.campaign_cargo_controller_state()
@@ -8057,17 +8061,15 @@ fn run_game(
                                     .global_string(152 + route.destination_logical_level() as usize)
                                     .or_else(|| session.cache.global_string(128))
                                     .ok_or("checkpoint name unavailable")?;
+                                let (player, craft) = controller_pose_snapshot(
+                                    pose,
+                                    &player_craft,
+                                    player_hull.health_raw,
+                                );
                                 let snapshot = v2k_game::save::NativeSaveSnapshot {
                                     logical_level_id: route.destination_logical_level(),
-                                    player: SavedPlayerState {
-                                        position_raw: player.position_raw(),
-                                        velocity_raw: player.velocity_raw(),
-                                        heading_raw: player.heading_raw(),
-                                        pitch_raw: 0,
-                                        roll_raw: 0,
-                                        health_raw: player_hull.health_raw,
-                                    },
-                                    craft: &player_craft,
+                                    player,
+                                    craft: &craft,
                                     hull: &player_hull,
                                     inventory: &weapon_inventory,
                                     capabilities: &player_capabilities,
@@ -12936,20 +12938,23 @@ fn run_game(
                     }
                 }
 
-                // 0x450286: FUN_00443260 -> FUN_00443440 keeps the pose of the
-                // controller's body (+68: a possessed body while one runs), the
+                // FUN_004292B0 starts with FUN_00443260 -> FUN_00443440 in each
+                // drawn frame's HUD (FUN_004539D0): the controller keeps the
+                // pose of its body (+68: a possessed body while one runs), the
                 // wreck's too, until the expiry tick's sweep frees it; with no
-                // body the last pose stays.
+                // body (0x450286) the last pose stays. The Cheats selector's
+                // frame leaves for the map without a draw, so the destination
+                // gets the pose drawn before the pause, not this tick's.
                 let controlled_body = match specialized_actor_tasks.possession {
                     Some(custody) => em
                         .iter_all()
                         .find(|entity| entity.id == custody.state.body && entity.active),
                     None => em.player(),
                 };
-                if let Some(body) = controlled_body {
+                if let Some(body) = controlled_body.filter(|_| pending_cheat_skip.is_none()) {
                     player_stored_pose = Some(v2k_game::player_respawn::CraftPose::of(body));
                 }
-                if em.player().is_some() {
+                if em.player().is_some() && pending_cheat_skip.is_none() {
                     player_stored_cargo = em.campaign_cargo_controller_state();
                 }
                 // FUN_0044FFA0's controller check: a possessed body gone without
@@ -14112,6 +14117,48 @@ fn restore_craft_attitude_from_body(
         let [_, pitch, roll] = player.rotation_heading_pitch_roll_raw();
         craft.restore_body_angle_words([pitch, roll]);
     }
+}
+
+/// A checkpoint's player from the controller's `FUN_00443440` copy
+/// (`+74` position, `+7A` velocity, `+80` heading/pitch/roll); the native
+/// encoder takes pitch and roll from the craft's words.
+fn controller_pose_snapshot(
+    pose: v2k_game::player_respawn::CraftPose,
+    craft: &PlayerCraft,
+    health_raw: i32,
+) -> (SavedPlayerState, PlayerCraft) {
+    let [heading_raw, pitch, roll] = pose.rotation_raw;
+    let mut craft = craft.clone();
+    craft.restore_body_angle_words([pitch, roll]);
+    let player = SavedPlayerState {
+        position_raw: pose.position_raw,
+        velocity_raw: pose.velocity_raw,
+        heading_raw: heading_raw as u16,
+        pitch_raw: pitch as u16,
+        roll_raw: roll as u16,
+        health_raw,
+    };
+    (player, craft)
+}
+
+#[cfg(test)]
+#[test]
+fn a_checkpoint_takes_the_controllers_copy_not_the_live_craft() {
+    // Retail's world-31 skip: the copy from before tick 792, which moved the
+    // craft to attitude 261/2.
+    let pose = v2k_game::player_respawn::CraftPose {
+        position_raw: [19708, -604, 13935],
+        velocity_raw: [2, 10, -129],
+        rotation_raw: [0x4000, 251, -12],
+    };
+    let mut live = PlayerCraft::new();
+    live.restore_body_angle_words([261, 2]);
+    let (player, craft) = controller_pose_snapshot(pose, &live, 40000);
+    assert_eq!(player.position_raw, [19708, -604, 13935]);
+    assert_eq!(player.velocity_raw, [2, 10, -129]);
+    assert_eq!((player.heading_raw, player.health_raw), (0x4000, 40000));
+    assert_eq!(craft.body_angle_words(), [251, -12]);
+    assert_eq!(live.body_angle_words(), [261, 2]);
 }
 
 /// `--snapshot`/`--snapshot-at`: the last presented frame as a PNG.

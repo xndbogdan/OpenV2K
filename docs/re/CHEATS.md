@@ -116,14 +116,20 @@ writes the world to `+34` (over any route that frame chose) and raises
 event 2, which opens the campaign map as a route does. Space there loads
 the world.
 
-No route record stages an arrival (`42E270`), so the player keeps its
-position, velocity, heading, pitch, roll and health, and no exit or
-pair-link bit is written. A retail lab run from Level 1 shows it: the
-pause holds tick 791, tick 792 runs, the map holds the world, and Level 2's
-first visit has tick 792's position `(19708, -604, 13935)`, attitude
-`0x4000/251/-12`, velocity `(2, 10, -129)` and health 40000. The port
-reproduces the shape: one tick after the menu closes, then the map, then
-the destination with the source's last pose.
+No route record stages an arrival (`42E270`), so the player keeps the
+controller's copy of its position, velocity, heading, pitch, roll and
+health, and no exit or pair-link bit is written. That copy is
+`FUN_00443440`'s, which `FUN_004292B0` makes at the start of each drawn
+frame's HUD (`FUN_004539D0`): the frame of the menu exit raises event 2
+and draws nothing, so its tick moves the old body but not the copy. A
+retail lab run from Level 1 to world 31 shows it: the pause holds tick 791
+at `(19708, -604, 13935)`, attitude `0x4000/251/-12`, velocity
+`(2, 10, -129)`; tick 792 (pass 1679) moves the body to Z 13932, velocity
+`(2, 11, -128)`, attitude `261/2`, while the controller keeps the first
+pose through the map. World 31's player record (pass 1792) and its first
+visit (pass 1811) have that first pose. The port skips its copy on that
+frame and builds the checkpoint from the copy; its world-31 player then
+matches retail's on every tick through pass 1898.
 
 ## In-play keys
 
