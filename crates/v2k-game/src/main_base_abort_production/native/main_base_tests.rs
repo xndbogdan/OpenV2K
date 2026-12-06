@@ -11,6 +11,11 @@ fn casualty_castle_shared_abort_completes_the_authored_actor_walk() {
     use std::num::NonZeroU64;
 
     let (mut session, mut manager, mut fx) = native_fixture_with_player(15);
+    // A loaded world's raster: 433E30's crater listeners redraw it.
+    session
+        .cache
+        .initialize_level_terrain_radar(&mut || fx.next_shared_retail_random_u16())
+        .unwrap();
     let mut tasks = SpecializedActorTaskScheduler::new();
     tasks
         .adopt_fresh_level1_type9_selected(&mut manager)
@@ -71,6 +76,8 @@ fn casualty_castle_shared_abort_completes_the_authored_actor_walk() {
     )
     .unwrap_or_else(|failure| panic!("Castle casualty abort: {:?}", failure.diagnostic));
     assert!(result.processed_actors.len() >= count_before);
+    // The castle's objects come from its biome pack's Section 9.
+    assert!(result.terrain.unwrap().newly_activated_object_cells > 0);
     assert_eq!(result.publications.main_base_production, 1);
     assert!(result.completion.full_frame_submitted);
     assert_eq!(controller.player_state(), RetailRuntimeValue::Known(5));

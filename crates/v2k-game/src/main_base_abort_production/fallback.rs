@@ -16,6 +16,7 @@ pub struct MainBaseAbortFallbackRequest<'a> {
     pub entities: &'a mut EntityManager,
     pub resources: &'a mut ResourceCache,
     pub world_fx: &'a mut WorldFx,
+    pub static_damage: &'a mut StaticDamageScheduler,
 }
 
 #[derive(Debug)]
@@ -62,11 +63,15 @@ impl MainBaseAbortProductionFailure {
                     .queue_networked_positional_sound_raw(sound_id, started.target_position_raw);
             }
         }
-        let terrain = request
-            .resources
-            .apply_main_base_abort_terrain_transform(|| {
-                request.world_fx.next_shared_retail_random_u16()
-            });
+        // A burn listener's missing input stops the pass where it stands.
+        let terrain = crate::static_terrain_burn::apply_abort_terrain_transform(
+            request.resources,
+            request.entities,
+            request.world_fx,
+            request.static_damage,
+        )
+        .ok()
+        .flatten();
         let frame_request = request
             .controller
             .commit_post_terrain_abort(request.world_control_lease);

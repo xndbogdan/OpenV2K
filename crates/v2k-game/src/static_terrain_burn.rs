@@ -6,7 +6,7 @@
 
 use crate::{
     entity::EntityManager,
-    resource_cache::ResourceCache,
+    resource_cache::{MainBaseAbortTerrainOutcome, ResourceCache},
     static_damage::StaticDamageScheduler,
     static_kind_catalog::static_kind_descriptor,
     terrain_crater::{
@@ -15,7 +15,9 @@ use crate::{
     world_fx::{ExplodeWithRingBurstRequest, WorldFx},
 };
 use v2k_formats::{
-    anim_frames::TerrainObjectTable, models::CollisionModelPool, terrain::TerrainGrid,
+    anim_frames::TerrainObjectTable,
+    models::CollisionModelPool,
+    terrain::{TerrainGrid, GRID_SIZE},
 };
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -236,6 +238,82 @@ pub fn apply_network_terrain_burn(
         });
     }
     apply_terrain_burn(cell, resources, manager, world_fx, scheduler, !host_record)
+}
+
+/// Retail `FUN_00433E30`, the abort's one-shot pass over the live Section-10
+/// allocation, X outer. A cell whose attribute names an active-biome object of
+/// any kind but 8 burns through `4337E0` and its listeners; kind 10 then draws
+/// one word and repeats that burn `word % 6` times (a set bit notifies
+/// nothing). A lit cell then loses five light steps (floor 0) and `44A890`
+/// redraws its radar pixel. `None`: no level terrain, or it already ran.
+pub fn apply_abort_terrain_transform(
+    resources: &mut ResourceCache,
+    manager: &mut EntityManager,
+    world_fx: &mut WorldFx,
+    scheduler: &mut StaticDamageScheduler,
+) -> Result<Option<MainBaseAbortTerrainOutcome>, StaticTerrainBurnFailure> {
+    if !resources.claim_main_base_abort_terrain_transform() {
+        return Ok(None);
+    }
+    let mut outcome = MainBaseAbortTerrainOutcome {
+        darkened_light_cells: 0,
+        newly_activated_object_cells: 0,
+        object_activation_calls: 0,
+        kind_10_rng_draws: 0,
+    };
+    let failure = |phase| StaticTerrainBurnFailure {
+        phase,
+        outcome: StaticTerrainBurnOutcome::default(),
+    };
+    for index in 0..GRID_SIZE * GRID_SIZE {
+        let cell = [(index / GRID_SIZE) as u8, (index % GRID_SIZE) as u8];
+        let attribute = resources
+            .level_terrain()
+            .and_then(|terrain| terrain.cells.get(index))
+            .ok_or_else(|| failure("abort terrain"))?
+            .attribute;
+        let kind = (attribute != 0)
+            .then(|| resources.terrain_objects())
+            .flatten()
+            .and_then(|objects| objects.records.get(usize::from(attribute)))
+            .map(|object| object.kind_index);
+        if let Some(kind) = kind.filter(|&kind| kind != 8) {
+            let burn = apply_static_terrain_burn(cell, resources, manager, world_fx, scheduler)?;
+            outcome.object_activation_calls += 1;
+            outcome.newly_activated_object_cells += usize::from(burn.burn_changed);
+            if kind == 10 {
+                outcome.kind_10_rng_draws += 1;
+                for _ in 0..world_fx.next_shared_retail_random_u16() % 6 {
+                    apply_static_terrain_burn(cell, resources, manager, world_fx, scheduler)?;
+                    outcome.object_activation_calls += 1;
+                }
+            }
+        }
+        let terrain_cell = &mut resources
+            .level_terrain_mut()
+            .ok_or_else(|| failure("abort terrain"))?
+            .cells[index];
+        let light = terrain_cell.terrain_type >> 5;
+        if light == 0 {
+            continue;
+        }
+        terrain_cell.terrain_type =
+            (light.saturating_sub(5) << 5) | (terrain_cell.terrain_type & 0x1f);
+        outcome.darkened_light_cells += 1;
+        // A world without a raster has no pixel to redraw.
+        if resources.level_terrain_radar().is_some() {
+            resources
+                .refresh_level_terrain_radar(
+                    &[[
+                        (u16::from(cell[0]) << 8) as i16,
+                        (u16::from(cell[1]) << 8) as i16,
+                    ]],
+                    &mut || world_fx.next_shared_retail_random_u16(),
+                )
+                .map_err(|_| failure("abort radar refresh"))?;
+        }
+    }
+    Ok(Some(outcome))
 }
 
 /// `FUN_0044AA50`, the radar's listener on the burn bit (`FUN_004337E0`) and

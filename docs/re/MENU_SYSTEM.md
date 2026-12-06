@@ -1369,10 +1369,25 @@ once ADE0 draws its constructor words
 ([ACTOR_TASK_PROGRAMS](ACTOR_TASK_PROGRAMS.md)). At tick 784 retail's
 method-12 bolt from tick 761 hits the chasing Type30: `FUN_00424650` aims it
 at the led point with no gravity lift, since `FUN_0044EA60` calls method 12
-straight. With that the random stream holds draw for draw through tick 799;
-at the end of tick 797 retail births one more weather flake (`FUN_0042DB70`'s
-shortfall counts fewer survivors), so the craft's next aim draw falls one
-flake later.
+straight. At the end of tick 797 retail then births one more weather flake
+(`FUN_0042DB70`'s shortfall counts fewer survivors): the port's downwash
+debris fell under the meteor scatter's gravity onto bilinear ground, where
+`FUN_004423C0` subtracts the whole gravity word `DAT_004DCEE0` and lands it on
+`FUN_0043DB60`'s ground (bilinear only while drawn last frame). With that the
+random stream holds draw for draw through tick 850, where a dying body kept
+its randomized Sub-A speed: `FUN_00404120`'s tail writes target speed 1.
+That holds through tick 1203, where the flyer family (types 14, 39, 41, 108)
+take `FUN_00411AD0`'s static contacts in an ordinary world too, a finished
+corpse keeping its style's null hooks. That holds through tick 1336, where a
+body's death scatter spared its last attacker: `FUN_00416F90` follows `+60`
+only for a body whose capability word `+64` has bit `0x40`, else the body owns
+its death. That holds through tick 1794, the campaign abort, whose terrain
+pass `FUN_00433E30` burns every cell holding an object of the active biome
+(any kind but 8) through `FUN_004337E0` and its listeners (radar, crater),
+repeats a kind-10 burn `word % 6` times, and redraws the radar pixel of each
+cell it darkens. That holds through tick 2162. At tick 2165 the craft goes
+coarse; retail's `FUN_00412DA0` banks its wait and moves it at tick 2170,
+where the port moves it at tick 2166.
 
 With the people's `FUN_00411AD0` static phase and the fish's
 [terrain and water phases](FISH_RUNTIME.md#terrain-and-water-contact), the

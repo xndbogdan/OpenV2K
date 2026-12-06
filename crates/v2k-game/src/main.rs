@@ -13418,6 +13418,7 @@ fn run_game(
                                         entities: em,
                                         resources: &mut session.cache,
                                         world_fx: &mut world_fx,
+                                        static_damage: &mut static_damage,
                                     },
                                 );
                                 main_base_level_abort.compatibility_fallback_actor =

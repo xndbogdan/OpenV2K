@@ -322,6 +322,8 @@ pub enum MainBaseAbortProductionDiagnostic {
         entity_id: u32,
     },
     ControllerHandoff(MainBaseAbortControllerLeaseMismatch),
+    /// `FUN_00433E30`'s burn listeners or radar redraw lacked an input.
+    TerrainTransform(&'static str),
     SubmittedFrameMismatch {
         expected: MainBaseAbortFrameRequest,
         actual: MainBaseAbortFrameRequest,
@@ -549,8 +551,22 @@ fn execute_campaign_abort_body(
 
     // FUN_00433E30's null/zero return is explicitly nonblocking: retail
     // continues to the player handoff in both cases.
-    let terrain = resources
-        .apply_main_base_abort_terrain_transform(|| world_fx.next_shared_retail_random_u16());
+    let terrain = match crate::static_terrain_burn::apply_abort_terrain_transform(
+        resources,
+        entities,
+        world_fx,
+        static_damage,
+    ) {
+        Ok(terrain) => terrain,
+        Err(error) => {
+            return Err(production_failure(
+                None,
+                MainBaseAbortProductionDiagnostic::TerrainTransform(error.phase),
+                progress,
+                None,
+            ))
+        }
+    };
     progress.terrain = terrain;
     if let Err(failure) = machine.resume(
         terrain_receipt,

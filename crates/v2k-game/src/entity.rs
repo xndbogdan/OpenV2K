@@ -24212,9 +24212,7 @@ mod tests {
         let mut cache_terrain = exact_level_one_type54_terrain();
         cache_terrain.cells[187 * GRID_SIZE + 129].attribute = 255;
         let mut cache = main_base_abort_world_cache(cache_terrain);
-        assert!(cache
-            .apply_main_base_abort_terrain_transform(|| 0)
-            .is_some());
+        assert!(cache.claim_main_base_abort_terrain_transform());
         let mut static_damage = StaticDamageScheduler::new();
         let mut world_fx = WorldFx::new();
         let mut player_hull = PlayerHull::default();
@@ -24304,9 +24302,7 @@ mod tests {
         let mut cache_terrain = exact_level_one_type54_terrain();
         cache_terrain.cells[187 * GRID_SIZE + 129].attribute = 255;
         let mut cache = main_base_abort_world_cache(cache_terrain);
-        assert!(cache
-            .apply_main_base_abort_terrain_transform(|| 0)
-            .is_some());
+        assert!(cache.claim_main_base_abort_terrain_transform());
         let constructor_terrain = exact_level_one_type54_terrain();
         let mut world_fx = WorldFx::new();
         let Type60ConstructionOutcome::ActorLinked(ring) = manager
@@ -24447,9 +24443,7 @@ mod tests {
         let mut cache_terrain = exact_level_one_type54_terrain();
         cache_terrain.cells[187 * GRID_SIZE + 129].attribute = 255;
         let mut cache = main_base_abort_world_cache(cache_terrain);
-        assert!(cache
-            .apply_main_base_abort_terrain_transform(|| 0)
-            .is_some());
+        assert!(cache.claim_main_base_abort_terrain_transform());
         let mut world_fx = WorldFx::new();
         let Type60ConstructionOutcome::ActorLinked(ring) = manager
             .construct_hard_water_type60_ring(
@@ -24558,9 +24552,7 @@ mod tests {
         let mut cache_terrain = exact_level_one_type54_terrain();
         cache_terrain.cells[187 * GRID_SIZE + 129].attribute = 255;
         let mut cache = main_base_abort_world_cache(cache_terrain);
-        assert!(cache
-            .apply_main_base_abort_terrain_transform(|| 0)
-            .is_some());
+        assert!(cache.claim_main_base_abort_terrain_transform());
         let mut world_fx = WorldFx::new();
         let Type60ConstructionOutcome::ActorLinked(ring) = manager
             .construct_hard_water_type60_ring(
@@ -24726,9 +24718,7 @@ mod tests {
         let mut cache_terrain = exact_level_one_type54_terrain();
         cache_terrain.cells[187 * GRID_SIZE + 129].attribute = 255;
         let mut cache = main_base_abort_world_cache(cache_terrain);
-        assert!(cache
-            .apply_main_base_abort_terrain_transform(|| 0)
-            .is_some());
+        assert!(cache.claim_main_base_abort_terrain_transform());
         let mut static_damage = StaticDamageScheduler::new();
         let mut player_hull = PlayerHull::default();
         let mut scheduler =
@@ -24811,9 +24801,7 @@ mod tests {
         let mut cache_terrain = exact_level_one_type54_terrain();
         cache_terrain.cells[187 * GRID_SIZE + 129].attribute = 255;
         let mut cache = main_base_abort_world_cache(cache_terrain);
-        assert!(cache
-            .apply_main_base_abort_terrain_transform(|| 0)
-            .is_some());
+        assert!(cache.claim_main_base_abort_terrain_transform());
         let mut static_damage = StaticDamageScheduler::new();
         let mut world_fx = WorldFx::new();
         let mut player_hull = PlayerHull::default();
@@ -24913,9 +24901,7 @@ mod tests {
         let mut cache_terrain = exact_level_one_type54_terrain();
         cache_terrain.cells[187 * GRID_SIZE + 129].attribute = 255;
         let mut cache = main_base_abort_world_cache(cache_terrain);
-        assert!(cache
-            .apply_main_base_abort_terrain_transform(|| 0)
-            .is_some());
+        assert!(cache.claim_main_base_abort_terrain_transform());
         let mut static_damage = StaticDamageScheduler::new();
         let mut world_fx = WorldFx::new();
         let mut player_hull = PlayerHull::default();
@@ -25135,9 +25121,7 @@ mod tests {
             "failed speculative callbacks must restore the shared RNG cursor"
         );
         assert!(
-            cache
-                .apply_main_base_abort_terrain_transform(|| 0)
-                .is_some(),
+            cache.claim_main_base_abort_terrain_transform(),
             "rollback must restore the one-shot terrain-transform latch"
         );
     }
