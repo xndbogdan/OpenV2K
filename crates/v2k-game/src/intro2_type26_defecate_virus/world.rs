@@ -360,6 +360,21 @@ fn run_frame(
             crate::infection_listeners::write_infection(frame.resources, frame.world_fx, write)
                 .map_err(Block::Runtime)?;
         }
+        // 01120's strict lifetime test follows the callback: D760 -> C690 reselects.
+        if matches!(
+            visit.prefix.lifetime_status,
+            crate::defecate_virus::DefecateVirusTerrainLifetimeStatus::OwnerTransitionDue
+        ) {
+            reselect_behavior(
+                manager,
+                id,
+                Type26ReselectionFrame {
+                    resources: frame.resources,
+                    world_fx: frame.world_fx,
+                    entry: Type26ReselectionEntry::TaskResult,
+                },
+            )?;
+        }
     }
     finish_world(
         manager,

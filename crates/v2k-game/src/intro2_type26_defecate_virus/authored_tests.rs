@@ -114,6 +114,7 @@ fn authored_type26_all_campaign_births_enter_native_tasks_and_world_motion() {
             let authored = session.cache.level_desc().unwrap().entities
                 [receipt.spawn_index.unwrap()]
             .position_raw();
+            // D4A0 snaps to terrain and adds the authored Sub-C's clearance, 75.
             assert_eq!(
                 entity.position_raw(),
                 [
@@ -122,7 +123,8 @@ fn authored_type26_all_campaign_births_enter_native_tasks_and_world_motion() {
                         .cache
                         .terrain()
                         .unwrap()
-                        .bilinear_height_raw(authored[0], authored[2]),
+                        .bilinear_height_raw(authored[0], authored[2])
+                        .wrapping_add(75),
                     authored[2]
                 ]
             );

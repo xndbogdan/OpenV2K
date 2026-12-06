@@ -93,6 +93,8 @@ pub enum SearchAttackLiveAcquisitionBlock {
     PursuingStyleUnavailable,
     Ade0TopologyUnresolved,
     Ade0SubARuntimeUnavailable,
+    Ade0SubGUnavailable,
+    Ade0SubHRuntimeUnavailable,
     Ade0SubFUnsupported,
     Ade0AimPrepare,
     Ade0ChasePrepare,
@@ -389,6 +391,31 @@ pub fn apply_search_attack_ade0_without_mover(
     {
         return Err(SearchAttackLiveAcquisitionBlock::Ade0SubARuntimeUnavailable);
     }
+    let sub_g_descriptor = if topology.sub_g {
+        match (
+            metadata.common_mover_gkl_payloads,
+            &entity.sub_g_06070_runtime,
+        ) {
+            (
+                RetailRuntimeValue::Known(CommonMoverGklPayloads {
+                    sub_g: Some(descriptor),
+                    ..
+                }),
+                RetailRuntimeValue::Known(Some(_)),
+            ) => Some(descriptor),
+            _ => return Err(SearchAttackLiveAcquisitionBlock::Ade0SubGUnavailable),
+        }
+    } else {
+        None
+    };
+    if topology.sub_h
+        && !matches!(
+            entity.sub_h_external_frame_runtime,
+            RetailRuntimeValue::Known(Some(_))
+        )
+    {
+        return Err(SearchAttackLiveAcquisitionBlock::Ade0SubHRuntimeUnavailable);
+    }
     let aim_sound_id_raw = match metadata.search_attack_aim_sound_id {
         RetailRuntimeValue::Known(sound) => u32::from(sound.unwrap_or(0)),
         RetailRuntimeValue::Unresolved => {
@@ -427,6 +454,9 @@ pub fn apply_search_attack_ade0_without_mover(
         metadata,
     )
     .map_err(|_| SearchAttackLiveAcquisitionBlock::Ade0AimPrepare)?;
+    apply_06070_component_arms(entity, metadata, topology, sub_g_descriptor, &mut || {
+        world_fx.next_shared_retail_random_u16()
+    });
     let Entity {
         actor_tasks,
         shared_fish_runtime,
@@ -453,6 +483,9 @@ pub fn apply_search_attack_ade0_without_mover(
         Ok(chase) => chase,
         Err(_) => return Err(SearchAttackLiveAcquisitionBlock::Ade0ChasePrepare),
     };
+    apply_06070_component_arms(entity, metadata, topology, sub_g_descriptor, &mut || {
+        world_fx.next_shared_retail_random_u16()
+    });
     let Entity {
         actor_tasks,
         sub_a_propulsion_runtime,
@@ -477,6 +510,51 @@ pub fn apply_search_attack_ade0_without_mover(
         });
     actor_tasks.replace_prepared(ActorTaskSlot::Primary, chase_task);
     Ok(())
+}
+
+/// `FUN_00406070`, which both ADE0 task constructors (02220, 03360) reach
+/// through `FUN_00406030`: Sub-H on, Sub-G's 1B970/1B940/1B980/24380 (one
+/// draw), then Sub-A's draw. Its Sub-F reset sits between G and A in the
+/// callers' suffix closures; it touches neither Sub-A nor the stream.
+pub(crate) fn apply_06070_component_arms(
+    entity: &mut Entity,
+    metadata: &EntityTypeRuntimeMetadata,
+    topology: CommonMoverComponentTopology,
+    sub_g_descriptor: Option<[u8; 104]>,
+    next_random: &mut impl FnMut() -> u16,
+) {
+    if topology.sub_h {
+        if let RetailRuntimeValue::Known(Some(sub_h)) = &mut entity.sub_h_external_frame_runtime {
+            sub_h.set_enabled(true);
+        }
+    }
+    if let (Some(descriptor), RetailRuntimeValue::Known(Some(sub_g))) =
+        (sub_g_descriptor, &mut entity.sub_g_06070_runtime)
+    {
+        let word = next_random();
+        let target = i32::from(i16::from_le_bytes([descriptor[0x0c], descriptor[0x0d]]))
+            + i32::from(word >> 8);
+        let source = u32::from_le_bytes(descriptor[0..4].try_into().unwrap());
+        sub_g.apply_shared_06070_sub_g_branch(target, source);
+    }
+    if let (
+        true,
+        RetailRuntimeValue::Known(Some(descriptor)),
+        RetailRuntimeValue::Known(Some(sub_a)),
+    ) = (
+        topology.sub_a,
+        metadata.sub_a_propulsion_descriptor,
+        &mut entity.sub_a_propulsion_runtime,
+    ) {
+        let word = next_random();
+        sub_a.set_direction_multiplier(1);
+        sub_a.apply_shared_initializer_target_speed_write(
+            crate::common_mover::shared_initializer_target_speed_raw(
+                descriptor.target_speed_base_raw,
+                word,
+            ),
+        );
+    }
 }
 
 /// Why a later ADE0 Chase visit cannot run recovered `FUN_00403490`.
@@ -1812,7 +1890,11 @@ mod tests {
             sub_l: true,
             ..CommonMoverComponentTopology::default()
         });
+        // ADE0's 06070 arms read the authored Sub-G before the same-pass Aim.
+        metadata.common_mover_gkl_payloads = RetailRuntimeValue::Known(TYPE13_SEARCH_ATTACK_GKL);
         let mut owner = live_entity(OWNER_ID, 13, [0; 3]);
+        owner.sub_g_06070_runtime =
+            RetailRuntimeValue::Known(Some(crate::sub_g_runtime::SubG06070RuntimeState::pending()));
         install_class7_variant0(&mut owner);
         install_acquisition(
             &mut owner,
@@ -1890,6 +1972,13 @@ mod tests {
         metadata: EntityTypeRuntimeMetadata,
     ) -> EntityManager {
         let mut owner = live_entity(OWNER_ID, 13, owner_position_raw);
+        // As 09A80 builds it: a Sub-G body carries its pending 06070 state.
+        if matches!(metadata.common_mover_topology, RetailRuntimeValue::Known(topology) if topology.sub_g)
+        {
+            owner.sub_g_06070_runtime = RetailRuntimeValue::Known(Some(
+                crate::sub_g_runtime::SubG06070RuntimeState::pending(),
+            ));
+        }
         install_class7_variant0(&mut owner);
         install_acquisition(
             &mut owner,
@@ -2129,7 +2218,7 @@ mod tests {
     }
 
     #[test]
-    fn class7_chase_blocks_authored_unresolved_gkl_before_lifetime() {
+    fn class7_ade0_blocks_authored_unresolved_gkl_before_the_chase() {
         use crate::entity_collision_state::CommonMoverComponentTopology;
 
         let mut metadata = type13_axis_metadata();
@@ -2137,22 +2226,20 @@ mod tests {
             sub_g: true,
             ..CommonMoverComponentTopology::default()
         });
+        // 06070's Sub-G arm reads the authored payload, so the handoff fails
+        // closed and leaves the acquisition in its slot.
         let mut manager = publish_ade0_with_metadata([0; 3], [8, 0, 0], None, metadata);
         assert_eq!(
             apply_search_attack_chase_visit_without_mover(&mut manager, OWNER_ID, 20_000),
-            SearchAttackLiveChaseOutcome::Blocked {
-                entity_id: OWNER_ID,
-                reason: SearchAttackLiveChaseBlock::GklUnresolved,
-            }
+            SearchAttackLiveChaseOutcome::NotApplicable
         );
-        let Some(ActorTaskRuntime::ChaseTarget(chase)) = manager
-            .iter_all()
-            .find(|entity| entity.id == OWNER_ID)
-            .and_then(|entity| entity.actor_task_state(ActorTaskSlot::Primary))
-        else {
-            panic!("Chase remains before the G/K/L block");
-        };
-        assert_eq!(chase.elapsed_ms(), 0);
+        assert!(!matches!(
+            manager
+                .iter_all()
+                .find(|entity| entity.id == OWNER_ID)
+                .and_then(|entity| entity.actor_task_state(ActorTaskSlot::Primary)),
+            Some(ActorTaskRuntime::ChaseTarget(_))
+        ));
     }
 
     #[test]

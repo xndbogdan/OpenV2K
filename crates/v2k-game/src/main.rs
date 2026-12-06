@@ -14985,6 +14985,17 @@ fn draw_gameplay_world(
                         emitter,
                     },
                 );
+            } else if let (Some(emitter), None, None) =
+                (emitter, descriptor.as_ref(), sub_m_presentation.as_ref())
+            {
+                // A9F0 reaches Sub-E's selectors with no Sub-H records.
+                tree = tree.with_actor_emitter_presentation(
+                    v2k_game::actor_emitter_external_frame::ActorEmitterModelPresentation {
+                        emitter,
+                        actor_origin_raw: origin_raw,
+                        actor_draw_origin: draw_pos,
+                    },
+                );
             }
             // These families have no Sub-H/I selectors before Sub-M selector0.
             // The callback returns geometry even when +88 has no live product.
@@ -15461,6 +15472,11 @@ fn render_opening_cinematic(
         );
     }
     let mut wreck_ids = Vec::new();
+    let entity_view = RetailViewDetailContext::from_world(
+        camera.position,
+        camera.view_matrix()[9],
+        terrain_scan_dimensions(cache, terrain_frames),
+    );
     for entity_id in actor_ids {
         let relation_origin_raw = entities
             .iter_all()
@@ -15493,6 +15509,13 @@ fn render_opening_cinematic(
                 break 'draw_actor;
             };
             if !intro_actor_visible(entity_index) {
+                break 'draw_actor;
+            }
+            // 11400 draws a body only with 0x800 set and this frame's full detail.
+            if entity.collision.state_flags_at_0x08.masked(0x800)
+                != RetailRuntimeValue::Known(0x800)
+                || entity_view.classify(entity.position_raw()) != RetailViewDetail::Full
+            {
                 break 'draw_actor;
             }
             let intro_anim_vars = entity.presentation_anim_vars(retail_tick);
@@ -15648,6 +15671,17 @@ fn render_opening_cinematic(
                         native_context,
                         fallback,
                         emitter,
+                    },
+                );
+            } else if let (Some(emitter), None, None) =
+                (emitter, descriptor.as_ref(), sub_m_presentation.as_ref())
+            {
+                // A9F0 reaches Sub-E's selectors with no Sub-H records.
+                tree = tree.with_actor_emitter_presentation(
+                    v2k_game::actor_emitter_external_frame::ActorEmitterModelPresentation {
+                        emitter,
+                        actor_origin_raw: world_position_raw(position),
+                        actor_draw_origin: draw_position,
                     },
                 );
             }
@@ -17002,9 +17036,6 @@ fn play_world_audio(
 ) {
     let pool = SoundPool::from_tables(&frame.cache.global_sound_tables());
     let listener = world_sound_listener(frame.camera);
-    frame
-        .entities
-        .publish_remaining_constructor_sound_follow_positions();
     if frame.positional_masked {
         // 4C970 skips mixing, sound-11 warble and alias draws under the
         // mask, but 4C940 still discards the disposable one-shots.

@@ -1029,6 +1029,7 @@ mod tests {
             manager.entity_mut(id).unwrap(),
             &metadata,
             target_id,
+            &mut || 0,
         )
         .unwrap();
         manager

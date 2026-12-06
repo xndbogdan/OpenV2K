@@ -86,8 +86,15 @@ pub(super) fn publish_retained_birth(
     };
     let h =
         SubHRuntimeState::new(TYPE26_SUB_H_RECORD_COUNT).map_err(|_| Error::MetadataMismatch)?;
-    let mut position = entity.position_raw();
-    position[1] = terrain.bilinear_height_raw(position[0], position[2]);
+    // D4A0 snaps to terrain and adds the authored Sub-C's base clearance.
+    let RetailRuntimeValue::Known(position) = crate::entity_initializer::constructor_position_raw(
+        metadata,
+        entity.position_raw(),
+        Some(terrain),
+        None,
+    ) else {
+        return Err(Error::MetadataMismatch);
+    };
     entity.set_position_raw(position);
     entity.sub_h_external_frame_runtime = RetailRuntimeValue::Known(Some(h));
     entity.sub_a_propulsion_runtime = RetailRuntimeValue::Known(Some(

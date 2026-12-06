@@ -82,7 +82,6 @@ impl EntityManager {
             }
             entity.collision.constructor_sound_follow_position_raw =
                 RetailRuntimeValue::Known(marker.position_raw);
-            entity.collision.constructor_sound_follow_published = true;
             assert_eq!(self.allocate_live_entity_id(), id);
             self.append_live_entity(entity);
             self.native_class0_actors.insert(id, runtime);

@@ -9,7 +9,7 @@ use crate::{
     actor_task_dispatcher::ActorTaskRuntime,
     common_mover::{
         component_dispatch::CommonMoverDispatchMode,
-        target_prelude::CommonMoverTrackedTargetSnapshot,
+        target_prelude::CommonMoverTrackedTargetSnapshot, SubAPropulsionRuntime,
     },
     entity::{Entity, EntityManager},
     entity_collision_state::DYING_STATE_BIT,
@@ -196,10 +196,35 @@ fn apply_post_mover_controller<E>(
         .find(|entity| entity.id == target_id)
         .ok_or(Error::Runtime("Chase post-mover target"))?
         .position_raw();
-    if !topology.sub_a {
-        return Ok(ChaseTargetCallbackResult::Continue {
-            controller_write: None,
-        });
+    let metadata = metadata.clone();
+    let entity = manager.entity_mut(id).ok_or(Error::Allocation)?;
+    let controller_write = apply_sub_h_proximity_controller(
+        stage,
+        &metadata,
+        &mut entity.sub_a_propulsion_runtime,
+        owner_position,
+        target_position,
+    )
+    .map_err(Error::Runtime)?;
+    Ok(ChaseTargetCallbackResult::Continue { controller_write })
+}
+
+/// EXE 40354E..40361F on a Sub-H body: the owner's and target's X/Z distance
+/// picks Sub-A's write (inside 0x380 also direction -1 and the private
+/// direction). 01430 integrates nothing, so the caller's positions are those
+/// of the visit. Reads precede writes.
+pub(crate) fn apply_sub_h_proximity_controller(
+    stage: &mut ChaseTargetCallbackStage,
+    metadata: &EntityTypeRuntimeMetadata,
+    sub_a_runtime: &mut RetailRuntimeValue<Option<SubAPropulsionRuntime>>,
+    owner_position: [i16; 3],
+    target_position: [i16; 3],
+) -> Result<Option<ChaseTargetControllerWrite>, &'static str> {
+    let RetailRuntimeValue::Known(topology) = metadata.common_mover_topology else {
+        return Err("Chase component topology");
+    };
+    if !topology.sub_h || !topology.sub_a {
+        return Ok(None);
     }
     let delta_x = wrapped_absolute_delta(owner_position[0], target_position[0]);
     let delta_z = wrapped_absolute_delta(owner_position[2], target_position[2]);
@@ -214,13 +239,12 @@ fn apply_post_mover_controller<E>(
     } else {
         let RetailRuntimeValue::Known(Some(descriptor)) = metadata.sub_a_propulsion_descriptor
         else {
-            return Err(Error::Runtime("Chase Sub-A descriptor"));
+            return Err("Chase Sub-A descriptor");
         };
         descriptor.target_speed_base_raw
     };
-    let entity = manager.entity_mut(id).ok_or(Error::Allocation)?;
-    let RetailRuntimeValue::Known(Some(sub_a)) = &mut entity.sub_a_propulsion_runtime else {
-        return Err(Error::Runtime("Chase Sub-A runtime"));
+    let RetailRuntimeValue::Known(Some(sub_a)) = sub_a_runtime else {
+        return Err("Chase Sub-A runtime");
     };
     let controller_write = chase_target_controller_write(
         stage,
@@ -234,7 +258,7 @@ fn apply_post_mover_controller<E>(
             sub_a.set_direction_multiplier(direction);
         }
     }
-    Ok(ChaseTargetCallbackResult::Continue { controller_write })
+    Ok(controller_write)
 }
 
 fn target_snapshot<E>(

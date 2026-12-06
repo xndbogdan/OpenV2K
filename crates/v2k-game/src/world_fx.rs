@@ -795,9 +795,23 @@ pub struct Class38ParticleBirth {
 /// not copy particle `+0x18`. The port caller snapshots that current handle
 /// together with the entity type which `FUN_00440A60` would resolve. `None`
 /// represents the unresolved retail sentinel.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ParticleEmitterContext {
     pub current_owner: Option<ParticleOwnerAtBirth>,
+}
+
+impl Default for ParticleEmitterContext {
+    /// `DAT_004DCA00` lies in `.data`'s zero-filled tail and no instruction
+    /// stores to it: every reader sees the null handle, whose failed lookup
+    /// gives `FUN_00440A60` birth type zero.
+    fn default() -> Self {
+        Self {
+            current_owner: Some(ParticleOwnerAtBirth {
+                entity_id: 0,
+                entity_type: 0,
+            }),
+        }
+    }
 }
 
 /// A group of particles which share one world-space origin.

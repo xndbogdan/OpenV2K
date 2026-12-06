@@ -6557,7 +6557,12 @@ impl EntityManager {
     }
 
     /// Append one successfully initialized allocation at the retail list tail.
-    fn append_live_entity(&mut self, entity: Entity) {
+    fn append_live_entity(&mut self, mut entity: Entity) {
+        // FUN_0044C830 builds the +0x8C record at the body's position.
+        if entity.collision.constructor_sound_follow_position_raw == RetailRuntimeValue::Unresolved
+        {
+            crate::entity_positional_audio::publish_constructor_sound_follow_position(&mut entity);
+        }
         debug_assert!(
             self.entities.iter().all(|current| current.id != entity.id),
             "live entity id {} was allocated twice",
@@ -13294,19 +13299,6 @@ impl EntityManager {
                 RetailRuntimeValue::Known(None) | RetailRuntimeValue::Unresolved => None,
             },
         }))
-    }
-
-    /// Publish leftover `FUN_0044C920` follow positions for sound-11 owners
-    /// that did not visit `FUN_00412DA0` this frame.
-    pub fn publish_remaining_constructor_sound_follow_positions(&mut self) {
-        for entity in &mut self.entities {
-            if entity.collision.constructor_sound_follow_published {
-                entity.collision.constructor_sound_follow_published = false;
-                continue;
-            }
-            crate::entity_positional_audio::publish_constructor_sound_follow_position(entity);
-            entity.collision.constructor_sound_follow_published = false;
-        }
     }
 
     /// Borrow the immutable construction record for one cumulative entity

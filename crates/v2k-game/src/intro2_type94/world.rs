@@ -3,7 +3,11 @@
 use super::*;
 use crate::{
     common_mover::type9_attitude::*,
-    entity::{apply_type13_common_environment_raw, EntityManager},
+    entity::{
+        apply_common_gravity_and_underwater_raw, apply_common_no_wind_drag_raw,
+        common_environment_surface_raw, CommonEnvironmentPhysics, CommonUnderwaterFrame,
+        EntityManager,
+    },
     entity_collision_state::BODY_BASIS_REBUILT_STATE_BIT,
 };
 
@@ -107,13 +111,31 @@ pub(super) fn finish(
         .state_flags_at_0x08
         .overwrite(BODY_BASIS_REBUILT_STATE_BIT, BODY_BASIS_REBUILT_STATE_BIT);
     let mut velocity = entity.velocity_raw();
-    // 439 has gravity/drag, no ground-snap bit2, and C+0c selects terrain/water.
-    apply_type13_common_environment_raw(
+    let position = entity.position_raw();
+    // 439 has gravity/drag, no ground-snap bit2; E100 reads C+0c, so a
+    // submerged body takes the buoyancy and water damping.
+    apply_common_gravity_and_underwater_raw(
         &mut velocity,
         dt,
+        CommonUnderwaterFrame {
+            effective_environment_flags: effective_flags,
+            water_response_enabled: sub_c.surface_mode_raw != 0,
+            position_y_raw: position[1],
+            solid_or_sea_y_raw: common_environment_surface_raw(terrain, position[0], position[2]),
+            self_mass_raw: entity.mass_raw,
+            attached_cargo_mass: 0,
+        },
+    );
+    apply_common_no_wind_drag_raw(
+        &mut velocity,
+        dt,
+        effective_flags,
+        CommonEnvironmentPhysics {
+            runtime_wind_mode: environment.0,
+            drag_strength: environment.1,
+            ..CommonEnvironmentPhysics::default()
+        },
         entity.mass_raw,
-        environment.0,
-        environment.1,
     );
     entity.set_velocity_raw(velocity);
     crate::intro2_common_dying::run_living_actor_surface(

@@ -273,8 +273,10 @@ impl EntityManager {
         if let Some((sound, position)) = plan.sound() {
             world_fx.queue_networked_positional_sound_raw(sound, position);
         }
-        let carried = ordinary_type9_cargo::commit_attach(entity, actor, plan)
-            .expect("prepared synchronous Type-9 attachment");
+        let carried = ordinary_type9_cargo::commit_attach(entity, actor, plan, || {
+            u32::from(world_fx.next_shared_retail_random_u16())
+        })
+        .expect("prepared synchronous Type-9 attachment");
         assert!(scheduler
             .register_type9_carried(carried)
             .expect("unique carried owner")
@@ -1771,8 +1773,10 @@ impl CargoRelationCallbacks for LiveCargoCallbacks<'_> {
                     self.world_fx
                         .queue_networked_positional_sound_raw(sound, position);
                 }
-                let carried = ordinary_type9_cargo::commit_attach(entity, actor, plan)
-                    .expect("prepared synchronous Type-9 attachment");
+                let carried = ordinary_type9_cargo::commit_attach(entity, actor, plan, || {
+                    u32::from(self.world_fx.next_shared_retail_random_u16())
+                })
+                .expect("prepared synchronous Type-9 attachment");
                 assert!(self
                     .scheduler
                     .register_type9_carried(carried)

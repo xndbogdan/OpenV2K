@@ -22,7 +22,7 @@ use crate::{
     intro2_common_dying::{
         publish_intro2_common_standard_death, Intro2CommonDyingBlock, Intro2CommonDyingOwner,
     },
-    intro2_type47_live::authenticate_intro2_type47,
+    intro2_type47_live::intro2_type47_cohort_runtime_authenticates,
     live_actor_checked_damage::{
         apply_live_actor_checked_damage, LiveActorDamageEntry, LiveActorDamageError,
         LiveActorDamageOutcome, LiveActorDamageRequest, LiveActorDeathResult,
@@ -167,7 +167,12 @@ fn run(
     };
     let authenticated = match death {
         Type47StaticDeathKind::Ordinary => type47_manager_allocation_authenticates(manager, id),
-        Type47StaticDeathKind::Intro2 => authenticate_intro2_type47(entity, metadata).is_ok(),
+        // The live cohort check, as the world tick uses: an ant that has left
+        // its authored spawn point still scans statics.
+        Type47StaticDeathKind::Intro2 => {
+            intro2_type47_cohort_runtime_authenticates(entity)
+                && type47_manager_allocation_authenticates(manager, id)
+        }
     };
     if !authenticated {
         return Ok(Type47StaticContactOutcome::Ineligible);
@@ -240,6 +245,16 @@ fn run(
         return Ok(Type47StaticContactOutcome::Ineligible);
     }
     apply_task_static_hooks(manager, id, metadata, frame.world_fx, committed)?;
+    // 02CA0 rewrote the Primary's private record; the owner's completed graph takes it.
+    if *committed
+        && death == Type47StaticDeathKind::Intro2
+        && !frame
+            .scheduler
+            .finish_native_type47_external_mutation(manager, id)
+    {
+        frame.scheduler.park_native_type47_external_prefix(id);
+        return Err(Block::Runtime("completed Type47 static hook"));
+    }
     apply_contact(manager, id, frame, death, row, contact, committed)
         .map(Type47StaticContactOutcome::Applied)
 }

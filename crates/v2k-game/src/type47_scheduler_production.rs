@@ -55,6 +55,7 @@ use crate::chase_target::{
     ChaseTargetCallbackResult, ChaseTargetLifetimeStatus, ChaseTargetProximityControl,
     ChaseTargetTaggedSingleton, ChaseTargetTargetRuntimeState, ChaseTargetTaskState,
 };
+use crate::search_attack_live;
 
 use crate::common_mover::target_prelude::CommonMoverTrackedTargetSnapshot;
 use crate::common_mover::type9_attitude::Type9BodyBasis;
@@ -1193,6 +1194,10 @@ fn tick_type47_pursuing_chase(
         }
     };
 
+    let target_position_raw = manager
+        .iter_all()
+        .find(|entity| entity.id == target_id)
+        .map(|entity| entity.position_raw());
     let Some(entity) = manager.ordinary_type47_entity_mut(entity_id) else {
         return Err(OrdinaryType47SchedulerProductionDrop::EntityUnavailable);
     };
@@ -1250,16 +1255,48 @@ fn tick_type47_pursuing_chase(
             applied_mover = Some(outcome);
             Ok(result)
         },
-        |_, _| {
-            unreachable!("Type-47 Chase does not invent post-mover positions without FUN_00401430")
-        },
+        |_, _| unreachable!("the Sub-H controller runs after the mover borrow"),
     );
-    if entity
+    // A gunner has Sub-H: 03490's proximity writes Sub-A after the mover.
+    if let (Ok(ChaseTargetCallbackResult::Continue { .. }), Some(metadata), Some(target)) =
+        (&evaluated, metadata.as_ref(), target_position_raw)
+    {
+        // The mover's Sub-A is committed below; the controller writes after it.
+        let sub_a = match applied_mover.as_mut() {
+            Some(outcome)
+                if matches!(outcome.sub_a_runtime, RetailRuntimeValue::Known(Some(_))) =>
+            {
+                &mut outcome.sub_a_runtime
+            }
+            _ => &mut entity.sub_a_propulsion_runtime,
+        };
+        if crate::chase_target::live_primary::apply_sub_h_proximity_controller(
+            &mut stage,
+            metadata,
+            sub_a,
+            owner_position_raw,
+            target,
+        )
+        .is_err()
+        {
+            return Ok(Err(
+                OrdinaryType47SchedulerProductionBlock::ChaseVisitUnavailable,
+            ));
+        }
+    }
+    let survived = entity
         .actor_tasks
         .wrapper_flags(visit.task_id)
         .is_some_and(|flags| flags.in_callback)
-    {
-        let _ = entity.actor_tasks.finish_exact_visit(visit);
+        && entity.actor_tasks.finish_exact_visit(visit);
+    // 03490 writes its private record in place: the mover's target and the
+    // controller's direction.
+    if evaluated.is_ok() && survived {
+        if let Some(ActorTaskRuntime::ChaseTarget(surviving)) =
+            entity.actor_tasks.task_state_mut(visit.task_id)
+        {
+            stage.commit(surviving);
+        }
     }
     let result = match evaluated {
         Ok(ChaseTargetCallbackResult::Tagged(singleton)) => {
@@ -1485,7 +1522,12 @@ fn tick_type47_guard_acquisition_after_primary(
                 let Some(metadata) = metadata.as_ref() else {
                     return 1;
                 };
-                match apply_type47_guard_pursuing_handoff(entity, metadata, handoff.candidate.id) {
+                match apply_type47_guard_pursuing_handoff(
+                    entity,
+                    metadata,
+                    handoff.candidate.id,
+                    &mut || next_shared_random(world_fx) as u16,
+                ) {
                     Ok(()) => 0,
                     Err(_) => 1,
                 }
@@ -1520,6 +1562,7 @@ pub(crate) fn apply_type47_guard_pursuing_handoff(
     entity: &mut Entity,
     metadata: &EntityTypeRuntimeMetadata,
     target_id: u32,
+    next_random: &mut impl FnMut() -> u16,
 ) -> Result<(), OrdinaryType47SchedulerProductionBlock> {
     let RetailRuntimeValue::Known(Some(current)) = entity.current_behavior_context else {
         return Err(OrdinaryType47SchedulerProductionBlock::PursuingHandoffUnavailable);
@@ -1540,6 +1583,19 @@ pub(crate) fn apply_type47_guard_pursuing_handoff(
         entity.sub_a_propulsion_runtime,
         RetailRuntimeValue::Known(Some(_))
     ) {
+        return Err(OrdinaryType47SchedulerProductionBlock::PursuingHandoffUnavailable);
+    }
+    // 06070's arms below: no Sub-G or Sub-F on a gunner, Sub-H present.
+    let topology = match metadata.common_mover_topology {
+        RetailRuntimeValue::Known(topology) if !topology.sub_g && !topology.sub_f => topology,
+        _ => return Err(OrdinaryType47SchedulerProductionBlock::PursuingHandoffUnavailable),
+    };
+    if topology.sub_h
+        && !matches!(
+            entity.sub_h_external_frame_runtime,
+            RetailRuntimeValue::Known(Some(_))
+        )
+    {
         return Err(OrdinaryType47SchedulerProductionBlock::PursuingHandoffUnavailable);
     }
     let pursuing_style = *audited_behavior_style(
@@ -1593,19 +1649,25 @@ pub(crate) fn apply_type47_guard_pursuing_handoff(
     .ok_or(OrdinaryType47SchedulerProductionBlock::PursuingHandoffUnavailable)?;
     entity.current_behavior_context = RetailRuntimeValue::Known(Some(pursuing));
 
+    // ADE0's 02220 and 03360 each reach 06070 through 06030: Sub-H on and
+    // one Sub-A draw, before 03360's own Sub-A speed.
+    search_attack_live::apply_06070_component_arms(entity, metadata, topology, None, next_random);
+    let aim_task = aim.apply_suffix(|_, suffix| {
+        debug_assert!(!suffix.enables_sub_f());
+    });
+    entity
+        .actor_tasks
+        .replace_prepared(ActorTaskSlot::Tertiary, aim_task);
+    entity.actor_tasks.clear_slot(ActorTaskSlot::Secondary);
+    search_attack_live::apply_06070_component_arms(entity, metadata, topology, None, next_random);
     let Entity {
         actor_tasks,
         sub_a_propulsion_runtime,
         ..
     } = entity;
     let RetailRuntimeValue::Known(Some(sub_a)) = sub_a_propulsion_runtime else {
-        return Err(OrdinaryType47SchedulerProductionBlock::PursuingHandoffUnavailable);
+        unreachable!("checked Sub-A above");
     };
-    let aim_task = aim.apply_suffix(|_, suffix| {
-        debug_assert!(!suffix.enables_sub_f());
-    });
-    actor_tasks.replace_prepared(ActorTaskSlot::Tertiary, aim_task);
-    actor_tasks.clear_slot(ActorTaskSlot::Secondary);
     let chase_task = chase.apply_suffix(|_, suffix| {
         debug_assert!(!suffix.enables_sub_f());
         if let Some(speed) = suffix.sub_a_target_speed_raw() {
@@ -1990,7 +2052,8 @@ mod tests {
         owner: OrdinaryType47SchedulerOwner,
         random: u32,
     ) -> OrdinaryType47SchedulerOwnerTick {
-        tick_with_randoms(manager, owner, &[1, random])
+        // A handoff's 02220 and 03360 each reach 06070's Sub-A draw.
+        tick_with_randoms(manager, owner, &[1, random, 0, 0])
     }
 
     fn tick_with_randoms(

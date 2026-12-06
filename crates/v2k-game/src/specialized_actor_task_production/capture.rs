@@ -522,11 +522,12 @@ fn mutate(
             if let Some((sound, position)) = plan.sound() {
                 world_fx.queue_networked_positional_sound_raw(sound, position);
             }
-            let owner = ordinary_type9_cargo::commit_attach(entity, actor, plan).map_err(|_| {
-                CaptureBlock {
-                    reason: "capture peasant attach publication",
-                    committed_prefix: true,
-                }
+            let owner = ordinary_type9_cargo::commit_attach(entity, actor, plan, || {
+                u32::from(world_fx.next_shared_retail_random_u16())
+            })
+            .map_err(|_| CaptureBlock {
+                reason: "capture peasant attach publication",
+                committed_prefix: true,
             })?;
             owners[index] = SpecializedActorTaskOwner::OrdinaryType9Carried(owner);
         }

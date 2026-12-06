@@ -3,13 +3,16 @@
 //! `16700 -> DBF0 -> CD50/CE70 -> CD70` switches the existing behavior
 //! context to its carrying style (`FUN_0040CE70` selects variant 2 for Run
 //! Away and Attract Attention). `ADB0` clears slots 2/1 and constructs a
-//! real None Primary (`3230`, tick `3250`). The paired `16750 -> DC50 -> CE90`
+//! real None Primary (`3230`, tick `3250`) through 06070's one Sub-A draw. The paired `16750 -> DC50 -> CE90`
 //! resets Sub-I and invokes AC60 from context +0, the retained type-default
 //! choice list. It does not resume the task graph destroyed at collection.
 
 use crate::{
     actor_animation::ActorAnimationController,
-    actor_task_dispatcher::ActorTaskRuntime,
+    actor_task_dispatcher::{
+        prepare_shared_generic_constructor_suffix, ActorTaskRuntime,
+        PreparedSharedGenericRuntimeTask, SharedGenericConstructorEffect,
+    },
     actor_task_owner::{
         ActorTaskOwner, ActorTaskSlot, ActorTaskVisit, ActorTaskWrapperFlags, PreparedActorTask,
     },
@@ -418,6 +421,8 @@ pub(crate) struct Type9CargoAttachPlan {
     visits: [Option<ActorTaskVisit>; 3],
     task_states: [Option<ActorTaskRuntime>; 3],
     relation_owner: Type9RelationOwner,
+    /// ADB0's `403230` None, still owing 06070's Sub-A draw.
+    none_task: PreparedSharedGenericRuntimeTask,
 }
 
 impl Type9CargoAttachPlan {
@@ -517,9 +522,18 @@ pub(crate) fn plan_attach(
     };
     if metadata.actor_animation_descriptor
         != RetailRuntimeValue::Known(Some(animation.descriptor()))
+        || !matches!(
+            entity.sub_a_propulsion_runtime,
+            RetailRuntimeValue::Known(Some(_))
+        )
     {
         return Err(Type9CargoBlock::ComponentUnavailable);
     }
+    let none_task = prepare_shared_generic_constructor_suffix(
+        PreparedActorTask::new(ActorTaskRuntime::None),
+        metadata,
+    )
+    .map_err(|_| Type9CargoBlock::MetadataUnavailable)?;
     Ok(Type9CargoAttachPlan {
         entity_id: entity.id,
         authored_spawn_index: entity.authored_spawn_index,
@@ -532,15 +546,18 @@ pub(crate) fn plan_attach(
         task_states: ActorTaskSlot::IN_RETAIL_TICK_ORDER
             .map(|slot| entity.actor_task_state(slot).copied()),
         relation_owner,
+        none_task,
     })
 }
 
 /// The caller consumes completed scheduler custody before this commit. The
 /// fixed `16700` bit/parent writes and the optional sound remain caller-owned.
+/// `next_random` is the process stream, drawn once by ADB0's None.
 pub(crate) fn commit_attach(
     entity: &mut Entity,
     actor: MainBaseAbortActorLease,
     plan: Type9CargoAttachPlan,
+    next_random: impl FnMut() -> u32,
 ) -> Result<Type9CarriedOwner, Type9CargoBlock> {
     if entity.id != actor.entity_id
         || entity.id != plan.entity_id
@@ -553,6 +570,10 @@ pub(crate) fn commit_attach(
         || visits(entity) != plan.visits
         || ActorTaskSlot::IN_RETAIL_TICK_ORDER.map(|slot| entity.actor_task_state(slot).copied())
             != plan.task_states
+        || !matches!(
+            entity.sub_a_propulsion_runtime,
+            RetailRuntimeValue::Known(Some(_))
+        )
         || plan.visits.iter().flatten().any(|visit| {
             entity.actor_tasks.wrapper_flags(visit.task_id)
                 != Some(ActorTaskWrapperFlags {
@@ -581,9 +602,26 @@ pub(crate) fn commit_attach(
         .clear_slot_with_retirement(ActorTaskSlot::Secondary, |task| {
             task.retire_animation(animation)
         });
+    // 403230 builds the None through 06070 before ADB0 installs it.
+    let RetailRuntimeValue::Known(Some(sub_a)) = &mut entity.sub_a_propulsion_runtime else {
+        unreachable!("preflight retained Sub-A");
+    };
+    let none_task = plan
+        .none_task
+        .apply_suffix(next_random, |effect| match effect {
+            SharedGenericConstructorEffect::WriteSubADirection {
+                direction_multiplier,
+            } => sub_a.set_direction_multiplier(direction_multiplier),
+            SharedGenericConstructorEffect::WriteSubATargetSpeed {
+                target_speed_raw, ..
+            } => sub_a.apply_shared_initializer_target_speed_write(target_speed_raw),
+            SharedGenericConstructorEffect::WriteSubHState08 { .. } => {
+                unreachable!("Type 9 owns no Sub-H")
+            }
+        });
     entity.actor_tasks.replace_prepared_with_retirement(
         ActorTaskSlot::Primary,
-        PreparedActorTask::new(ActorTaskRuntime::None),
+        none_task,
         |task| task.retire_animation(animation),
     );
     // CD70 attaches Sub-I before ADB0 retires the old tasks. A retired cue's

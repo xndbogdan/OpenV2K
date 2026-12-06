@@ -395,7 +395,7 @@ fn carried_peers_are_excluded_in_either_seat_before_callbacks_or_rng() {
         let e = f.entities.entity_mut(carried).unwrap();
         e.attached_to = Some(relation.id);
         e.collision.state_flags_at_0x08.overwrite(0x1000, 0x1000);
-        let owner = crate::ordinary_type9_cargo::commit_attach(e, allocation, plan).unwrap();
+        let owner = crate::ordinary_type9_cargo::commit_attach(e, allocation, plan, || 0).unwrap();
         f.scheduler.register_type9_carried(owner).unwrap();
         assert!(f
             .scheduler
