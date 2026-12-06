@@ -920,6 +920,10 @@ pub struct MenuShell {
     /// (`DAT_004DCED0`); the next `FUN_0043C7F0` pushes it and arms 0x7000
     /// after its clock step, so that tick's draw shows the full clock.
     root_push_pending: bool,
+    /// The window hooks' push or pop of the suspended screen lands after this
+    /// pass's `FUN_0043C7F0` step: DCEC4 ends the pass at zero while DCEC8
+    /// counts (lab `g131-typewriter`, passes 1400 and 1500).
+    hook_switch_after_step: bool,
 }
 
 /// `FUN_0043A8E0`: whether a push or pop from the screen on top (`flags`,
@@ -1039,6 +1043,7 @@ impl MenuShell {
         }
         if !self.is_suspended() {
             self.open_screen(SUSPENDED, ctx);
+            self.hook_switch_after_step = true;
         }
         true
     }
@@ -1060,6 +1065,7 @@ impl MenuShell {
         }
         if self.engine.pop() {
             self.ms_open = 0.0;
+            self.hook_switch_after_step = true;
             self.refresh(ctx);
         } else {
             self.fly_out_to_switch_away();
@@ -1136,6 +1142,7 @@ impl MenuShell {
             frontend_actor_active: !from_gameplay,
             from_gameplay,
             root_push_pending: false,
+            hook_switch_after_step: false,
         };
         shell.rebuild_view(ctx);
         shell
@@ -1609,7 +1616,9 @@ impl MenuShell {
                 MenuPhase::PostIntro { stage }
             }
             MenuPhase::Idle => {
-                self.ms_open += ms;
+                if !std::mem::take(&mut self.hook_switch_after_step) {
+                    self.ms_open += ms;
+                }
                 self.ms_since_list_scroll += ms;
                 MenuPhase::Idle
             }
@@ -2825,6 +2834,7 @@ mod tests {
             frontend_actor_active: true,
             from_gameplay: false,
             root_push_pending: false,
+            hook_switch_after_step: false,
         }
     }
 
@@ -4118,6 +4128,39 @@ mod tests {
         assert!(first.frontend_branding_visible());
         first.phase = MenuPhase::Intro;
         assert!(first.frontend_branding_visible());
+    }
+
+    #[test]
+    fn the_window_hooks_restart_the_typewriter_after_the_passs_step() {
+        let cache = ResourceCache::new(Vec::new());
+        let config = GameConfig::default();
+        let ctx = MenuCtx {
+            cache: &cache,
+            config: &config,
+            saves: None,
+            display_modes: &v2k_render::DisplayModes::default(),
+        };
+        let mut shell = MenuShell::new_single_player_menu(&ctx, super::SinglePlayerMenuKind::Pause);
+        update_shell_for(&mut shell, FLY_LEG_SECS);
+        // Lab g131-typewriter: DCEC4 ends each hook's pass at 0, then counts.
+        for hook in [
+            MenuShell::suspend as fn(&mut MenuShell, &MenuCtx) -> bool,
+            |shell, ctx| {
+                shell.end_suspension(ctx);
+                true
+            },
+        ] {
+            hook(&mut shell, &ctx);
+            let scroll = shell.ms_since_list_scroll;
+            shell.update(20_000, &mut test_effects(|| 1));
+            assert_eq!(
+                (shell.ms_open, shell.ms_since_list_scroll),
+                (0.0, scroll + 20.0)
+            );
+            shell.update(20_000, &mut test_effects(|| 1));
+            assert_eq!(shell.ms_open, 20.0);
+        }
+        assert_eq!(shell.engine.current_va(), Some(PAUSE_FULL));
     }
 
     #[test]

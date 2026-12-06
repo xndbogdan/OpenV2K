@@ -3793,6 +3793,115 @@ fn run_game(
                 }
             }};
         }
+        // The pause list's world and HUD (0x4D0768): the paused passes and
+        // the pass that installs a suspended mode draw them alike.
+        macro_rules! draw_pause_list_world {
+            () => {{
+                if let Some(em) = entity_manager.as_mut() {
+                    let sprite = prepare_full_frame_sprite_command(
+                        &*renderer,
+                        &session.cache,
+                        &mut main_base_level_abort.outer_frame_sequence,
+                    );
+                    let explosion_lights =
+                        std::mem::take(&mut gameplay_overlay_frame.explosion_lights);
+                    let static_explosion_lights =
+                        std::mem::take(&mut gameplay_overlay_frame.static_explosion_lights);
+                    draw_gameplay_world(
+                        &mut *renderer,
+                        GameplayWorldFrame {
+                            state: WeaponBirthEnv {
+                                cache: &mut session.cache,
+                                static_damage: &mut static_damage,
+                                notifications: &mut gameplay_notifications,
+                                player_hull: &mut player_hull,
+                                extra_lives: RetailRuntimeValue::Known(
+                                    player_campaign_progress.extra_lives(),
+                                ),
+                            },
+                            face_colors: &face_colors,
+                            em,
+                            camera: &camera,
+                            camera_mode: if chase_mode {
+                                GameplayWorldCameraMode::RetailChase
+                            } else {
+                                GameplayWorldCameraMode::Free
+                            },
+                            native_viewport: if chase_mode {
+                                chase_camera.native_viewport()
+                            } else {
+                                None
+                            },
+                            world_projection: Some(world_projection),
+                            sky: sky_background.as_ref(),
+                            terrain_frames: terrain_frames.as_ref(),
+                            terrain_lights: &mut terrain_lights,
+                            world_fx: &mut world_fx,
+                            explosion_lights: &explosion_lights,
+                            static_explosion_lights: &static_explosion_lights,
+                            abort_frame: main_base_level_abort.submitted_frame_request(),
+                            specialized_actor_tasks: &mut specialized_actor_tasks,
+                            pending_player_shots: &mut pending_player_shots,
+                            mind_control_lock: &mut mind_control_lock,
+                            mind_ball: mind_ball.as_ref(),
+                            mind_ball_spin: &mut mind_ball_spin,
+                            frame_us: elapsed_micros,
+                            entity_weapon_error_reported: &mut native_entity_weapon_error_reported,
+                            player_craft: &player_craft,
+                            player_shield: &mut player_shield,
+                            player_death: &player_death,
+                            player_model_id,
+                            retail_tick,
+                            elapsed_micros,
+                            frame_time_word: retail_frame_time_word,
+                            targetter: GameplayWorldTargetter {
+                                runtime: &mut targetter,
+                                enabled: config.targetter,
+                            },
+                            klaus: post_intro_world_cover.as_ref(),
+                        },
+                    );
+                    gameplay_overlay_frame.explosion_lights = explosion_lights;
+                    gameplay_overlay_frame.static_explosion_lights = static_explosion_lights;
+                    if let Some(command) = sprite.as_ref() {
+                        draw_prepared_full_frame_sprite_command(&mut *renderer, command);
+                    }
+                    if config.hud
+                        && has_player
+                        && player_hull.health_raw > 0
+                        && !world_complete_results.replaces_ingame_hud()
+                    {
+                        if let (Some(radar), Some(terrain)) =
+                            (gameplay_radar.as_ref(), session.cache.level_terrain_radar())
+                        {
+                            gameplay_overlay_frame.radar =
+                                radar.hud_frame(terrain, &*em, retail_tick, &mut || {
+                                    world_fx.next_shared_retail_random_u16()
+                                });
+                        }
+                    }
+                    if let Some(radar) = &gameplay_overlay_frame.radar {
+                        draw_gameplay_radar(&mut *renderer, radar);
+                    }
+                    // The HUD's inputs and its bar clock (44FFA0's)
+                    // hold under the pause, so the pause's own frame
+                    // is the one 4292B0 would draw again.
+                    if let (Some(resources), Some(hud)) =
+                        (gameplay_hud_resources.as_ref(), &gameplay_overlay_frame.hud)
+                    {
+                        draw_gameplay_hud(
+                            &mut *renderer,
+                            &session.cache,
+                            &face_colors,
+                            resources,
+                            hud,
+                            menu_fonts.as_ref().map(|fonts| &fonts.normal),
+                        );
+                    }
+                    paused_world_frame = renderer.capture_frame(FrameCaptureSource::CurrentScene);
+                }
+            }};
+        }
         // FUN_004942E0 runs the leg descriptor (0x4D0A30) in the pass that
         // installed it: its update and its list 4D07A8, the world without
         // the HUD under the raised fade planes.
@@ -4281,6 +4390,11 @@ fn run_game(
                 // window going inactive puts the suspended screen over the
                 // menu, and active again pops it. The map's save menu has
                 // no hooks.
+                // Active again over the pause menu, the resume (FUN_004512E0)
+                // returns the pause mode inside this pass's update, so
+                // FUN_004942E0 presents nothing (lab g131-suspend-pause,
+                // pass 1500: no words, no frame).
+                let mut pause_mode_restored = false;
                 if menu_is_paused
                     && matches!(
                         shell.engine.root_va(),
@@ -4299,6 +4413,7 @@ fn run_game(
                             eprintln!("{SUSPEND_DURING_FLY_OUT}");
                         }
                     } else {
+                        pause_mode_restored = shell.engine.root_va() == Some(menu_data::PAUSE_FULL);
                         shell.end_suspension(&ctx);
                     }
                 }
@@ -5192,129 +5307,26 @@ fn run_game(
                     // weather's births draw their words as in play, then
                     // 4539D0's HUD, whose radar markers (44B000) draw their
                     // coverage words (0x44B071). Only the tick stays still.
-                    if !save_menu_klaus && !resume_switched {
-                        if let Some(em) = entity_manager.as_mut() {
-                            let sprite = prepare_full_frame_sprite_command(
-                                &*renderer,
-                                &session.cache,
-                                &mut main_base_level_abort.outer_frame_sequence,
-                            );
-                            let explosion_lights =
-                                std::mem::take(&mut gameplay_overlay_frame.explosion_lights);
-                            let static_explosion_lights =
-                                std::mem::take(&mut gameplay_overlay_frame.static_explosion_lights);
-                            draw_gameplay_world(
-                                &mut *renderer,
-                                GameplayWorldFrame {
-                                    state: WeaponBirthEnv {
-                                        cache: &mut session.cache,
-                                        static_damage: &mut static_damage,
-                                        notifications: &mut gameplay_notifications,
-                                        player_hull: &mut player_hull,
-                                        extra_lives: RetailRuntimeValue::Known(
-                                            player_campaign_progress.extra_lives(),
-                                        ),
-                                    },
-                                    face_colors: &face_colors,
-                                    em,
-                                    camera: &camera,
-                                    camera_mode: if chase_mode {
-                                        GameplayWorldCameraMode::RetailChase
-                                    } else {
-                                        GameplayWorldCameraMode::Free
-                                    },
-                                    native_viewport: if chase_mode {
-                                        chase_camera.native_viewport()
-                                    } else {
-                                        None
-                                    },
-                                    world_projection: Some(world_projection),
-                                    sky: sky_background.as_ref(),
-                                    terrain_frames: terrain_frames.as_ref(),
-                                    terrain_lights: &mut terrain_lights,
-                                    world_fx: &mut world_fx,
-                                    explosion_lights: &explosion_lights,
-                                    static_explosion_lights: &static_explosion_lights,
-                                    abort_frame: main_base_level_abort.submitted_frame_request(),
-                                    specialized_actor_tasks: &mut specialized_actor_tasks,
-                                    pending_player_shots: &mut pending_player_shots,
-                                    mind_control_lock: &mut mind_control_lock,
-                                    mind_ball: mind_ball.as_ref(),
-                                    mind_ball_spin: &mut mind_ball_spin,
-                                    frame_us: elapsed_micros,
-                                    entity_weapon_error_reported:
-                                        &mut native_entity_weapon_error_reported,
-                                    player_craft: &player_craft,
-                                    player_shield: &mut player_shield,
-                                    player_death: &player_death,
-                                    player_model_id,
-                                    retail_tick,
-                                    elapsed_micros,
-                                    frame_time_word: retail_frame_time_word,
-                                    targetter: GameplayWorldTargetter {
-                                        runtime: &mut targetter,
-                                        enabled: config.targetter,
-                                    },
-                                    klaus: post_intro_world_cover.as_ref(),
-                                },
-                            );
-                            gameplay_overlay_frame.explosion_lights = explosion_lights;
-                            gameplay_overlay_frame.static_explosion_lights =
-                                static_explosion_lights;
-                            if let Some(command) = sprite.as_ref() {
-                                draw_prepared_full_frame_sprite_command(&mut *renderer, command);
-                            }
-                            if config.hud
-                                && has_player
-                                && player_hull.health_raw > 0
-                                && !world_complete_results.replaces_ingame_hud()
-                            {
-                                if let (Some(radar), Some(terrain)) =
-                                    (gameplay_radar.as_ref(), session.cache.level_terrain_radar())
-                                {
-                                    gameplay_overlay_frame.radar =
-                                        radar.hud_frame(terrain, &*em, retail_tick, &mut || {
-                                            world_fx.next_shared_retail_random_u16()
-                                        });
-                                }
-                            }
-                            if let Some(radar) = &gameplay_overlay_frame.radar {
-                                draw_gameplay_radar(&mut *renderer, radar);
-                            }
-                            // The HUD's inputs and its bar clock (44FFA0's)
-                            // hold under the pause, so the pause's own frame
-                            // is the one 4292B0 would draw again.
-                            if let (Some(resources), Some(hud)) =
-                                (gameplay_hud_resources.as_ref(), &gameplay_overlay_frame.hud)
-                            {
-                                draw_gameplay_hud(
-                                    &mut *renderer,
-                                    &session.cache,
-                                    &face_colors,
-                                    resources,
-                                    hud,
-                                    menu_fonts.as_ref().map(|fonts| &fonts.normal),
-                                );
-                            }
-                            paused_world_frame =
-                                renderer.capture_frame(FrameCaptureSource::CurrentScene);
-                        }
+                    if !save_menu_klaus && !resume_switched && !pause_mode_restored {
+                        draw_pause_list_world!();
                     }
-                    world_fx.with_process_random(|random| {
-                        render_pause_menu(
-                            &mut *renderer,
-                            shell,
-                            &system_strings,
-                            &menu_resources,
-                            menu_fonts.as_ref(),
-                            &session.cache,
-                            &face_colors,
-                            retail_tick,
-                            paused_world_frame.as_ref(),
-                            random,
-                            &pad_notice,
-                        )
-                    });
+                    if !pause_mode_restored {
+                        world_fx.with_process_random(|random| {
+                            render_pause_menu(
+                                &mut *renderer,
+                                shell,
+                                &system_strings,
+                                &menu_resources,
+                                menu_fonts.as_ref(),
+                                &session.cache,
+                                &face_colors,
+                                retail_tick,
+                                paused_world_frame.as_ref(),
+                                random,
+                                &pad_notice,
+                            )
+                        });
+                    }
                 } else if begin_intro {
                     // FUN_004942E0 skips the draw chain of a pass whose tick
                     // switched descriptors; that tick still evolved the planes.
@@ -8887,6 +8899,27 @@ fn run_game(
                             GameplayInterruption::Suspend,
                             FrameCaptureSource::Presented
                         );
+                        // FUN_004942E0 installs the suspended mode (0x4D09C0)
+                        // and presents its list, the pause's (0x4D0768), in
+                        // this pass: no tick, the world and HUD live, then
+                        // the suspended screen's first frame (lab
+                        // g131-suspend, pass 1300).
+                        draw_pause_list_world!();
+                        world_fx.with_process_random(|random| {
+                            render_pause_menu(
+                                &mut *renderer,
+                                &shell,
+                                &system_strings,
+                                &menu_resources,
+                                menu_fonts.as_ref(),
+                                &session.cache,
+                                &face_colors,
+                                retail_tick,
+                                paused_world_frame.as_ref(),
+                                random,
+                                &pad_notice,
+                            )
+                        });
                         state = GameState::Paused { shell };
                         continue;
                     }

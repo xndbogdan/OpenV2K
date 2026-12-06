@@ -1729,8 +1729,13 @@ deactivate hook `FUN_004513E0` raises the pause count (`FUN_0044F600`), and
 event 5 picks from the table `0x4D0DA0` the suspended mode `0x4D09C0`, whose
 entry `FUN_00451390` pauses the CD track (`FUN_00456AC0`) and opens the
 suspended screen `0x4C5008`: the pause menu's frame with the single row
-"Suspended" (global string 122), over the frozen world and HUD. It installs
-no keys. The same hooks stay in place (`FUN_004513E0`, `FUN_00451400`); its
+"Suspended" (global string 122). It installs no keys. Both suspended modes
+(`0x4D09C0`, `0x4D0988`) share the pause mode's (`0x4D09F8`) update
+(`0x4D0850`, `FUN_00451480`) and draw list (`0x4D0768`), so the world and
+HUD under the screen are drawn live each pass, as under the pause, and the
+frame loop keeps running while the window is inactive. The deactivating pass
+installs the mode and already draws that list with the screen's first frame,
+without a tick (lab `g131-suspend`, pass 1300). The same hooks stay in place (`FUN_004513E0`, `FUN_00451400`); its
 exit `FUN_00451550` clears them and runs the music poll (`FUN_00456A00`).
 Mode `0x4D0988`, with the same handlers, is the table's pick for an
 inactive window with no pause count.
@@ -1746,7 +1751,14 @@ the resume only lowers the count, and the pause menu shows again with its
 typewriter restarted. The retail lab shows all of it: play stops on the
 deactivating pass, the screen flies in, and play resumes 32 passes (640 ms)
 after the activation; over the pause menu play stays stopped and the menu
-returns on the next frame.
+returns on the next frame. The activation's pass there presents nothing:
+the resume returns the pause mode inside that pass's update. Both hooks'
+push and pop land after the pass's menu step (`FUN_0043C7F0`), so the
+typewriter clock DCEC4 ends that pass at 0 while DCEC8 counts on (lab
+`g131-typewriter`). The port matches these runs word for word (`g131-suspend`
+and `g131-suspend-pause`, passes 1290 to 1599) and pixel for pixel at every
+captured pass (`g131-suspend-shots`: 1299 to 1532; `g131-suspend-pause`:
+1399 to 1560).
 
 One retail lock is not reproduced: a deactivation during the pause menu's
 closing fly-out is ignored by the screen stack (`FUN_0043A960` takes no push
