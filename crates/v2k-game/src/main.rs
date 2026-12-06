@@ -3978,6 +3978,9 @@ fn run_game(
                 replay_world_cover = None;
                 replay_map_pass = false;
                 session.cache.unload_level();
+                // 44FEB0 copies the boot record DAT_004D0B30 back over the
+                // controller, whose pose the next player build reads.
+                player_stored_pose = None;
                 // The cumulative system Section-11 pool is immutable across
                 // worlds. Stop its voices above, but retain the decoded pool
                 // and SDL device rather than rebuilding both at every handoff.
@@ -5651,6 +5654,15 @@ fn run_game(
                         }
                     };
                 }
+                // 451AF0 builds the player before 42E570 swaps the map slot:
+                // 104B0 reads the outgoing world's map (the frontend frees it).
+                let outgoing_map = session.cache.terrain().cloned().map(|terrain| {
+                    let waves = session
+                        .cache
+                        .level_desc()
+                        .is_some_and(|level| level.raw_u32(0x84).unwrap_or(0) != 0);
+                    (terrain, waves)
+                });
                 let loaded = match card_timer.as_mut() {
                     None => session.load_level_by_id(lid, startup_world_variant),
                     Some(timer) => {
@@ -6020,6 +6032,15 @@ fn run_game(
                         } else {
                             construction
                         };
+                        let construction =
+                            construction.with_player_build_map(v2k_game::entity::PlayerBuildMap {
+                                map: outgoing_map.as_ref().map(|(terrain, waves)| (terrain, *waves)),
+                                controller_position_raw: player_stored_pose.map_or(
+                                    v2k_game::campaign_transition::RETAIL_CONTROLLER_DEFAULT_ARRIVAL
+                                        .position_raw,
+                                    |pose| pose.position_raw,
+                                ),
+                            });
 
                         v2k_game::entity::EntityManager::from_authored_world(
                             construction,

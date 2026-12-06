@@ -28,7 +28,7 @@ mod hive_wreck_exit_tests;
 pub use attract_craft::{AttractCraftArrival, AttractWorld};
 pub use authored_world::{
     AuthoredPlayerArrival, AuthoredWorldConstruction, AuthoredWorldLoadRequest,
-    CompletedWorldState, NativeSaveWorldState,
+    CompletedWorldState, NativeSaveWorldState, PlayerBuildMap,
 };
 mod campaign_cargo;
 mod campaign_cargo_identity;
@@ -4340,6 +4340,7 @@ impl EntityManager {
             None,
             None,
             false,
+            None,
         )
         .expect("generic level construction cannot enter fresh behavior production")
     }
@@ -5200,6 +5201,7 @@ impl EntityManager {
             Some((current_tick, world_fx)),
             None,
             false,
+            None,
         )
     }
 
@@ -5211,6 +5213,7 @@ impl EntityManager {
         mut fresh_initial_runtime: Option<(u32, &mut WorldFx)>,
         mut completed_world: Option<CompletedWorldState<'_>>,
         network_client: bool,
+        player_build: Option<PlayerBuildMap<'_>>,
     ) -> Result<Self, FreshNewGameEntityConstructionError> {
         let terrain = resources.terrain;
         let retail_first_world = is_retail_first_world(level_desc);
@@ -5305,11 +5308,13 @@ impl EntityManager {
             if let Some(terrain) = terrain {
                 position[1] = terrain.height_at(position[0], position[2]) + HOVER_SPAWN_CLEARANCE;
             }
-            manager.append_persistent_player(
+            let build = player_build
+                .unwrap_or_else(|| manager.own_map_build(terrain, world_position_raw(position)));
+            manager.append_persistent_player_built_from(
                 metadata,
                 position,
                 FIRST_WORLD_PLAYER_HEADING,
-                terrain,
+                build,
                 fresh_initial_runtime.as_ref().map(|runtime| runtime.0),
             );
         }
@@ -5319,11 +5324,13 @@ impl EntityManager {
             ..
         } = construction_provenance
         {
-            manager.place_or_spawn_player_at_campaign_arrival(
+            let build = player_build
+                .unwrap_or_else(|| manager.own_map_build(terrain, arrival.position_raw));
+            manager.place_or_spawn_player_built_from(
                 type_metadata.get(PLAYER_ENTITY_TYPE as usize),
                 arrival.position_raw,
                 arrival.heading_raw,
-                terrain,
+                build,
                 fresh_initial_runtime.as_ref().map(|runtime| runtime.0),
             );
         }
@@ -5336,11 +5343,13 @@ impl EntityManager {
             // 451AF0 -> 443560 restores the player before 42E570 enters its
             // authored allocation loop. Candidate selectors and allocation
             // stamps must observe this player first, with its saved pose.
-            manager.place_or_spawn_player_at_campaign_arrival(
+            let build =
+                player_build.unwrap_or_else(|| manager.own_map_build(terrain, saved.position_raw));
+            manager.place_or_spawn_player_built_from(
                 type_metadata.get(PLAYER_ENTITY_TYPE as usize),
                 saved.position_raw,
                 saved.heading_raw,
-                terrain,
+                build,
                 fresh_initial_runtime.as_ref().map(|runtime| runtime.0),
             );
             let player = manager.player_mut().expect("native saved player");
@@ -6272,15 +6281,35 @@ impl EntityManager {
         terrain: Option<&TerrainGrid>,
         retail_tick: Option<u32>,
     ) {
+        let build = self.own_map_build(terrain, position_raw);
+        self.place_or_spawn_player_built_from(
+            metadata,
+            position_raw,
+            heading_raw,
+            build,
+            retail_tick,
+        );
+    }
+
+    /// [`Self::place_or_spawn_player_at_campaign_arrival`] with the map and
+    /// pose `FUN_004104B0` reads for a new body.
+    fn place_or_spawn_player_built_from(
+        &mut self,
+        metadata: Option<&EntityTypeRuntimeMetadata>,
+        position_raw: [i16; 3],
+        heading_raw: u16,
+        build: PlayerBuildMap<'_>,
+        retail_tick: Option<u32>,
+    ) {
         if let Some(player) = self.player_mut() {
             player.set_motion_raw(position_raw, [0; 3]);
             player.heading = binary_angle_to_radians(heading_raw);
         } else {
-            self.append_persistent_player(
+            self.append_persistent_player_built_from(
                 metadata,
                 raw_position_world(position_raw),
                 binary_angle_to_radians(heading_raw),
-                terrain,
+                build,
                 retail_tick,
             );
         }
@@ -6332,6 +6361,31 @@ impl EntityManager {
         terrain: Option<&TerrainGrid>,
         retail_tick: Option<u32>,
     ) {
+        let build = self.own_map_build(terrain, world_position_raw(position));
+        self.append_persistent_player_built_from(metadata, position, heading, build, retail_tick);
+    }
+
+    /// The build reads this world's own map at the body's position: a
+    /// respawn, or a world constructed without an outgoing one.
+    fn own_map_build<'t>(
+        &self,
+        terrain: Option<&'t TerrainGrid>,
+        position_raw: [i16; 3],
+    ) -> PlayerBuildMap<'t> {
+        PlayerBuildMap {
+            map: terrain.map(|terrain| (terrain, self.environment_physics.waves_enabled)),
+            controller_position_raw: position_raw,
+        }
+    }
+
+    fn append_persistent_player_built_from(
+        &mut self,
+        metadata: Option<&EntityTypeRuntimeMetadata>,
+        position: [f32; 3],
+        heading: f32,
+        build: PlayerBuildMap<'_>,
+        retail_tick: Option<u32>,
+    ) {
         let construction_stamp_at_0xb4 = self.begin_common_body_attempt();
         let model_slots = [
             Some(PLAYER4_MODEL_ID),
@@ -6342,21 +6396,25 @@ impl EntityManager {
         let initializer = resolve_entity_initializer(EntityInitializerRequest {
             metadata,
             spawn_param: 0,
-            authored_position_raw: world_position_raw(position),
-            terrain,
+            authored_position_raw: build.controller_position_raw,
+            terrain: build.map.map(|(terrain, _)| terrain),
             resource_domain: ResourceDomainRelation::Current,
         });
         let state_flags = initializer.state_flags;
         let player_id = self.allocate_live_entity_id();
         let mut collision = EntityCollisionRuntimeState::from_constructor(metadata, 0, state_flags);
-        if let Some(bits) = terrain.zip(retail_tick).and_then(|(terrain, tick)| {
-            crate::entity_initializer::constructor_surface_bits_at_tick(
-                world_position_raw(position),
-                terrain,
-                tick,
-                self.environment_physics.waves_enabled,
-            )
-        }) {
+        if let Some(bits) = build
+            .map
+            .zip(retail_tick)
+            .and_then(|((terrain, waves), tick)| {
+                crate::entity_initializer::constructor_surface_bits_at_tick(
+                    build.controller_position_raw,
+                    terrain,
+                    tick,
+                    waves,
+                )
+            })
+        {
             collision.state_flags_at_0x08.overwrite(
                 crate::entity_initializer::CONSTRUCTOR_SURFACE_STATE_MASK,
                 bits,

@@ -14,6 +14,19 @@ pub struct AuthoredPlayerArrival {
     pub heading_raw: u16,
 }
 
+/// What `FUN_004104B0` reads when `FUN_00451AF0` builds a world's player:
+/// `FUN_0042E570` swaps the map slot only afterwards, so the map is the
+/// outgoing world's, with that world's wave flag (`DAT_004FECE4`), or none
+/// after the frontend, which frees it. The position is the controller's pose
+/// (`DAT_004D0B30` again after the frontend); `FUN_00443560` moves the body on
+/// and `FUN_00451C00` classifies its surface again on the new map. What stays
+/// from this map is the cell's terrain-type bit (`0x2000`).
+#[derive(Debug, Clone, Copy)]
+pub struct PlayerBuildMap<'a> {
+    pub map: Option<(&'a TerrainGrid, bool)>,
+    pub controller_position_raw: [i16; 3],
+}
+
 pub struct AuthoredWorldConstruction<'a> {
     pub level: &'a LevelDescriptor,
     /// Raw controller+C4, independently of the bounded campaign trophy slot.
@@ -35,10 +48,12 @@ pub enum AuthoredWorldLoadRequest<'a> {
         /// The terrain owner a finished world's Hive death edits.
         completed: Option<CompletedWorldState<'a>>,
         network_client: bool,
+        player_build: Option<PlayerBuildMap<'a>>,
     },
     NativeSave {
         world: AuthoredWorldConstruction<'a>,
         saved: NativeSaveWorldState<'a>,
+        player_build: Option<PlayerBuildMap<'a>>,
     },
 }
 
@@ -66,6 +81,7 @@ impl<'a> From<AuthoredWorldConstruction<'a>> for AuthoredWorldLoadRequest<'a> {
             attract: None,
             completed: None,
             network_client: false,
+            player_build: None,
         }
     }
 }
@@ -79,6 +95,7 @@ impl<'a> AuthoredWorldConstruction<'a> {
             attract: None,
             completed: None,
             network_client: false,
+            player_build: None,
         }
     }
 
@@ -95,11 +112,16 @@ impl<'a> AuthoredWorldConstruction<'a> {
             attract: Some(attract),
             completed: None,
             network_client: false,
+            player_build: None,
         }
     }
 
     pub fn with_native_save(self, saved: NativeSaveWorldState<'a>) -> AuthoredWorldLoadRequest<'a> {
-        AuthoredWorldLoadRequest::NativeSave { world: self, saved }
+        AuthoredWorldLoadRequest::NativeSave {
+            world: self,
+            saved,
+            player_build: None,
+        }
     }
 }
 
@@ -109,6 +131,17 @@ impl<'a> AuthoredWorldLoadRequest<'a> {
     pub fn with_completed_world(mut self, state: CompletedWorldState<'a>) -> Self {
         if let Self::Ordinary { completed, .. } = &mut self {
             *completed = Some(state);
+        }
+        self
+    }
+
+    /// The map and pose the player's build reads. Without it the slot holds
+    /// the constructed world's own map, at the arrival.
+    pub fn with_player_build_map(mut self, map: PlayerBuildMap<'a>) -> Self {
+        match &mut self {
+            Self::Ordinary { player_build, .. } | Self::NativeSave { player_build, .. } => {
+                *player_build = Some(map)
+            }
         }
         self
     }
@@ -129,43 +162,60 @@ impl EntityManager {
         world_fx: &mut WorldFx,
     ) -> Result<Self, FreshNewGameEntityConstructionError> {
         let mut client = false;
-        let (mut request, restored_player, completed_world, exit_marker_bits, attract) =
-            match request.into() {
-                AuthoredWorldLoadRequest::Ordinary {
+        let (
+            mut request,
+            restored_player,
+            completed_world,
+            exit_marker_bits,
+            attract,
+            player_build,
+        ) = match request.into() {
+            AuthoredWorldLoadRequest::Ordinary {
+                world,
+                exit_marker_bits,
+                attract,
+                completed,
+                network_client,
+                player_build,
+            } => {
+                client = network_client;
+                (
                     world,
+                    None,
+                    completed,
                     exit_marker_bits,
                     attract,
-                    completed,
-                    network_client,
-                } => {
-                    client = network_client;
-                    (world, None, completed, exit_marker_bits, attract)
-                }
-                AuthoredWorldLoadRequest::NativeSave { world, saved } => {
-                    let exit_marker_bits = saved
-                        .restore
-                        .campaign
-                        .control_slot_bits(saved.restore.logical_level_id as usize)
-                        .unwrap_or(0);
-                    (
-                        world,
-                        Some(NativeSavedPlayerConstruction {
-                            player: saved.restore.player,
-                            cargo_unlock_raw: saved.restore.cargo.unlock_raw,
-                            pre_health_damage_buffer_raw: saved
-                                .restore
-                                .pre_health_damage_buffer_raw,
-                        }),
-                        Some(CompletedWorldState {
-                            terrain: saved.terrain,
-                            resources: saved.resources,
-                            static_damage: saved.static_damage,
-                        }),
-                        exit_marker_bits,
-                        None,
-                    )
-                }
-            };
+                    player_build,
+                )
+            }
+            AuthoredWorldLoadRequest::NativeSave {
+                world,
+                saved,
+                player_build,
+            } => {
+                let exit_marker_bits = saved
+                    .restore
+                    .campaign
+                    .control_slot_bits(saved.restore.logical_level_id as usize)
+                    .unwrap_or(0);
+                (
+                    world,
+                    Some(NativeSavedPlayerConstruction {
+                        player: saved.restore.player,
+                        cargo_unlock_raw: saved.restore.cargo.unlock_raw,
+                        pre_health_damage_buffer_raw: saved.restore.pre_health_damage_buffer_raw,
+                    }),
+                    Some(CompletedWorldState {
+                        terrain: saved.terrain,
+                        resources: saved.resources,
+                        static_damage: saved.static_damage,
+                    }),
+                    exit_marker_bits,
+                    None,
+                    player_build,
+                )
+            }
+        };
         if let Some(saved) = restored_player {
             request.player_arrival = Some(AuthoredPlayerArrival {
                 position_raw: saved.player.position_raw,
@@ -186,6 +236,7 @@ impl EntityManager {
             Some((request.retail_tick, world_fx)),
             completed_world,
             client,
+            player_build,
         )
     }
 

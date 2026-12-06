@@ -1665,6 +1665,20 @@ replaces only the checkpoint's position (the same lab with the network flag
 `004F741C` forced for the respawn tick). The port keeps both poses and does
 the same, and gives the craft's own pitch and roll words the new body's.
 
+A world's load builds its player the same way, before `FUN_0042E570` swaps
+the map slot (`FUN_004438A0` -> `FUN_00438080` -> `FUN_0040D720` ->
+`FUN_004104B0`). The constructor therefore reads the outgoing world's map, with
+that world's wave flag, at the controller's pose, and an empty slot after the
+frontend, which frees the map and copies the boot record back over the
+controller. Lab `g128-newgame-skip18` and `g128-skip18-zone`: New Game builds
+Level 1's player on Intro2's map (slot 37) at (19712, -500, 14848); Skip to
+world 18 builds it on Level 1's map (slot 0, sea -847, cell floor -896) at
+(19708, -604, 13935); a Load from the frontend, cold or after a demo
+(`g128-load-cold`, `g128-load-after-demo`), finds slot 0 empty. `FUN_00451C00`
+classifies the surface again on the new map (world 18: fully below), so what
+the outgoing map decides is the cell's terrain-type bit. The port keeps the
+outgoing map until the player is built.
+
 The new body is at the tail of the live list, so its terrain, water and
 static phases (`FUN_00411AD0`) come at its place there. A retail lab respawn
 on world 18 (an Extra Life from the Repairs cheat, Skip to World, then
