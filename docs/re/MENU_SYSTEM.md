@@ -408,6 +408,19 @@ for the closing leg on the first tick after Continue; a Cheats skip's event 2
 goes straight to the leg. Each keeps the sound mask (see
 [FACTORY_AUDIO.md](FACTORY_AUDIO.md#map-and-pause-masking)).
 
+**Under the menu.** Every paused pass draws the world and HUD again, after
+the menu's input: the radar's markers (`44B000`) draw their coverage words
+(`0x44B071`) anew, so blips outside the radar's coverage keep flickering,
+and the terrain draw keeps advancing the infection motion (`FUN_00433530`)
+by the frame-time word. Lab, Level 1 paused from pass 1294 to 1678: four
+radar words a pass (plus the menu's two `004954F1` words first on a
+Return), and at pass 1490 the infection table's 128-word refill. The port
+rebuilds the radar each paused pass from the shared stream and redraws the
+frozen scene under it, in step with retail through pass 1490; its frozen
+redraw still holds the infection motion and other draw clocks at zero and
+discards the draw's words, so a refill that falls in a pause parts the
+stream.
+
 **Typewriter reveal** (row flag 8): each item's text truncated to
 `(strlen+1)·reveal >> 15` chars, `reveal = clamp((DCEC4_ms − idx·100)·100,
 0, 0x7FFF)` — 100 ms stagger per item, each types on over 327.67 ms, starting

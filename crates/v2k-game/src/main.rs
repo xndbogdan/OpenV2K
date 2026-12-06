@@ -5116,6 +5116,28 @@ fn run_game(
                 let begin_intro = shell.take_transition_ready();
                 if save_menu_switched {
                 } else if menu_is_paused {
+                    // The pause list still draws the world's HUD each pass:
+                    // 44B000's markers draw their coverage words (0x44B071)
+                    // again, after the menu's input, so uncovered blips
+                    // keep flickering over the frozen world.
+                    if !save_menu_klaus
+                        && config.hud
+                        && has_player
+                        && player_hull.health_raw > 0
+                        && !world_complete_results.replaces_ingame_hud()
+                    {
+                        if let (Some(radar), Some(terrain), Some(em)) = (
+                            gameplay_radar.as_ref(),
+                            session.cache.level_terrain_radar(),
+                            entity_manager.as_ref(),
+                        ) {
+                            gameplay_overlay_frame.radar =
+                                radar.hud_frame(terrain, em, retail_tick, &mut || {
+                                    world_fx.next_shared_retail_random_u16()
+                                });
+                            redraw_paused_world = true;
+                        }
+                    }
                     if redraw_paused_world && !save_menu_klaus {
                         if let Some(paused) = &paused_gameplay_scene {
                             paused.redraw(
