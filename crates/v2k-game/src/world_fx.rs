@@ -9686,9 +9686,8 @@ mod tests {
         particle.water_state = 2;
         particle.step_start_water_state = 2;
         particle.water_state_initialized = true;
-        let post_gravity_raw = world_velocity_component_to_raw(
-            particle.velocity[1] - METEOR_SCATTER_GRAVITY_WORLD_PER_SEC2 * 0.02,
-        );
+        // DAT_004DCEE0's whole word: 29 at 20 ms.
+        let post_gravity_raw = world_velocity_component_to_raw(particle.velocity[1]) - 29;
         let mut fx = WorldFx::new();
         fx.particles.test_allocate(particle);
         fx.last_retail_tick = 0;
@@ -9701,6 +9700,43 @@ mod tests {
             world_velocity_component_to_raw(after.velocity[1]),
             -(post_gravity_raw / 8)
         );
+    }
+
+    #[test]
+    fn downwash_debris_off_screen_rests_on_the_cell_height() {
+        // FUN_0043DB60: bilinear ground only for a record drawn last frame.
+        let mut terrain = flat_terrain(0, 0);
+        terrain_cell_mut(&mut terrain, 1, 0).height = 8;
+        let land = |on_screen: bool| {
+            let context = TerrainCollisionContext {
+                terrain: &terrain,
+                terrain_objects: None,
+                ground_response_selectors: [0; 8],
+                water_response_selectors: [0; 8],
+                waves_enabled: true,
+            };
+            let spawn = single_descriptor_particle_burst([0.5, 0.25, 0.0], 60, [0, 0, 0], None)
+                .particles[0];
+            let mut particle = world_particle([0.5, 0.25, 0.0], spawn);
+            particle.velocity = [0.0; 3];
+            particle.water_state = 2;
+            particle.step_start_water_state = 2;
+            particle.water_state_initialized = true;
+            particle.on_screen = on_screen;
+            let mut fx = WorldFx::new();
+            fx.particles.test_allocate(particle);
+            fx.last_retail_tick = 0;
+            fx.update(ParticleUpdateRequest::terrain(20_000, 1, context));
+            let after = fx.test_particles_in_virgin_birth_order()[0];
+            (
+                world_position_to_raw(after.position)[1],
+                world_velocity_component_to_raw(after.velocity[1]),
+            )
+        };
+        // Drawn: the slope's 128 lifts it from 64 and bounces the word.
+        assert_eq!(land(true), (128, -(-29 / 8)));
+        // Not drawn: cell (0, 0)'s height 0 leaves it falling.
+        assert_eq!(land(false), (64, -29));
     }
 
     #[test]

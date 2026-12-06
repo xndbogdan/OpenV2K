@@ -693,23 +693,20 @@ impl WorldFx {
                 particle.velocity[2] *= horizontal_drag;
             }
         } else if uses_downwash_debris_update_callback(particle.source_class) {
-            // FUN_004423C0 applies ordinary gravity, then keeps colored
-            // downwash debris on the sampled terrain with an exact
-            // one-eighth vertical bounce. FUN_00440120 passes
+            // FUN_004423C0 subtracts the whole DAT_004DCEE0 gravity word,
+            // then keeps colored downwash debris on FUN_0043DB60's ground
+            // (bilinear only while drawn last frame, else the cell's own;
+            // the visit clears its cache bit at 0x440346, so it samples
+            // anew) with an exact one-eighth vertical bounce. FUN_00440120 passes
             // `(water_state == 0)` as callback arg2 and FUN_004423C0
             // returns immediately when that value is nonzero, so this
-            // policy runs only while the record is not fully submerged.
-            // It remains distinct from the descriptor-wide F260 gravity
-            // family.
+            // policy runs only while the record is not fully submerged,
+            // where F260's word is never halved.
             if particle.water_state != 0 {
-                particle.velocity[1] -= METEOR_SCATTER_GRAVITY_WORLD_PER_SEC2 * dt_secs;
+                apply_word_gravity(&mut particle, elapsed_micros);
                 if let Some(context) = terrain_context {
                     let position_raw = world_position_to_raw(particle.position);
-                    let surface_raw = bilinear_terrain_height_raw(
-                        context.terrain,
-                        position_raw[0],
-                        position_raw[2],
-                    );
+                    let surface_raw = particle_ground_response_raw(context.terrain, &particle);
                     if position_raw[1] < surface_raw {
                         particle.position[1] = f32::from(surface_raw) / 256.0;
                         let vertical_raw = world_velocity_component_to_raw(particle.velocity[1]);
