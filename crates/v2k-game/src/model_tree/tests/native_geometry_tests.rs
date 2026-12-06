@@ -130,6 +130,7 @@ fn draw_corpus(cache: &ResourceCache, request: CorpusDraw<'_>) -> RecordingRende
             },
             actor_origin_raw: ORIGIN,
             actor_draw_origin: position,
+            fallback: None,
         });
     } else {
         // Non-callback roots use an empty owner to share authored admission

@@ -44,6 +44,8 @@ pub struct ActorEmitterModelPresentation<'a> {
     pub emitter: ActorEmitterExternalFramePresentation<'a>,
     pub actor_origin_raw: [i16; 3],
     pub actor_draw_origin: [f32; 3],
+    /// A9F0's relation/self suffix (`40A980`) for selectors past Sub-E.
+    pub fallback: Option<crate::actor_external_frame_fallback::ActorExternalFrameFallback<'a>>,
 }
 
 impl ActorEmitterModelPresentation<'_> {

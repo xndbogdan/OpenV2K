@@ -15017,10 +15017,10 @@ fn draw_gameplay_world(
             let fallback = type_record.filter(|record| record.subsection("I").is_none()
                 && record.subsection("M").is_none() && record.subsection("G").is_none()
                 && (record.subsection("E").is_none() || emitter_descriptor.is_some()))
-                .and_then(|_| descriptor.as_ref()).map(|h| {
+                .map(|_| {
                     v2k_game::actor_external_frame_fallback::ActorExternalFrameFallback {
                         reservations: v2k_game::actor_external_frame_fallback::ActorExternalFrameReservations {
-                            sub_h_records: h.records.len() as u16,
+                            sub_h_records: descriptor.as_ref().map_or(0, |h| h.records.len() as u16),
                             sub_e_joint_slots: emitter_descriptor.map_or(0, v2k_game::actor_emitter_external_frame::emitter_external_selector_count),
                             sub_m_present: false, live_sub_g_present: false,
                         },
@@ -15067,6 +15067,7 @@ fn draw_gameplay_world(
                             },
                         actor_origin_raw: origin_raw,
                         actor_draw_origin: draw_pos,
+                        fallback: None,
                     },
                 );
             }
@@ -15100,6 +15101,7 @@ fn draw_gameplay_world(
                         emitter,
                         actor_origin_raw: origin_raw,
                         actor_draw_origin: draw_pos,
+                        fallback,
                     },
                 );
             }
@@ -15723,10 +15725,10 @@ fn render_opening_cinematic(
             let fallback = type_record.filter(|record| record.subsection("I").is_none()
                 && record.subsection("M").is_none() && record.subsection("G").is_none()
                 && (record.subsection("E").is_none() || emitter_descriptor.is_some()))
-                .and_then(|_| descriptor.as_ref()).map(|h| {
+                .map(|_| {
                     v2k_game::actor_external_frame_fallback::ActorExternalFrameFallback {
                         reservations: v2k_game::actor_external_frame_fallback::ActorExternalFrameReservations {
-                            sub_h_records: h.records.len() as u16,
+                            sub_h_records: descriptor.as_ref().map_or(0, |h| h.records.len() as u16),
                             sub_e_joint_slots: emitter_descriptor.map_or(0, v2k_game::actor_emitter_external_frame::emitter_external_selector_count),
                             sub_m_present: false, live_sub_g_present: false,
                         },
@@ -15788,6 +15790,7 @@ fn render_opening_cinematic(
                         emitter,
                         actor_origin_raw: world_position_raw(position),
                         actor_draw_origin: draw_position,
+                        fallback,
                     },
                 );
             }
@@ -20645,6 +20648,7 @@ fn draw_player_craft(
                     },
                 actor_origin_raw,
                 actor_draw_origin: position,
+                fallback: None,
             },
         );
     }

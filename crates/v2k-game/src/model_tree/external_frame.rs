@@ -149,10 +149,20 @@ impl ModelTreeExternalFrame<'_> {
         node_view: &mut dyn FnMut(u16) -> Option<[i32; 3]>,
     ) -> Option<ActorExternalSlotPoint> {
         if let Self::Emitter(presentation) = self {
-            let point = presentation.emitter.resolve(0, parameters).ok()??;
+            // A9F0 tries Sub-E, then its terminal suffix; a boundary stops both.
+            let position_raw = match presentation.emitter.resolve(0, parameters).ok()? {
+                Some(point) => point.position_raw,
+                None => presentation
+                    .fallback
+                    .as_mut()?
+                    .resolve_raw(parameters)
+                    .ok()??
+                    .position_raw
+                    .map(i32::from),
+            };
             return Some(ActorExternalSlotPoint {
-                draw_world: presentation.draw_world(point.position_raw),
-                native_world_raw: point.position_raw,
+                draw_world: presentation.draw_world(position_raw),
+                native_world_raw: position_raw,
             });
         }
         let Self::SubH(presentation) = self else {

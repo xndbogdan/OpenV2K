@@ -150,6 +150,7 @@ fn draw_buffered(
         },
         actor_origin_raw: draw.origin,
         actor_draw_origin: world,
+        fallback: None,
     });
     tree.draw_linked(41, draw.orientation, world, 8, None, vars);
     drop(tree);
@@ -386,6 +387,7 @@ fn native_player4_generated_shadow_sources_retain_the_complete_ground_footprint(
                 },
                 actor_origin_raw: origin,
                 actor_draw_origin: world,
+                fallback: None,
             })
             // Child bodies cannot mask a missing root footprint.
             .draw_linked(
