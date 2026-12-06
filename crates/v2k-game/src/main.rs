@@ -12201,7 +12201,21 @@ fn run_game(
                             .is_some_and(|entity| {
                                 matches!(
                                     entity.entity_type,
-                                    5 | 10 | 11 | 13 | 15 | 29 | 55 | 57 | 80 | 81 | 87 | 126
+                                    5 | 10
+                                        | 11
+                                        | 13
+                                        | 14
+                                        | 15
+                                        | 29
+                                        | 39
+                                        | 41
+                                        | 55
+                                        | 57
+                                        | 80
+                                        | 81
+                                        | 87
+                                        | 108
+                                        | 126
                                 ) || entity.is_attract_craft()
                             });
                         if native_flyer {

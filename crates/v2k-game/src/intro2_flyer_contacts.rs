@@ -373,21 +373,35 @@ fn resolve(
     };
     // Phase 4's wreck: the Dying bounce's +10/+14 are 447AF0.
     let wreck = entity.is_attract_craft() && style.active_style().style_address() == 0x004c_daa8;
-    // Type41's living and class12 styles hold null +0C/+10 hooks too.
+    // 11AD0 has no dying test: a finished BAC0/BC90 corpse keeps class1's or
+    // class63's style, whose hooks are null too, until 14990.
+    let finished = crate::class49_death::finished_terminal_hit_authenticates(frame.entities, id);
+    // Styles whose +0C/+10 solid/water hooks are null in the exe, whichever
+    // body runs them: Type39 wanders in 0x4C7930 as Type41 does.
     if !wreck
         && !matches!(
             style.active_style().style_address(),
-            0x004c7a50 | 0x004c7a98 | 0x004c7420
+            0x004c7a50
+                | 0x004c7a98
+                | 0x004c7420
+                | 0x004c7930
+                | 0x004c79c0
+                | 0x004c7e88
+                | 0x004c7618
+                | 0x004c7660
+                | 0x004c7ed0
         )
-        && !(entity_type == 41
+        && !(finished
             && matches!(
                 style.active_style().style_address(),
-                0x004c7930 | 0x004c79c0 | 0x004c7e88 | 0x004c7618 | 0x004c7660 | 0x004c7ed0
+                0x004c7150 | 0x004c7198
             ))
     {
         return Err(Block::Runtime("native flyer solid/water style hooks"));
     }
-    if style.active_style().style_address() == 0x004c7420 {
+    if finished {
+        // The finished receipt replaces the cleared task custody.
+    } else if style.active_style().style_address() == 0x004c7420 {
         if !crate::native_flying_surface_contact::native_flyer_quiet_death_authenticates(
             frame.entities,
             id,
