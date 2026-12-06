@@ -1639,9 +1639,11 @@ context copies the vector), the dot uses the raw pool normal (X negated for
 an odd reference) in wrapping 32-bit arithmetic, and the slot is the dot's
 low four bits after the shift, not a clamped bin. Both the software raster
 and the OpenGL model path shade that way whenever the node's integer frame is
-owned ([SOFTWARE_RASTER.md](SOFTWARE_RASTER.md#model-constructors)); producers
-without an owned frame keep the floating VIEW-normal fallback, which can land
-some faces on a neighbouring bin.
+owned ([SOFTWARE_RASTER.md](SOFTWARE_RASTER.md#model-constructors)). A draw
+of an actor without its body rows (`+0x0C`), which no world census reaches,
+stops with a logged hold through the game's view. Only the free camera, a
+port tool with no retail frame, keeps the floating VIEW-normal path, which
+can land some faces on a neighbouring bin.
 
 `FUN_0046D5A0` initializes reserved normal-cache references 0/1 from the
 current table's slot 0. A stored zero normal also resolves slot 0 through

@@ -14779,9 +14779,9 @@ fn draw_gameplay_world(
             let descriptor = cache
                 .global_entity_type(entity.entity_type as usize)
                 .and_then(|record| record.sub_h_external_frame_descriptor());
-            let body_axes_q31 = match entity.physical_body_basis_q31() {
-                RetailRuntimeValue::Known(basis) => Some([basis.lateral, basis.up, basis.forward]),
-                RetailRuntimeValue::Unresolved => None,
+            let Ok(body_axes_q31) = actor_body_rows("Actor draw", native_viewport, entity) else {
+                wreck_ids.push(entity_id);
+                break 'draw_actor;
             };
             let origin_raw = world_position_raw(entity.position);
             let shade_shift =
@@ -15472,9 +15472,9 @@ fn render_opening_cinematic(
             let descriptor = cache
                 .global_entity_type(entity.entity_type as usize)
                 .and_then(|record| record.sub_h_external_frame_descriptor());
-            let body_axes_q31 = match entity.physical_body_basis_q31() {
-                RetailRuntimeValue::Known(basis) => Some([basis.lateral, basis.up, basis.forward]),
-                RetailRuntimeValue::Unresolved => None,
+            let Ok(body_axes_q31) = actor_body_rows("Actor draw", native_viewport, entity) else {
+                wreck_ids.push(entity_id);
+                break 'draw_actor;
             };
             let mut sub_m_product_write = None;
             let sub_m_presentation = if descriptor.is_none() {
@@ -16097,13 +16097,14 @@ fn draw_targetter_overlay(
                     let scale_raw = targetter_model_scale_raw(active_model.collision_radius_raw);
                     vars.dynamic[1] = i32::from(scale_raw);
                     vars.dynamic[2] = i32::from(health_channel);
-                    let native = match target.physical_body_basis_q31() {
-                        RetailRuntimeValue::Known(basis) => native_actor_frame(
+                    let native = match actor_body_rows("Targetter ring", native_viewport, target) {
+                        Ok(Some(rows)) => native_actor_frame(
                             native_viewport,
                             target.position_raw(),
-                            targetter.ring_basis_q31([basis.lateral, basis.up, basis.forward]),
+                            targetter.ring_basis_q31(rows),
                         ),
-                        RetailRuntimeValue::Unresolved => None,
+                        Ok(None) => None,
+                        Err(()) => return,
                     };
                     ModelTreeRenderer::new_world(
                         renderer,
@@ -16705,12 +16706,9 @@ fn draw_exploding_rings(
                 continue;
             }
         }
-        let native = match body.map(|body| body.physical_body_basis_q31()) {
-            Some(RetailRuntimeValue::Known(basis)) => native_actor_frame(
-                native_viewport,
-                origin_raw,
-                [basis.lateral, basis.up, basis.forward],
-            ),
+        let native = match body.map(|body| actor_body_rows("Type60 ring", native_viewport, body)) {
+            Some(Ok(Some(rows))) => native_actor_frame(native_viewport, origin_raw, rows),
+            Some(Err(())) => continue,
             _ => None,
         };
         let draw_position = camera_relative(camera, ring.position);
@@ -16779,13 +16777,10 @@ fn draw_attached_particle_model(
         }
     }
     // 442CB0's record carries the owner's `+0x0C` matrix.
-    let native = match owner.physical_body_basis_q31() {
-        RetailRuntimeValue::Known(basis) => native_actor_frame(
-            native_viewport,
-            origin_raw,
-            [basis.lateral, basis.up, basis.forward],
-        ),
-        RetailRuntimeValue::Unresolved => None,
+    let native = match actor_body_rows("Attached particle model", native_viewport, owner) {
+        Ok(Some(rows)) => native_actor_frame(native_viewport, origin_raw, rows),
+        Ok(None) => None,
+        Err(()) => return,
     };
     let mut vars = AnimVars::default();
     vars.dynamic[1] = i32::from(attached.fade_raw);
@@ -20987,6 +20982,38 @@ fn native_actor_frame(
     })
 }
 
+/// An actor's body rows (`+0x0C`) for a draw: `FUN_004138F0` and the draws
+/// that copy an actor's matrix walk them. A body without them is a path no
+/// world census reaches, so through the game's view the draw stops, logged
+/// once per draw and entity type, as the port's other unreached paths do
+/// (`Err`). The free camera, a port tool with no retail frame, keeps the
+/// floating pose (`Ok(None)`).
+fn actor_body_rows(
+    draw: &'static str,
+    native_viewport: Option<v2k_game::native_model_frame::NativeWorldViewport>,
+    entity: &Entity,
+) -> Result<Option<[[i32; 3]; 3]>, ()> {
+    match entity.physical_body_basis_q31() {
+        RetailRuntimeValue::Known(basis) => Ok(Some([basis.lateral, basis.up, basis.forward])),
+        RetailRuntimeValue::Unresolved if native_viewport.is_none() => Ok(None),
+        RetailRuntimeValue::Unresolved => {
+            static REPORTED: std::sync::OnceLock<std::sync::Mutex<HashSet<(&'static str, u32)>>> =
+                std::sync::OnceLock::new();
+            let mut reported = REPORTED
+                .get_or_init(Default::default)
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if reported.insert((draw, entity.entity_type)) {
+                eprintln!(
+                    "{draw} of entity {} (type {}) stopped: no body basis",
+                    entity.id, entity.entity_type
+                );
+            }
+            Err(())
+        }
+    }
+}
+
 /// `FUN_00465870`'s root test for a world model (an actor through
 /// `FUN_004138F0`, a static object through `FUN_00465390`'s copy of it): a
 /// model whose sphere misses the authored frame is not walked, so its
@@ -23805,6 +23832,18 @@ mod menu_visual_tests {
     /// one behind the camera or far off-axis does not. The sky's radius
     /// (32256) dwarfs every camera-relative offset, so every reachable pose
     /// passes and only the absurd fails.
+    #[test]
+    fn a_body_without_rows_stops_through_the_game_view_and_floats_in_free() {
+        let viewport = v2k_game::native_model_frame::NativeWorldViewport {
+            origin_raw: [0; 3],
+            axes_q31: [[i32::MAX, 0, 0], [0, i32::MAX, 0], [0, 0, i32::MAX]],
+            identity: true,
+        };
+        let body = Entity::unresolved_port_entity(7, v2k_game::entity::EntityKind::Unknown(9), 9);
+        assert_eq!(actor_body_rows("Test draw", None, &body), Ok(None));
+        assert_eq!(actor_body_rows("Test draw", Some(viewport), &body), Err(()));
+    }
+
     #[v2k_test_support::retail_test]
     fn off_screen_model_roots_share_the_wrapped_view_point() {
         use v2k_game::native_model_frame::NativeWorldViewport;

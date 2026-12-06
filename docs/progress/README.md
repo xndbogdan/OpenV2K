@@ -25,8 +25,8 @@ Manual statuses from [`status.csv`](status.csv):
 
 | Status | Functions |
 |---|---:|
-| implemented | 499 |
-| approximated | 9 |
+| implemented | 501 |
+| approximated | 7 |
 | documented | 21 |
 | not-needed | 645 |
 

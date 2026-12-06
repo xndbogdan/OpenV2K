@@ -501,11 +501,9 @@ ribbons are skipped and its lid is drawn.
 - Particle positions come from the port's floating-point particle state,
   rounded to world words; world sprites without particle inputs still use
   an approximate quad.
-- Nodes without an owned integer frame (an actor with no body basis yet,
-  which the world census no longer finds drawn, and the free camera) still
-  take VIEW points from the
-  port's floating-point world points, so they can differ by a unit, and dot
-  floating-point VIEW normals with the context's light
+- The free camera, a port tool with no retail frame, takes VIEW points from
+  the port's floating-point world points, so they can differ by a unit, and
+  dots floating-point VIEW normals with the context's light
   ([model light table](RENDER_PIPELINE.md#model-light-table)), so a normal
   on a bin edge can land one bin off. Billboards still queue after their
   body rather than at their command when no painter program carries them.
