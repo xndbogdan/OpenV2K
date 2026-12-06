@@ -3159,6 +3159,12 @@ fn run_game(
     // Test runs: frames completed so far, and the last one's delta.
     let mut frames_done = 0u64;
     let mut last_frame_delta_micros = 0u32;
+    // DAT_004D04E4: .data starts it at 100000 and only FUN_0044FE20, the head
+    // of every world task list, writes it, with its pass's delta. A load pass
+    // still runs the previous mode's list first, so a world loaded from the
+    // frontend draws its first frame with the stale word.
+    let mut retail_frame_time_word = 100_000u32;
+    let mut frame_time_word_written = false;
 
     // The resume FUN_004512E0 back to play, then the pause or suspended
     // mode's exit (FUN_00451580, FUN_00451550): the music poll FUN_00456A00
@@ -3449,6 +3455,18 @@ fn run_game(
         let mut retail_tick = retail_clock.current();
         frames_done += 1;
         last_frame_delta_micros = elapsed_micros;
+        frame_time_word_written = match &state {
+            GameState::Intro | GameState::Menu(_) => false,
+            GameState::Loading { .. } | GameState::ReturningToFrontend => frame_time_word_written,
+            GameState::OpeningCinematic { .. }
+            | GameState::PostIntro { .. }
+            | GameState::ClosingSceneLeg { .. }
+            | GameState::Paused { .. }
+            | GameState::Playing => true,
+        };
+        if frame_time_word_written {
+            retail_frame_time_word = elapsed_micros;
+        }
         // FUN_0046C600's receive thread and FUN_0046BD80's one-second timer
         // run whatever the game's mode.
         if let Some(net) = network_game.as_mut() {
@@ -3854,6 +3872,7 @@ fn run_game(
                         player_model_id,
                         retail_tick,
                         elapsed_micros,
+                        frame_time_word: retail_frame_time_word,
                         targetter: GameplayWorldTargetter {
                             runtime: &mut targetter,
                             enabled: config.targetter,
@@ -13678,6 +13697,7 @@ fn run_game(
                         player_model_id,
                         retail_tick,
                         elapsed_micros,
+                        frame_time_word: retail_frame_time_word,
                         targetter: GameplayWorldTargetter {
                             runtime: &mut targetter,
                             enabled: config.targetter,
@@ -14435,6 +14455,8 @@ struct GameplayWorldFrame<'a> {
     player_model_id: Option<usize>,
     retail_tick: u32,
     elapsed_micros: u32,
+    /// `DAT_004D04E4`, the time `FUN_00433530` advances the infection motion by.
+    frame_time_word: u32,
     targetter: GameplayWorldTargetter<'a>,
     /// Klaus over the world, while his morph covers it.
     klaus: Option<&'a MenuShell>,
@@ -14535,6 +14557,7 @@ fn draw_gameplay_world(
         player_model_id,
         retail_tick,
         elapsed_micros,
+        frame_time_word,
         targetter,
         klaus,
     } = frame;
@@ -15351,7 +15374,7 @@ fn draw_gameplay_world(
             colors,
             terrain_frames,
             Some(terrain_lights),
-            elapsed_micros,
+            frame_time_word,
             &mut || world_fx.next_shared_retail_random_u16(),
         );
         lend(renderer, false);
@@ -15365,7 +15388,7 @@ fn draw_gameplay_world(
     if let Some(terrain) = cache.terrain() {
         if terrain.water_enabled() {
             lend(renderer, true);
-            renderer.draw_water(terrain, retail_tick as i32, elapsed_micros, &mut || {
+            renderer.draw_water(terrain, retail_tick as i32, frame_time_word, &mut || {
                 world_fx.next_shared_retail_random_u16()
             });
             lend(renderer, false);

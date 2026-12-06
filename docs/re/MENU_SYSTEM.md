@@ -1353,6 +1353,22 @@ velocity stay within two raw units through tick 240. Velocity Z first differs
 by one at tick 53. At tick 241 retail's craft goes coarse (the camera's next
 pick, 4741 ms after its first), and the port's does not.
 
+`FUN_00433530` advances the terrain's infection motion by the frame-time word
+`DAT_004D04E4`, not by the pass's step. The exe's data starts that word at
+100000, and only `FUN_0044FE20`, the head of every world task list
+(`004D0700/10/20`), writes it, with its pass's delta. A load pass still runs
+the previous mode's list before the switch, so a world loaded from the
+frontend draws its load frame with the stale word: on a cold start the
+first demo's two advances take 1562 each, its selector refill falls at the
+first of them, and the next one comes 210 passes later rather than 211. With
+that word the cold demo of row 11 holds the craft and the random state with
+the lab's through tick 766 (it parted at tick 195 before), and through 784
+once ADE0 draws its constructor words
+([ACTOR_TASK_PROGRAMS](ACTOR_TASK_PROGRAMS.md)). At tick 784 retail's
+method-12 bolt from tick 761 hits the chasing Type30; the port's launch has
+the same origin within five units but a velocity about `(190, 280, 90)` off,
+so it passes above.
+
 A demo after a played world builds the same craft: every return to the
 frontend (`FUN_0044FEB0`) copies the boot record `DAT_004D0B30` back over the
 session record and the controller.

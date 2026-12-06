@@ -145,6 +145,7 @@ impl PausedGameplayScene {
                     retail_tick: self.retail_tick,
                     // Terrain infection animation and presentation clocks stay frozen.
                     elapsed_micros: 0,
+                    frame_time_word: 0,
                     targetter: GameplayWorldTargetter {
                         runtime: &mut targetter,
                         enabled: draw.targetter_enabled,

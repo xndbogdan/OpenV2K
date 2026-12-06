@@ -643,7 +643,7 @@
 <rect x="452" y="174" width="8" height="8" fill="#8e3b46"/>
 <rect x="282" y="184" width="8" height="8" fill="#388bfd"/>
 </g>
-<g><title>Menu system: 156/159 validated</title>
+<g><title>Menu system: 156/160 validated</title>
 <text x="476" y="71" fill="#8b949e" font-size="9">Menu system</text>
 <rect x="476" y="74" width="8" height="8" fill="#388bfd"/>
 <rect x="486" y="74" width="8" height="8" fill="#8e3b46"/>
@@ -708,14 +708,14 @@
 <rect x="566" y="104" width="8" height="8" fill="#388bfd"/>
 <rect x="576" y="104" width="8" height="8" fill="#388bfd"/>
 <rect x="586" y="104" width="8" height="8" fill="#388bfd"/>
-<rect x="596" y="104" width="8" height="8" fill="#388bfd"/>
+<rect x="596" y="104" width="8" height="8" fill="#2ea043"/>
 <rect x="606" y="104" width="8" height="8" fill="#388bfd"/>
 <rect x="616" y="104" width="8" height="8" fill="#388bfd"/>
 <rect x="626" y="104" width="8" height="8" fill="#388bfd"/>
 <rect x="636" y="104" width="8" height="8" fill="#388bfd"/>
 <rect x="476" y="114" width="8" height="8" fill="#388bfd"/>
-<rect x="486" y="114" width="8" height="8" fill="#8e3b46"/>
-<rect x="496" y="114" width="8" height="8" fill="#388bfd"/>
+<rect x="486" y="114" width="8" height="8" fill="#388bfd"/>
+<rect x="496" y="114" width="8" height="8" fill="#8e3b46"/>
 <rect x="506" y="114" width="8" height="8" fill="#388bfd"/>
 <rect x="516" y="114" width="8" height="8" fill="#388bfd"/>
 <rect x="526" y="114" width="8" height="8" fill="#388bfd"/>
@@ -731,8 +731,8 @@
 <rect x="626" y="114" width="8" height="8" fill="#388bfd"/>
 <rect x="636" y="114" width="8" height="8" fill="#388bfd"/>
 <rect x="476" y="124" width="8" height="8" fill="#388bfd"/>
-<rect x="486" y="124" width="8" height="8" fill="#8e3b46"/>
-<rect x="496" y="124" width="8" height="8" fill="#388bfd"/>
+<rect x="486" y="124" width="8" height="8" fill="#388bfd"/>
+<rect x="496" y="124" width="8" height="8" fill="#8e3b46"/>
 <rect x="506" y="124" width="8" height="8" fill="#388bfd"/>
 <rect x="516" y="124" width="8" height="8" fill="#388bfd"/>
 <rect x="526" y="124" width="8" height="8" fill="#388bfd"/>
@@ -748,9 +748,9 @@
 <rect x="626" y="124" width="8" height="8" fill="#388bfd"/>
 <rect x="636" y="124" width="8" height="8" fill="#388bfd"/>
 <rect x="476" y="134" width="8" height="8" fill="#388bfd"/>
-<rect x="486" y="134" width="8" height="8" fill="#8e3b46"/>
-<rect x="496" y="134" width="8" height="8" fill="#2ea043"/>
-<rect x="506" y="134" width="8" height="8" fill="#388bfd"/>
+<rect x="486" y="134" width="8" height="8" fill="#388bfd"/>
+<rect x="496" y="134" width="8" height="8" fill="#8e3b46"/>
+<rect x="506" y="134" width="8" height="8" fill="#2ea043"/>
 <rect x="516" y="134" width="8" height="8" fill="#388bfd"/>
 <rect x="526" y="134" width="8" height="8" fill="#388bfd"/>
 <rect x="536" y="134" width="8" height="8" fill="#388bfd"/>
@@ -761,9 +761,9 @@
 <rect x="586" y="134" width="8" height="8" fill="#388bfd"/>
 <rect x="596" y="134" width="8" height="8" fill="#388bfd"/>
 <rect x="606" y="134" width="8" height="8" fill="#388bfd"/>
-<rect x="616" y="134" width="8" height="8" fill="#2ea043"/>
+<rect x="616" y="134" width="8" height="8" fill="#388bfd"/>
 <rect x="626" y="134" width="8" height="8" fill="#2ea043"/>
-<rect x="636" y="134" width="8" height="8" fill="#388bfd"/>
+<rect x="636" y="134" width="8" height="8" fill="#2ea043"/>
 <rect x="476" y="144" width="8" height="8" fill="#388bfd"/>
 <rect x="486" y="144" width="8" height="8" fill="#388bfd"/>
 <rect x="496" y="144" width="8" height="8" fill="#388bfd"/>
@@ -775,10 +775,10 @@
 <rect x="556" y="144" width="8" height="8" fill="#388bfd"/>
 <rect x="566" y="144" width="8" height="8" fill="#388bfd"/>
 <rect x="576" y="144" width="8" height="8" fill="#388bfd"/>
-<rect x="586" y="144" width="8" height="8" fill="#8e3b46"/>
-<rect x="596" y="144" width="8" height="8" fill="#388bfd"/>
-<rect x="606" y="144" width="8" height="8" fill="#8e3b46"/>
-<rect x="616" y="144" width="8" height="8" fill="#388bfd"/>
+<rect x="586" y="144" width="8" height="8" fill="#388bfd"/>
+<rect x="596" y="144" width="8" height="8" fill="#8e3b46"/>
+<rect x="606" y="144" width="8" height="8" fill="#388bfd"/>
+<rect x="616" y="144" width="8" height="8" fill="#8e3b46"/>
 <rect x="626" y="144" width="8" height="8" fill="#388bfd"/>
 <rect x="636" y="144" width="8" height="8" fill="#388bfd"/>
 <rect x="476" y="154" width="8" height="8" fill="#388bfd"/>
@@ -800,8 +800,8 @@
 <rect x="636" y="154" width="8" height="8" fill="#388bfd"/>
 <rect x="476" y="164" width="8" height="8" fill="#388bfd"/>
 <rect x="486" y="164" width="8" height="8" fill="#388bfd"/>
-<rect x="496" y="164" width="8" height="8" fill="#8e3b46"/>
-<rect x="506" y="164" width="8" height="8" fill="#388bfd"/>
+<rect x="496" y="164" width="8" height="8" fill="#388bfd"/>
+<rect x="506" y="164" width="8" height="8" fill="#8e3b46"/>
 <rect x="516" y="164" width="8" height="8" fill="#388bfd"/>
 <rect x="526" y="164" width="8" height="8" fill="#388bfd"/>
 <rect x="536" y="164" width="8" height="8" fill="#388bfd"/>
@@ -820,18 +820,19 @@
 <rect x="496" y="174" width="8" height="8" fill="#388bfd"/>
 <rect x="506" y="174" width="8" height="8" fill="#388bfd"/>
 <rect x="516" y="174" width="8" height="8" fill="#388bfd"/>
-<rect x="526" y="174" width="8" height="8" fill="#8e3b46"/>
-<rect x="536" y="174" width="8" height="8" fill="#388bfd"/>
+<rect x="526" y="174" width="8" height="8" fill="#388bfd"/>
+<rect x="536" y="174" width="8" height="8" fill="#8e3b46"/>
 <rect x="546" y="174" width="8" height="8" fill="#388bfd"/>
-<rect x="556" y="174" width="8" height="8" fill="#8e3b46"/>
-<rect x="566" y="174" width="8" height="8" fill="#388bfd"/>
-<rect x="576" y="174" width="8" height="8" fill="#8e3b46"/>
+<rect x="556" y="174" width="8" height="8" fill="#388bfd"/>
+<rect x="566" y="174" width="8" height="8" fill="#8e3b46"/>
+<rect x="576" y="174" width="8" height="8" fill="#388bfd"/>
 <rect x="586" y="174" width="8" height="8" fill="#8e3b46"/>
-<rect x="596" y="174" width="8" height="8" fill="#388bfd"/>
+<rect x="596" y="174" width="8" height="8" fill="#8e3b46"/>
 <rect x="606" y="174" width="8" height="8" fill="#388bfd"/>
 <rect x="616" y="174" width="8" height="8" fill="#388bfd"/>
 <rect x="626" y="174" width="8" height="8" fill="#388bfd"/>
 <rect x="636" y="174" width="8" height="8" fill="#388bfd"/>
+<rect x="476" y="184" width="8" height="8" fill="#388bfd"/>
 </g>
 <g><title>Multiplayer: 153/155 validated</title>
 <text x="660" y="71" fill="#8b949e" font-size="9">Multiplayer</text>
@@ -2231,15 +2232,15 @@
 <rect x="492" y="416" width="8" height="8" fill="#388bfd"/>
 <rect x="502" y="416" width="8" height="8" fill="#388bfd"/>
 </g>
-<g><title>Virus spread: 17/18 validated</title>
-<text x="543" y="393" fill="#8b949e" font-size="9">Virus spread</text>
-<rect x="543" y="396" width="8" height="8" fill="#388bfd"/>
+<g><title>Vtol flight: 17/18 validated</title>
+<text x="543" y="393" fill="#8b949e" font-size="9">Vtol flight</text>
+<rect x="543" y="396" width="8" height="8" fill="#2ea043"/>
 <rect x="553" y="396" width="8" height="8" fill="#388bfd"/>
 <rect x="563" y="396" width="8" height="8" fill="#388bfd"/>
 <rect x="573" y="396" width="8" height="8" fill="#388bfd"/>
 <rect x="583" y="396" width="8" height="8" fill="#388bfd"/>
 <rect x="593" y="396" width="8" height="8" fill="#388bfd"/>
-<rect x="543" y="406" width="8" height="8" fill="#2ea043"/>
+<rect x="543" y="406" width="8" height="8" fill="#388bfd"/>
 <rect x="553" y="406" width="8" height="8" fill="#388bfd"/>
 <rect x="563" y="406" width="8" height="8" fill="#388bfd"/>
 <rect x="573" y="406" width="8" height="8" fill="#388bfd"/>
@@ -2252,26 +2253,25 @@
 <rect x="583" y="416" width="8" height="8" fill="#388bfd"/>
 <rect x="593" y="416" width="8" height="8" fill="#388bfd"/>
 </g>
-<g><title>Vtol flight: 17/18 validated</title>
-<text x="623" y="393" fill="#8b949e" font-size="9">Vtol flight</text>
-<rect x="623" y="396" width="8" height="8" fill="#2ea043"/>
-<rect x="633" y="396" width="8" height="8" fill="#388bfd"/>
-<rect x="643" y="396" width="8" height="8" fill="#388bfd"/>
-<rect x="653" y="396" width="8" height="8" fill="#388bfd"/>
-<rect x="663" y="396" width="8" height="8" fill="#388bfd"/>
-<rect x="673" y="396" width="8" height="8" fill="#388bfd"/>
-<rect x="623" y="406" width="8" height="8" fill="#388bfd"/>
-<rect x="633" y="406" width="8" height="8" fill="#388bfd"/>
-<rect x="643" y="406" width="8" height="8" fill="#388bfd"/>
-<rect x="653" y="406" width="8" height="8" fill="#388bfd"/>
-<rect x="663" y="406" width="8" height="8" fill="#388bfd"/>
-<rect x="673" y="406" width="8" height="8" fill="#388bfd"/>
-<rect x="623" y="416" width="8" height="8" fill="#388bfd"/>
-<rect x="633" y="416" width="8" height="8" fill="#388bfd"/>
-<rect x="643" y="416" width="8" height="8" fill="#388bfd"/>
-<rect x="653" y="416" width="8" height="8" fill="#388bfd"/>
-<rect x="663" y="416" width="8" height="8" fill="#388bfd"/>
-<rect x="673" y="416" width="8" height="8" fill="#388bfd"/>
+<g><title>Virus spread: 17/17 validated</title>
+<text x="617" y="393" fill="#8b949e" font-size="9">Virus spread</text>
+<rect x="617" y="396" width="8" height="8" fill="#388bfd"/>
+<rect x="627" y="396" width="8" height="8" fill="#388bfd"/>
+<rect x="637" y="396" width="8" height="8" fill="#388bfd"/>
+<rect x="647" y="396" width="8" height="8" fill="#388bfd"/>
+<rect x="657" y="396" width="8" height="8" fill="#388bfd"/>
+<rect x="667" y="396" width="8" height="8" fill="#388bfd"/>
+<rect x="617" y="406" width="8" height="8" fill="#388bfd"/>
+<rect x="627" y="406" width="8" height="8" fill="#388bfd"/>
+<rect x="637" y="406" width="8" height="8" fill="#388bfd"/>
+<rect x="647" y="406" width="8" height="8" fill="#388bfd"/>
+<rect x="657" y="406" width="8" height="8" fill="#388bfd"/>
+<rect x="667" y="406" width="8" height="8" fill="#388bfd"/>
+<rect x="617" y="416" width="8" height="8" fill="#388bfd"/>
+<rect x="627" y="416" width="8" height="8" fill="#388bfd"/>
+<rect x="637" y="416" width="8" height="8" fill="#388bfd"/>
+<rect x="647" y="416" width="8" height="8" fill="#388bfd"/>
+<rect x="657" y="416" width="8" height="8" fill="#388bfd"/>
 </g>
 <g><title>Type110 queen: 14/14 validated</title>
 <text x="697" y="393" fill="#8b949e" font-size="9">Type110 queen</text>
