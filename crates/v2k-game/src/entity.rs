@@ -13291,13 +13291,6 @@ impl EntityManager {
         player.select_active_model_slot(if high == 0 { 1 } else { 3 })
     }
 
-    /// Remove the dead player and allocations directly attached to it.
-    ///
-    /// Retail's `"Dead:"` initializer (`FUN_004478E0`) also kills owned
-    /// subordinate entities.
-    /// The entity-owned Sub-J array is the exact ordered teardown authority
-    /// (retail pops every row through FUN_004183D0); inverse relation
-    /// backlinks cannot add or recover membership.
     /// `FUN_00450980` after a possessed body's loss: the craft that waited at
     /// controller `+6C` stays in the world with its hold, no longer the
     /// controller's body.
@@ -13305,6 +13298,13 @@ impl EntityManager {
         self.player_id.take()
     }
 
+    /// Remove the dead player and allocations directly attached to it.
+    ///
+    /// Retail's `"Dead:"` initializer (`FUN_004478E0`) also kills owned
+    /// subordinate entities.
+    /// The entity-owned Sub-J array is the exact ordered teardown authority
+    /// (retail pops every row through FUN_004183D0); inverse relation
+    /// backlinks cannot add or recover membership.
     pub fn remove_player_and_attached_entities(&mut self) -> bool {
         let Some(player_id) = self.player_id else {
             return false;
