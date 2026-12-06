@@ -1175,52 +1175,6 @@ impl BaseFactoryRuntimeState {
     }
 }
 
-/// Entity types whose type-record `+0x78` pair has been observed as
-/// `{FUN_0040D320, FUN_0040D350}`. Selector zero returns the low 16 bits of
-/// the retail 50-Hz clock; other selectors remain zero unless a separately
-/// recovered component publishes them.
-///
-/// Types 13/26/47 come from the accepted Intro2 actor trace. Types 9/17/47
-/// are independently present in the 2026-07-24 ordinary-gameplay friendly and
-/// enemy traces. Type 61 is retained in the validated 2026-07-19 pair-runtime
-/// census with the same callback pair. The six plasma turret rows retain the
-/// Section12 loader's pair, independently of their live task owner; see
-/// PLASMA_WEAPON_PRESENTATION.md for the type/model census and override audit.
-/// Type71's Section-12 row equals Type47's apart from data words and Sub-E,
-/// so the loader gives it the same pair. The native Type83 radar's row gets
-/// it too; its selector 1 is the Sub-K word 405610 counts. The loader sets
-/// every row's pair (`FUN_00410090` writes `+0x78` for each row), so Type33
-/// on the Type30 owner, the Type100 mortar, the Type74 Remote Beamer, the
-/// Type65 Megablast seedpod and the Type110 Queen read the same clock.
-/// Keeping this as an explicit evidence policy prevents an unobserved type
-/// from acquiring animation merely because its model happens to look similar.
-pub(crate) const fn uses_audited_clock_model_callback(entity_type: u32) -> bool {
-    matches!(
-        entity_type,
-        9 | 13
-            | 17
-            | 26
-            | 30
-            | 33
-            | 40
-            | 47
-            | 56
-            | 61
-            | 65
-            | 71
-            | 74
-            | 83
-            | 92
-            | 96
-            | 97
-            | 99
-            | 100
-            | 102
-            | 103
-            | 110
-    )
-}
-
 fn base_factory_runtime_from_constructor(
     entity_type: u32,
     metadata: Option<&EntityTypeRuntimeMetadata>,
@@ -2124,10 +2078,11 @@ impl Entity {
         let mut vars = match self.base_factory_runtime {
             RetailRuntimeValue::Known(Some(state)) => state.anim_vars(retail_tick),
             RetailRuntimeValue::Known(None) | RetailRuntimeValue::Unresolved => {
+                // FUN_00410090 gives every Section-12 type row the callback
+                // pair at 0x4C8A28 (FUN_0040D320, FUN_0040D350): selector
+                // zero is the low 16 bits of the 50-Hz clock.
                 let mut vars = AnimVars::default();
-                if uses_audited_clock_model_callback(self.entity_type) {
-                    vars.dynamic[0] = i32::from(retail_tick as u16);
-                }
+                vars.dynamic[0] = i32::from(retail_tick as u16);
                 vars
             }
         };
@@ -19837,15 +19792,11 @@ mod tests {
     }
 
     #[test]
-    fn captured_actor_types_receive_only_the_proven_clock_model_channel() {
+    fn every_type_row_reads_the_clock_on_selector_zero() {
         let manager = EntityManager::from_level(&make_level(&[9, 13, 17, 26, 47, 34]), &[], None);
         for entity in &manager.entities {
             let vars = entity.presentation_anim_vars(0x1_2345);
-            if matches!(entity.entity_type, 9 | 13 | 17 | 26 | 47) {
-                assert_eq!(vars.dynamic[0], 0x2345, "type {}", entity.entity_type);
-            } else {
-                assert_eq!(vars.dynamic[0], 0, "type {}", entity.entity_type);
-            }
+            assert_eq!(vars.dynamic[0], 0x2345, "type {}", entity.entity_type);
             assert!(vars.dynamic[1..].iter().all(|value| *value == 0));
         }
     }

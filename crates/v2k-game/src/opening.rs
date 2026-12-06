@@ -11,9 +11,7 @@ use crate::chase_camera::{
     ChaseCameraTarget, ChaseTerrainContext,
 };
 use crate::{
-    actor_task_dispatcher::ActorTaskRuntime,
-    actor_task_owner::ActorTaskSlot,
-    entity::{uses_audited_clock_model_callback, Entity},
+    actor_task_dispatcher::ActorTaskRuntime, actor_task_owner::ActorTaskSlot, entity::Entity,
     hover::integrate_position_word,
     intro2_type26_defecate_virus::INTRO2_DEFECATE_VIRUS_ENTITY_TYPE,
     intro2_type47_live::INTRO2_TYPE47_ENTITY_TYPE,
@@ -64,18 +62,17 @@ pub const MENU_BACKGROUND_ZOOM_SECS: f32 = 0.524;
 /// Physical Section-11 level-3 blob 43 is global pool slot 7 + 43.
 pub const POST_INTRO_SOUND_ID: usize = 50;
 
-/// Exact callback inputs currently proven for ordinary Intro2 actors.
+/// The callback inputs of an ordinary Intro2 actor without live components.
 ///
+/// Every type row's pair is `FUN_0040D320`/`FUN_0040D350` (`FUN_00410090`);
 /// `FUN_0040D320` returns the low 16 bits of the process 50-Hz clock for
 /// selector zero. Nonzero selectors address per-entity joint words; this
 /// stateless baseline leaves them zero. Live actors publish their recovered
 /// component outputs through `Entity::presentation_anim_vars`; the renderer
 /// consumes that same bank without advancing a separate presentation clock.
-pub fn intro_actor_anim_vars(entity_type: u32, retail_tick: u32) -> AnimVars {
+pub fn intro_actor_anim_vars(retail_tick: u32) -> AnimVars {
     let mut vars = AnimVars::default();
-    if uses_audited_clock_model_callback(entity_type) {
-        vars.dynamic[0] = i32::from(retail_tick as u16);
-    }
+    vars.dynamic[0] = i32::from(retail_tick as u16);
     vars
 }
 
@@ -646,15 +643,11 @@ mod tests {
     }
 
     #[test]
-    fn intro_actor_model_callback_exposes_wrapping_50_hz_clock_only_when_proven() {
-        for entity_type in [9, 13, 17, 26, 47] {
-            let vars = intro_actor_anim_vars(entity_type, 0x1_2345);
-            assert_eq!(vars.dynamic[0], 0x2345);
-            assert!(vars.dynamic[1..].iter().all(|value| *value == 0));
-            assert!(vars.registers.iter().all(|value| *value == 0));
-        }
-
-        assert_eq!(intro_actor_anim_vars(34, 0x1_2345).dynamic, [0; 64]);
+    fn intro_actor_model_callback_exposes_the_wrapping_50_hz_clock() {
+        let vars = intro_actor_anim_vars(0x1_2345);
+        assert_eq!(vars.dynamic[0], 0x2345);
+        assert!(vars.dynamic[1..].iter().all(|value| *value == 0));
+        assert!(vars.registers.iter().all(|value| *value == 0));
     }
 
     #[test]
