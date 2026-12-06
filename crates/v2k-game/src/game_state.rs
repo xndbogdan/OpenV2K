@@ -1141,9 +1141,14 @@ impl MenuShell {
         shell
     }
 
-    /// Scene-only Klaus interstitial used after Intro2.
+    /// Scene-only Klaus interstitial used after Intro2 or play. It stands for
+    /// the persistent actor as play left him: hidden (the world's opening
+    /// retired his draw) until his first callback takes command 3, so the
+    /// pass that installs the leg (`0x4D0A30`) draws the world alone.
     pub fn new_post_intro(ctx: &MenuCtx) -> Self {
         let mut shell = Self::new_frontend(ctx, false);
+        shell.klaus_sequence_state = KlausSequenceState::Hidden;
+        shell.klaus_render_anim_state.visible = false;
         shell.begin_post_intro_leg(PostIntroStage::BeforeWorldLoad);
         shell
     }
@@ -4113,6 +4118,25 @@ mod tests {
         assert!(first.frontend_branding_visible());
         first.phase = MenuPhase::Intro;
         assert!(first.frontend_branding_visible());
+    }
+
+    #[test]
+    fn a_leg_from_play_starts_from_the_hidden_klaus() {
+        let cache = ResourceCache::new(Vec::new());
+        let config = GameConfig::default();
+        let ctx = MenuCtx {
+            cache: &cache,
+            config: &config,
+            saves: None,
+            display_modes: &v2k_render::DisplayModes::default(),
+        };
+        let mut shell = MenuShell::new_post_intro(&ctx);
+        // The pass that installs 4D0A30 draws the world alone (lab
+        // p134-route, pass 1500); his first callback shows the full pose.
+        assert!(!shell.menu_backdrop_anim_state().visible);
+        shell.update(20_000, &mut test_effects(|| 1));
+        assert!(shell.menu_backdrop_anim_state().visible);
+        assert_eq!(shell.menu_backdrop_anim_state().morph_progress, 0xFFFF);
     }
 
     #[test]

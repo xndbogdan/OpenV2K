@@ -3200,7 +3200,15 @@ fn run_game(
             keys_down.clear();
             mouse_buttons_down.clear();
             state = GameState::ClosingSceneLeg {
-                shell: MenuShell::new_post_intro(&ctx),
+                shell: match post_intro_world_cover.take() {
+                    // Klaus is one persistent actor: still opening over
+                    // the world, he closes from where he stands.
+                    Some(mut shell) => {
+                        shell.begin_post_intro_leg(PostIntroStage::BeforeWorldLoad);
+                        shell
+                    }
+                    None => MenuShell::new_post_intro(&ctx),
+                },
                 destination,
             };
         }};
@@ -3783,6 +3791,32 @@ fn run_game(
                 if let Some(command) = prepared_full_frame_sprite.as_ref() {
                     draw_prepared_full_frame_sprite_command(renderer.as_mut(), command);
                 }
+            }};
+        }
+        // FUN_004942E0 runs the leg descriptor (0x4D0A30) in the pass that
+        // installed it: its update and its list 4D07A8, the world without
+        // the HUD under the raised fade planes.
+        macro_rules! present_entered_closing_leg {
+            () => {{
+                let em = entity_manager.as_mut().expect("closing leg world");
+                if let GameState::ClosingSceneLeg { shell, .. } = &state {
+                    draw_closing_leg_world!(&mut *em, shell);
+                }
+                play_world_audio(
+                    WorldAudioFrame {
+                        cache: &session.cache,
+                        entities: em,
+                        camera: &camera,
+                        elapsed_micros,
+                        positional_masked: window_suspended
+                            || pause_sound_masked
+                            || !config.sound_enabled,
+                    },
+                    &mut world_fx,
+                    &mut sound_manager,
+                    &mut entity_positional_audio,
+                );
+                renderer.present();
             }};
         }
         // Klaus alone on the progress map or its save menu: FUN_00453570's
@@ -7992,9 +8026,13 @@ fn run_game(
 
                 // FUN_0044FFA0 consumes a phase-3 exit's +290 before anything
                 // else; event 2 leaves for 4D0A30, where 453BA0/453C20 close
-                // Klaus over this world.
+                // Klaus over this world, drawn in this same pass.
                 if let Some(destination) = closing_scene_exit.take() {
+                    // FUN_0044FE20's clock step precedes the tick, and the
+                    // leg's draw sees that tick (lab p134-route, pass 1500).
+                    retail_tick = retail_clock.advance(u64::from(elapsed_micros));
                     enter_closing_leg!(destination);
+                    present_entered_closing_leg!();
                     continue;
                 }
                 // Phase 4's +290: 4D0A30's FUN_00453E00 calls FUN_0044FEB0
@@ -13611,27 +13649,9 @@ fn run_game(
                     if matches!(route, CampaignTransition::CheatSkip(_)) {
                         enter_closing_leg!(ClosingSceneDestination::ProgressMap(route));
                         // 456680 installs the leg at once, so this pass
-                        // already draws the leg's list: the world, no HUD
-                        // (the lab's infection motion advances on it).
-                        let em = entity_manager.as_mut().expect("closing leg world");
-                        if let GameState::ClosingSceneLeg { shell, .. } = &state {
-                            draw_closing_leg_world!(&mut *em, shell);
-                        }
-                        play_world_audio(
-                            WorldAudioFrame {
-                                cache: &session.cache,
-                                entities: em,
-                                camera: &camera,
-                                elapsed_micros,
-                                positional_masked: window_suspended
-                                    || pause_sound_masked
-                                    || !config.sound_enabled,
-                            },
-                            &mut world_fx,
-                            &mut sound_manager,
-                            &mut entity_positional_audio,
-                        );
-                        renderer.present();
+                        // already draws the leg's list (the lab's infection
+                        // motion advances on it).
+                        present_entered_closing_leg!();
                         continue 'main_loop;
                     }
                     // The rest of this pass runs and draws as any other

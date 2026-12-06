@@ -891,8 +891,14 @@ the list), and the consuming pass ticks nothing more: `4942E0` installs the
 descriptor (`453BA0`) and runs its update and its presentation `4D07A8`, the
 world without HUD or captions under the raised fade planes, drawing no
 random word (lab `p134-route`: `+290` written at pass 1500, so pass 1499 is
-the route's; the port matches 1499 and 1501 on, and holds 1499's image at
-1500).
+the route's). That presentation sees the pass's clock step (`44FE20` ran
+before the tick), and Klaus is not drawn: play left him hidden, and command
+3 shows him only from his first callback, the next pass. The port matches
+1496 to 1507 pixel for pixel. A Cheats skip's event 2 (lab `p134-cheatskip`,
+pass 1679) draws the same way and matches from 1679 on; the Cheats screen's
+Return pass before it (1678) still differs: retail empties the menu at once
+and draws play's list (world, HUD, the typing caption), the port the pause
+list with the menu (108,873 pixels; held).
 `453E00` then selects map descriptor `4D0AA0` for phase `+0x296 > 4` after
 the transition helper completes. There is no source-level, destination-level,
 secret-route or first-visit gate. `4555A0` bypasses normal map input only for
