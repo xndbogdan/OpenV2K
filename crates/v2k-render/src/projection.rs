@@ -265,7 +265,9 @@ pub struct ParticleCenterProjection {
 }
 
 /// Project one camera-relative world point through the port camera for the
-/// policy-exact `FUN_0043D410` particle gate.
+/// policy-exact `FUN_0043D410` particle gate, when the view has no retail
+/// words (a free camera); with them the gate takes
+/// [`crate::software::particle::project_native_particle_center`].
 ///
 /// The gate and clip-byte policy are retail-exact. The view transform remains
 /// the port's floating-point camera, so this is intentionally not advertised

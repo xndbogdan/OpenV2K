@@ -1699,7 +1699,14 @@ The port must evaluate the destructive particle gate once after the actor
 FIFO suffix, accumulate into the existing positioned field without another
 clear, and share those owned survivors with later sprite submission. A
 second preparation would repeat copied D300/442240 samples and lifetime
-decisions. Final-card `world+28A` suppresses both ordinary actor and particle
+decisions. The gate's cull marks a record for deletion (`+1D` bit `0x80`,
+freed by the next `40120` visit) when its centre is behind the near plane,
+past the far word, or more than a screen beyond the screen's middle, so its
+projection is the game's: D410 projects the record's words minus the eye
+words through the world projector (context `+0xB4`, the wet one underwater).
+A floating camera put four class-9 centres at y 720 at Intro2 pass 779, one
+pixel inside the margin, where retail deletes the records; every later slot
+moved with them. Final-card `world+28A` suppresses both ordinary actor and particle
 presentation through the native `53760/00453A60` guards. `FUN_00441420` and
 `FUN_00441610` provide the other signed saturated writers. Retail calls
 `FUN_00441420` only through `FUN_00441200`, from the model effect walk

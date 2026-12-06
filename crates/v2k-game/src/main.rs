@@ -15030,6 +15030,9 @@ fn draw_gameplay_world(
             renderer,
             camera,
             world_projection,
+            native_viewport
+                .filter(|_| matches!(camera_mode, GameplayWorldCameraMode::RetailChase))
+                .map(|viewport| (viewport, projection_effect)),
             world_fx,
             em,
             // D410's far word is the view's fog far plane (0x004D0560), the
@@ -15662,6 +15665,7 @@ fn render_opening_cinematic(
         renderer,
         camera,
         world_projection,
+        native_viewport.map(|viewport| (viewport, projection_effect)),
         world_fx,
         entities,
         INTRO2_PARTICLE_FAR_DEPTH_RAW,
@@ -15911,11 +15915,17 @@ impl ParticlePresentation {
 /// sprite pass so neither phase can observe a different particle lifetime.
 /// The gate's deletions are the game's, so they run in the authored frame
 /// (its lens at its logical size) whatever the frame shown; a wider frame
-/// shown reprojects the admitted records.
+/// shown reprojects the admitted records. With the view's own words (`native`,
+/// and the projector effect it was installed with) the gate projects as
+/// retail does, through the integer world projector.
 fn prepare_particle_presentation(
     renderer: &dyn v2k_render::Renderer,
     camera: &Camera,
     world_projection: Option<WorldProjection>,
+    native: Option<(
+        v2k_game::native_model_frame::NativeWorldViewport,
+        ProjectionEffect,
+    )>,
     world_fx: &mut WorldFx,
     entities: &EntityManager,
     far_depth_raw: i32,
@@ -15924,29 +15934,46 @@ fn prepare_particle_presentation(
         .mark_orphaned_attached_particles(|id| entities.iter_all().any(|entity| entity.id == id));
     let (width, height) = renderer.viewport_size();
     let shown_viewport = [width, height];
-    let authored = world_projection
-        .map(|projection| {
-            let words = projection.authored_words();
-            (projection, [words[2] as u32, words[3] as u32])
-        })
-        .filter(|(_, viewport)| *viewport != shown_viewport);
-    let Some((projection, viewport)) = authored else {
+    let authored = world_projection.map(|projection| {
+        let words = projection.authored_words();
+        (projection, [words[2] as u32, words[3] as u32])
+    });
+    let native = authored
+        .zip(native)
+        .and_then(|((projection, _), (view, effect))| {
+            let [focal_x, focal_y, width, height, centre_x, centre_y] = projection.authored_words();
+            v2k_render::projection::NativeScreenProjection::new(
+                [focal_x, focal_y],
+                [centre_x, centre_y],
+                [width, height],
+                effect,
+            )
+            .map(|lens| (view.words(), lens))
+        });
+    let gate = |world_fx: &mut WorldFx, viewport: [u32; 2], camera: &Camera| match native {
+        Some((view, lens)) => world_fx.prepare_presentation(viewport, far_depth_raw, |particle| {
+            v2k_render::software::particle::project_native_particle_center(
+                view,
+                lens,
+                world_position_raw(particle.position),
+            )
+        }),
+        None => world_fx.prepare_presentation(
+            viewport,
+            far_depth_raw,
+            project_particles(camera, viewport),
+        ),
+    };
+    let Some((projection, viewport)) = authored.filter(|(_, viewport)| *viewport != shown_viewport)
+    else {
         return ParticlePresentation {
             game: None,
-            shown: world_fx.prepare_presentation(
-                shown_viewport,
-                far_depth_raw,
-                project_particles(camera, shown_viewport),
-            ),
+            shown: gate(world_fx, shown_viewport, camera),
         };
     };
     let mut game_camera = Camera { ..*camera };
     projection.apply_to(&mut game_camera, (viewport[0], viewport[1]));
-    let game = world_fx.prepare_presentation(
-        viewport,
-        far_depth_raw,
-        project_particles(&game_camera, viewport),
-    );
+    let game = gate(world_fx, viewport, &game_camera);
     let shown = game.reprojected(shown_viewport, project_particles(camera, shown_viewport));
     ParticlePresentation {
         game: Some((game_camera, game)),
