@@ -1239,6 +1239,22 @@ the frontend's init follows one pass later, again with no Klaus leg.
   400; Intro2 loads at 432 in both). After a return from a demo world the
   emblem's sound falls on the lab's passes; Klaus's twitches part, as the
   stream does in the world.
+- **The frontend after a game over.** `FUN_0044FFA0` calls `FUN_0044FEB0`
+  in the pass that finds the last craft's wreck gone, and `FUN_004942E0`
+  installs the frontend (`FUN_0042B230`) in that pass, drawing no world, so
+  it is the init's pass and the card is the next (lab `g120-gameover`: the
+  game over at 1479, the card at 1480, the menu's entry events at 1481). The
+  port runs the init on the game-over frame; its frames from 1482 are the
+  lab's within 360 pixels. Two parts of those passes are held:
+  - The rest of the game-over pass: `44FFA0` still runs the campaign
+    selector (`FUN_0042DD10`) over the world `FUN_0042E980` swept, so the
+    casualty row queues text `0xD4` and `FUN_00456960` (from `0042E074`; no
+    `0x3E`, the body is gone). Its `FUN_00433E30` draws 27,999 radar words
+    (`FUN_0044A890` for each darkened cell) and 7 from `FUN_004337E0`'s
+    subscribers; the port's terrain transform has neither.
+  - The card's pass: the frontend's presentation runs the positional mixer
+    (`FUN_0044C970`, `0044CC1C`), which starts one leftover world request
+    (a type-5 descriptor, one word); the port's teardown stops every voice.
 - **Held: the demo world's stream.** The second demo's row word is drawn
   after 2,852 world ticks, so it is retail's only if every draw of the demo
   world is. From 3033 the port parts at once (the lab's idle run to 6450,

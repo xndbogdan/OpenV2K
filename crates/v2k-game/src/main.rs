@@ -3886,6 +3886,121 @@ fn run_game(
                 renderer.present();
             }};
         }
+        // The frontend's init (the `ReturningToFrontend` frame): the session's
+        // teardown and `FUN_0042B230`. A game over runs it within its own pass.
+        macro_rules! enter_frontend_after_session {
+            () => {{
+                // FUN_0044FEB0: leaving a network game stops its session.
+                network_pause = None;
+                let session_closed = network_game.is_some();
+                if let Some(net) = network_game.take() {
+                    net.close_world(entity_manager.as_mut());
+                    world_fx.set_network_sends(false);
+                    world_fx.set_network_client(false);
+                    session.cache.set_network_cell_journal(None);
+                }
+                post_intro_world_cover = None;
+                // The class-1 proxy stays where the world left it.
+                let scene = closing_scene.take();
+                if let Some(glide) = world_start_glide.take() {
+                    class1_proxy = glide.camera;
+                } else if let Some(scene) = scene {
+                    class1_proxy = scene.camera;
+                }
+                attract_intro = false;
+                attract_exit = false;
+                pending_attract = None;
+                log!("Returning to menu...");
+                retail_clock.reset();
+                if let Some(ref mut sm) = sound_manager {
+                    sm.stop_all();
+                }
+                player_fan_audio.reset();
+                entity_positional_audio.reset_after_audio_stop();
+                campaign_warp.reset_after_audio_stop();
+                retire_world_radars(entity_manager.as_mut(), &mut session.cache, &mut world_fx);
+                retire_world_bodies(&mut entity_manager, &mut body_slots);
+                if session_closed {
+                    rehandle_bodies(
+                        v2k_game::body_slots::SESSION_CLOSED_SLOT,
+                        &mut entity_manager,
+                        &mut body_slots,
+                    );
+                }
+                gameplay_overlay_frame = GameplayOverlayFrame::default();
+                specialized_actor_tasks.clear_after_manager_reset();
+                specialized_actor_task_error_reported = false;
+                particle_collision_error_reported.clear();
+                actor_stops_reported.clear();
+                type9_task_diagnostics.reset_level();
+                current_level_id = None;
+                return_to_frontend_pending = false;
+                gameplay_radar = None;
+                world_fx.clear();
+                pending_player_shots.clear();
+                native_entity_weapon_error_reported = false;
+                // The world's teardown drops its pending terrain programs
+                // (FUN_00437470, FUN_004288C0).
+                static_damage = StaticDamageScheduler::new();
+                keys_down.clear();
+                mouse_buttons_down.clear();
+                primary_weapon = PrimaryWeapon::new();
+                targetter = TargetterRuntime::new(0);
+                weapon_inventory = WeaponInventory::new();
+                player_capabilities = PlayerCapabilities::default();
+                player_campaign_progress = PlayerCampaignProgress::default();
+                session_cheats = 0;
+                cheat_code_entry = v2k_game::cheats::CheatCodeEntry::default();
+                pending_cheat_skip = None;
+                save_baseline.fill(0);
+                map_save_checkpoint = None;
+                v2k_game::game_state::set_session_save_row(None);
+                replay_world_entry = None;
+                replay_world_cover = None;
+                replay_map_pass = false;
+                session.cache.unload_level();
+                // The cumulative system Section-11 pool is immutable across
+                // worlds. Stop its voices above, but retain the decoded pool
+                // and SDL device rather than rebuilding both at every handoff.
+                // Original FUN_0044FEB0: returning to the frontend STOPS the
+                // CD and rewinds (FUN_00456BA0) — the frontend itself is silent.
+                if let Some(ref mut mp) = music_player {
+                    mp.stop();
+                }
+                music_held = false;
+                pause_fire_lockout_micros = 0;
+                // The stopped session's mode routes to the frontend menu
+                // (FUN_0044FDC0 for the results and map modes, then FUN_0042A940).
+                let shell = make_menu!(false);
+                // FUN_0042B230 restarts the idle countdown from its reload;
+                // the init's pass runs no frontend tick.
+                if std::mem::take(&mut frontend_first_entry) {
+                    // A run that started in a world builds them here.
+                    world_fx.next_shared_retail_random_u16();
+                    world_fx.next_shared_retail_random_u16();
+                }
+                idle_countdown.enter_frontend();
+                // The init's loading timer (FUN_0042D7F0) draws its card over
+                // whatever was presented last; nothing clears it first.
+                enter_frontend_context(
+                    renderer.as_mut(),
+                    &mut billboard,
+                    &session.cache,
+                    &mut world_context_light_raw,
+                );
+                frontend_entry_card = Some(FrontendEntryCard {
+                    last_frame: renderer.capture_frame(FrameCaptureSource::Presented),
+                    timer: probe
+                        .fixed_step_micros
+                        .is_none()
+                        .then(LoadingCardTimer::arm),
+                });
+                state = GameState::Menu(shell);
+                // Teardown is synchronous and must not become the first
+                // frontend clock advance.
+                frame_pump.restart();
+            }};
+        }
         let menu_is_paused = matches!(&state, GameState::Paused { .. });
         match &mut state {
             GameState::Intro => {
@@ -5227,115 +5342,7 @@ fn run_game(
             }
 
             GameState::ReturningToFrontend => {
-                // FUN_0044FEB0: leaving a network game stops its session.
-                network_pause = None;
-                let session_closed = network_game.is_some();
-                if let Some(net) = network_game.take() {
-                    net.close_world(entity_manager.as_mut());
-                    world_fx.set_network_sends(false);
-                    world_fx.set_network_client(false);
-                    session.cache.set_network_cell_journal(None);
-                }
-                post_intro_world_cover = None;
-                // The class-1 proxy stays where the world left it.
-                let scene = closing_scene.take();
-                if let Some(glide) = world_start_glide.take() {
-                    class1_proxy = glide.camera;
-                } else if let Some(scene) = scene {
-                    class1_proxy = scene.camera;
-                }
-                attract_intro = false;
-                attract_exit = false;
-                pending_attract = None;
-                log!("Returning to menu...");
-                retail_clock.reset();
-                if let Some(ref mut sm) = sound_manager {
-                    sm.stop_all();
-                }
-                player_fan_audio.reset();
-                entity_positional_audio.reset_after_audio_stop();
-                campaign_warp.reset_after_audio_stop();
-                retire_world_radars(entity_manager.as_mut(), &mut session.cache, &mut world_fx);
-                retire_world_bodies(&mut entity_manager, &mut body_slots);
-                if session_closed {
-                    rehandle_bodies(
-                        v2k_game::body_slots::SESSION_CLOSED_SLOT,
-                        &mut entity_manager,
-                        &mut body_slots,
-                    );
-                }
-                gameplay_overlay_frame = GameplayOverlayFrame::default();
-                specialized_actor_tasks.clear_after_manager_reset();
-                specialized_actor_task_error_reported = false;
-                particle_collision_error_reported.clear();
-                actor_stops_reported.clear();
-                type9_task_diagnostics.reset_level();
-                current_level_id = None;
-                return_to_frontend_pending = false;
-                gameplay_radar = None;
-                world_fx.clear();
-                pending_player_shots.clear();
-                native_entity_weapon_error_reported = false;
-                // The world's teardown drops its pending terrain programs
-                // (FUN_00437470, FUN_004288C0).
-                static_damage = StaticDamageScheduler::new();
-                keys_down.clear();
-                mouse_buttons_down.clear();
-                primary_weapon = PrimaryWeapon::new();
-                targetter = TargetterRuntime::new(0);
-                weapon_inventory = WeaponInventory::new();
-                player_capabilities = PlayerCapabilities::default();
-                player_campaign_progress = PlayerCampaignProgress::default();
-                session_cheats = 0;
-                cheat_code_entry = v2k_game::cheats::CheatCodeEntry::default();
-                pending_cheat_skip = None;
-                save_baseline.fill(0);
-                map_save_checkpoint = None;
-                v2k_game::game_state::set_session_save_row(None);
-                replay_world_entry = None;
-                replay_world_cover = None;
-                replay_map_pass = false;
-                session.cache.unload_level();
-                // The cumulative system Section-11 pool is immutable across
-                // worlds. Stop its voices above, but retain the decoded pool
-                // and SDL device rather than rebuilding both at every handoff.
-                // Original FUN_0044FEB0: returning to the frontend STOPS the
-                // CD and rewinds (FUN_00456BA0) — the frontend itself is silent.
-                if let Some(ref mut mp) = music_player {
-                    mp.stop();
-                }
-                music_held = false;
-                pause_fire_lockout_micros = 0;
-                // The stopped session's mode routes to the frontend menu
-                // (FUN_0044FDC0 for the results and map modes, then FUN_0042A940).
-                let shell = make_menu!(false);
-                // FUN_0042B230 restarts the idle countdown from its reload;
-                // the init's pass runs no frontend tick.
-                if std::mem::take(&mut frontend_first_entry) {
-                    // A run that started in a world builds them here.
-                    world_fx.next_shared_retail_random_u16();
-                    world_fx.next_shared_retail_random_u16();
-                }
-                idle_countdown.enter_frontend();
-                // The init's loading timer (FUN_0042D7F0) draws its card over
-                // whatever was presented last; nothing clears it first.
-                enter_frontend_context(
-                    renderer.as_mut(),
-                    &mut billboard,
-                    &session.cache,
-                    &mut world_context_light_raw,
-                );
-                frontend_entry_card = Some(FrontendEntryCard {
-                    last_frame: renderer.capture_frame(FrameCaptureSource::Presented),
-                    timer: probe
-                        .fixed_step_micros
-                        .is_none()
-                        .then(LoadingCardTimer::arm),
-                });
-                state = GameState::Menu(shell);
-                // Teardown is synchronous and must not become the first
-                // frontend clock advance.
-                frame_pump.restart();
+                enter_frontend_after_session!();
                 continue;
             }
 
@@ -13093,9 +13100,10 @@ fn run_game(
                             // Expiry runs the Dying bounce style's +00, FUN_00447AC0, which
                             // advances to the next frame; its initializer removes the wreck.
                             em.remove_player_and_attached_entities();
-                            has_player = false;
-                            chase_mode = false;
-                            return_to_frontend_pending = true;
+                            // FUN_0044FEB0 requests the frontend and FUN_004942E0 installs
+                            // it within this pass (FUN_0042B230), drawing no world; the
+                            // frontend's card is the next pass.
+                            enter_frontend_after_session!();
                             continue 'main_loop;
                         }
                         PlayerDeathTick::Inactive | PlayerDeathTick::Dying { .. } => {}
