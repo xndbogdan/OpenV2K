@@ -74,7 +74,10 @@ impl ActorEmitterExternalFramePresentation<'_> {
                 self.descriptor.raw_word_at_0x12,
                 self.descriptor.alternate_emitter_raw,
             ]
-            .map(|slot| frame.resolve_type0_slot_view_raw(&model.records, slot))
+            .map(|slot| {
+                let [kind, x, y, z] = emitter_slot_record(model, slot)?;
+                (kind == 0).then(|| frame.plain_slot_view_raw(slot, kind, [x, y, z]))
+            })
         });
     }
 
@@ -146,6 +149,25 @@ impl ActorEmitterExternalFramePresentation<'_> {
         *self.last_boundary = Some(boundary);
         Err(boundary)
     }
+}
+
+/// The record `FUN_00424FA0` runs the vertex handler on for a node's muzzle
+/// slot. A slot past the node's records lands on the start of the node's
+/// face-normal cache in the scratch stack; with that entry's valid bit clear
+/// the handler runs on the model bytes after the records, which are the
+/// node's normal pool (Type107's slot 16 in model 27: its first lighting
+/// normal, a point about 128 world units out along the gun).
+// shortcut: retail takes the cached words instead when the byte at 0x4F8464
+// has bit 7 set (a drawn barrel within ~29 degrees of the light, or leftover
+// scratch when undrawn), never seen in 1,239 lab reads; model the scratch
+// stack if a run ever shows it.
+fn emitter_slot_record(model: &ModelEntry, slot: u16) -> Option<[i16; 4]> {
+    let index = usize::from(slot >> 1);
+    model
+        .records
+        .get(index)
+        .or_else(|| model.normal_pool.get(index - model.records.len()))
+        .copied()
 }
 
 /// A9F0 counts the two WORDS at Sub-E +12/+14, independently of bindings.
@@ -373,6 +395,45 @@ mod tests {
             assert_eq!(point.position_raw, expected);
             assert_eq!(point.position_words, expected.map(|word| word as i16));
         }
+    }
+
+    #[v2k_test_support::retail_test]
+    fn type107_muzzle_past_its_gun_node_reads_the_first_lighting_normal() {
+        let (session, _, _) =
+            crate::native_type122::construction_tests::native_fixture_with_player(31);
+        let descriptor = session
+            .cache
+            .global_entity_type(107)
+            .unwrap()
+            .projectile_emitter_descriptor()
+            .unwrap();
+        assert_eq!(descriptor.raw_word_at_0x12, 16);
+        let gun = session.cache.global_model(27).unwrap();
+        assert_eq!(gun.records.len(), 8);
+        // The lab's 424FA0 reads of "record 8" (model 27 + 0x40) on world 31.
+        assert_eq!(gun.normal_pool[0], [0, 0, 0x7FFF, 0]);
+        let vars = AnimVars::default();
+        let mut stamp = |_| {};
+        let mut boundary = None;
+        let mut presentation = ActorEmitterExternalFramePresentation {
+            descriptor,
+            root_model: gun,
+            root_vars: &vars,
+            frame: frame(),
+            viewport: viewport(),
+            stamp_origin: &mut stamp,
+            last_boundary: &mut boundary,
+            current_node_owned: false,
+            current_source_points_view: None,
+        };
+        presentation.prepare_native_node(gun, Some(&frame()));
+        let expected = frame().plain_slot_view_raw(16, 0, [0, 0x7FFF, 0]);
+        assert_eq!(
+            presentation.current_source_points_view.unwrap()[0],
+            Some(expected)
+        );
+        assert!(presentation.resolve(6, [12, 0, 0]).unwrap().is_some());
+        assert_eq!(boundary, None);
     }
 
     #[test]

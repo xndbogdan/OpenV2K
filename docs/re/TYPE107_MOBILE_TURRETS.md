@@ -100,9 +100,11 @@ The transform pass (`FUN_00413BE0`, handler table `004D44E0`) lights no
 normals. There the valid byte is whatever last used that scratch byte: the
 previous frame's draw, or an earlier undrawn Type107's own call in the same
 pass. Every Type107 puts model 27 at the same stack depth, so that byte is
-always `004F8464`. The port does not model that scratch stack, so an undrawn
-Type107's queued shots stay held with
-`TransformPass(Pass(Emitter(UnownedSourceSlot(16))))`.
+always `004F8464`. The port does not model that scratch stack and always takes
+the bit-clear branch, drawn or not: the muzzle is record 8, model 27's first
+lighting normal `(0, 0x7FFF, 0)` used as a plain point, about 128 world units
+out along the gun. All 1,239 lab reads of `FUN_00424FA0` on world 31 found the
+bit clear.
 
 `FUN_0044E770` sends methods 13, 15 and 18 through `FUN_004410B0`: method 18's
 class2 and method 13's class56 bolts (class82 below the sea), and method 15's
