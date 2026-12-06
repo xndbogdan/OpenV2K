@@ -308,8 +308,8 @@ mod tests {
                     random_sample_low16: 0xFF00,
                 },
                 CommonDyingConstructorEffect::WriteOwnerVerticalVelocity { velocity_raw: 500 },
-                CommonDyingConstructorEffect::WriteSubADirection {
-                    direction_multiplier: 1,
+                CommonDyingConstructorEffect::WriteSubATailTargetSpeed {
+                    target_speed_raw: 1,
                 },
                 CommonDyingConstructorEffect::WriteSubGMode3f { value: 1 },
             ]
