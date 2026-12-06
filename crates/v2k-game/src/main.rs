@@ -13428,12 +13428,11 @@ fn run_game(
                         enter_closing_leg!(ClosingSceneDestination::ProgressMap(route));
                         continue 'main_loop;
                     }
+                    // The rest of this pass runs and draws as any other
+                    // (FUN_00494070 keeps walking the list); an Escape
+                    // still opens the pause over it, and +290 waits for the
+                    // first visit after Continue.
                     closing_scene_exit = Some(ClosingSceneDestination::ProgressMap(route));
-                    // An Escape this pass still opens the pause over this
-                    // frame; +290 waits for the first visit after Continue.
-                    if !pause_after_tick {
-                        continue 'main_loop;
-                    }
                 }
 
                 // Cargo callbacks run in the entity pass. Queue their visual

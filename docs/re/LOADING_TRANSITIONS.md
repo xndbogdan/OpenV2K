@@ -886,6 +886,13 @@ Accepted synchronized trace
 the route callback. A nonzero result writes destination `session+0x34` and
 pending `+0x290`; the next tick at `00450089` consumes that pending byte and
 dispatches event2 through `494540`. `44FCD0` selects descriptor `4D0A30`.
+The route's own pass finishes and draws as any other (`494070` keeps walking
+the list), and the consuming pass ticks nothing more: `4942E0` installs the
+descriptor (`453BA0`) and runs its update and its presentation `4D07A8`, the
+world without HUD or captions under the raised fade planes, drawing no
+random word (lab `p134-route`: `+290` written at pass 1500, so pass 1499 is
+the route's; the port matches 1499 and 1501 on, and holds 1499's image at
+1500).
 `453E00` then selects map descriptor `4D0AA0` for phase `+0x296 > 4` after
 the transition helper completes. There is no source-level, destination-level,
 secret-route or first-visit gate. `4555A0` bypasses normal map input only for
