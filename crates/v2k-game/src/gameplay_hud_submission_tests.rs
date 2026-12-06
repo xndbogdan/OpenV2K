@@ -132,6 +132,19 @@ impl Renderer for ModelRecorder {
             clip: self.clip,
         });
     }
+    // The status orb's quad layers cover their rectangle's four corners.
+    fn draw_material_sprite_quad(
+        &mut self,
+        rgba: &[u8],
+        width: u32,
+        height: u32,
+        corners: [(i32, i32); 4],
+        blend: WorldSpriteBlend,
+    ) {
+        let [(x, y), _, (right, bottom), _] = corners;
+        assert_eq!((right - x, bottom - y), (width as i32, height as i32));
+        self.draw_material_sprite(rgba, width, height, x, y, blend);
+    }
     fn draw_fullscreen(&mut self, _: &[u8], _: u32, _: u32) {}
     fn draw_color_overlay(&mut self, _: f32, _: f32, _: f32, _: f32) {}
     fn viewport_size(&self) -> (u32, u32) {
