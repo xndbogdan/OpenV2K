@@ -1365,9 +1365,12 @@ that word the cold demo of row 11 holds the craft and the random state with
 the lab's through tick 766 (it parted at tick 195 before), and through 784
 once ADE0 draws its constructor words
 ([ACTOR_TASK_PROGRAMS](ACTOR_TASK_PROGRAMS.md)). At tick 784 retail's
-method-12 bolt from tick 761 hits the chasing Type30; the port's launch has
-the same origin within five units but a velocity about `(190, 280, 90)` off,
-so it passes above.
+method-12 bolt from tick 761 hits the chasing Type30: `FUN_00424650` aims it
+at the led point with no gravity lift, since `FUN_0044EA60` calls method 12
+straight. With that the random stream holds draw for draw through tick 799;
+at the end of tick 797 retail births one more weather flake (`FUN_0042DB70`'s
+shortfall counts fewer survivors), so the craft's next aim draw falls one
+flake later.
 
 A demo after a played world builds the same craft: every return to the
 frontend (`FUN_0044FEB0`) copies the boot record `DAT_004D0B30` back over the

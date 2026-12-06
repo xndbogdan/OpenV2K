@@ -12,7 +12,7 @@ use crate::{
         GenericEmitterTargetLaunchSolution,
     },
     projectile_emitter::{FIRST_WORLD_SHOOTER_PROJECTILE_METHOD, TYPE13_PROJECTILE_METHOD},
-    targetter::TARGETTER_BALLISTIC_GRAVITY_RAW,
+    targetter::{fun_0044ea60, TargetterTrajectory, TARGETTER_BALLISTIC_GRAVITY_RAW},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,7 +103,8 @@ pub(crate) fn resolve_type47_method30_target_launch(
 /// Shared `FUN_00424650` target-mode lead/gravity launch.
 ///
 /// `FUN_0044EA60` returns 1 for method 10 and method 30, so both take the
-/// ballistic gravity suffix. Table speed comes from `FUN_0044EA50`.
+/// ballistic gravity suffix; its straight methods (5, 12-15, 17, 21, 31) aim
+/// at the led point alone. Table speed comes from `FUN_0044EA50`.
 pub(crate) fn resolve_ballistic_target_launch(
     request: GenericEmitterTargetLaunchRequest,
     table_speed_raw: i16,
@@ -157,14 +158,17 @@ pub(crate) fn resolve_ballistic_target_launch(
         }
     }
 
-    // FUN_0044EA60 returns 1 for default methods including 10 and 30. Retail's
-    // multiply-by-0xEF9DB22D sequence above is signed division by -1000;
-    // gravity follows that lead.
-    let gravity_raw = q31_mul(
-        travel_raw.wrapping_mul(travel_raw),
-        TARGETTER_BALLISTIC_GRAVITY_RAW,
-    );
-    target_position_after_raw[1] = target_position_after_raw[1].wrapping_add(gravity_raw as i16);
+    // Retail's multiply-by-0xEF9DB22D sequence above is signed division by
+    // -1000; the gravity lift follows that lead only for the methods
+    // FUN_0044EA60 calls ballistic (10 and 30 are; the craft's 12 is not).
+    if fun_0044ea60(request.projectile_method) == TargetterTrajectory::Ballistic {
+        let gravity_raw = q31_mul(
+            travel_raw.wrapping_mul(travel_raw),
+            TARGETTER_BALLISTIC_GRAVITY_RAW,
+        );
+        target_position_after_raw[1] =
+            target_position_after_raw[1].wrapping_add(gravity_raw as i16);
+    }
 
     let final_displacement = wrapped_displacement(source_position_raw, target_position_after_raw);
     Ok(GenericEmitterTargetLaunchSolution {
@@ -529,6 +533,30 @@ mod tests {
         assert_eq!(
             solution.direction_raw,
             normalize_retail_vector_q31([2_904, 721, 193])
+        );
+    }
+
+    /// Cold attract row 11, tick 761: the craft's method-12 bolt at the
+    /// chasing Type30 aims at the led point with no gravity lift, giving
+    /// retail's direction words.
+    #[test]
+    fn straight_method_launch_takes_no_gravity_lift() {
+        let target = snapshot(17, [-30_620, -2_151, -25_642], [-214, 58, -30]);
+        let request = GenericEmitterTargetLaunchRequest {
+            cached_source: snapshot(1, [32_191, -519, -26_934], [1_470, 727, 103]),
+            target_position_raw: target.position_raw,
+            current_target: Some(target),
+            projectile_method: 12,
+            speed_override_raw: 0,
+        };
+        let solution = resolve_ballistic_target_launch(request, 6_000).unwrap();
+        assert_eq!(
+            solution.target_position_after_raw,
+            [-30_509, -2_181, -25_627]
+        );
+        assert_eq!(
+            solution.direction_raw,
+            [1_721_385_988, -1_008_795_314, 793_318_577]
         );
     }
 
