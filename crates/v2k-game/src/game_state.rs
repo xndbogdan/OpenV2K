@@ -2539,7 +2539,7 @@ fn item_value(
         }
         // Joystick has named Absolute/Relative values. Self Righting uses
         // this text only at zero ("Off"); positive values are replaced by
-        // FUN_0043B740's segmented bar in `item_bar`.
+        // FUN_0043B740's glyph bar in `item_bar`.
         // Absolute Mode (Half/Full) and Targetter take the same rule
         // (`FUN_0043B650`).
         SettingId::Joystick
@@ -2561,45 +2561,21 @@ fn item_value(
     Some(text)
 }
 
-/// Spinner-bar values. The original Active Camera row calls FUN_0043B690
-/// directly, so its value is the fill count (including a zero-filled bar).
-/// Volume/sensitivity rows use the FUN_0043B740 wrapper: "Off" at 0, then
-/// `filled = value - 1`. The total glyph width is the draw row's packed high
-/// word, not the spinner's clamp maximum.
+/// Spinner-bar values by the row's draw callback. Sensitivity and Active
+/// Camera call FUN_0043B690 directly, so the value is the fill count (a zero
+/// value is an empty bar). Sound, Ambient, Self Righting and Vibration use the
+/// FUN_0043B740 wrapper: "Off" at 0, then `filled = value - 1`. The total
+/// glyph width is the draw row's packed high word.
 fn item_bar(item: &crate::menu_data::ItemDef, engine: &MenuEngine) -> Option<(u32, u32)> {
-    let (setting, max) = match item.select {
-        SelectAction::Spinner { setting, max } => (setting, max),
-        _ => return None,
-    };
-    if !matches!(
-        setting,
-        SettingId::SoundVolume
-            | SettingId::AmbientVolume
-            | SettingId::Sensitivity
-            | SettingId::SelfRighting
-            | SettingId::ActiveCamera
-    ) {
+    let SelectAction::Spinner { setting, .. } = item.select else {
         return None;
-    }
+    };
     let v = engine.settings.get(setting);
-    if v == 0 && setting != SettingId::ActiveCamera {
-        return None; // "Off" text instead
+    match item.draw {
+        DrawKind::SettingRowNumeric { value_hint, .. } => Some((v, value_hint)),
+        DrawKind::SettingRowNamed { value_hint, .. } if v != 0 => Some((v - 1, value_hint)),
+        _ => None,
     }
-    let total_chars = match item.draw {
-        DrawKind::SettingRowNumeric { value_hint, .. }
-        | DrawKind::SettingRowNamed { value_hint, .. }
-            if value_hint != 0 =>
-        {
-            value_hint
-        }
-        _ => max.saturating_sub(1),
-    };
-    let filled = if setting == SettingId::ActiveCamera {
-        v
-    } else {
-        v - 1
-    };
-    Some((filled, total_chars))
 }
 
 // ── Settings ↔ GameConfig bridge ──
@@ -3324,6 +3300,46 @@ mod tests {
         assert_eq!(item_bar(&item, &engine), Some((0, 10)));
         engine.settings.set(SettingId::ActiveCamera, 7);
         assert_eq!(item_bar(&item, &engine), Some((7, 10)));
+    }
+
+    #[test]
+    fn bar_fill_follows_the_rows_draw_callback() {
+        // Retail's Controls records: Sensitivity draws through FUN_0043B690
+        // (packed width 15), Self Righting through FUN_0043B740 (width 14).
+        let row = |draw, setting| ItemDef {
+            visibility: 1,
+            available: true,
+            draw,
+            select: SelectAction::Spinner { setting, max: 15 },
+            arg1: 15,
+            arg2: 0,
+            label: None,
+        };
+        let sensitivity = row(
+            DrawKind::SettingRowNumeric {
+                string_id: 0x3A,
+                value_hint: 15,
+                setting: SettingId::Sensitivity,
+            },
+            SettingId::Sensitivity,
+        );
+        let self_righting = row(
+            DrawKind::SettingRowNamed {
+                string_id: 0x2A,
+                value_hint: 14,
+                setting: SettingId::SelfRighting,
+            },
+            SettingId::SelfRighting,
+        );
+        let mut engine = MenuEngine::main_menu();
+        engine.settings.set(SettingId::Sensitivity, 10);
+        engine.settings.set(SettingId::SelfRighting, 9);
+        assert_eq!(item_bar(&sensitivity, &engine), Some((10, 15)));
+        assert_eq!(item_bar(&self_righting, &engine), Some((8, 14)));
+        engine.settings.set(SettingId::Sensitivity, 0);
+        engine.settings.set(SettingId::SelfRighting, 0);
+        assert_eq!(item_bar(&sensitivity, &engine), Some((0, 15)));
+        assert_eq!(item_bar(&self_righting, &engine), None);
     }
 
     #[test]

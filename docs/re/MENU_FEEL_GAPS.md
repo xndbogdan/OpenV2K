@@ -13,7 +13,7 @@ contributes to "doesn't feel like the original".
 > Ring: exact `(800·sinθ, −320·cosθ, 3500−1200·cosθ)` math, shared prop
 > spin 3.436 s/rev, uniform scale, no title/hint. Text: Section-4 sprite
 > fonts (green/yellow swap), list layout via layout points, spinner glyph
-> bars with discrete cell breaks. Background: 940 ms flame billboard.
+> bars drawn as ordinary text (solid, as retail). Background: 940 ms flame billboard.
 > Verified on-screen (OpenGL).
 > Remaining/deferred are marked **[deferred]** below. ✅ = done.
 >

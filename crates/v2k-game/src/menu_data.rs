@@ -190,7 +190,7 @@ pub enum DrawKind {
     /// FUN_0043B650 — setting row: label string + value rendered from the
     /// bound setting (value-string convention depends on the setting).
     SettingRow { string_id: u32, setting: SettingId },
-    /// FUN_0043B690 — setting row with a direct segmented-bar value. Packed
+    /// FUN_0043B690 — setting row with a direct glyph-bar value. Packed
     /// id: lo16 = label string, hi16 = total bar glyph width.
     SettingRowNumeric {
         string_id: u32,

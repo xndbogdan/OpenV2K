@@ -369,16 +369,30 @@ exactly that width, then overwrites the first `filled` glyphs with 0x1E. Thus
 the fill overwrites the left cap as soon as `filled>0`, and can overwrite the
 right cap when `filled == width`. Glyphs: 0x1B '[' cap, 0x1C empty, 0x1D ']'
 cap, 0x1E filled block (L2 sprites 42–45 / yellow 215–218). **No arrow
-sprites on spinner rows.** Active Camera is the exception to the `B740`
-"Off" wrapper: its record calls `FUN_0043B690` directly with packed width 10,
-so value 0 is a zero-filled 10-glyph bar and value N fills N glyphs. A vertical
+sprites on spinner rows.** Sensitivity and Active Camera skip the `B740`
+"Off" wrapper: their records call `FUN_0043B690` directly (packed widths 15
+and 10), so value 0 is an empty bar and value N fills N glyphs; Sound, Ambient,
+Self Righting and the hidden Vibration row go through `B740`. A vertical
 clip rect `[row_y0 − step.dy, row_y0 + 5·step.dy]` is set per text row group.
 
-Runtime comparison on 2026-07-11 exposed a port-only rasterization collapse:
-the 5-pixel bar cells met edge-to-edge after scaling, erasing the visible dark
-cell breaks in both filled and empty runs. The menu bar path now preserves a
-one-virtual-pixel break inside each cell advance while retaining the original
-14/15-glyph total width and cap/fill construction.
+The bar is ordinary text: `FUN_0043B690` hands its glyph string to
+`FUN_0043B1C0`, which right-aligns and draws it like any value string, so the
+five-pixel cells meet edge to edge. A filled run is one solid block and an
+empty run one continuous outline (lab Controls screen, passes 760 to 940).
+Rows sit on the layout points with no extra offset.
+
+**Draw order.** `FUN_0043AA40` blits every row, label and the bottom sprites
+straight to the surface (`FUN_00470F30` calls the sprite fill slot through
+thunk `0047A7A0`), while each prop and the `optionsh` panel only append to
+the primitive queue. The frontend chain at `0x4CA760` resets that queue
+(`42AA40`), queues the hangar scene (`42B870`: Klaus and the billboard),
+runs the UI pass (`42BA30`) and only then drains the queue (`42AA90`). The
+pause chains (`0x4D0768`, `0x4D07A8`) drain the world first, then reset,
+draw the menu (`4514A0` → `AA40`) and drain again. Either way every menu
+model paints over the menu's text. Where `optionsh`'s half-additive fill
+(sprite 628) covers a row, the row's pixel becomes `fill + text / 2`: the
+selected row's yellow `(255,251,132)` becomes `(139,165,90)`, the green
+`(66,227,66)` becomes about `(41,153,57)`.
 
 **Typewriter reveal** (row flag 8): each item's text truncated to
 `(strlen+1)·reveal >> 15` chars, `reveal = clamp((DCEC4_ms − idx·100)·100,

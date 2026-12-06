@@ -18499,8 +18499,8 @@ mod menu_text_submission;
 #[cfg(test)]
 use menu_text_submission::apply_menu_text_tone;
 use menu_text_submission::{
-    draw_menu_bar, draw_menu_text, draw_menu_text_toned, menu_list_clip_y,
-    typewriter_chars_from_elapsed, MenuTextTone,
+    draw_menu_text, draw_menu_text_toned, menu_list_clip_y, typewriter_chars_from_elapsed,
+    MenuTextTone,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21098,6 +21098,33 @@ fn render_ring_3d(
 
     renderer.set_camera(&menu_camera(vw as f32 / vh as f32));
 
+    // Selected prop's label, centered at layout pt12 (160,220), yellow
+    // (selected) font — only when no transition is running. FUN_0043B410
+    // blits it (FUN_0043B1C0) before the drain, like the bottom sprites.
+    if shell.phase == v2k_game::game_state::MenuPhase::Idle {
+        let label = &menu.items[menu.selected].label;
+        if let Some(f) = fonts {
+            let (px, py) = f
+                .layout_point(12)
+                .or_else(|| v2k_game::menu_text::layout_point(cache, 12))
+                .unwrap_or((f.virtual_w * 0.5, f.virtual_h - 60.0));
+            let mapping = UiMapping::new(ui_request);
+            draw_menu_text(
+                renderer,
+                f.font(true),
+                label,
+                [px, py],
+                true,
+                usize::MAX,
+                mapping,
+            );
+        } else {
+            let (label_rgba, label_w, label_h) = rasterize_text_colored(label, 255, 255, 0);
+            let label_x = (vw as i32 - label_w as i32) / 2;
+            renderer.draw_sprite(&label_rgba, label_w, label_h, label_x, vh as i32 * 11 / 12);
+        }
+    }
+
     // Backdrop creature (`klaus`, the class-0 menu entity), drawn as the
     // frontend world's actor by `draw_menu_backdrop`.
     draw_menu_backdrop(
@@ -21205,32 +21232,6 @@ fn render_ring_3d(
         billboard,
         shell.menu_billboard_pose(),
     );
-
-    // Selected prop's label, centered at layout pt12 (160,220), yellow
-    // (selected) font — only when no transition is running.
-    if shell.phase == v2k_game::game_state::MenuPhase::Idle {
-        let label = &menu.items[menu.selected].label;
-        if let Some(f) = fonts {
-            let (px, py) = f
-                .layout_point(12)
-                .or_else(|| v2k_game::menu_text::layout_point(cache, 12))
-                .unwrap_or((f.virtual_w * 0.5, f.virtual_h - 60.0));
-            let mapping = UiMapping::new(ui_request);
-            draw_menu_text(
-                renderer,
-                f.font(true),
-                label,
-                [px, py],
-                true,
-                usize::MAX,
-                mapping,
-            );
-        } else {
-            let (label_rgba, label_w, label_h) = rasterize_text_colored(label, 255, 255, 0);
-            let label_x = (vw as i32 - label_w as i32) / 2;
-            renderer.draw_sprite(&label_rgba, label_w, label_h, label_x, vh as i32 * 11 / 12);
-        }
-    }
 }
 
 /// Map completed retail pixel geometry into the port's menu viewport. Integer
@@ -21742,6 +21743,19 @@ fn render_list(
 
     let (_sel_off, other_off) = v2k_game::game_state::fly_offsets(shell.phase);
 
+    let idle = shell.phase == v2k_game::game_state::MenuPhase::Idle;
+    // FUN_0043AA40 blits its rows (FUN_00470F30) and FUN_0042B040 the bottom
+    // sprites straight to the surface, while every prop waits in the queue
+    // FUN_0042AA90 drains afterwards (in the frontend that drain draws Klaus
+    // and the billboard too). Each model therefore paints over the text:
+    // optionsh's half-additive fill halves the rows under it.
+    if let (true, Some(f)) = (idle, fonts) {
+        draw_list_rows(renderer, shell, menu, f, cache, ui_request);
+    }
+    if frontend {
+        draw_menu_branding(renderer, system_strings, menu_resources, vw, vh);
+    }
+
     if renderer.supports_models() {
         let depth_fade_color = if frontend {
             menu_depth_fade_color(cache)
@@ -21897,20 +21911,23 @@ fn render_list(
         );
     }
 
-    if shell.phase != v2k_game::game_state::MenuPhase::Idle {
-        if frontend {
-            draw_menu_branding(renderer, system_strings, menu_resources, vw, vh);
-        }
-        return;
-    }
-
-    let Some(f) = fonts else {
+    if idle && fonts.is_none() {
         render_list_fallback(renderer, menu, vw, vh);
-        if frontend {
-            draw_menu_branding(renderer, system_strings, menu_resources, vw, vh);
-        }
-        return;
-    };
+    }
+}
+
+/// `FUN_0043AA40`'s text rows: labels, extra columns and the value column,
+/// each through `FUN_0043B1C0`'s glyph writer.
+fn draw_list_rows(
+    renderer: &mut dyn v2k_render::Renderer,
+    shell: &MenuShell,
+    menu: &v2k_game::game_state::MenuState,
+    f: &v2k_game::menu_text::MenuFonts,
+    cache: &v2k_game::resource_cache::ResourceCache,
+    ui_request: UiMappingRequest,
+) {
+    use v2k_game::menu_text;
+    let (vw, _) = renderer.viewport_size();
     let mapping = UiMapping::new(ui_request);
 
     // Rows: layout pt3 = list start (67,105), pt4 = row step (0,14), values
@@ -21961,9 +21978,7 @@ fn render_list(
         } else {
             MenuTextTone::Disabled
         };
-        // One authored pixel of inset avoids the scaled glyph tops riding the
-        // upper frame edge (roughly 3 px at the common 1024x768 viewport).
-        let baseline = start_y + 1.0 + offset * step_y;
+        let baseline = start_y + offset * step_y;
 
         // Row-group flag 8 uses the staggered screen clock. The row entering
         // during a window glide uses the independently reset DCEC8 clock
@@ -22006,28 +22021,14 @@ fn render_list(
             }
         }
 
-        // Value column: original segmented glyph bar where requested, text
-        // otherwise. Retail right-aligns the visible typewriter prefix at
-        // label_x + pt7.x so the option appears from the right. Measuring
-        // the full string first parks a left x that then grows rightward.
+        // Value column: FUN_0043B690 hands its glyph bar to the same writer
+        // as the value text. Retail right-aligns the visible typewriter
+        // prefix at label_x + pt7.x so the option appears from the right.
         let value_right = start_x + value_dx;
-        if let Some((v, max)) = item.bar {
-            let vt = menu_text::bar_string(v, max);
-            let value_chars = typewriter_chars_from_elapsed(reveal_ms, vt.chars().count());
-            if value_chars > 0 {
-                let vx = value_right - font.measure_prefix(&vt, value_chars);
-                draw_menu_bar(
-                    renderer,
-                    font,
-                    &vt,
-                    vx,
-                    baseline,
-                    value_chars,
-                    mapping,
-                    tone,
-                );
-            }
-        } else if let Some(vt) = item.value_label.as_ref() {
+        let bar = item
+            .bar
+            .map(|(filled, total)| menu_text::bar_string(filled, total));
+        if let Some(vt) = bar.as_ref().or(item.value_label.as_ref()) {
             let value_chars = typewriter_chars_from_elapsed(reveal_ms, vt.chars().count());
             if value_chars > 0 {
                 let vx = value_right - font.measure_prefix(vt, value_chars);
@@ -22046,12 +22047,6 @@ fn render_list(
     }
 
     renderer.set_sprite_clip(None);
-
-    // FUN_0042B040 draws the Frontier/copyright/Grolier bottom sprites every
-    // frontend frame, including settings screens and fly transitions.
-    if frontend {
-        draw_menu_branding(renderer, system_strings, menu_resources, vw, vh);
-    }
 }
 
 /// Built-in-rasterizer list fallback for when the OVL fonts are missing.
