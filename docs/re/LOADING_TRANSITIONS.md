@@ -541,7 +541,7 @@ Cheats skip moved closer to the lab's on every pass compared.
 While the world is built, retail's timer thread interrupts the
 construction wherever it is. The port builds on the frame thread, so it
 runs a callback that fell due at the next of eight points between the
-construction's steps (after the level checks and music, the terrain upload,
+construction's steps (after the level checks, the terrain upload,
 the sky and water frames, the actors, the radar, the cargo and HUD
 resources, the player and camera, and the task adoption), and it decodes
 the terrain atlases, the longest step, on a worker while the frame thread

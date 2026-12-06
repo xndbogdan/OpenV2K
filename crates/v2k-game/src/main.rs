@@ -5755,42 +5755,10 @@ fn run_game(
                     _ => campaign_warp.reset_after_audio_stop(),
                 }
 
-                // In-game CD music, matching Music_SelectTrack (FUN_00456AF0):
-                // track = world + 1 where world = Section13 +0x48 (1-6 →
-                // CD tracks 2-7; track02.ogg = index 0 → index = world-1).
-                // Selection occurs even at Ambient=0; that setting only
-                // pauses the selected descriptor at its preserved cursor.
-                // Phase 4 (the attract world) outside world style 6 selects
-                // track 8 on an even random word; Intro2, loaded only in
-                // phases 1 and 2, takes phase-below-3's track 9.
-                let attract_track = matches!(purpose, LoadingPurpose::AttractDemo { .. })
-                    && session
-                        .cache
-                        .level_desc()
-                        .is_some_and(|level| level.world_style != 6)
-                    && world_fx.next_shared_retail_random_u16() & 1 == 0;
-                if let Some(ref mut mp) = music_player {
-                    let world_style = session
-                        .cache
-                        .level_desc()
-                        .map(|d| d.world_style)
-                        .unwrap_or(1);
-                    let track = if attract_track {
-                        8
-                    } else {
-                        world_music_track(lid, world_style)
-                    };
-                    if let Err(e) = mp.select_cd_track(track) {
-                        eprintln!("Music track switch error: {}", e);
-                        mp.stop();
-                    } else {
-                        apply_session_music_gate(&config, mp, false);
-                    }
-                }
                 // Drop the previous level's cached terrain mesh so this level
                 // rebuilds its own (the cache is not keyed on the grid).
                 terrain_lights.clear();
-                card_yield!("level checks and music");
+                card_yield!("level checks");
                 let cache = &session.cache;
                 let prepared_terrain =
                     beside_card!(v2k_game::terrain_render::prepare_terrain_frames(cache));
@@ -6171,6 +6139,40 @@ fn run_game(
                     );
                 }
                 card_yield!("cargo and HUD resources");
+                // In-game CD music, matching Music_SelectTrack (FUN_00456AF0),
+                // which 451710 calls after 42E570's construction and radar and
+                // 451C00's cargo, so the attract word follows their draws:
+                // track = world + 1 where world = Section13 +0x48 (1-6 →
+                // CD tracks 2-7; track02.ogg = index 0 → index = world-1).
+                // Selection occurs even at Ambient=0; that setting only
+                // pauses the selected descriptor at its preserved cursor.
+                // Phase 4 (the attract world) outside world style 6 selects
+                // track 8 on an even random word; Intro2, loaded only in
+                // phases 1 and 2, takes phase-below-3's track 9.
+                let attract_track = matches!(purpose, LoadingPurpose::AttractDemo { .. })
+                    && session
+                        .cache
+                        .level_desc()
+                        .is_some_and(|level| level.world_style != 6)
+                    && world_fx.next_shared_retail_random_u16() & 1 == 0;
+                if let Some(ref mut mp) = music_player {
+                    let world_style = session
+                        .cache
+                        .level_desc()
+                        .map(|d| d.world_style)
+                        .unwrap_or(1);
+                    let track = if attract_track {
+                        8
+                    } else {
+                        world_music_track(lid, world_style)
+                    };
+                    if let Err(e) = mp.select_cd_track(track) {
+                        eprintln!("Music track switch error: {}", e);
+                        mp.stop();
+                    } else {
+                        apply_session_music_gate(&config, mp, false);
+                    }
+                }
                 em.set_hover_physics(hover_physics);
                 if lid == INTRO2_LEVEL_ID || matches!(purpose, LoadingPurpose::ClosingScene { .. })
                 {
