@@ -1353,7 +1353,13 @@ matches exactly through tick 242 and its velocity to one raw unit, first at
 tick 236 (Z). At tick 241 retail's craft goes coarse (the camera's next pick,
 4741 ms after its first): `FUN_00412DA0` banks its elapsed in `+6C` (20000,
 40000, 60000) and steps it with 80000, then 40000 and 20000. The port's
-first coarse steps are 40000, 40000 and 80000.
+coarse steps match once its swimmers run their terrain and water phases. At
+tick 242 retail frees its oldest class-45 ember (`FUN_0043EFD0`, no longer
+fully submerged); the port's embers rose 100 lower, as `FUN_00440A60` adds a
+class's Y bias (`+28`, 100 for 45 and 46) to its birth height. With that the
+random stream holds at every craft visit through tick 376 and the craft
+through tick 383. The Type62 fish drift from tick 40 (their velocity first),
+and at tick 376 one meets a Type28 one tick before retail's does.
 
 `FUN_00433530` advances the terrain's infection motion by the frame-time word
 `DAT_004D04E4`, not by the pass's step. The exe's data starts that word at
@@ -1385,9 +1391,12 @@ its death. That holds through tick 1794, the campaign abort, whose terrain
 pass `FUN_00433E30` burns every cell holding an object of the active biome
 (any kind but 8) through `FUN_004337E0` and its listeners (radar, crater),
 repeats a kind-10 burn `word % 6` times, and redraws the radar pixel of each
-cell it darkens. That holds through tick 2162. At tick 2165 the craft goes
-coarse; retail's `FUN_00412DA0` banks its wait and moves it at tick 2170,
-where the port moves it at tick 2166.
+cell it darkens. That holds the random stream at every craft visit through
+tick 2110, where retail births one more weather flake, and the craft's motion
+through tick 2164. From tick 2155 retail's craft carries state bit
+`0x04000000`, which the port's never gets; at tick 2165 the port's craft
+turns coarse (`0x02000000` cleared) and starts waiting, where retail's stays
+detailed and moves every tick.
 
 With the people's `FUN_00411AD0` static phase and the fish's
 [terrain and water phases](FISH_RUNTIME.md#terrain-and-water-contact), the

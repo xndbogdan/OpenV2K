@@ -6580,14 +6580,19 @@ fn single_descriptor_particle_burst(
     let frame = first_particle_frame(source_class);
     // These helpers reproduce the arguments passed to `FUN_00440A60`, not a
     // post-allocation record. The allocator adds the class's signed +0x2A
-    // bias to Y; this is zero for 20/21, +400 for 42, and +500 for 43.
+    // bias to Y velocity (zero for 20/21, +400 for 42, +500 for 43) and its
+    // +0x28 bias to Y position (+100 for 45/46, +60 for 17, +35 for 32).
     raw_velocity[1] += i32::from(descriptor.spawn_velocity_y_bias_raw());
     ParticleBurst {
         origin: position,
         particles: vec![ParticleSpawn {
             sprite_id: frame.sprite_id,
             source_class,
-            offset: [0.0; 3],
+            offset: [
+                0.0,
+                f32::from(descriptor.spawn_position_y_bias_raw()) / 256.0,
+                0.0,
+            ],
             velocity: raw_velocity_to_world(raw_velocity),
             owner_id,
             attached_owner_handle: None,
@@ -8721,9 +8726,11 @@ mod tests {
         raw_velocity: [i32; 3],
         owner_id: Option<u32>,
     ) -> WorldParticle {
-        let spawn =
+        let mut spawn =
             single_descriptor_particle_burst(position, source_class, raw_velocity, owner_id)
                 .particles[0];
+        // A record at `position`, not a birth request: no allocator Y bias.
+        spawn.offset = [0.0; 3];
         world_particle(position, spawn)
     }
 
@@ -10473,13 +10480,14 @@ mod tests {
                 .collect::<Vec<_>>(),
             UNDERWATER_IMPACT_CLASSES
         );
+        // 440A60 adds each class's +0x28 Y bias (100) to the request's -100.
         assert_eq!(
             fx.particles[0].position,
-            [32.0 / 256.0, -100.0 / 256.0, 65_535.0 / 256.0]
+            [32.0 / 256.0, 0.0, 65_535.0 / 256.0]
         );
         assert_eq!(
             fx.particles[1].position,
-            [65_504.0 / 256.0, -100.0 / 256.0, 65_535.0 / 256.0]
+            [65_504.0 / 256.0, 0.0, 65_535.0 / 256.0]
         );
         for (particle, source_class) in fx
             .particles
@@ -14411,13 +14419,14 @@ mod tests {
                 .collect::<Vec<_>>(),
             UNDERWATER_IMPACT_CLASSES
         );
+        // 440A60 adds classes 45/46's +0x28 Y bias (100).
         assert_eq!(
             world_position_to_raw(particles[METEOR_IMPACT_SCATTER_COUNT].position),
-            [100, -20, 300]
+            [100, 80, 300]
         );
         assert_eq!(
             world_position_to_raw(particles[METEOR_IMPACT_SCATTER_COUNT + 1].position),
-            [36, -20, 300]
+            [36, 80, 300]
         );
         assert!(particles
             .iter()
@@ -14604,8 +14613,9 @@ mod tests {
                 .collect::<Vec<_>>(),
             UNDERWATER_IMPACT_CLASSES
         );
-        assert_eq!(world_position_to_raw(tail[0].position), [100, -20, 300]);
-        assert_eq!(world_position_to_raw(tail[1].position), [36, -20, 300]);
+        // 440A60 adds classes 45/46's +0x28 Y bias (100).
+        assert_eq!(world_position_to_raw(tail[0].position), [100, 80, 300]);
+        assert_eq!(world_position_to_raw(tail[1].position), [36, 80, 300]);
         assert!(tail.iter().all(|particle| {
             particle.owner_id == Some(OWNER_ID)
                 && particle.source_entity_type_at_birth == Some(OWNER_TYPE)
