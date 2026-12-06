@@ -12301,6 +12301,40 @@ fn run_game(
                                 break 'subject;
                             }
                             {
+                                use v2k_game::shared_fish::surface_contact::{
+                                    resolve_shared_fish_surface_contact,
+                                    SharedFishSurfaceContactOutcome,
+                                };
+                                let fish = resolve_shared_fish_surface_contact(
+                                    &mut contact_frame,
+                                    id,
+                                    Some(v2k_game::native_actor_capture::pair::PlayingPlayerContact {
+                                        craft: Some(&player_craft),
+                                        hull: &mut player_hull,
+                                        extra_lives: RetailRuntimeValue::Known(
+                                            player_campaign_progress.extra_lives(),
+                                        ),
+                                    }),
+                                );
+                                if matches!(
+                                    &fish,
+                                    SharedFishSurfaceContactOutcome::Blocked { .. }
+                                        | SharedFishSurfaceContactOutcome::Applied {
+                                            solid_contact: true,
+                                            ..
+                                        }
+                                        | SharedFishSurfaceContactOutcome::Applied {
+                                            water_entry: true,
+                                            ..
+                                        }
+                                ) {
+                                    log!("Fish {id} surface contact: {fish:?}");
+                                }
+                                if matches!(fish, SharedFishSurfaceContactOutcome::Blocked { .. }) {
+                                    break 'subject;
+                                }
+                            }
+                            {
                                 use v2k_game::native_ground_actor::contact::{
                                     resolve_insect_static_contact_with_playing,
                                     NativeGroundContactOutcome,

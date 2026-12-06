@@ -136,6 +136,21 @@ Sub-F animation/controller state are not advanced by this descriptor callback.
 The current native task owner must lend completed mutation custody, including
 when its other task slots have null contact callbacks.
 
+## Terrain and water contact
+
+A fish keeps state `0x10000`, so the late walk's `FUN_00411AD0` runs its terrain
+and water phases as for any body (the
+[adapter](../../crates/v2k-game/src/shared_fish/surface_contact.rs)): the
+oriented model against terrain through `D7F0` (style `+10`, then
+`141D0(..., 0x7FFFFFFF, 2, 1)`), then `129B0`'s whole-body classifier, whose
+above-to-intersecting edge runs `D860` (style `+14`, then `141D0(..., 0, 5, 0)`)
+and the entry burst. Every style a fish holds has a null `+14`, and a null
+`+10` except Shark Attack's `4C7D20`, whose `C690` is `AC60`'s reselection.
+A Zebrafish built fully above a wave takes that entry on its first visit past
+the `+70` scan gate: on attract row 10 the one at (-22784, 1024, -32512)
+scatters four class-13 particles at pass 3056, which the port's pool lacked
+until this phase ran.
+
 ## Particle hits and quiet death
 
 The [particle owner](../../crates/v2k-game/src/shared_fish/impact.rs) runs the

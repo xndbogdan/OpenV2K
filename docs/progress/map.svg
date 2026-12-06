@@ -643,7 +643,7 @@
 <rect x="452" y="174" width="8" height="8" fill="#8e3b46"/>
 <rect x="282" y="184" width="8" height="8" fill="#388bfd"/>
 </g>
-<g><title>Menu system: 156/160 validated</title>
+<g><title>Menu system: 157/161 validated</title>
 <text x="476" y="71" fill="#8b949e" font-size="9">Menu system</text>
 <rect x="476" y="74" width="8" height="8" fill="#388bfd"/>
 <rect x="486" y="74" width="8" height="8" fill="#8e3b46"/>
@@ -749,9 +749,9 @@
 <rect x="636" y="124" width="8" height="8" fill="#388bfd"/>
 <rect x="476" y="134" width="8" height="8" fill="#388bfd"/>
 <rect x="486" y="134" width="8" height="8" fill="#388bfd"/>
-<rect x="496" y="134" width="8" height="8" fill="#8e3b46"/>
-<rect x="506" y="134" width="8" height="8" fill="#2ea043"/>
-<rect x="516" y="134" width="8" height="8" fill="#388bfd"/>
+<rect x="496" y="134" width="8" height="8" fill="#388bfd"/>
+<rect x="506" y="134" width="8" height="8" fill="#8e3b46"/>
+<rect x="516" y="134" width="8" height="8" fill="#2ea043"/>
 <rect x="526" y="134" width="8" height="8" fill="#388bfd"/>
 <rect x="536" y="134" width="8" height="8" fill="#388bfd"/>
 <rect x="546" y="134" width="8" height="8" fill="#388bfd"/>
@@ -762,9 +762,9 @@
 <rect x="596" y="134" width="8" height="8" fill="#388bfd"/>
 <rect x="606" y="134" width="8" height="8" fill="#388bfd"/>
 <rect x="616" y="134" width="8" height="8" fill="#388bfd"/>
-<rect x="626" y="134" width="8" height="8" fill="#2ea043"/>
+<rect x="626" y="134" width="8" height="8" fill="#388bfd"/>
 <rect x="636" y="134" width="8" height="8" fill="#2ea043"/>
-<rect x="476" y="144" width="8" height="8" fill="#388bfd"/>
+<rect x="476" y="144" width="8" height="8" fill="#2ea043"/>
 <rect x="486" y="144" width="8" height="8" fill="#388bfd"/>
 <rect x="496" y="144" width="8" height="8" fill="#388bfd"/>
 <rect x="506" y="144" width="8" height="8" fill="#388bfd"/>
@@ -776,10 +776,10 @@
 <rect x="566" y="144" width="8" height="8" fill="#388bfd"/>
 <rect x="576" y="144" width="8" height="8" fill="#388bfd"/>
 <rect x="586" y="144" width="8" height="8" fill="#388bfd"/>
-<rect x="596" y="144" width="8" height="8" fill="#8e3b46"/>
-<rect x="606" y="144" width="8" height="8" fill="#388bfd"/>
-<rect x="616" y="144" width="8" height="8" fill="#8e3b46"/>
-<rect x="626" y="144" width="8" height="8" fill="#388bfd"/>
+<rect x="596" y="144" width="8" height="8" fill="#388bfd"/>
+<rect x="606" y="144" width="8" height="8" fill="#8e3b46"/>
+<rect x="616" y="144" width="8" height="8" fill="#388bfd"/>
+<rect x="626" y="144" width="8" height="8" fill="#8e3b46"/>
 <rect x="636" y="144" width="8" height="8" fill="#388bfd"/>
 <rect x="476" y="154" width="8" height="8" fill="#388bfd"/>
 <rect x="486" y="154" width="8" height="8" fill="#388bfd"/>
@@ -801,8 +801,8 @@
 <rect x="476" y="164" width="8" height="8" fill="#388bfd"/>
 <rect x="486" y="164" width="8" height="8" fill="#388bfd"/>
 <rect x="496" y="164" width="8" height="8" fill="#388bfd"/>
-<rect x="506" y="164" width="8" height="8" fill="#8e3b46"/>
-<rect x="516" y="164" width="8" height="8" fill="#388bfd"/>
+<rect x="506" y="164" width="8" height="8" fill="#388bfd"/>
+<rect x="516" y="164" width="8" height="8" fill="#8e3b46"/>
 <rect x="526" y="164" width="8" height="8" fill="#388bfd"/>
 <rect x="536" y="164" width="8" height="8" fill="#388bfd"/>
 <rect x="546" y="164" width="8" height="8" fill="#388bfd"/>
@@ -821,18 +821,19 @@
 <rect x="506" y="174" width="8" height="8" fill="#388bfd"/>
 <rect x="516" y="174" width="8" height="8" fill="#388bfd"/>
 <rect x="526" y="174" width="8" height="8" fill="#388bfd"/>
-<rect x="536" y="174" width="8" height="8" fill="#8e3b46"/>
-<rect x="546" y="174" width="8" height="8" fill="#388bfd"/>
+<rect x="536" y="174" width="8" height="8" fill="#388bfd"/>
+<rect x="546" y="174" width="8" height="8" fill="#8e3b46"/>
 <rect x="556" y="174" width="8" height="8" fill="#388bfd"/>
-<rect x="566" y="174" width="8" height="8" fill="#8e3b46"/>
-<rect x="576" y="174" width="8" height="8" fill="#388bfd"/>
-<rect x="586" y="174" width="8" height="8" fill="#8e3b46"/>
+<rect x="566" y="174" width="8" height="8" fill="#388bfd"/>
+<rect x="576" y="174" width="8" height="8" fill="#8e3b46"/>
+<rect x="586" y="174" width="8" height="8" fill="#388bfd"/>
 <rect x="596" y="174" width="8" height="8" fill="#8e3b46"/>
-<rect x="606" y="174" width="8" height="8" fill="#388bfd"/>
+<rect x="606" y="174" width="8" height="8" fill="#8e3b46"/>
 <rect x="616" y="174" width="8" height="8" fill="#388bfd"/>
 <rect x="626" y="174" width="8" height="8" fill="#388bfd"/>
 <rect x="636" y="174" width="8" height="8" fill="#388bfd"/>
 <rect x="476" y="184" width="8" height="8" fill="#388bfd"/>
+<rect x="486" y="184" width="8" height="8" fill="#388bfd"/>
 </g>
 <g><title>Multiplayer: 153/155 validated</title>
 <text x="660" y="71" fill="#8b949e" font-size="9">Multiplayer</text>
@@ -2065,7 +2066,7 @@
 <rect x="1110" y="310" width="8" height="8" fill="#388bfd"/>
 <rect x="1030" y="320" width="8" height="8" fill="#388bfd"/>
 </g>
-<g><title>Entity static damage programs: 29/31 validated</title>
+<g><title>Entity static damage programs: 28/30 validated</title>
 <text x="8" y="393" fill="#8b949e" font-size="9">Entity static…</text>
 <rect x="8" y="396" width="8" height="8" fill="#388bfd"/>
 <rect x="18" y="396" width="8" height="8" fill="#388bfd"/>
@@ -2095,12 +2096,11 @@
 <rect x="18" y="426" width="8" height="8" fill="#388bfd"/>
 <rect x="28" y="426" width="8" height="8" fill="#388bfd"/>
 <rect x="38" y="426" width="8" height="8" fill="#388bfd"/>
-<rect x="48" y="426" width="8" height="8" fill="#388bfd"/>
-<rect x="58" y="426" width="8" height="8" fill="#2ea043"/>
+<rect x="48" y="426" width="8" height="8" fill="#2ea043"/>
+<rect x="58" y="426" width="8" height="8" fill="#388bfd"/>
 <rect x="68" y="426" width="8" height="8" fill="#388bfd"/>
 <rect x="78" y="426" width="8" height="8" fill="#388bfd"/>
 <rect x="8" y="436" width="8" height="8" fill="#388bfd"/>
-<rect x="18" y="436" width="8" height="8" fill="#388bfd"/>
 </g>
 <g><title>Entity damage and death: 23/25 validated</title>
 <text x="102" y="393" fill="#8b949e" font-size="9">Entity damage…</text>

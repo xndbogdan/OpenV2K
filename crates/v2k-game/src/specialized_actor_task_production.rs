@@ -2977,7 +2977,16 @@ impl SpecializedActorTaskScheduler {
     /// A fish's quiet death or class63 retires its owner; the shark's class12
     /// keeps ticking under its fresh dying receipt.
     pub(crate) fn retire_shared_fish(&mut self, manager: &EntityManager, entity_id: u32) {
-        if let Some(owner) = crate::shared_fish::dying_shark_owner(manager, entity_id) {
+        let dying_shark = crate::shared_fish::dying_shark_owner(manager, entity_id);
+        self.retire_shared_fish_with(entity_id, dying_shark);
+    }
+    /// [`Self::retire_shared_fish`] with the dying shark's owner already read.
+    pub(crate) fn retire_shared_fish_with(
+        &mut self,
+        entity_id: u32,
+        dying_shark: Option<crate::shared_fish::SharedFishOwner>,
+    ) {
+        if let Some(owner) = dying_shark {
             return self.register_shared_fish(owner);
         }
         self.owners.retain(|owner| {

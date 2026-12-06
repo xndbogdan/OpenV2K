@@ -1348,10 +1348,12 @@ and that comparison has not been run again.
 
 **Retail lab, row 10, cold start** (the row word written at pass 3032): the
 craft's position, velocity and state match the lab's from tick 1, its random
-words and the camera's first subject (the craft) with them; position and
-velocity stay within two raw units through tick 240. Velocity Z first differs
-by one at tick 53. At tick 241 retail's craft goes coarse (the camera's next
-pick, 4741 ms after its first), and the port's does not.
+words and the camera's first subject (the craft) with them; its position
+matches exactly through tick 242 and its velocity to one raw unit, first at
+tick 236 (Z). At tick 241 retail's craft goes coarse (the camera's next pick,
+4741 ms after its first): `FUN_00412DA0` banks its elapsed in `+6C` (20000,
+40000, 60000) and steps it with 80000, then 40000 and 20000. The port's
+first coarse steps are 40000, 40000 and 80000.
 
 `FUN_00433530` advances the terrain's infection motion by the frame-time word
 `DAT_004D04E4`, not by the pass's step. The exe's data starts that word at
@@ -1371,6 +1373,17 @@ straight. With that the random stream holds draw for draw through tick 799;
 at the end of tick 797 retail births one more weather flake (`FUN_0042DB70`'s
 shortfall counts fewer survivors), so the craft's next aim draw falls one
 flake later.
+
+With the people's `FUN_00411AD0` static phase and the fish's
+[terrain and water phases](FISH_RUNTIME.md#terrain-and-water-contact), the
+cold demo of row 10 holds the random words with the lab's draw for draw
+through pass 3309 (tick 258, the end of the lab's run), the camera's second
+pick at pass 3290 included. Without the fish's phases the walk at pass 3257
+reached two class 45/46 embers before the water spray (`FUN_0043E8A0`): the
+Zebrafish's entry burst at pass 3056 takes slots 191-194 in retail, and every
+later allocation took other slots. The first fish to part is Type62
+`04F40001` at pass 3090, whose X velocity turns back up in the port (62 to
+72) where retail's keeps falling (51).
 
 A demo after a played world builds the same craft: every return to the
 frontend (`FUN_0044FEB0`) copies the boot record `DAT_004D0B30` back over the

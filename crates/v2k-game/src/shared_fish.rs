@@ -18,6 +18,7 @@ pub(crate) mod shark_contact;
 #[cfg(test)]
 mod shark_tests;
 mod surface;
+pub mod surface_contact;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
