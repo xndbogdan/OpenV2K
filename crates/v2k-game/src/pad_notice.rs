@@ -1,8 +1,6 @@
 //! The port's one-line message when a controller is plugged in or out
 //! (`fixes.pad_notice`). The original says nothing.
 
-use std::cell::Cell;
-
 use v2k_game::menu_text::{MenuFont, MenuFonts};
 use v2k_render::{GameEvent, RenderScene, Renderer, UiMapping, UiMappingRequest};
 
@@ -16,8 +14,6 @@ pub(super) struct PadNotice {
     /// The device's name and what it did.
     line: Option<(String, &'static str)>,
     left_micros: u64,
-    /// The last frame drawn carries the line.
-    on_screen: Cell<bool>,
 }
 
 impl PadNotice {
@@ -65,15 +61,8 @@ impl PadNotice {
         )
     }
 
-    /// A pause freezes the picture last shown; with the line on it, the world
-    /// has to be drawn again.
-    pub(super) fn on_screen(&self) -> bool {
-        self.on_screen.get()
-    }
-
     /// Top centre of the authored canvas, over a dark box.
     pub(super) fn draw(&self, renderer: &mut dyn Renderer, fonts: Option<&MenuFonts>) {
-        self.on_screen.set(false);
         let Some(fonts) = fonts else { return };
         let font = &fonts.normal;
         let Some(text) = self.text(font, fonts.virtual_w * 0.9) else {
@@ -92,7 +81,6 @@ impl PadNotice {
         let w = (box_width * mapping.scale).round().max(1.0) as u32;
         let h = ((font.line_step + pad) * mapping.scale).round().max(1.0) as u32;
         let dark = [0, 0, 0, 160].repeat(w as usize * h as usize);
-        self.on_screen.set(true);
         renderer.begin_scene(RenderScene::Menu);
         renderer.set_sprite_clip(None);
         renderer.draw_sprite(

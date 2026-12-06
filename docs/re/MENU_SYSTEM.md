@@ -409,17 +409,19 @@ goes straight to the leg. Each keeps the sound mask (see
 [FACTORY_AUDIO.md](FACTORY_AUDIO.md#map-and-pause-masking)).
 
 **Under the menu.** Every paused pass draws the world and HUD again, after
-the menu's input: the radar's markers (`44B000`) draw their coverage words
-(`0x44B071`) anew, so blips outside the radar's coverage keep flickering,
-and the terrain draw keeps advancing the infection motion (`FUN_00433530`)
-by the frame-time word. Lab, Level 1 paused from pass 1294 to 1678: four
-radar words a pass (plus the menu's two `004954F1` words first on a
-Return), and at pass 1490 the infection table's 128-word refill. The port
-rebuilds the radar each paused pass from the shared stream and redraws the
-frozen scene under it, in step with retail through pass 1490; its frozen
-redraw still holds the infection motion and other draw clocks at zero and
-discards the draw's words, so a refill that falls in a pause parts the
-stream.
+the menu's input, with that pass's frame time (`44FE20` runs in the pause
+too): the radar's markers (`44B000`) draw their coverage words
+(`0x44B071`) anew, so blips outside the radar's coverage keep flickering;
+the ground and sea draws (`431890`, from `0x42F999` and `0x431A7C`) each
+advance the infection motion (`FUN_00433530`) by the frame-time word; and
+model draws keep rolling their random points (`FUN_0040A980`). Lab, Level 1
+paused from pass 1294 to 1678: four radar words a pass (plus the menu's two
+`004954F1` words first on a Return), and at pass 1490 the infection
+table's 128-word refill; a Volcano (world 31) pause adds
+`FUN_0040A980`'s words each pass. The port draws the world live in
+every paused pass the same way, word for word with retail through that
+route (pass 1899) and a Volcano pause through pass 2249. The pass whose
+tick resumes play draws nothing.
 
 **Typewriter reveal** (row flag 8): each item's text truncated to
 `(strlen+1)·reveal >> 15` chars, `reveal = clamp((DCEC4_ms − idx·100)·100,

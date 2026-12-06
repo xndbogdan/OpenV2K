@@ -63,7 +63,6 @@ pub mod factory_status_runtime;
 pub mod flare_damage;
 pub mod flying_surface_contact;
 pub mod follow_beacons;
-pub mod frozen_world_presentation;
 pub mod full_frame_sprite_sequence;
 pub mod fullscreen_map_status;
 pub mod game_state;

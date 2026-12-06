@@ -110,11 +110,11 @@ shared authored-canvas submission and live layout-refresh contract.
 renderer still composites into RGBA8, then preserves R5/G6/B5 high bits in each
 logical pixel before the single bilinear enlargement. Presented-frame readback
 applies the same idempotent conversion; current-scene readback preserves RGBA8.
-Pause display changes redraw isolated world owners with frozen clocks, retain
-their admitted particles, shield decisions and HUD/radar/text commands, and capture current-scene colour
-before the menu overlay and swap. This restores full precision when Classic is
-disabled and recomputes projection when switching to Native scaling without
-advancing live simulation, render caches, effect RNG or audio. Authored RGB555 colours remain unchanged;
+A display change in the pause lays out the retained HUD and radar commands
+anew; each paused pass draws the world live, as retail's pause list does, and
+captures current-scene colour before the menu overlay and swap. This restores
+full precision when Classic is disabled and recomputes projection when
+switching to Native scaling without advancing the simulation or audio. Authored RGB555 colours remain unchanged;
 RGB565 green retains its sixth bit. A shader failure disables the feature with
 the existing diagnostic instead of silently claiming a quantized display.
 No global extra dither or palette reduction is invented. Renderer ownership
@@ -2357,8 +2357,8 @@ alignment with retail's world-arrival frames, which also run `FUN_0042D9B0`
 Worlds: `+6C` (flakes, plus the shadow pattern at a clock that never moves)
 WindyIce and Reactor; `+70` Alien2, Alien3 and Arena6; `+74` Volcano, Alien2
 and Alien3; `+78` Water, world 23, world 30, Pchannel, DarkReef and Arena6.
-A frozen (paused) redraw repeats the patterns at the unchanged clock but
-births no flakes and rolls no lightning.
+Paused passes draw the weather live too, as retail's pause list
+(`0x4D0768`) does.
 
 The births are `(DAT_004F72CC >> 10) - survivors` when over four, a quarter
 of it, each from six shared random words: X `camera ± 0x1000`, Y

@@ -86,7 +86,8 @@ impl InfectionMotionFrame {
 /// Retail advances these only when its terrain draw callback executes, using
 /// that callback's elapsed-microsecond word. Keeping the state in the renderer
 /// therefore preserves it across level loads while naturally freezing it in
-/// menus, pauses, and other frames that do not draw terrain.
+/// menus and other frames that do not draw terrain. The pause draws the world
+/// each pass, so the motion keeps moving under it.
 #[derive(Debug, Clone)]
 pub(crate) struct InfectionTerrainAnimation {
     phase_a: u32,
@@ -444,7 +445,7 @@ mod tests {
         }
         let before = animation.frame();
 
-        // A menu, pause, or synchronous load does not call `advance`, however
+        // A menu or synchronous load does not call `advance`, however
         // long its unrelated process clock runs.
         let after_gap = animation.frame();
         assert_eq!(before.offsets, after_gap.offsets);

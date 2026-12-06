@@ -1,7 +1,7 @@
 //! Atomic publication of the resident display tier and dependent snapshots.
 //!
 //! This port extension preserves the current world, its allocated terrain
-//! radar, evaluated HUD choices and frozen effects. The next world uses the
+//! radar, evaluated HUD choices and effects. The next world uses the
 //! newly selected authored system data at its normal construction boundary.
 
 use super::*;

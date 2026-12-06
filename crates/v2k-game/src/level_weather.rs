@@ -39,14 +39,12 @@ impl LevelWeather {
     }
 
     /// One presented frame, after the particles' light and before the
-    /// terrain draw (`FUN_004536A0`). `live` is false for a frozen redraw,
-    /// which repeats the patterns at the unchanged clock but neither births
-    /// particles nor rolls lightning.
+    /// terrain draw (`FUN_004536A0`), paused passes included: they birth
+    /// flakes and roll lightning too.
     pub fn present(
         self,
         lights: &mut TerrainLightWindow,
         world_fx: &mut WorldFx,
-        live: bool,
         camera_raw: [i16; 3],
     ) {
         let clock = world_fx.weather_clock_ms();
@@ -57,12 +55,10 @@ impl LevelWeather {
             lights.add_weather_light_pattern(clock);
         }
         if self.falling {
-            if live {
-                world_fx.emit_weather_particles(camera_raw);
-            }
+            world_fx.emit_weather_particles(camera_raw);
             lights.add_weather_shadow_pattern(clock);
         }
-        if self.lightning && live && world_fx.roll_weather_lightning() {
+        if self.lightning && world_fx.roll_weather_lightning() {
             lights.add_flash();
         }
     }
@@ -128,7 +124,7 @@ mod tests {
     }
 
     #[test]
-    fn falling_weather_repeats_the_shadow_pattern_and_a_frozen_frame_births_nothing() {
+    fn falling_weather_repeats_the_shadow_pattern() {
         let mut fx = WorldFx::new();
         fx.advance_weather_clock(1_234_000);
         let mut lights = TerrainLightWindow::default();
@@ -141,10 +137,9 @@ mod tests {
             falling: true,
             shadow: true,
             light: true,
-            lightning: true,
+            lightning: false,
         };
-        every.present(&mut lights, &mut fx, false, [0; 3]);
+        every.present(&mut lights, &mut fx, [0; 3]);
         assert_eq!(lights.window(), expected.window());
-        assert_eq!(fx.particle_count(), 0);
     }
 }

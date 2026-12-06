@@ -120,8 +120,10 @@ No route record stages an arrival (`42E270`), so the player keeps the
 controller's copy of its position, velocity, heading, pitch, roll and
 health, and no exit or pair-link bit is written. That copy is
 `FUN_00443440`'s, which `FUN_004292B0` makes at the start of each drawn
-frame's HUD (`FUN_004539D0`): the frame of the menu exit raises event 2
-and draws nothing, so its tick moves the old body but not the copy. A
+frame's HUD (`FUN_004539D0`): the frame of the menu exit raises event 2,
+which installs the closing leg at once, and draws the leg's list, the world
+without the HUD, so its tick moves the old body but not the copy (the
+infection motion advances on that pass in the lab). A
 retail lab run from Level 1 to world 31 shows it: the pause holds tick 791
 at `(19708, -604, 13935)`, attitude `0x4000/251/-12`, velocity
 `(2, 10, -129)`; tick 792 (pass 1679) moves the body to Z 13932, velocity

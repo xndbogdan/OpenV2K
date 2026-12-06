@@ -3,7 +3,6 @@ use std::hash::{Hash, Hasher};
 use v2k_game::{
     entity::{EntityConstructionResources, EntityManager},
     entity_collision_state::EntityTypeRuntimeMetadata,
-    frozen_world_presentation::{FrozenWorldPresentationSnapshot, FrozenWorldPresentationSource},
     gameplay_hud::{GameplayHud, GameplayHudLayerRole, GameplayHudWeaponRoster, HULL_FULL_RAW},
     resource_cache::ResourceCache,
     system_layout::{SystemLayoutOrigin, SystemLayoutSource},
@@ -27,7 +26,6 @@ struct DisplayFixture {
     map_status: Option<FullscreenMapStatusResources>,
     overlay: GameplayOverlayFrame,
     projection: WorldProjection,
-    frozen_world: FrozenWorldPresentationSnapshot,
 }
 
 impl DisplayFixture {
@@ -114,24 +112,6 @@ impl DisplayFixture {
             .layers
             .iter()
             .any(|layer| layer.role == GameplayHudLayerRole::HullTrail));
-        fx.emit_player_wreck_burst_raw([0; 3], 128, None, 46, 46);
-        let particles = fx.prepare_presentation([640, 480], 0x1800, |_| {
-            v2k_render::ParticleCenterProjection {
-                screen: [50, 50],
-                depth_raw: 0x100,
-                clip: 0,
-            }
-        });
-        assert!(particles.particles().len() > 0);
-        // Fresh Level1 construction has no Class0 adoption targets. The
-        // presentation snapshot retains its paired scheduler as constructed.
-        let tasks = SpecializedActorTaskScheduler::default();
-        let frozen_world =
-            FrozenWorldPresentationSnapshot::capture(FrozenWorldPresentationSource {
-                entities: &entities,
-                world_fx: &fx,
-                specialized_actor_tasks: &tasks,
-            });
         let fonts = MenuFonts::from_cache(&session.cache).unwrap();
         let map_status = FullscreenMapStatusResources::from_cache(&session.cache).unwrap();
         let projection = WorldProjection::from_cache(&session.cache).unwrap();
@@ -145,21 +125,8 @@ impl DisplayFixture {
             radar: Some(radar),
             map_status: Some(map_status),
             overlay: GameplayOverlayFrame {
-                full_frame_sprite: Some(FullFrameSpriteFrame {
-                    table_index: 1,
-                    global_sprite_id: 0x227,
-                }),
                 hud: Some(hud_frame),
                 radar: Some(radar_frame),
-                notifications: vec![GameplayNotificationLine {
-                    string_id: 0xe6,
-                    text: "Factory".into(),
-                    x_percent: 20,
-                    baseline_percent: 70,
-                    width_percent: 60,
-                    center_x: false,
-                    centre_text: None,
-                }],
                 explosion_lights: vec![TerrainExplosionLight {
                     x_raw: 17,
                     z_raw: 19,
@@ -170,17 +137,8 @@ impl DisplayFixture {
                     z_raw: -19,
                     radius_raw: 500,
                 }],
-                presentation: Some(GameplayWorldPresentation {
-                    shield: Some(v2k_game::player_shield::PlayerShieldFrame {
-                        spin_raw: 0x1234,
-                        retail_tick: 123,
-                        damage_flash_level: 3,
-                    }),
-                    particles,
-                }),
             },
             projection,
-            frozen_world,
         }
     }
 
@@ -201,24 +159,14 @@ impl DisplayFixture {
     }
 
     /// Intrinsic allocations and evaluated world commands have separate custody
-    /// from layout tables. No glyph decoding or frozen-world capture may recur.
+    /// from layout tables. No glyph decoding may recur.
     fn retained_owners(&self) -> Vec<usize> {
         let cache = &self.session.cache;
         let mut addresses = vec![
             cache.level().unwrap() as *const _ as usize,
             cache.menu_ovl().unwrap() as *const _ as usize,
-            &self.frozen_world as *const _ as usize,
-            self.overlay.notifications.as_ptr() as usize,
             self.overlay.explosion_lights.as_ptr() as usize,
             self.overlay.static_explosion_lights.as_ptr() as usize,
-            self.overlay
-                .presentation
-                .as_ref()
-                .unwrap()
-                .particles
-                .particles()
-                .next()
-                .unwrap() as *const _ as usize,
         ];
         for id in cache.global_model_ids() {
             addresses.push(cache.global_model(id).unwrap() as *const _ as usize);
@@ -329,16 +277,11 @@ struct DisplaySnapshot {
 }
 
 #[v2k_test_support::retail_test]
-fn resident_display_composes_all_authored_tiers_and_retains_intrinsic_and_frozen_owners() {
+fn resident_display_composes_all_authored_tiers_and_retains_intrinsic_owners() {
     let mut fixture = DisplayFixture::new();
     let original = fixture.snapshot();
-    let notifications = fixture.overlay.notifications.clone();
     let lights = fixture.overlay.explosion_lights.clone();
     let static_lights = fixture.overlay.static_explosion_lights.clone();
-    let sprite = fixture.overlay.full_frame_sprite;
-    let presentation = fixture.overlay.presentation.as_ref().unwrap();
-    let shield = presentation.shield;
-    let particles = presentation.particles.clone();
     let intrinsic_path = fixture
         .session
         .cache
@@ -421,13 +364,8 @@ fn resident_display_composes_all_authored_tiers_and_retains_intrinsic_and_frozen
             )
         );
         assert_eq!(fixture.retained_owners(), original.retained_owners);
-        assert_eq!(fixture.overlay.notifications, notifications);
         assert_eq!(fixture.overlay.explosion_lights, lights);
         assert_eq!(fixture.overlay.static_explosion_lights, static_lights);
-        assert_eq!(fixture.overlay.full_frame_sprite, sprite);
-        let presentation = fixture.overlay.presentation.as_ref().unwrap();
-        assert_eq!(presentation.shield, shield);
-        assert_eq!(presentation.particles, particles);
         assert_eq!(
             fixture.session.cache.menu_ovl().unwrap().source_path,
             intrinsic_path

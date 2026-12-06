@@ -21,9 +21,7 @@ use network_play::{advance_network_world, NetworkWorldFrame};
 mod probe;
 use v2k_game::{launcher_preferences, session_log, setup};
 mod paused_gameplay;
-use paused_gameplay::{
-    setting_requires_paused_redraw, GameplayOverlayFrame, PausedGameplayDraw, PausedGameplayScene,
-};
+use paused_gameplay::GameplayOverlayFrame;
 #[cfg(test)]
 mod native_weapon_visual_smoke;
 #[cfg(test)]
@@ -571,35 +569,19 @@ struct WeaponBirthEnv<'a> {
     extra_lives: RetailRuntimeValue<u8>,
 }
 
-/// The world a gameplay draw reads: a frozen redraw reads shared state and
-/// births nothing, a live one may also run deaths.
-enum GameplayWorldState<'a> {
-    Frozen {
-        cache: &'a v2k_game::resource_cache::ResourceCache,
-        player_hull: &'a PlayerHull,
-    },
-    Live(WeaponBirthEnv<'a>),
-}
-
-impl GameplayWorldState<'_> {
+impl WeaponBirthEnv<'_> {
     fn cache(&self) -> &v2k_game::resource_cache::ResourceCache {
-        match self {
-            Self::Frozen { cache, .. } => cache,
-            Self::Live(env) => env.cache,
-        }
+        self.cache
     }
 
     fn player_hull(&self) -> &PlayerHull {
-        match self {
-            Self::Frozen { player_hull, .. } => player_hull,
-            Self::Live(env) => env.player_hull,
-        }
+        self.player_hull
     }
 }
 
 struct EntityWeaponPresentationFrame<'a, 'w> {
     entities: &'a mut EntityManager,
-    world: &'a mut GameplayWorldState<'w>,
+    world: &'a mut WeaponBirthEnv<'w>,
     world_fx: &'a mut WorldFx,
     actor_tasks: &'a mut SpecializedActorTaskScheduler,
     retail_tick: u32,
@@ -707,27 +689,21 @@ fn publish_player_shots(
                     // The tail of 4104B0: construct, register, cull, then
                     // the caller's particles.
                     if kind == EntityWeaponKind::ProximityMine {
-                        match &mut *frame.world {
-                            GameplayWorldState::Live(env) => {
-                                if let Err(block) = v2k_game::class49_terminal::cull_proximity_mines(
-                                    v2k_game::class49_terminal::ProximityMineCapFrame {
-                                        entities: frame.entities,
-                                        resources: env.cache,
-                                        world_fx: frame.world_fx,
-                                        static_damage: env.static_damage,
-                                        notifications: env.notifications,
-                                        retail_tick: frame.retail_tick,
-                                        scheduler: frame.actor_tasks,
-                                        player_hull: env.player_hull,
-                                        extra_lives: env.extra_lives,
-                                    },
-                                ) {
-                                    eprintln!("Proximity mine cull stopped: {block:?}");
-                                }
-                            }
-                            GameplayWorldState::Frozen { .. } => {
-                                eprintln!("Proximity mine cull skipped: frozen draw")
-                            }
+                        let env = &mut *frame.world;
+                        if let Err(block) = v2k_game::class49_terminal::cull_proximity_mines(
+                            v2k_game::class49_terminal::ProximityMineCapFrame {
+                                entities: frame.entities,
+                                resources: env.cache,
+                                world_fx: frame.world_fx,
+                                static_damage: env.static_damage,
+                                notifications: env.notifications,
+                                retail_tick: frame.retail_tick,
+                                scheduler: frame.actor_tasks,
+                                player_hull: env.player_hull,
+                                extra_lives: env.extra_lives,
+                            },
+                        ) {
+                            eprintln!("Proximity mine cull stopped: {block:?}");
                         }
                     }
                 }
@@ -3150,11 +3126,8 @@ fn run_game(
     // Exact process-global 50-Hz clock (`DAT_004FED60`). Active engine states
     // advance it once per frame; loading, the AVI and gameplay pause freeze it.
     let mut retail_clock = RetailTickClock::new();
-    // Reuse the frozen raster on ordinary pause frames. Display changes redraw
-    // isolated world owners and retained overlays, then replace that raster.
+    // The world each paused pass draws, under the menu.
     let mut paused_world_frame: Option<CapturedFrame> = None;
-    let mut paused_gameplay_scene: Option<PausedGameplayScene> = None;
-    let mut paused_world_redraw_pending = false;
     let mut gameplay_overlay_frame = GameplayOverlayFrame::default();
     // Test runs: frames completed so far, and the last one's delta.
     let mut frames_done = 0u64;
@@ -3748,6 +3721,70 @@ fn run_game(
                 world_fx.process_pending();
             }};
         }
+        // 4D07A8, the exit leg's draw list: the world live, with the
+        // frame's time and random words (the infection refill included),
+        // under Klaus's closing morph and the exit's flash sequence.
+        macro_rules! draw_closing_leg_world {
+            ($em:expr, $shell:expr) => {{
+                // The world stays drawn under the closing morph. Klaus is
+                // queued geometry: the exit's flash sequence (key zero)
+                // sorts before his group (-2561), so he covers it.
+                let prepared_full_frame_sprite = prepare_full_frame_sprite_command(
+                    &*renderer,
+                    &session.cache,
+                    &mut main_base_level_abort.outer_frame_sequence,
+                );
+                draw_gameplay_world(
+                    &mut *renderer,
+                    GameplayWorldFrame {
+                        state: WeaponBirthEnv {
+                            cache: &mut session.cache,
+                            static_damage: &mut static_damage,
+                            notifications: &mut gameplay_notifications,
+                            player_hull: &mut player_hull,
+                            extra_lives: RetailRuntimeValue::Known(
+                                player_campaign_progress.extra_lives(),
+                            ),
+                        },
+                        face_colors: &face_colors,
+                        em: $em,
+                        camera: &camera,
+                        camera_mode: GameplayWorldCameraMode::RetailChase,
+                        native_viewport: intro_camera.native_viewport(),
+                        world_projection: Some(world_projection),
+                        sky: sky_background.as_ref(),
+                        terrain_frames: terrain_frames.as_ref(),
+                        terrain_lights: &mut terrain_lights,
+                        world_fx: &mut world_fx,
+                        explosion_lights: &[],
+                        static_explosion_lights: &[],
+                        abort_frame: main_base_level_abort.submitted_frame_request(),
+                        specialized_actor_tasks: &mut specialized_actor_tasks,
+                        pending_player_shots: &mut pending_player_shots,
+                        mind_control_lock: &mut mind_control_lock,
+                        mind_ball: mind_ball.as_ref(),
+                        mind_ball_spin: &mut mind_ball_spin,
+                        frame_us: elapsed_micros,
+                        entity_weapon_error_reported: &mut native_entity_weapon_error_reported,
+                        player_craft: &player_craft,
+                        player_shield: &mut player_shield,
+                        player_death: &player_death,
+                        player_model_id,
+                        retail_tick,
+                        elapsed_micros,
+                        frame_time_word: retail_frame_time_word,
+                        targetter: GameplayWorldTargetter {
+                            runtime: &mut targetter,
+                            enabled: config.targetter,
+                        },
+                        klaus: Some($shell),
+                    },
+                );
+                if let Some(command) = prepared_full_frame_sprite.as_ref() {
+                    draw_prepared_full_frame_sprite_command(renderer.as_mut(), command);
+                }
+            }};
+        }
         // Klaus alone on the progress map or its save menu: FUN_00453570's
         // view setup over the eye ED10 last gave the proxy, then
         // FUN_00453760's draw.
@@ -3836,7 +3873,7 @@ fn run_game(
                 draw_gameplay_world(
                     &mut *renderer,
                     GameplayWorldFrame {
-                        state: GameplayWorldState::Live(WeaponBirthEnv {
+                        state: WeaponBirthEnv {
                             cache: &mut session.cache,
                             static_damage: &mut static_damage,
                             notifications: &mut gameplay_notifications,
@@ -3844,7 +3881,7 @@ fn run_game(
                             extra_lives: RetailRuntimeValue::Known(
                                 player_campaign_progress.extra_lives(),
                             ),
-                        }),
+                        },
                         face_colors: &face_colors,
                         em,
                         camera: &camera,
@@ -3866,8 +3903,7 @@ fn run_game(
                         frame_us: 0,
                         entity_weapon_error_reported: &mut native_entity_weapon_error_reported,
                         player_craft: &player_craft,
-                        player_shield: GameplayWorldShield::Live(&mut player_shield),
-                        particles: GameplayWorldParticles::Live,
+                        player_shield: &mut player_shield,
                         player_death: &player_death,
                         player_model_id,
                         retail_tick,
@@ -4113,8 +4149,6 @@ fn run_game(
                 let elapsed_micros = (elapsed_micros
                     + std::mem::take(&mut frontend_card_carry_micros))
                 .min(RETAIL_FRAME_DELTA_MAX_US);
-                let mut redraw_paused_world =
-                    std::mem::take(&mut paused_world_redraw_pending) && menu_is_paused;
                 // FUN_0042B230's last card callback (FUN_0042D620, awaited by
                 // FUN_0042D830) precedes the first frontend frame: the 50-Hz
                 // clock, a Klaus visit, then his card over the last frame.
@@ -4245,7 +4279,6 @@ fn run_game(
                         GameEvent::Resize(w, h) => {
                             renderer.resize(*w, *h);
                             world_projection.apply_to(&mut camera, renderer.viewport_size());
-                            redraw_paused_world |= menu_is_paused;
                         }
                         // The address prompt stands in for DirectPlay's dialog,
                         // which types what the layout produces.
@@ -4557,8 +4590,6 @@ fn run_game(
                             .play_global_sound(id as usize);
                         }
                         ShellEvent::SettingChanged(id, v) => {
-                            redraw_paused_world |=
-                                menu_is_paused && setting_requires_paused_redraw(id);
                             apply_menu_setting!(shell, id, v);
                         }
                         // MenuShell consumes StartGame and runs the verified
@@ -5025,6 +5056,7 @@ fn run_game(
                     }
                 }
                 let mut save_menu_switched = false;
+                let mut resume_switched = false;
                 let save_menu_klaus = menu_is_paused
                     && campaign_map
                         .as_ref()
@@ -5088,9 +5120,11 @@ fn run_game(
                     if let Some(ShellEvent::ResumeGame) = shell.take_switch_away_event() {
                         // The 0x7000 fly-out has reached PAUSE_FULL's
                         // switch-away boundary. Schedule the live world for
-                        // the next loop, after this final frozen-underlay frame
-                        // has been presented. Keys still down stay down
-                        // (0x471DE0 marks their records active).
+                        // the next loop; this pass draws no world, as the
+                        // mode switch skips its draw chain (FUN_004942E0).
+                        // Keys still down stay down (0x471DE0 marks their
+                        // records active).
+                        resume_switched = true;
                         mouse_buttons_down.clear();
                         next_state = Some(match world_complete_results.continue_progress_map() {
                             Some(route) => GameState::Loading {
@@ -5116,35 +5150,39 @@ fn run_game(
                 let begin_intro = shell.take_transition_ready();
                 if save_menu_switched {
                 } else if menu_is_paused {
-                    // The pause list still draws the world's HUD each pass:
-                    // 44B000's markers draw their coverage words (0x44B071)
-                    // again, after the menu's input, so uncovered blips
-                    // keep flickering over the frozen world.
-                    if !save_menu_klaus
-                        && config.hud
-                        && has_player
-                        && player_hull.health_raw > 0
-                        && !world_complete_results.replaces_ingame_hud()
-                    {
-                        if let (Some(radar), Some(terrain), Some(em)) = (
-                            gameplay_radar.as_ref(),
-                            session.cache.level_terrain_radar(),
-                            entity_manager.as_ref(),
-                        ) {
-                            gameplay_overlay_frame.radar =
-                                radar.hud_frame(terrain, em, retail_tick, &mut || {
-                                    world_fx.next_shared_retail_random_u16()
-                                });
-                            redraw_paused_world = true;
-                        }
-                    }
-                    if redraw_paused_world && !save_menu_klaus {
-                        if let Some(paused) = &paused_gameplay_scene {
-                            paused.redraw(
-                                renderer.as_mut(),
-                                PausedGameplayDraw {
-                                    cache: &session.cache,
-                                    colors: &face_colors,
+                    // The pause list (0x4D0768) is the play list without
+                    // 453AA0's sounds and 452CB0's captions, after 44FE20's
+                    // frame time: each pass draws the world live, so model
+                    // jitter (40A980), the infection motion (433530) and its
+                    // refill, the particle gate and the static objects' and
+                    // weather's births draw their words as in play, then
+                    // 4539D0's HUD, whose radar markers (44B000) draw their
+                    // coverage words (0x44B071). Only the tick stays still.
+                    if !save_menu_klaus && !resume_switched {
+                        if let Some(em) = entity_manager.as_mut() {
+                            let sprite = prepare_full_frame_sprite_command(
+                                &*renderer,
+                                &session.cache,
+                                &mut main_base_level_abort.outer_frame_sequence,
+                            );
+                            let explosion_lights =
+                                std::mem::take(&mut gameplay_overlay_frame.explosion_lights);
+                            let static_explosion_lights =
+                                std::mem::take(&mut gameplay_overlay_frame.static_explosion_lights);
+                            draw_gameplay_world(
+                                &mut *renderer,
+                                GameplayWorldFrame {
+                                    state: WeaponBirthEnv {
+                                        cache: &mut session.cache,
+                                        static_damage: &mut static_damage,
+                                        notifications: &mut gameplay_notifications,
+                                        player_hull: &mut player_hull,
+                                        extra_lives: RetailRuntimeValue::Known(
+                                            player_campaign_progress.extra_lives(),
+                                        ),
+                                    },
+                                    face_colors: &face_colors,
+                                    em,
                                     camera: &camera,
                                     camera_mode: if chase_mode {
                                         GameplayWorldCameraMode::RetailChase
@@ -5156,21 +5194,74 @@ fn run_game(
                                     } else {
                                         None
                                     },
-                                    projection: world_projection,
+                                    world_projection: Some(world_projection),
                                     sky: sky_background.as_ref(),
                                     terrain_frames: terrain_frames.as_ref(),
+                                    terrain_lights: &mut terrain_lights,
+                                    world_fx: &mut world_fx,
+                                    explosion_lights: &explosion_lights,
+                                    static_explosion_lights: &static_explosion_lights,
                                     abort_frame: main_base_level_abort.submitted_frame_request(),
-                                    craft: &player_craft,
-                                    hull: &player_hull,
-                                    death: &player_death,
+                                    specialized_actor_tasks: &mut specialized_actor_tasks,
+                                    pending_player_shots: &mut pending_player_shots,
+                                    mind_control_lock: &mut mind_control_lock,
+                                    mind_ball: mind_ball.as_ref(),
+                                    mind_ball_spin: &mut mind_ball_spin,
+                                    frame_us: elapsed_micros,
+                                    entity_weapon_error_reported:
+                                        &mut native_entity_weapon_error_reported,
+                                    player_craft: &player_craft,
+                                    player_shield: &mut player_shield,
+                                    player_death: &player_death,
                                     player_model_id,
-                                    targetter_enabled: config.targetter,
-                                    overlay: &gameplay_overlay_frame,
-                                    hud_resources: gameplay_hud_resources.as_ref(),
-                                    fonts: menu_fonts.as_ref(),
-                                    handoff: post_intro_world_cover.as_ref(),
+                                    retail_tick,
+                                    elapsed_micros,
+                                    frame_time_word: retail_frame_time_word,
+                                    targetter: GameplayWorldTargetter {
+                                        runtime: &mut targetter,
+                                        enabled: config.targetter,
+                                    },
+                                    klaus: post_intro_world_cover.as_ref(),
                                 },
                             );
+                            gameplay_overlay_frame.explosion_lights = explosion_lights;
+                            gameplay_overlay_frame.static_explosion_lights =
+                                static_explosion_lights;
+                            if let Some(command) = sprite.as_ref() {
+                                draw_prepared_full_frame_sprite_command(&mut *renderer, command);
+                            }
+                            if config.hud
+                                && has_player
+                                && player_hull.health_raw > 0
+                                && !world_complete_results.replaces_ingame_hud()
+                            {
+                                if let (Some(radar), Some(terrain)) =
+                                    (gameplay_radar.as_ref(), session.cache.level_terrain_radar())
+                                {
+                                    gameplay_overlay_frame.radar =
+                                        radar.hud_frame(terrain, &*em, retail_tick, &mut || {
+                                            world_fx.next_shared_retail_random_u16()
+                                        });
+                                }
+                            }
+                            if let Some(radar) = &gameplay_overlay_frame.radar {
+                                draw_gameplay_radar(&mut *renderer, radar);
+                            }
+                            // The HUD's inputs and its bar clock (44FFA0's)
+                            // hold under the pause, so the pause's own frame
+                            // is the one 4292B0 would draw again.
+                            if let (Some(resources), Some(hud)) =
+                                (gameplay_hud_resources.as_ref(), &gameplay_overlay_frame.hud)
+                            {
+                                draw_gameplay_hud(
+                                    &mut *renderer,
+                                    &session.cache,
+                                    &face_colors,
+                                    resources,
+                                    hud,
+                                    menu_fonts.as_ref().map(|fonts| &fonts.normal),
+                                );
+                            }
                             paused_world_frame =
                                 renderer.capture_frame(FrameCaptureSource::CurrentScene);
                         }
@@ -5379,7 +5470,6 @@ fn run_game(
                     }
                     if menu_is_paused {
                         paused_world_frame = None;
-                        paused_gameplay_scene = None;
                     }
                     state = ns;
                 }
@@ -7691,52 +7781,7 @@ fn run_game(
                     .as_mut()
                     .expect("closing leg world entity manager");
                 if !leg_done {
-                    // The world stays drawn under the closing morph. Klaus is
-                    // queued geometry: the exit's flash sequence (key zero)
-                    // sorts before his group (-2561), so he covers it.
-                    let prepared_full_frame_sprite = prepare_full_frame_sprite_command(
-                        &*renderer,
-                        &session.cache,
-                        &mut main_base_level_abort.outer_frame_sequence,
-                    );
-                    let overlay = GameplayOverlayFrame::default();
-                    PausedGameplayScene::capture(
-                        v2k_game::frozen_world_presentation::FrozenWorldPresentationSource {
-                            entities: em,
-                            world_fx: &world_fx,
-                            specialized_actor_tasks: &specialized_actor_tasks,
-                        },
-                        targetter,
-                        mind_control_lock.clone(),
-                        (mind_ball, mind_ball_spin),
-                        retail_tick,
-                    )
-                    .redraw(
-                        renderer.as_mut(),
-                        PausedGameplayDraw {
-                            cache: &session.cache,
-                            colors: &face_colors,
-                            camera: &camera,
-                            camera_mode: GameplayWorldCameraMode::RetailChase,
-                            native_viewport: intro_camera.native_viewport(),
-                            projection: world_projection,
-                            sky: sky_background.as_ref(),
-                            terrain_frames: terrain_frames.as_ref(),
-                            abort_frame: main_base_level_abort.submitted_frame_request(),
-                            craft: &player_craft,
-                            hull: &player_hull,
-                            death: &player_death,
-                            player_model_id,
-                            targetter_enabled: config.targetter,
-                            overlay: &overlay,
-                            hud_resources: None,
-                            fonts: None,
-                            handoff: Some(shell),
-                        },
-                    );
-                    if let Some(command) = prepared_full_frame_sprite.as_ref() {
-                        draw_prepared_full_frame_sprite_command(renderer.as_mut(), command);
-                    }
+                    draw_closing_leg_world!(&mut *em, &*shell);
                 }
                 play_world_audio(
                     WorldAudioFrame {
@@ -7841,14 +7886,11 @@ fn run_game(
                 // integrators), keyed to the RE'd reader/integrator anchors.
 
                 // Apply window geometry before a same-batch Escape can suspend
-                // gameplay. Invalidate its underlay as well: an FBO resize can
-                // discard the old image before pause captures it.
-                let mut resized_before_pause = false;
+                // gameplay; the next paused pass draws the world afresh.
                 for event in &events {
                     if let GameEvent::Resize(w, h) = event {
                         renderer.resize(*w, *h);
                         world_projection.apply_to(&mut camera, renderer.viewport_size());
-                        resized_before_pause = true;
                     }
                 }
 
@@ -8777,17 +8819,6 @@ fn run_game(
                         }
                         mouse_buttons_down.clear();
                         paused_world_frame = renderer.capture_frame($world);
-                        paused_world_redraw_pending =
-                            resized_before_pause || pad_notice.on_screen();
-                        paused_gameplay_scene = entity_manager.as_ref().map(|entities| {
-                            PausedGameplayScene::capture(
-                                v2k_game::frozen_world_presentation::FrozenWorldPresentationSource {
-                                    entities, world_fx: &world_fx,
-                                    specialized_actor_tasks: &specialized_actor_tasks,
-                                },
-                                targetter, mind_control_lock.clone(), (mind_ball, mind_ball_spin), retail_tick,
-                            )
-                        });
                         let mut shell = if kind == GameplayInterruption::Suspend {
                             MenuShell::new_suspended(
                                 &ctx,
@@ -13568,6 +13599,28 @@ fn run_game(
                     // +28C dispatches at the end of this one.
                     if matches!(route, CampaignTransition::CheatSkip(_)) {
                         enter_closing_leg!(ClosingSceneDestination::ProgressMap(route));
+                        // 456680 installs the leg at once, so this pass
+                        // already draws the leg's list: the world, no HUD
+                        // (the lab's infection motion advances on it).
+                        let em = entity_manager.as_mut().expect("closing leg world");
+                        if let GameState::ClosingSceneLeg { shell, .. } = &state {
+                            draw_closing_leg_world!(&mut *em, shell);
+                        }
+                        play_world_audio(
+                            WorldAudioFrame {
+                                cache: &session.cache,
+                                entities: em,
+                                camera: &camera,
+                                elapsed_micros,
+                                positional_masked: window_suspended
+                                    || pause_sound_masked
+                                    || !config.sound_enabled,
+                            },
+                            &mut world_fx,
+                            &mut sound_manager,
+                            &mut entity_positional_audio,
+                        );
+                        renderer.present();
                         continue 'main_loop;
                     }
                     // The rest of this pass runs and draws as any other
@@ -13740,17 +13793,14 @@ fn run_game(
                 }
 
                 gameplay_overlay_frame = GameplayOverlayFrame {
-                    full_frame_sprite: prepared_full_frame_sprite
-                        .as_ref()
-                        .map(|command| command.frame),
                     explosion_lights: base_factory_explosion_lights.clone(),
                     static_explosion_lights: static_damage_explosion_lights.clone(),
                     ..Default::default()
                 };
-                gameplay_overlay_frame.presentation = Some(draw_gameplay_world(
+                draw_gameplay_world(
                     &mut *renderer,
                     GameplayWorldFrame {
-                        state: GameplayWorldState::Live(WeaponBirthEnv {
+                        state: WeaponBirthEnv {
                             cache: &mut session.cache,
                             static_damage: &mut static_damage,
                             notifications: &mut gameplay_notifications,
@@ -13758,7 +13808,7 @@ fn run_game(
                             extra_lives: RetailRuntimeValue::Known(
                                 player_campaign_progress.extra_lives(),
                             ),
-                        }),
+                        },
                         face_colors: &face_colors,
                         em,
                         camera: &camera,
@@ -13788,8 +13838,7 @@ fn run_game(
                         frame_us: elapsed_micros,
                         entity_weapon_error_reported: &mut native_entity_weapon_error_reported,
                         player_craft: &player_craft,
-                        player_shield: GameplayWorldShield::Live(&mut player_shield),
-                        particles: GameplayWorldParticles::Live,
+                        player_shield: &mut player_shield,
                         player_death: &player_death,
                         player_model_id,
                         retail_tick,
@@ -13801,7 +13850,7 @@ fn run_game(
                         },
                         klaus: post_intro_world_cover.as_ref(),
                     },
-                ));
+                );
 
                 if let (Some(net), Some(fonts)) = (network_game.as_ref(), menu_fonts.as_ref()) {
                     network_play::draw_name_tags(&mut *renderer, fonts, &camera, em, net);
@@ -13995,9 +14044,6 @@ fn run_game(
                                 &notification_presentation.lines,
                                 GameplayTextContext::WorldOverlay,
                             );
-                            gameplay_overlay_frame
-                                .notifications
-                                .extend(notification_presentation.lines);
                             if let Some(net) = network_game.as_mut() {
                                 network_play::draw_network_hud(
                                     &mut *renderer,
@@ -14033,9 +14079,6 @@ fn run_game(
                                 &results_presentation.lines,
                                 GameplayTextContext::WorldOverlay,
                             );
-                            gameplay_overlay_frame
-                                .notifications
-                                .extend(results_presentation.lines);
                         }
                     }
                 }
@@ -14550,23 +14593,8 @@ enum GameplayWorldCameraMode {
     Free,
 }
 
-enum GameplayWorldShield<'a> {
-    Live(&'a mut v2k_game::player_shield::PlayerShieldPresentation),
-    Frozen(Option<v2k_game::player_shield::PlayerShieldFrame>),
-}
-
-enum GameplayWorldParticles<'a> {
-    Live,
-    Frozen(&'a ParticlePresentationFrame),
-}
-
-struct GameplayWorldPresentation {
-    shield: Option<v2k_game::player_shield::PlayerShieldFrame>,
-    particles: ParticlePresentationFrame,
-}
-
 struct GameplayWorldFrame<'a> {
-    state: GameplayWorldState<'a>,
+    state: WeaponBirthEnv<'a>,
     face_colors: &'a v2k_game::model_color::ModelMaterialCache,
     em: &'a mut v2k_game::entity::EntityManager,
     camera: &'a Camera,
@@ -14588,8 +14616,7 @@ struct GameplayWorldFrame<'a> {
     frame_us: u32,
     entity_weapon_error_reported: &'a mut bool,
     player_craft: &'a PlayerCraft,
-    player_shield: GameplayWorldShield<'a>,
-    particles: GameplayWorldParticles<'a>,
+    player_shield: &'a mut v2k_game::player_shield::PlayerShieldPresentation,
     player_death: &'a PlayerDeathLifecycle,
     player_model_id: Option<usize>,
     retail_tick: u32,
@@ -14663,10 +14690,7 @@ fn report_actor_emitter_boundary(
     }
 }
 
-fn draw_gameplay_world(
-    renderer: &mut dyn v2k_render::Renderer,
-    frame: GameplayWorldFrame<'_>,
-) -> GameplayWorldPresentation {
+fn draw_gameplay_world(renderer: &mut dyn v2k_render::Renderer, frame: GameplayWorldFrame<'_>) {
     let GameplayWorldFrame {
         mut state,
         face_colors,
@@ -14691,7 +14715,6 @@ fn draw_gameplay_world(
         entity_weapon_error_reported,
         player_craft,
         player_shield,
-        particles,
         player_death,
         player_model_id,
         retail_tick,
@@ -14702,7 +14725,6 @@ fn draw_gameplay_world(
     } = frame;
     let cache = state.cache();
 
-    let mut presented_shield = None;
     // Render
     let fog_color = cache
         .fog_gradient()
@@ -14915,17 +14937,14 @@ fn draw_gameplay_world(
                     let cache = state.cache();
                     let player_hull = state.player_hull();
                     if resolved.is_some() {
-                        presented_shield = match player_shield
+                        let presented_shield = player_shield
                             .take()
                             .expect("one player draw per intrusive pass")
-                        {
-                            GameplayWorldShield::Live(runtime) => runtime.prepare_frame(
+                            .prepare_frame(
                                 player_hull.pre_health_damage_buffer_raw,
                                 retail_tick,
                                 &mut || world_fx.next_shared_retail_random_u16(),
-                            ),
-                            GameplayWorldShield::Frozen(frame) => frame,
-                        };
+                            );
                         if let Some(shield) = presented_shield {
                             use v2k_game::player_shield::{
                                 PLAYER_SHIELD_FIRST_SPRITE_ID, PLAYER_SHIELD_MODEL_ID,
@@ -15337,40 +15356,24 @@ fn draw_gameplay_world(
     // FUN_00453A60 runs the particle draw traversal here (FUN_0043DCB0 walks
     // the two particle list groups, FUN_0043DCD0 then FUN_0043DDC0); FUN_004536A0 then
     // draws the terrain and static objects below.
-    let live_particles = matches!(particles, GameplayWorldParticles::Live);
-    let particle_presentation = match particles {
-        GameplayWorldParticles::Live => prepare_particle_presentation(
-            renderer,
-            camera,
-            world_projection,
-            native_viewport
-                .filter(|_| matches!(camera_mode, GameplayWorldCameraMode::RetailChase))
-                .map(|viewport| (viewport, projection_effect)),
-            world_fx,
-            em,
-            // D410's far word is the view's fog far plane (0x004D0560), the
-            // world's Section-13 +0x88 cells: 0x1500 in Level 1, 0x1200 in
-            // WindyIce. Without a record the draw below reports the gap.
-            cache
-                .level_desc()
-                .map_or(INTRO2_PARTICLE_FAR_DEPTH_RAW, |descriptor| {
-                    descriptor.fog_planes_raw().far_raw
-                }),
-        ),
-        GameplayWorldParticles::Frozen(frame) => {
-            let (width, height) = renderer.viewport_size();
-            ParticlePresentation {
-                game: None,
-                shown: frame.reprojected([width, height], |particle| {
-                    project_particle_center(
-                        camera,
-                        [width, height],
-                        camera_relative(camera, particle.position),
-                    )
-                }),
-            }
-        }
-    };
+    let particle_presentation = prepare_particle_presentation(
+        renderer,
+        camera,
+        world_projection,
+        native_viewport
+            .filter(|_| matches!(camera_mode, GameplayWorldCameraMode::RetailChase))
+            .map(|viewport| (viewport, projection_effect)),
+        world_fx,
+        em,
+        // D410's far word is the view's fog far plane (0x004D0560), the
+        // world's Section-13 +0x88 cells: 0x1500 in Level 1, 0x1200 in
+        // WindyIce. Without a record the draw below reports the gap.
+        cache
+            .level_desc()
+            .map_or(INTRO2_PARTICLE_FAR_DEPTH_RAW, |descriptor| {
+                descriptor.fog_planes_raw().far_raw
+            }),
+    );
     if let Some(terrain) = cache.terrain() {
         accumulate_particle_terrain_lights(terrain_lights, terrain, &particle_presentation.shown);
     }
@@ -15447,7 +15450,6 @@ fn draw_gameplay_world(
         weather.present(
             terrain_lights,
             world_fx,
-            live_particles,
             [camera.position[0], camera.position[1], camera.position[2]]
                 .map(|component| (component * 256.0).round() as i32 as i16),
         );
@@ -15555,12 +15557,9 @@ fn draw_gameplay_world(
 
     let Some((spray_presented, on_screen)) = sprites else {
         world_fx.note_spray_presented(0);
-        return GameplayWorldPresentation {
-            shield: presented_shield,
-            particles: particle_presentation.shown,
-        };
+        return;
     };
-    if live_particles {
+    {
         world_fx.mark_particles_on_screen(&particle_presentation.on_screen(
             cache,
             face_colors,
@@ -15568,10 +15567,6 @@ fn draw_gameplay_world(
         ));
     }
     world_fx.note_spray_presented(spray_presented);
-    GameplayWorldPresentation {
-        shield: presented_shield,
-        particles: particle_presentation.shown,
-    }
 }
 
 /// Render the authored Intro2 world without exposing gameplay controls.
@@ -19191,7 +19186,7 @@ impl MenuPresentation {
         self == Self::Frontend
     }
 
-    fn uses_frozen_world(self) -> bool {
+    fn uses_paused_world(self) -> bool {
         self == Self::GameplayPause
     }
 }
@@ -19237,7 +19232,7 @@ fn render_pause_menu(
     cache: &v2k_game::resource_cache::ResourceCache,
     colors: &v2k_game::model_color::ModelMaterialCache,
     retail_tick: u32,
-    frozen_world: Option<&CapturedFrame>,
+    paused_world: Option<&CapturedFrame>,
     random: &dyn Fn() -> u16,
     notice: &pad_notice::PadNotice,
 ) {
@@ -19252,7 +19247,7 @@ fn render_pause_menu(
         None,
         retail_tick,
         MenuPresentation::GameplayPause,
-        frozen_world,
+        paused_world,
         random,
         notice,
     );
@@ -19270,7 +19265,7 @@ fn render_menu_scene(
     billboard: Option<&BillboardRenderFrame>,
     retail_tick: u32,
     presentation: MenuPresentation,
-    frozen_world: Option<&CapturedFrame>,
+    paused_world: Option<&CapturedFrame>,
     random: &dyn Fn() -> u16,
     notice: &pad_notice::PadNotice,
 ) {
@@ -19281,20 +19276,20 @@ fn render_menu_scene(
         "only the frontend presentation owns an emblem/depth-fade snapshot"
     );
 
-    if presentation.uses_frozen_world() {
+    if presentation.uses_paused_world() {
         // A display/scaling change can expose a different set of bars around
         // the active viewport. Clear the complete output first, then restore
         // the captured world into the current viewport so those bars cannot
         // inherit stale pixels from an older back buffer.
         renderer.clear(0.0, 0.0, 0.0);
-        if let Some(frame) = frozen_world {
+        if let Some(frame) = paused_world {
             renderer.draw_fullscreen(&frame.rgba, frame.width, frame.height);
         }
         renderer.clear_depth();
     }
 
     let Some(menu) = shell.render_view() else {
-        if presentation.uses_frozen_world() {
+        if presentation.uses_paused_world() {
             notice.draw(renderer, fonts);
             renderer.present();
             return;
@@ -23771,11 +23766,11 @@ mod menu_visual_tests {
     }
 
     #[test]
-    fn pause_presentation_uses_frozen_world_without_frontend_hangar_layers() {
-        assert!(MenuPresentation::GameplayPause.uses_frozen_world());
+    fn pause_presentation_uses_paused_world_without_frontend_hangar_layers() {
+        assert!(MenuPresentation::GameplayPause.uses_paused_world());
         assert!(!MenuPresentation::GameplayPause.uses_frontend_hangar());
         assert!(MenuPresentation::Frontend.uses_frontend_hangar());
-        assert!(!MenuPresentation::Frontend.uses_frozen_world());
+        assert!(!MenuPresentation::Frontend.uses_paused_world());
     }
 
     #[test]
