@@ -8360,7 +8360,8 @@ fn run_game(
                 }
 
                 // Resolve mode changes before borrowing or ticking any live
-                // world state. Escape owns only a pause shell; the entity
+                // world state, except Escape's pause, which waits for this
+                // frame's tick. Escape owns only a pause shell; the entity
                 // manager, current level cache, effects and audio remain live.
                 let mut interruption = gameplay_interruption(
                     std::mem::take(&mut return_to_frontend_pending),
@@ -8618,16 +8619,12 @@ fn run_game(
                     network_pause = None;
                     interruption = Some(GameplayInterruption::ReturnToFrontend);
                 }
-                match interruption {
-                    Some(GameplayInterruption::QuitApplication) => break 'main_loop,
-                    Some(GameplayInterruption::ReturnToFrontend) => {
-                        state = GameState::ReturningToFrontend;
-                        continue;
-                    }
-                    Some(kind @ (GameplayInterruption::Pause | GameplayInterruption::Suspend)) => {
-                        // The pause mode's entry (FUN_00451420) and the
-                        // suspended mode's (FUN_00451390) pause the CD track
-                        // (FUN_00456AC0).
+                // The pause mode's entry (FUN_00451420) or the suspended mode's
+                // (FUN_00451390), both pausing the CD track (FUN_00456AC0);
+                // `$world` is the frame the menu draws over.
+                macro_rules! enter_pause {
+                    ($kind:expr, $world:expr) => {{
+                        let kind: GameplayInterruption = $kind;
                         music_held = true;
                         if let Some(ref mp) = music_player {
                             mp.pause();
@@ -8687,7 +8684,7 @@ fn run_game(
                             keys_down.clear();
                         }
                         mouse_buttons_down.clear();
-                        paused_world_frame = renderer.capture_frame(FrameCaptureSource::Presented);
+                        paused_world_frame = renderer.capture_frame($world);
                         paused_world_redraw_pending =
                             resized_before_pause || pad_notice.on_screen();
                         paused_gameplay_scene = entity_manager.as_ref().map(|entities| {
@@ -8711,8 +8708,39 @@ fn run_game(
                             )
                         };
                         shell.engine.apply_cheat_enables(session_cheats);
+                        shell
+                    }};
+                }
+                // 455D60's Escape or P takes effect after this frame's tick:
+                // the pass still ticks, then draws through the pause list
+                // (0x4D0768), which has no 453AA0 sounds or 452CB0 captions.
+                let pause_after_tick = interruption == Some(GameplayInterruption::Pause);
+                match interruption {
+                    Some(GameplayInterruption::QuitApplication) => break 'main_loop,
+                    Some(GameplayInterruption::ReturnToFrontend) => {
+                        state = GameState::ReturningToFrontend;
+                        continue;
+                    }
+                    Some(GameplayInterruption::Suspend) => {
+                        let shell = enter_pause!(
+                            GameplayInterruption::Suspend,
+                            FrameCaptureSource::Presented
+                        );
                         state = GameState::Paused { shell };
                         continue;
+                    }
+                    Some(GameplayInterruption::Pause) => {
+                        // FUN_0044F600's event 5 hands the keys after the
+                        // pause key to the menu's table.
+                        if let Some(at) = events.iter().position(|event| {
+                            matches!(event, GameEvent::KeyDown(Keycode::Escape | Keycode::P))
+                        }) {
+                            let mut index = 0;
+                            events.retain(|event| {
+                                index += 1;
+                                index <= at + 1 || !is_player_input(event)
+                            });
+                        }
                     }
                     None => {}
                 }
@@ -13598,9 +13626,10 @@ fn run_game(
 
                 // Overlay 51's completion descriptor replaces the in-game HUD
                 // chain. World, water, and particles still draw underneath.
-                // The network pause's draw list (0x4D0768) has no FUN_00453AA0:
-                // the world's sounds wait for the resume.
-                if network_pause.is_none() {
+                // The pause's draw list (0x4D0768) has no FUN_00453AA0: the
+                // world's sounds wait for the resume.
+                let pause_draw_list = network_pause.is_some() || pause_after_tick;
+                if !pause_draw_list {
                     play_world_audio(
                         WorldAudioFrame {
                             cache: &session.cache,
@@ -13702,8 +13731,8 @@ fn run_game(
                             .play_global_sound(v2k_game::menu_engine::SOUND_BG_RUMBLE as usize);
                         }
                     }
-                    // The network pause's draw list has no FUN_00452CB0.
-                    if network_pause.is_none() {
+                    // The pause's draw list has no FUN_00452CB0.
+                    if !pause_draw_list {
                         // FUN_00452CB0 first draws the world's arrival records
                         // (its strings up to `#`) unless its control slot is
                         // already completed. Logical 0x25 skips that test and
@@ -13782,7 +13811,7 @@ fn run_game(
                             }
                         }
                     }
-                    if world_complete_results.has_hive_statistics() {
+                    if world_complete_results.has_hive_statistics() && !pause_draw_list {
                         let results_presentation = world_complete_results
                             .presentation_with_typewriter(
                                 &mut text_typewriter_cadence,
@@ -13839,6 +13868,29 @@ fn run_game(
                             &pad_notice,
                         )
                     });
+                } else if pause_after_tick {
+                    // The Escape pass's pause list: this tick's world, then
+                    // FUN_004514A0's first menu frame over it.
+                    let shell = enter_pause!(
+                        GameplayInterruption::Pause,
+                        FrameCaptureSource::CurrentScene
+                    );
+                    world_fx.with_process_random(|random| {
+                        render_pause_menu(
+                            &mut *renderer,
+                            &shell,
+                            &system_strings,
+                            &menu_resources,
+                            menu_fonts.as_ref(),
+                            &session.cache,
+                            &face_colors,
+                            retail_tick,
+                            paused_world_frame.as_ref(),
+                            random,
+                            &pad_notice,
+                        )
+                    });
+                    state = GameState::Paused { shell };
                 } else {
                     pad_notice.draw(&mut *renderer, menu_fonts.as_ref());
                     renderer.present();

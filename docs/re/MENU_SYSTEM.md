@@ -394,6 +394,13 @@ model paints over the menu's text. Where `optionsh`'s half-additive fill
 selected row's yellow `(255,251,132)` becomes `(139,165,90)`, the green
 `(66,227,66)` becomes about `(41,153,57)`.
 
+**Opening the pause.** The pass whose Escape or P opens the pause still runs
+the play tick, then draws through `0x4D0768`: that tick's world and HUD
+without the captions (`452CB0`), with the menu's first frame over it. No tick
+runs again until the menu has flown out after Continue (lab: Escape at pass
+1100 runs tick 598 and shows that world without its caption; Return at 1200
+resumes with tick 599 at pass 1232).
+
 **Typewriter reveal** (row flag 8): each item's text truncated to
 `(strlen+1)·reveal >> 15` chars, `reveal = clamp((DCEC4_ms − idx·100)·100,
 0, 0x7FFF)` — 100 ms stagger per item, each types on over 327.67 ms, starting
