@@ -5621,13 +5621,18 @@ fn initialize_particle_water_state(
     retail_tick: u32,
 ) {
     let radius = f32::from(particle.collision_radius_raw) / 256.0;
+    // 440A60 sets +1D bit 0x10 before it classifies, so a birth always takes
+    // the terrain test, even if a draw has since cleared the bit.
+    // shortcut: a birth with no environment is classified at its first
+    // traversal, with that pass's tick and terrain; pass the birth's own
+    // environment where a wet-cell wave or a later crater could differ.
     particle.water_state = classify_particle_water(
         environment.terrain_context(),
         environment.sea_level(),
         particle.position,
         radius,
         retail_tick,
-        particle.on_screen,
+        true,
     );
     particle.step_start_water_state = particle.water_state;
     particle.water_state_initialized = true;
@@ -9133,6 +9138,33 @@ mod tests {
             );
             assert!(!particle.suppresses_impact_damage);
         }
+    }
+
+    #[test]
+    fn a_deferred_birth_keeps_the_allocators_terrain_test_after_an_off_screen_draw() {
+        // Below the sea plane over a dry cell: 440A60's terrain test says
+        // above (2); the off-screen plane test would say below (0).
+        let mut terrain = flat_terrain(0, 0);
+        terrain.header[0] = -100 << 8;
+        let context = TerrainCollisionContext {
+            terrain: &terrain,
+            terrain_objects: None,
+            ground_response_selectors: [0; 8],
+            water_response_selectors: [6; 8],
+            waves_enabled: false,
+        };
+        let mut particle = descriptor_test_particle(
+            COMMON_EXPLOSION_SCATTER_CLASS,
+            raw_position_to_world([0x1280, -400, 0x1280]),
+            [0; 3],
+            None,
+        );
+        particle.on_screen = false;
+        initialize_particle_water_state(&mut particle, ParticleEnvironment::Terrain(context), 1);
+        assert_eq!(
+            (particle.water_state, particle.step_start_water_state),
+            (2, 2)
+        );
     }
 
     #[test]

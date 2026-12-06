@@ -133,6 +133,28 @@ logical sounds, writes session `+28F = 1` / `+2BC = 0`, requests positional
 global sound `0x3E`, and finally requests `456750`'s flash sequence. See the complete
 [abort ordering](FACTORY_SYSTEM.md#reactor-mechanic).
 
+`433E30` walks every cell, X outer and Z inner. A cell whose nonzero attribute
+names a Section-9 kind other than 8 (the world's table, `4FE644[4FEC44]`, which
+Level 1 takes from another layer) gets `4337E0(x, z, 1)`: bit `0x08`, and when
+it changes the `4DC628` listeners, the radar's `44AA50` and `427760`'s crater
+and burst, whose words and particles follow. Kind 10 then draws one word and
+repeats the call `word % 6` times. Then a cell with authored light loses five
+of it (floor zero) and `44A890` redraws its radar cell, one word where the
+coverage nibble is set. In a lab run of Level 1 whose loss threshold is raised
+at pass 1450 (lab `g122-abort`), that pass draws 28,113 words: 235 burn calls
+(234 cells newly burnt) and 65,147 darkened cells. The port draws the same words in the same order; before,
+it drew 106 (no listeners, no radar, and no Section-9 table on the level layer).
+The passes after it stay in step too, to the end of the lab run (pass 1461).
+Two fixes made that so. The particles had sat in other slots since pass 873,
+where a Level 1 fish's splash was missing (see
+[FISH_RUNTIME](FISH_RUNTIME.md#terrain-and-water-contact)). And for many of
+the crater burst's class-93 particles `440A60`'s terrain test at birth stores
+"above" (`+1D` bits 2-3 = 2); the draw then clears their bit `0x10`, the next
+`440120` takes the plane test, reads them below the sea and runs the
+water-entry callback, so 38 of them take `43E4F0`'s spray (its water table
+`4FEC68` is all 6). The port had classified such a birth only at its first
+update, with whichever test the draw had left.
+
 The sweep tests each current actor in live-list order: capability `+0x64 & 0x11`
 selects `1CF90`; otherwise Type111 is excluded and state `+0x08 & 0x10001000 == 0`
 selects `10C10`. This skip mask is not the dying bit or the deferred-removal
