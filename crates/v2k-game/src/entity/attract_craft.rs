@@ -74,8 +74,6 @@ impl EntityManager {
         arrival: AttractCraftArrival,
         resources: EntityConstructionResources<'_>,
         world_fx: &mut WorldFx,
-        retail_tick: u32,
-        waves_enabled: bool,
     ) -> Result<u32, String> {
         let metadata = flyer_runtime_metadata(self, TYPE46_ENTITY_TYPE)
             .ok_or("missing type 46/51 metadata")?;
@@ -93,14 +91,13 @@ impl EntityManager {
                 objective: false,
             },
         );
-        // 104B0 classifies the body against sea and wave where it is built.
-        super::fill_constructor_surface_bits(
-            &mut entity,
-            controller.position_raw,
-            terrain,
-            retail_tick,
-            waves_enabled,
-        );
+        // 451AF0 builds the craft before 42E570 loads the world: 104B0 finds
+        // no terrain map (the lab reads a null slot at every demo's craft)
+        // and writes fully-above without a sea comparison.
+        entity
+            .collision
+            .state_flags_at_0x08
+            .overwrite(SURFACE_STATE_MASK, FULLY_ABOVE_SURFACE_STATE_BIT);
         // Not the port's player: Player Control and its keys are phase 5's.
         entity.kind = EntityKind::Unknown(TYPE46_ENTITY_TYPE);
         // 104B0's +44 for type 46.

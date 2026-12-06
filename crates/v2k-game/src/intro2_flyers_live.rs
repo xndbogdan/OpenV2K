@@ -842,30 +842,6 @@ fn apply_task_constructor_sub_a_reset(
     Ok(())
 }
 
-/// The two 06070 suffixes of ADE0's task constructors, Aim then Chase.
-fn apply_ade0_component_resets(
-    entity: &mut Entity,
-    metadata: &EntityTypeRuntimeMetadata,
-    next_random: &mut impl FnMut() -> u32,
-) -> Result<(), Intro2FlyerRuntimeBlock> {
-    let descriptor = authenticate_flyer_mover_metadata(entity.entity_type, metadata)
-        .map_err(Intro2FlyerRuntimeBlock::CommonMover)?;
-    let RetailRuntimeValue::Known(Some(mut sub_g)) = entity.sub_g_06070_runtime else {
-        return Err(Intro2FlyerRuntimeBlock::StateUnavailable);
-    };
-    for _ in 0..2 {
-        apply_task_constructor_sub_g_reset(&mut sub_g, descriptor, next_random);
-        apply_task_constructor_sub_a_reset(
-            entity.entity_type,
-            &mut entity.sub_a_propulsion_runtime,
-            next_random,
-        )
-        .map_err(|_| Intro2FlyerRuntimeBlock::StateUnavailable)?;
-    }
-    entity.sub_g_06070_runtime = RetailRuntimeValue::Known(Some(sub_g));
-    Ok(())
-}
-
 /// ACD0: clear slots 2 then 1, then `FUN_00402B10(entity, 0, 5000)`, whose
 /// 06030 runs the Sub-G 06070 branch (one RNG word) before Primary. Unlike
 /// B6C0 it does not copy the type's common axis.
@@ -1939,10 +1915,6 @@ fn tick_flyer_tasks(
     }
     // The generic owner freshly reads Secondary after Primary/C690. ADE0 may
     // replace the graph here, but the new Primary never runs twice this pass.
-    let was_pursuing = manager
-        .iter_all()
-        .find(|entity| entity.id == entity_id)
-        .is_some_and(intro2_flyer_pursuing_graph_authenticates);
     let acquisition = apply_search_attack_acquisition_live(
         manager,
         entity_id,
@@ -1954,31 +1926,8 @@ fn tick_flyer_tasks(
     if let SearchAttackLiveAcquisitionOutcome::Blocked { reason, .. } = acquisition {
         return park_flyer(owner, Intro2FlyerRuntimeBlock::Acquisition(reason));
     }
-    // shortcut: retail runs these resets for every flyer; the port applies
-    // them to the craft only until the flyers' scenarios are re-proven
-    // against the lab (docs/re/MENU_SYSTEM.md, the attract demo).
-    let craft = manager
-        .iter_all()
-        .find(|entity| entity.id == entity_id)
-        .is_some_and(|entity| entity.entity_type == TYPE46_ENTITY_TYPE);
-    if craft
-        && !was_pursuing
-        && manager
-            .iter_all()
-            .find(|entity| entity.id == entity_id)
-            .is_some_and(intro2_flyer_pursuing_graph_authenticates)
-    {
-        // ADE0's Aim (02220) and Chase (03360) constructors each end in
-        // 06030 -> 01020 -> 06070: its Sub-G branch draws a word, and a Sub-A
-        // draws another, in that order, before the same-pass Aim.
-        if let Err(reason) = apply_ade0_component_resets(
-            manager.intro2_flyer_entity_mut(entity_id).unwrap(),
-            frame.metadata,
-            &mut || next_random(world_fx),
-        ) {
-            return park_flyer(owner, reason);
-        }
-    }
+    // ADE0's Aim and Chase constructors drew 06070's Sub-G and Sub-A words
+    // inside the handoff above, once each, before the same-pass Aim.
     let mut aim = None;
     if manager
         .iter_all()

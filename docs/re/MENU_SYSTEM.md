@@ -1321,11 +1321,14 @@ restores it only when its result is below `elapsed / 500` and Sub-G `+0x3C`
 is clear, so the craft fires only while lined up on its target. Both
 corrections act only while the private record tracks a body (Chase, not
 Wander). ADE0's Aim and Chase constructors each end in `FUN_00406070`, which
-draws its Sub-G and Sub-A words before the same-pass Aim. The port runs these
-two suffixes for the craft only: the other Sub-G flyers' ADE0 still skips
-them (a known gap; with them, the wasps' synthetic Intro2 firing scenario no
-longer lines up a shot, so their flight needs re-proving against the lab
-first).
+draws its Sub-G and Sub-A words before the same-pass Aim, once per
+constructor; the port draws them in the handoff itself, as for every Sub-G
+flyer.
+
+`FUN_00451AF0` builds the craft before `FUN_0042E570` loads the world, so
+`FUN_004104B0` finds no terrain map (the lab reads a null slot at the craft's
+spawn on a cold start and again at the next demo) and marks it fully above
+the surface without comparing it with the sea.
 
 `FUN_004503C0`'s writes arm it on each visit; the first visit follows the
 first world tick, so the first Aim fires the boot weapon. The type record
@@ -1342,6 +1345,13 @@ coarse from the third tick, so its scheduler waits). They parted where
 retail's craft kills its target, at a time when the port's craft could not
 fire undrawn. Its transform-only pass (`FUN_0040A9F0` with Sub-G) now runs,
 and that comparison has not been run again.
+
+**Retail lab, row 10, cold start** (the row word written at pass 3032): the
+craft's position, velocity and state match the lab's from tick 1, its random
+words and the camera's first subject (the craft) with them; position and
+velocity stay within two raw units through tick 240. Velocity Z first differs
+by one at tick 53. At tick 241 retail's craft goes coarse (the camera's next
+pick, 4741 ms after its first), and the port's does not.
 
 A demo after a played world builds the same craft: every return to the
 frontend (`FUN_0044FEB0`) copies the boot record `DAT_004D0B30` back over the

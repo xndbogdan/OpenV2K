@@ -947,3 +947,22 @@ fn an_empty_search_puts_the_attract_craft_back_in_its_search() {
         ));
     }
 }
+
+/// Retail's lab, cold start forced to row 10 (world 24, sea 1011): the craft
+/// is built at the boot pose (19712, -500, 14848) before the world's terrain
+/// loads, and its first visit reads state `06478805`, fully above.
+#[v2k_test_support::retail_test]
+fn the_attract_craft_starts_fully_above_as_retails() {
+    use crate::entity_collision_state::{FULLY_ABOVE_SURFACE_STATE_BIT, SURFACE_STATE_MASK};
+    let (_, manager, _, craft) = attract_world(10, 24);
+    let body = manager
+        .iter_all()
+        .find(|entity| entity.id == craft)
+        .unwrap();
+    assert_eq!(
+        body.collision
+            .state_flags_at_0x08
+            .masked(SURFACE_STATE_MASK),
+        RetailRuntimeValue::Known(FULLY_ABOVE_SURFACE_STATE_BIT)
+    );
+}

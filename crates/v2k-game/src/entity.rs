@@ -5361,10 +5361,9 @@ impl EntityManager {
             manager.player_cargo_unlock_raw = restore.cargo_unlock_raw;
         }
         if native_ordinary {
-            let (retail_tick, world_fx) = fresh_initial_runtime
+            let (_, world_fx) = fresh_initial_runtime
                 .as_mut()
                 .expect("native process construction");
-            let retail_tick = *retail_tick;
             let attract = match construction_provenance {
                 LevelEntityConstructionProvenance::NativeOrdinary { attract, .. } => attract,
                 _ => None,
@@ -5375,13 +5374,7 @@ impl EntityManager {
             // in phase 4 the player is the attract row's craft.
             if let Some(arrival) = attract.and_then(|attract| attract.craft) {
                 manager
-                    .append_attract_craft(
-                        arrival,
-                        resources,
-                        world_fx,
-                        retail_tick,
-                        level_desc.raw_u32(0x84).unwrap_or(0) != 0,
-                    )
+                    .append_attract_craft(arrival, resources, world_fx)
                     .map_err(FreshNewGameEntityConstructionError::AttractCraft)?;
             } else if manager.player_id.is_none() {
                 manager.begin_common_body_attempt();
