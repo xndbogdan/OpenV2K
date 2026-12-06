@@ -569,7 +569,19 @@ mod tests {
         fixture.shared.lock().resume();
         let mut callback = callback_for(&fixture.shared);
         let mut out = [0i16; 12];
-        callback.callback(&mut out);
+        // The callback skips a pass (silence) while the decoder holds the lock; retry until it gets it.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            callback.callback(&mut out);
+            if out != [0; 12] {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "callback never got the lock"
+            );
+            thread::yield_now();
+        }
         assert_eq!(
             out,
             [101, -202, 303, -404, 101, -202, 303, -404, 101, -202, 303, -404]
