@@ -85,9 +85,23 @@ node's face-normal cache:
 
 With the valid bit set, those words are the point. With it clear, the vertex
 handler runs on "record 8", which is the first word of model 27's normal pool.
-The transform pass (`FUN_00413BE0`) evaluates no normals, so the valid byte
-is left over from earlier draws in the same stack. The port does not model
-that scratch stack, so an undrawn Type107's queued shots stay held with
+That handler then marks slots 16 and 17 valid (0x80), so the byte reads 0x80
+after every call.
+
+Normal 2 is the barrel axis. When the turret is drawn, `FUN_0046D3F0` lights it
+before the gun vertex resolves. Its shade is one of 16 light-ramp words picked
+by `(light . normal >> 19) & 15`, and the valid byte is that word's low byte.
+On world 31 the ramp runs `0x07000000, 0x0A121212, ... 0x1F808080`, then eight
+dark words. Its brightest word has bit 7 set. A drawn turret whose barrel
+points within about 29 degrees of the light therefore takes the bogus cached
+point; any other aim takes record 8.
+
+The transform pass (`FUN_00413BE0`, handler table `004D44E0`) lights no
+normals. There the valid byte is whatever last used that scratch byte: the
+previous frame's draw, or an earlier undrawn Type107's own call in the same
+pass. Every Type107 puts model 27 at the same stack depth, so that byte is
+always `004F8464`. The port does not model that scratch stack, so an undrawn
+Type107's queued shots stay held with
 `TransformPass(Pass(Emitter(UnownedSourceSlot(16))))`.
 
 `FUN_0044E770` sends methods 13, 15 and 18 through `FUN_004410B0`: method 18's
