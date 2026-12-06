@@ -1318,7 +1318,9 @@ wrapper. The host's `PlayerDeathLifecycle` owns that wrapper and begins charging
 elapsed time on the following controlled visit, before common physics. Its
 primary-weapon reset is local adapter cleanup. Dying style masks `+34/+38` are
 zero, so living controls and Sub-O fan retunes stop; `00447280` has no fan-loop stop
-call. Terrain/water `00447AF0` owns strict signed latch comparison, contact burst
+call. With slots 2 and 1 cleared, `FUN_00446640` (hull warning, low-hull plume,
+fuel) no longer runs from the death to the game over (lab `g120-death`: its last
+visit at pass 1328, the death at 1329). Terrain/water `00447AF0` owns strict signed latch comparison, contact burst
 and `rng16>>11 + tick` reseed; static `00447C90` has no burst/latch/Y1000 suffix.
 Pending replacement `00446D70`, non-null logical attachment release, nonempty cargo,
 and the capability20 post-death objective continuation report named preflight

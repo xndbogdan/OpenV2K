@@ -1260,16 +1260,21 @@ the frontend's init follows one pass later, again with no Klaus leg.
   it is the init's pass and the card is the next (lab `g120-gameover`: the
   game over at 1479, the card at 1480, the menu's entry events at 1481). The
   port runs the init on the game-over frame; its frames from 1482 are the
-  lab's within 360 pixels. Two parts of those passes are held:
-  - The rest of the game-over pass: `44FFA0` still runs the campaign
-    selector (`FUN_0042DD10`) over the world `FUN_0042E980` swept, so the
-    casualty row queues text `0xD4` and `FUN_00456960` (from `0042E074`; no
-    `0x3E`, the body is gone). Its `FUN_00433E30` draws 27,999 radar words
-    (`FUN_0044A890` for each darkened cell) and 7 from `FUN_004337E0`'s
-    subscribers; the port's terrain transform has neither.
-  - The card's pass: the frontend's presentation runs the positional mixer
-    (`FUN_0044C970`, `0044CC1C`), which starts one leftover world request
-    (a type-5 descriptor, one word); the port's teardown stops every voice.
+  lab's within 360 pixels.
+  - The rest of the game-over pass: `FUN_0042E980`'s sweep (`FUN_0042EA00`)
+    frees every body whose type word `+0x58` is not 0 or 1, and `44FFA0`
+    still runs the campaign selector (`FUN_0042DD10`) over that empty world,
+    so the casualty row queues text `0xD4` and `FUN_00456960` (from
+    `0042E074`; no `0x3E`, the body is gone). Its `FUN_00433E30` draws
+    27,999 radar words (`FUN_0044A890` for each darkened cell) and 7 from
+    `FUN_004337E0`'s subscribers (`FUN_00440950`'s queued `0x3E` requests).
+    The port's game-over frame now removes the same bodies and runs the
+    selector before the frontend init, matching the lab word for word
+    through 1479.
+  - Held: the card's pass. The frontend's presentation runs the positional
+    mixer (`FUN_0044C970`, `0044CC1C`), which starts one of those queued
+    `0x3E` requests (one word, `FUN_004958C0`); the port's teardown stops
+    every voice and its frontend has no positional mixer.
 - **Held: the demo world's stream.** The second demo's row word is drawn
   after 2,852 world ticks, so it is retail's only if every draw of the demo
   world is. From 3033 the port parts at once (the lab's idle run to 6450,
@@ -1368,13 +1373,7 @@ matches exactly through tick 242 and its velocity to one raw unit, first at
 tick 236 (Z). At tick 241 retail's craft goes coarse (the camera's next pick,
 4741 ms after its first): `FUN_00412DA0` banks its elapsed in `+6C` (20000,
 40000, 60000) and steps it with 80000, then 40000 and 20000. The port's
-coarse steps match once its swimmers run their terrain and water phases. At
-tick 242 retail frees its oldest class-45 ember (`FUN_0043EFD0`, no longer
-fully submerged); the port's embers rose 100 lower, as `FUN_00440A60` adds a
-class's Y bias (`+28`, 100 for 45 and 46) to its birth height. With that the
-random stream holds at every craft visit through tick 376 and the craft
-through tick 383. The Type62 fish drift from tick 40 (their velocity first),
-and at tick 376 one meets a Type28 one tick before retail's does.
+first coarse steps are 40000, 40000 and 80000.
 
 `FUN_00433530` advances the terrain's infection motion by the frame-time word
 `DAT_004D04E4`, not by the pass's step. The exe's data starts that word at
@@ -1390,28 +1389,10 @@ once ADE0 draws its constructor words
 ([ACTOR_TASK_PROGRAMS](ACTOR_TASK_PROGRAMS.md)). At tick 784 retail's
 method-12 bolt from tick 761 hits the chasing Type30: `FUN_00424650` aims it
 at the led point with no gravity lift, since `FUN_0044EA60` calls method 12
-straight. At the end of tick 797 retail then births one more weather flake
-(`FUN_0042DB70`'s shortfall counts fewer survivors): the port's downwash
-debris fell under the meteor scatter's gravity onto bilinear ground, where
-`FUN_004423C0` subtracts the whole gravity word `DAT_004DCEE0` and lands it on
-`FUN_0043DB60`'s ground (bilinear only while drawn last frame). With that the
-random stream holds draw for draw through tick 850, where a dying body kept
-its randomized Sub-A speed: `FUN_00404120`'s tail writes target speed 1.
-That holds through tick 1203, where the flyer family (types 14, 39, 41, 108)
-take `FUN_00411AD0`'s static contacts in an ordinary world too, a finished
-corpse keeping its style's null hooks. That holds through tick 1336, where a
-body's death scatter spared its last attacker: `FUN_00416F90` follows `+60`
-only for a body whose capability word `+64` has bit `0x40`, else the body owns
-its death. That holds through tick 1794, the campaign abort, whose terrain
-pass `FUN_00433E30` burns every cell holding an object of the active biome
-(any kind but 8) through `FUN_004337E0` and its listeners (radar, crater),
-repeats a kind-10 burn `word % 6` times, and redraws the radar pixel of each
-cell it darkens. That holds the random stream at every craft visit through
-tick 2110, where retail births one more weather flake, and the craft's motion
-through tick 2164. From tick 2155 retail's craft carries state bit
-`0x04000000`, which the port's never gets; at tick 2165 the port's craft
-turns coarse (`0x02000000` cleared) and starts waiting, where retail's stays
-detailed and moves every tick.
+straight. With that the random stream holds draw for draw through tick 799;
+at the end of tick 797 retail births one more weather flake (`FUN_0042DB70`'s
+shortfall counts fewer survivors), so the craft's next aim draw falls one
+flake later.
 
 With the people's `FUN_00411AD0` static phase and the fish's
 [terrain and water phases](FISH_RUNTIME.md#terrain-and-water-contact), the

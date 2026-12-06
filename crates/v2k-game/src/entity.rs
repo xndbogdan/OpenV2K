@@ -13327,6 +13327,20 @@ impl EntityManager {
         true
     }
 
+    /// `FUN_0044FEB0`'s world teardown `FUN_0042E980`: `FUN_0042EA00` stages
+    /// every body whose type word (`+0x58`) is not 0 or 1 (`FUN_00410B70`)
+    /// and the sweep frees them, drawing no random words, before the tick's
+    /// record selector counts the world.
+    pub fn remove_game_over_bodies(&mut self) {
+        let ids: Vec<u32> = self
+            .entities
+            .iter()
+            .filter(|entity| entity.entity_type > 1)
+            .map(|entity| entity.id)
+            .collect();
+        self.remove_live_entity_ids(&ids);
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = &Entity> {
         self.entities
             .iter()

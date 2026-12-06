@@ -9969,12 +9969,14 @@ fn run_game(
                                 // entity's type flags at +0x64 to contain bit 0. The port
                                 // enters this branch only for its authored type-46 player
                                 // (flags = 5), so a resolved frame is the corresponding
-                                // controller/entity-presence gate. It deliberately stays
-                                // true during the three-second dying dwell: retail does
-                                // not test the dying bit here and the controller remains
-                                // bound until the player allocation is removed.
-                                let controlled_player_callback_active =
-                                    frame_forces.is_some() && !possessed_at_entry;
+                                // controller/entity-presence gate. The dying constructor
+                                // (FUN_00447280) unbinds the controller's callbacks
+                                // (FUN_0040A7A0 slots 2 and 1) for its 3000 ms dwell, so
+                                // FUN_00446640 no longer runs: no warning, no plume (lab
+                                // g120-death: last visit pass 1328, the death at 1329).
+                                let controlled_player_callback_active = frame_forces.is_some()
+                                    && !possessed_at_entry
+                                    && !player_hull.dying;
                                 // FUN_00446FC0's tail: a craft (capability bit 0) under
                                 // 20000 health at entry smokes behind itself at random.
                                 if possessed_at_entry && !player_hull.dying {
@@ -13031,6 +13033,7 @@ fn run_game(
                 // FUN_00450980: the wreck's dwell ran out in its visit and the
                 // walk's sweep freed it; a spare craft, a network re-entry or
                 // the frontend follows.
+                let mut game_over = false;
                 if matches!(player_death_tick, PlayerDeathTick::ExpiredNow { .. }) {
                     // FUN_00450980 keeps the cheat word through the checkpoint
                     // and passes it to FUN_0044F830 on every expiry, the last
@@ -13264,11 +13267,11 @@ fn run_game(
                             // Expiry runs the Dying bounce style's +00, FUN_00447AC0, which
                             // advances to the next frame; its initializer removes the wreck.
                             em.remove_player_and_attached_entities();
-                            // FUN_0044FEB0 requests the frontend and FUN_004942E0 installs
-                            // it within this pass (FUN_0042B230), drawing no world; the
-                            // frontend's card is the next pass.
-                            enter_frontend_after_session!();
-                            continue 'main_loop;
+                            // FUN_0044FEB0 tears the world down and requests the
+                            // frontend; the tick goes on to the world's record
+                            // selector (DAT_004FECDC), whose census is now empty.
+                            em.remove_game_over_bodies();
+                            game_over = true;
                         }
                         PlayerDeathTick::Inactive | PlayerDeathTick::Dying { .. } => {}
                     }
@@ -13550,6 +13553,14 @@ fn run_game(
                         }
                         main_base_level_abort.finish_outer_dispatch();
                     }
+                }
+                if game_over {
+                    // FUN_004942E0 installs the frontend within this pass
+                    // (FUN_0042B230), drawing no world; the frontend's card is
+                    // the next pass. Lab g120-gameover pass 1479: the selector's
+                    // record loss aborts first (433E30's 28006 words).
+                    enter_frontend_after_session!();
+                    continue 'main_loop;
                 }
 
                 // FUN_0044FFA0 ends with the Cheats world selector's +28C: +34
