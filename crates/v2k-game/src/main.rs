@@ -14439,16 +14439,6 @@ fn draw_gameplay_world(
     // The game's root test is always the authored frame's, whatever the frame shown.
     let authored_lens = world_projection.map(WorldProjection::authored_words);
     renderer.set_native_world_viewport(native_viewport.map(|viewport| viewport.words()));
-    draw_authored_sky_model(
-        renderer,
-        cache,
-        abort_frame,
-        face_colors,
-        camera,
-        retail_tick,
-        native_viewport,
-        root_lens,
-    );
 
     // 530D0/53570 and pre-actor light writers precede 53760. Actor
     // commands capture this field; 53A60 adds particle light before terrain.
@@ -15068,76 +15058,9 @@ fn draw_gameplay_world(
     if let Some(terrain) = cache.terrain() {
         accumulate_particle_terrain_lights(terrain_lights, terrain, &particle_presentation.shown);
     }
-    // 536A0 runs the world's weather (42DB70) before terrain and statics.
-    if let Some(weather) = cache.level_desc().map(LevelWeather::from_level) {
-        weather.present(
-            terrain_lights,
-            world_fx,
-            live_particles,
-            [camera.position[0], camera.position[1], camera.position[2]]
-                .map(|component| (component * 256.0).round() as i32 as i16),
-        );
-    }
-    // F11's free camera has no retail view: the ground and sea borrow one from
-    // its pose, right only while it looks the usual way (+Z).
-    let borrowed_view = (matches!(camera_mode, GameplayWorldCameraMode::Free)
-        && renderer.fits_world_lens())
-    .then(|| {
-        let eye = camera
-            .position
-            .map(|component| (component * 256.0).round() as i32 as i16);
-        let forward = camera.forward();
-        let focus =
-            std::array::from_fn(|axis| eye[axis].wrapping_add((forward[axis] * 1024.0) as i16));
-        let view = v2k_game::chase_camera::native_viewport_from_spring_points(eye, focus);
-        let authority = v2k_game::world_projection::scene_projection_authority(
-            world_projection,
-            true,
-            true,
-            renderer.viewport_size(),
-            projection_effect,
-            true,
-        );
-        (
-            view.words(),
-            authority,
-            renderer.scene_projection_authority(),
-        )
-    });
-    let lend = |renderer: &mut dyn v2k_render::Renderer, lent: bool| {
-        if let Some((words, ground, free)) = borrowed_view {
-            renderer.set_native_world_viewport(lent.then_some(words));
-            renderer.set_scene_projection_authority(if lent { ground } else { free });
-        }
-    };
-    let static_objects =
-        emit_static_terrain_object_particles(cache, camera, camera_mode, terrain_frames, world_fx);
-    if let Some(terrain) = cache.terrain() {
-        let colors = cache.color_palettes().map(|c| c.as_slice()).unwrap_or(&[]);
-        lend(renderer, true);
-        renderer.draw_terrain(
-            terrain,
-            colors,
-            terrain_frames,
-            Some(terrain_lights),
-            elapsed_micros,
-            &mut || world_fx.next_shared_retail_random_u16(),
-        );
-        lend(renderer, false);
-    }
-
-    draw_static_terrain_objects(
-        renderer,
-        cache,
-        face_colors,
-        camera,
-        static_objects,
-        retail_tick,
-        world_fx,
-        native_viewport,
-        authored_lens,
-        root_lens,
-    );
+    // The queue breaks equal keys by allocation order, so each producer queues
+    // where retail's runs: 53760's actors, 53A60's particles, then 536A0's
+    // statics, ground and sea (42F530, 42F960, 431A40), then 53710's Targetter.
     model_submissions.flush(
         renderer,
         cache
@@ -15185,6 +15108,119 @@ fn draw_gameplay_world(
         root_lens,
     );
 
+    let sprites = match cache.level_desc() {
+        Some(descriptor) => Some(draw_world_fx(
+            renderer,
+            cache,
+            face_colors,
+            camera,
+            &particle_presentation.shown,
+            ParticleSpriteFogPlanes::gameplay(
+                descriptor.terrain_draw_depth,
+                descriptor.fog_width_cells(),
+            ),
+        )),
+        None => {
+            eprintln!("Gameplay particle draw missing authored Section13 fog planes");
+            None
+        }
+    };
+
+    // 536A0 runs the world's weather (42DB70) before terrain and statics.
+    if let Some(weather) = cache.level_desc().map(LevelWeather::from_level) {
+        weather.present(
+            terrain_lights,
+            world_fx,
+            live_particles,
+            [camera.position[0], camera.position[1], camera.position[2]]
+                .map(|component| (component * 256.0).round() as i32 as i16),
+        );
+    }
+    // F11's free camera has no retail view: the ground and sea borrow one from
+    // its pose, right only while it looks the usual way (+Z).
+    let borrowed_view = (matches!(camera_mode, GameplayWorldCameraMode::Free)
+        && renderer.fits_world_lens())
+    .then(|| {
+        let eye = camera
+            .position
+            .map(|component| (component * 256.0).round() as i32 as i16);
+        let forward = camera.forward();
+        let focus =
+            std::array::from_fn(|axis| eye[axis].wrapping_add((forward[axis] * 1024.0) as i16));
+        let view = v2k_game::chase_camera::native_viewport_from_spring_points(eye, focus);
+        let authority = v2k_game::world_projection::scene_projection_authority(
+            world_projection,
+            true,
+            true,
+            renderer.viewport_size(),
+            projection_effect,
+            true,
+        );
+        (
+            view.words(),
+            authority,
+            renderer.scene_projection_authority(),
+        )
+    });
+    let lend = |renderer: &mut dyn v2k_render::Renderer, lent: bool| {
+        if let Some((words, ground, free)) = borrowed_view {
+            renderer.set_native_world_viewport(lent.then_some(words));
+            renderer.set_scene_projection_authority(if lent { ground } else { free });
+        }
+    };
+    draw_authored_sky_model(
+        renderer,
+        cache,
+        abort_frame,
+        face_colors,
+        camera,
+        retail_tick,
+        native_viewport,
+        root_lens,
+    );
+    let static_objects =
+        emit_static_terrain_object_particles(cache, camera, camera_mode, terrain_frames, world_fx);
+    draw_static_terrain_objects(
+        renderer,
+        cache,
+        face_colors,
+        camera,
+        static_objects,
+        retail_tick,
+        world_fx,
+        native_viewport,
+        authored_lens,
+        root_lens,
+    );
+    if let Some(terrain) = cache.terrain() {
+        let colors = cache.color_palettes().map(|c| c.as_slice()).unwrap_or(&[]);
+        lend(renderer, true);
+        renderer.draw_terrain(
+            terrain,
+            colors,
+            terrain_frames,
+            Some(terrain_lights),
+            elapsed_micros,
+            &mut || world_fx.next_shared_retail_random_u16(),
+        );
+        lend(renderer, false);
+    }
+
+    // Sea: wave-displaced, per-level height from the Section 10
+    // header, marching-squares shoreline tiles blended over the
+    // scene (sort key +0x180, so it paints after the ground at the
+    // same depth). Only the levels whose sea level clears the water
+    // gate draw it.
+    if let Some(terrain) = cache.terrain() {
+        if terrain.water_enabled() {
+            lend(renderer, true);
+            renderer.draw_water(terrain, retail_tick as i32, elapsed_micros, &mut || {
+                world_fx.next_shared_retail_random_u16()
+            });
+            lend(renderer, false);
+        }
+    }
+
     // Retail FUN_00448090 -> FUN_0044CFB0: run the Targetter program's draw method.
     draw_targetter_overlay(
         renderer,
@@ -15201,41 +15237,13 @@ fn draw_gameplay_world(
         root_lens,
     );
 
-    // Sea: wave-displaced, per-level height from the Section 10
-    // header, marching-squares shoreline tiles blended over the
-    // scene (engine pass 2, sort key +0x180 — after the opaque
-    // terrain and models so submerged geometry blends underneath).
-    // Only the levels whose sea level clears the water gate draw it.
-    if let Some(terrain) = cache.terrain() {
-        if terrain.water_enabled() {
-            lend(renderer, true);
-            renderer.draw_water(terrain, retail_tick as i32, elapsed_micros, &mut || {
-                world_fx.next_shared_retail_random_u16()
-            });
-            lend(renderer, false);
-        }
-    }
-
-    let Some(descriptor) = cache.level_desc() else {
-        eprintln!("Gameplay particle draw missing authored Section13 fog planes");
+    let Some((spray_presented, on_screen)) = sprites else {
         world_fx.note_spray_presented(0);
         return GameplayWorldPresentation {
             shield: presented_shield,
             particles: particle_presentation.shown,
         };
     };
-    let particle_fog = ParticleSpriteFogPlanes::gameplay(
-        descriptor.terrain_draw_depth,
-        descriptor.fog_width_cells(),
-    );
-    let (spray_presented, on_screen) = draw_world_fx(
-        renderer,
-        cache,
-        face_colors,
-        camera,
-        &particle_presentation.shown,
-        particle_fog,
-    );
     if live_particles {
         world_fx.mark_particles_on_screen(&particle_presentation.on_screen(
             cache,
@@ -15350,18 +15358,6 @@ fn render_opening_cinematic(
     // The game's root test is always the authored frame's, whatever the frame shown.
     let authored_lens = world_projection.map(WorldProjection::authored_words);
     renderer.set_native_world_viewport(native_viewport.map(|viewport| viewport.words()));
-    if !black_card {
-        draw_authored_sky_model(
-            renderer,
-            cache,
-            None,
-            face_colors,
-            camera,
-            retail_tick,
-            native_viewport,
-            root_lens,
-        );
-    }
 
     // 530D0/53570 and pre-actor light writers precede 53760. Actor
     // commands capture this field; 53A60 adds particle light before terrain.
@@ -15673,40 +15669,9 @@ fn render_opening_cinematic(
     if let Some(terrain) = cache.terrain() {
         accumulate_particle_terrain_lights(terrain_lights, terrain, &particle_presentation.shown);
     }
-    let static_objects = emit_static_terrain_object_particles(
-        cache,
-        camera,
-        GameplayWorldCameraMode::RetailChase,
-        terrain_frames,
-        world_fx,
-    );
-    if let Some(terrain) = cache.terrain() {
-        let colors = cache
-            .color_palettes()
-            .map(|palettes| palettes.as_slice())
-            .unwrap_or(&[]);
-        renderer.draw_terrain(
-            terrain,
-            colors,
-            terrain_frames,
-            Some(terrain_lights),
-            elapsed_micros,
-            &mut || world_fx.next_shared_retail_random_u16(),
-        );
-    }
-
-    draw_static_terrain_objects(
-        renderer,
-        cache,
-        face_colors,
-        camera,
-        static_objects,
-        retail_tick,
-        world_fx,
-        native_viewport,
-        authored_lens,
-        root_lens,
-    );
+    // The queue breaks equal keys by allocation order, so each producer queues
+    // where retail's runs: 53760's actors, 53A60's particles, then 536A0's
+    // statics, ground and sea (42F530, 42F960, 431A40).
     model_submissions.flush(
         renderer,
         cache
@@ -15741,14 +15706,6 @@ fn render_opening_cinematic(
         root_lens,
     );
 
-    if let Some(terrain) = cache.terrain() {
-        if terrain.water_enabled() {
-            renderer.draw_water(terrain, retail_tick as i32, elapsed_micros, &mut || {
-                world_fx.next_shared_retail_random_u16()
-            });
-        }
-    }
-
     let (_, on_screen) = draw_world_fx(
         renderer,
         cache,
@@ -15757,6 +15714,56 @@ fn render_opening_cinematic(
         &particle_presentation.shown,
         ParticleSpriteFogPlanes::INTRO2,
     );
+
+    draw_authored_sky_model(
+        renderer,
+        cache,
+        None,
+        face_colors,
+        camera,
+        retail_tick,
+        native_viewport,
+        root_lens,
+    );
+    let static_objects = emit_static_terrain_object_particles(
+        cache,
+        camera,
+        GameplayWorldCameraMode::RetailChase,
+        terrain_frames,
+        world_fx,
+    );
+    draw_static_terrain_objects(
+        renderer,
+        cache,
+        face_colors,
+        camera,
+        static_objects,
+        retail_tick,
+        world_fx,
+        native_viewport,
+        authored_lens,
+        root_lens,
+    );
+    if let Some(terrain) = cache.terrain() {
+        let colors = cache
+            .color_palettes()
+            .map(|palettes| palettes.as_slice())
+            .unwrap_or(&[]);
+        renderer.draw_terrain(
+            terrain,
+            colors,
+            terrain_frames,
+            Some(terrain_lights),
+            elapsed_micros,
+            &mut || world_fx.next_shared_retail_random_u16(),
+        );
+        if terrain.water_enabled() {
+            renderer.draw_water(terrain, retail_tick as i32, elapsed_micros, &mut || {
+                world_fx.next_shared_retail_random_u16()
+            });
+        }
+    }
+
     world_fx.mark_particles_on_screen(&particle_presentation.on_screen(
         cache,
         face_colors,

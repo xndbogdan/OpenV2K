@@ -550,6 +550,18 @@ Flush is two stages in `bulk/game_logic.c`:
   **device fill-pointer table** (`device+0x1018..0x10C4`, set up in
   `FUN_00480D10`) — e.g. `call [eax+0x1080]` at 0x47A960.
 
+Because ties go to the lower arena address, each world producer has to
+allocate where retail's runs. The world frame (`0x004D07A8`) queues
+`FUN_00453760`'s actors (bodies, ring suffixes, shot FIFOs), then
+`FUN_00453A60`'s particle sprites and shadows, then `FUN_004536A0`'s terrain
+draw `FUN_0042F270`: the sky copies, the static objects (`FUN_0042F530`), the
+ground (`FUN_0042F960`) and the sea (`FUN_00431A40`); `FUN_00453710`'s
+Targetter follows. The lab's Intro2 pass 750 shows it: a smoke sprite and the
+nearest ground quad both carry key 1412, the sprite's record (`0x2823EEB0`)
+precedes the quad's (`0x28244BEC`), so the ground paints over the smoke along
+the screen's bottom right. The port queues in that order in Intro2 and in
+gameplay (564 differing pixels at that pass before, 7 after).
+
 **Port:** there is no z-buffer in the original. Hardware depth is not generally
 equivalent even for opaque faces: Klaus's black cover polygons are physically
 nearer than parts of his body but belong to deferred groups behind it. Ordinary

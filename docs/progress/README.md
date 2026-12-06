@@ -50,7 +50,7 @@ Where the code's references are thinnest:
 | Note | Not referenced by code | Of them, its neighbours | Referenced |
 |---|---:|---:|---:|
 | [Direct3d table](../re/DIRECT3D_TABLE.md) | 1 | 0 | 33 |
-| [Platform](../re/PLATFORM_RUNTIME.md) | 1 | 1 | 30 |
+| [Platform](../re/PLATFORM_RUNTIME.md) | 1 | 1 | 29 |
 
 ## Omitted
 
