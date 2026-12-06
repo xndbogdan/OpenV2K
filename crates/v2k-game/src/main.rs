@@ -17079,25 +17079,9 @@ fn draw_story_caption(
         fonts.virtual_w as i32,
         fonts.virtual_h as i32,
     );
-    let max_width = placement.wrap_width as f32;
-    let mut lines = Vec::<String>::new();
-    let mut line = String::new();
-    for word in text.split_whitespace() {
-        let candidate = if line.is_empty() {
-            word.to_string()
-        } else {
-            format!("{line} {word}")
-        };
-        if !line.is_empty() && font.measure(&candidate) > max_width {
-            lines.push(std::mem::take(&mut line));
-            line.push_str(word);
-        } else {
-            line = candidate;
-        }
-    }
-    if !line.is_empty() {
-        lines.push(line);
-    }
+    // FUN_00470AE0 draws every space, so the cursor's own space and a typed
+    // prefix ending in a space both move the `_` right.
+    let lines = font.wrap(text, placement.wrap_width);
 
     // The display mode's percentages, independent of the bottom-left V2000
     // emblem.
