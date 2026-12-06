@@ -42,6 +42,8 @@ struct CorpusDraw<'a> {
     sub_h_type: Option<usize>,
     /// Leave the Sub-H records cold, so every anchor is read at draw time.
     cold_sub_h: bool,
+    /// `FUN_00467410`'s child lens.
+    child_lens: Option<[i32; 6]>,
 }
 
 fn draw_corpus(cache: &ResourceCache, request: CorpusDraw<'_>) -> RecordingRenderer {
@@ -106,7 +108,8 @@ fn draw_corpus(cache: &ResourceCache, request: CorpusDraw<'_>) -> RecordingRende
                 forward: [0.0, 0.0, 1.0],
                 right: [1.0, 0.0, 0.0],
                 up: [0.0, 1.0, 0.0],
-            });
+            })
+            .with_child_lens(request.child_lens);
     if request.model_id == 41 {
         assert!(
             request.native,
@@ -301,6 +304,7 @@ fn complete_player4_keeps_the_common_hull_and_footprint_across_native_loadouts()
                         native: true,
                         sub_h_type: None,
                         cold_sub_h: false,
+                        child_lens: None,
                     },
                 );
                 verify_geometry(&draw);
@@ -431,6 +435,7 @@ fn complete_retail_native_models_preserve_body_edges_and_billboards_with_shared_
                         native: false,
                         sub_h_type,
                         cold_sub_h: false,
+                        child_lens: None,
                     },
                 );
                 let native = draw_corpus(
@@ -442,6 +447,7 @@ fn complete_retail_native_models_preserve_body_edges_and_billboards_with_shared_
                         native: true,
                         sub_h_type,
                         cold_sub_h: false,
+                        child_lens: None,
                     },
                 );
                 verify_geometry(&native);
@@ -488,6 +494,7 @@ fn cold_child_node_limbs_read_their_own_slots() {
             native: true,
             sub_h_type: Some(28),
             cold_sub_h: true,
+            child_lens: None,
         },
     );
     verify_geometry(&draw);
@@ -495,6 +502,32 @@ fn cold_child_node_limbs_read_their_own_slots() {
     let legs = crab.records.iter().filter(|record| record[0] == 14).count();
     assert_eq!(legs, 16);
     assert!(draw.bodies.iter().any(|body| body.edges.len() >= legs));
+}
+
+/// `FUN_00467410` walks no child whose sphere misses the lens (the root is
+/// its caller's test): the crab's legs live in its child `crabrotate`.
+#[v2k_test_support::retail_test]
+fn child_lens_skips_a_child_whose_sphere_misses_the_frame() {
+    let session = corpus();
+    let bodies = |child_lens| {
+        draw_corpus(
+            &session.cache,
+            CorpusDraw {
+                model_id: 31,
+                vars: &AnimVars::default(),
+                viewport: viewport(0),
+                native: true,
+                sub_h_type: Some(28),
+                cold_sub_h: true,
+                child_lens,
+            },
+        )
+        .bodies
+        .len()
+    };
+    let all = bodies(None);
+    assert_eq!(bodies(Some([512, 512, 640, 480, 320, 240])), all);
+    assert!(bodies(Some([512, 512, 640, 480, -100_000, 240])) < all);
 }
 
 #[v2k_test_support::retail_test]

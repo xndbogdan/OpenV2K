@@ -878,6 +878,7 @@ pub struct ModelTreeRenderer<'a> {
     native_edge_failures: Vec<ModelTreeNativeEdgeFailure>,
     native_vertex_failures: Vec<ModelTreeNativeVertexFailure>,
     process_random: Option<ModelTreeProcessRandom<'a>>,
+    child_lens: Option<[i32; 6]>,
 }
 
 impl<'a> ModelTreeRenderer<'a> {
@@ -916,7 +917,17 @@ impl<'a> ModelTreeRenderer<'a> {
             native_edge_failures: Vec::new(),
             native_vertex_failures: Vec::new(),
             process_random: None,
+            child_lens: None,
         }
+    }
+
+    /// `FUN_00467410`'s child test under a world view: a child whose sphere
+    /// (its attach point in VIEW, its model radius) misses the display block
+    /// `lens` is not walked. `None` (no lens, or a frame shown wider than the
+    /// authored one) walks every child.
+    pub fn with_child_lens(mut self, lens: Option<[i32; 6]>) -> Self {
+        self.child_lens = lens;
+        self
     }
 
     /// Lend the draw the process generator, for tf3 vertices.
@@ -1767,7 +1778,17 @@ impl<'a> ModelTreeRenderer<'a> {
                 self.view_pin == ViewPinMode::WorldSurface,
                 self.world_surface.map(|surface| surface.terrain()),
             );
-            if !self.external_frame.native_child_is_owned(&native_parent) {
+            let child_in_view = || {
+                let (Some(lens), Some(point), Some(child)) = (
+                    self.child_lens,
+                    self.external_frame.native_origin_view(),
+                    self.cache.global_model(child_id),
+                ) else {
+                    return true;
+                };
+                crate::game_state::native_root_in_view(point, child.radius, lens)
+            };
+            if !self.external_frame.native_child_is_owned(&native_parent) || !child_in_view() {
                 self.external_frame.end_child(native_parent);
                 continue;
             }

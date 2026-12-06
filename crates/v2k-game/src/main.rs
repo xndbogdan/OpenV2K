@@ -15042,7 +15042,8 @@ fn draw_gameplay_world(
                 &next_random,
                 camera,
             ))
-            .with_shade_shift(shade_shift);
+            .with_shade_shift(shade_shift)
+            .with_child_lens(root_lens);
             // A plain body keeps 4138F0's integer frame for its VIEW points.
             // Sub-H/M presentations below install their own frame owners.
             tree = tree.with_native_external_frame(ExternalFrameMode::Raw, native_context.clone());
@@ -15754,7 +15755,8 @@ fn render_opening_cinematic(
                 position,
                 cache.terrain(),
                 Some(terrain_lights),
-            ));
+            ))
+            .with_child_lens(root_lens);
             // A plain body at its physical pose keeps 4138F0's integer frame
             // for its VIEW points.
             tree = tree.with_native_external_frame(ExternalFrameMode::Raw, native_context.clone());

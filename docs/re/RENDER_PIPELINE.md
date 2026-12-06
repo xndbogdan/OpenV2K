@@ -486,7 +486,14 @@ It reads the active scene's logical world fog planes; menu scene entry
 suppresses inherited world planes, while explicit submission planes
 override them, with frontend raw planes converted by `/100`. Disabled fog and
 header `0x20` bypass that node's rejection. Children of admitted parents repeat
-the test using their own origin, radius and header. Intrinsic diagnostics
+the test using their own origin, radius and header. Under a world view
+(the context's view word 0 set), `FUN_00467410` also walks no child whose
+sphere misses the frame: its VIEW attach point plus its radius must pass
+`0x3F`, and its projection, with radius pixels to spare, must meet the display
+block `DAT_004FEED0`, `FUN_00465870`'s root test. A child it skips runs none
+of its callbacks, so a gun flame off the frame's edge draws no `40A980`
+words (world 31's Type107 guns from tick 794). Actor draws apply it when the
+frame shown is the authored one. Intrinsic diagnostics
 without a scene view retain their unculled inspection path. The camera and
 radius adapters still use the port's floating scene transforms.
 

@@ -275,6 +275,28 @@ impl ModelTreeExternalFrame<'_> {
         }
     }
 
+    /// The reached node's VIEW origin, when it has a native frame.
+    pub(super) fn native_origin_view(&self) -> Option<[i32; 3]> {
+        match self {
+            Self::SubM(presentation) => presentation
+                .native_frame
+                .as_ref()
+                .map(|frame| frame.origin_view_raw),
+            Self::SubH(presentation) => presentation
+                .native_context
+                .as_ref()
+                .map(|(frame, _)| frame.origin_view_raw),
+            Self::Emitter(presentation) => presentation
+                .emitter
+                .current_node_owned
+                .then(|| presentation.emitter.frame.origin_view_raw),
+            Self::NativeFixed { native_context, .. } => native_context
+                .as_ref()
+                .map(|(frame, _)| frame.origin_view_raw),
+            Self::Fixed(_) => None,
+        }
+    }
+
     pub(super) fn begin_child(
         &mut self,
         model: &v2k_formats::models::ModelEntry,
