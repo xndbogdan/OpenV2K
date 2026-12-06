@@ -1152,6 +1152,29 @@ impl ResourceCache {
         None
     }
 
+    /// `DAT_004FE63C` by global id, as `FUN_004291E0` (the HUD's and the
+    /// frontend props' colour lookup) reads it. A non-resident pack's span,
+    /// which retail never reads, stays black.
+    pub fn global_palette_pool(&self) -> Vec<PaletteEntry> {
+        let end = GLOBAL_PALETTE_LAYERS
+            .iter()
+            .filter_map(|&(level, base)| Some(base + self.system_color_palette(level)?.len()))
+            .max()
+            .unwrap_or(0);
+        (0..end)
+            .map(|id| {
+                self.global_palette_entry(id)
+                    .cloned()
+                    .unwrap_or(PaletteEntry {
+                        rgb555: 0,
+                        r: 0,
+                        g: 0,
+                        b: 0,
+                    })
+            })
+            .collect()
+    }
+
     /// Convert one system OVL's local Section-7 index into its current global
     /// palette-pool index. Returns `None` when the level is not resident or the
     /// local entry is out of range.
@@ -2653,6 +2676,17 @@ mod tests {
                 .global_palette_entry_with_source(135)
                 .map(|(level, local, entry)| (level, local, entry.rgb555)),
             Some((7, 0, 0x0700))
+        );
+        let pool = cache.global_palette_pool();
+        assert_eq!(pool.len(), 137);
+        assert_eq!(
+            [
+                pool[0].rgb555,
+                pool[2].rgb555,
+                pool[86].rgb555,
+                pool[136].rgb555
+            ],
+            [0x0200, 0, 0x0400, 0x0701]
         );
     }
 }

@@ -410,9 +410,12 @@ point. The context template (`0x004CA628`) is the frontend props'
 `+0x64`) included, so type 13 pins VIEW Y as it does there. The trophybody's
 two type-13 faces never reach the screen: two full turns in world 24 drew the
 same frames with or without them. With the spin matched (port frame = lab
-pass + 272), the port's trophy equals retail's at pass 2400 and differs on the
-red V alone at passes 2290 (35 pixels) and 2300 (73): retail draws it red, the
-port a darker gold.
+pass + 272), the port's trophy equals retail's at passes 2290, 2300 and 2400.
+The template's colour lookup (`+0x6C`, `FUN_004291E0`) reads `DAT_004FE63C`
+by global id, so the red V's colour 0 is the system master's entry 0
+(`0x3000`), not the resident world pack's. Its shade table (`+0x48`,
+`FUN_004292B0` from the list at `0x004CA5E8`) is the world's: Section 6
+exists only in system level 2.
 
 Above the original output sizes, High Native uses normal 640-tier art pixel
 metrics for this trophy's model lens before applying the shared HUD readability

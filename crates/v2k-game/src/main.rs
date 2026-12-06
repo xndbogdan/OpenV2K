@@ -17731,6 +17731,8 @@ fn draw_gameplay_hud_model(
     // Retail's high-resolution weapon branch can exceed the menu ring's
     // ordinary far plane. Widen only this foreground camera.
     lens.1.far = lens.1.far.max(depth_raw as f32 / 256.0 + 100.0);
+    // 4CA628's colour lookup (FUN_004291E0) reads the global pool by id.
+    let palette = cache.global_palette_pool();
     // 4CA628's record: the origin (0, 0, depth) and the item's rows.
     draw_identity_context_model(
         renderer,
@@ -17749,6 +17751,7 @@ fn draw_gameplay_hud_model(
             .with_near_clip(ModelNearClip::RetailFrontend)
             .with_view((&lens.1).into())
             .with_native_external_frame(ExternalFrameMode::WorldPoint([0.0; 3]), Some(pose.native))
+            .with_palette_override(&palette)
             .draw_linked(
                 global_model_id,
                 pose.orientation,
@@ -20251,6 +20254,8 @@ fn draw_prop(
     vars.dynamic[0] = (retail_tick & 0xFFFF) as i32;
     vars.dynamic[1] = fly_anim_raw as i32;
     vars.dynamic[2] = fly_anim_raw as i32;
+    // 4CB460's colour lookup (FUN_004291E0) reads the global pool by id.
+    let palette = cache.global_palette_pool();
     draw_identity_context_model(renderer, lens, point_raw, basis_q31, |renderer, pose| {
         // B410's context keeps the default slot table, whose tf13 puts VIEW Y
         // at -0x7FFF, and its record names FUN_0042A560 as the tf14 callback:
@@ -20270,6 +20275,7 @@ fn draw_prop(
             random, &lens.1,
         ))
         .with_native_external_frame(ExternalFrameMode::WorldPoint([0.0; 3]), Some(pose.native))
+        .with_palette_override(&palette)
         .draw_linked(
             model_id,
             pose.orientation,

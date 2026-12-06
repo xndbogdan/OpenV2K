@@ -1602,6 +1602,12 @@ The local menu-prop context (`FUN_0043AA40`) and ordinary world context
 [0, 1, 2, 3, 4, 5, 6, 7, 0, 0, 0, 0, 0, 0, 0, 0]
 ```
 
+The HUD context (`FUN_004292B0`, from the list at `0x004CA5E8`) builds the
+same table, and Section 6 exists only in system level 2, so every context
+shades from the same entries. Face colours are where contexts part: the HUD
+and frontend-prop templates (`0x004CA628`, `0x004CB460`) resolve a face's
+Section-7 colour through `FUN_004291E0`, `DAT_004FE63C` by global id.
+
 Their light vectors differ, and every one is a VIEW-space vector. The local
 contexts use `(0x49, 0x49, -0x49)`. The world context's vector is world
 descriptor `+0x50/+0x54/+0x58`, which `FUN_0042EA30` fills from the Section-10
