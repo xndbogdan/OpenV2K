@@ -15380,8 +15380,9 @@ pub(crate) fn apply_type9_carried_environment_raw(
 /// Type-17 Section-12 mass at `+0x04`, consumed by `FUN_0040E100`.
 pub(crate) const LEVEL_ONE_TYPE17_SELF_MASS_RAW: u16 = 100;
 
-/// E100 for an effective-8 flyer with no Sub-C and no water response:
-/// gravity, then EC60. Mode zero keeps the established drag fallback. A
+/// E100 for an effective-8 flyer: gravity, the water response when the
+/// type's Sub-C `+0x0C` byte is set (`attached_cargo_mass` is 4185C0's Sub-J
+/// sum), then EC60. Mode zero keeps the established drag fallback. A
 /// nonzero mode (E100 passes the callback delta through unchanged) reads the
 /// terrain and the post-F70 basis and moves pitch/roll without a rebuild.
 /// Every input is checked before any write.
@@ -15389,16 +15390,37 @@ pub(crate) fn apply_effective8_flyer_environment(
     entity: &mut Entity,
     physics: CommonEnvironmentPhysics,
     terrain: Option<&TerrainGrid>,
+    water_response_enabled: bool,
+    attached_cargo_mass: u32,
     elapsed_micros: u32,
 ) -> Result<(), &'static str> {
     let mut velocity = entity.velocity_raw();
+    let position = entity.position_raw();
+    let solid_or_sea_y_raw = match (water_response_enabled, terrain) {
+        (false, _) => 0,
+        (true, Some(terrain)) => common_environment_surface_raw(terrain, position[0], position[2]),
+        (true, None) => return Err("water frame"),
+    };
+    let underwater = CommonUnderwaterFrame {
+        effective_environment_flags: 8,
+        water_response_enabled,
+        position_y_raw: position[1],
+        solid_or_sea_y_raw,
+        self_mass_raw: entity.mass_raw,
+        attached_cargo_mass,
+    };
     if physics.runtime_wind_mode == 0 {
-        apply_type13_common_environment_raw(
+        apply_common_gravity_and_underwater_raw(&mut velocity, elapsed_micros, underwater);
+        apply_common_no_wind_drag_raw(
             &mut velocity,
             elapsed_micros,
+            8,
+            CommonEnvironmentPhysics {
+                runtime_wind_mode: 0,
+                drag_strength: physics.drag_strength,
+                ..CommonEnvironmentPhysics::default()
+            },
             entity.mass_raw,
-            physics.runtime_wind_mode,
-            physics.drag_strength,
         );
     } else {
         let (Some(terrain), RetailRuntimeValue::Known(basis), Some(mass)) = (
@@ -15408,18 +15430,7 @@ pub(crate) fn apply_effective8_flyer_environment(
         ) else {
             return Err("wind frame");
         };
-        apply_common_gravity_and_underwater_raw(
-            &mut velocity,
-            elapsed_micros,
-            CommonUnderwaterFrame {
-                effective_environment_flags: 8,
-                water_response_enabled: false,
-                position_y_raw: 0,
-                solid_or_sea_y_raw: 0,
-                self_mass_raw: entity.mass_raw,
-                attached_cargo_mass: 0,
-            },
-        );
+        apply_common_gravity_and_underwater_raw(&mut velocity, elapsed_micros, underwater);
         let mut angles = entity.rotation_heading_pitch_roll_raw();
         crate::common_mover::environment::apply_common_wind_drag_raw(
             &mut velocity,
@@ -15440,7 +15451,9 @@ pub(crate) fn apply_effective8_flyer_environment(
 }
 
 /// Type-13's admitted Intro2 E100 profile: live effective flags 8, no Sub-C,
-/// then mode-zero 4EC60 drag from the current level.
+/// then mode-zero 4EC60 drag from the current level. Every caller's type
+/// (16, 17, 26, 34, 47, 57, 58) has no Sub-C or a zero `+0x0C`, so E100
+/// takes no water response.
 pub(crate) fn apply_type13_common_environment_raw(
     velocity_raw: &mut [i16; 3],
     elapsed_micros: u32,
@@ -28717,6 +28730,32 @@ mod tests {
             common_environment_surface_raw(&terrain, 0x00ff, 0x02ff),
             400
         );
+    }
+
+    #[test]
+    fn effective8_flyer_water_response_follows_sub_c_and_cargo_mass() {
+        let mut terrain = flat_terrain(0);
+        terrain.header[0] = 400 << 8;
+        let run = |terrain: Option<&TerrainGrid>, water: bool, cargo: u32| {
+            let mut entity = Entity::unresolved_port_entity(1, EntityKind::Unknown(46), 46);
+            entity.mass_raw = 100;
+            entity.set_motion_raw([0x0180, 0, 0x0180], [1000, 0, -1000]);
+            apply_effective8_flyer_environment(
+                &mut entity,
+                CommonEnvironmentPhysics::default(),
+                terrain,
+                water,
+                cargo,
+                20_000,
+            )
+            .map(|()| entity.velocity_raw())
+        };
+        // Y 0 under a sea at 400 is the -400 depth of the cutoff test above.
+        assert_eq!(run(Some(&terrain), true, 50), Ok([991, 94, -990]));
+        assert_eq!(run(Some(&terrain), true, 51), Ok([991, -6, -990]));
+        assert_eq!(run(Some(&terrain), false, 51), Ok([1000, -29, -1000]));
+        assert_eq!(run(None, false, 0), Ok([1000, -29, -1000]));
+        assert_eq!(run(None, true, 0), Err("water frame"));
     }
 
     #[test]

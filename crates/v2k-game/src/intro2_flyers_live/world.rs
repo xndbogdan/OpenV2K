@@ -60,9 +60,9 @@ fn world_block(
 }
 
 /// The flyers have neither Sub-C nor Sub-J. The craft has both: under
-/// effective flags 8 and Sub-G, 01430's C/A/B tail and E100's water spring
-/// never read C, and 12DA0's `FUN_00418640` walks no Sub-J row while it
-/// carries none.
+/// effective flags 8 and Sub-G, 01430's C/A/B tail never reads C (E100's
+/// water response reads its `+0x0C`), and 12DA0's `FUN_00418640` walks no
+/// Sub-J row while it carries none.
 fn craft_c_and_j_admitted(entity: &Entity, metadata: &EntityTypeRuntimeMetadata) -> bool {
     if entity.entity_type != super::TYPE46_ENTITY_TYPE {
         return metadata.sub_c_lift_descriptor == RetailRuntimeValue::Known(None)
@@ -98,8 +98,8 @@ fn effective_flags(entity: &Entity) -> Result<u32, Intro2FlyerWorldBlock> {
         _ => return Err(Intro2FlyerWorldBlock::UnsupportedEffectiveFlags),
     };
     let flags = default & !disable;
-    // Both authored flyer types use gravity and mode-zero drag, with no
-    // terrain attitude, extra mover, Sub-C water spring or attachment route.
+    // Effective 8 alone: gravity and drag, with no terrain attitude, extra
+    // mover or attachment route. E100's water response is Sub-C's, not a flag.
     if flags != 8 {
         return Err(Intro2FlyerWorldBlock::UnsupportedEffectiveFlags);
     }
@@ -401,12 +401,19 @@ pub(super) fn tick_world(
             .state_flags_at_0x08
             .overwrite(BODY_BASIS_REBUILT_STATE_BIT, BODY_BASIS_REBUILT_STATE_BIT);
     }
-    // The shared no-SubC effective 8 profile has no type-specific constants:
-    // gravity, then 44EC60's drag, with the current wind in modes 1 and 2.
+    // E100 under effective 8: gravity, the water response when Sub-C +0C is
+    // set (the craft's is 1), then 44EC60's drag, with the current wind in
+    // modes 1 and 2.
+    let water_response_enabled = matches!(
+        metadata.sub_c_lift_descriptor,
+        RetailRuntimeValue::Known(Some(sub_c)) if sub_c.surface_mode_raw != 0
+    );
     if apply_effective8_flyer_environment(
         entity,
         physics,
         frame.resources.level_terrain(),
+        water_response_enabled,
+        attached_cargo_mass,
         callback_elapsed_us,
     )
     .is_err()

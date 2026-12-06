@@ -453,8 +453,9 @@ fn commit_suffix(
     // basis policy that DCA0/E870 latched before entering the tasks.
     preflight_suffix(entity)?;
     // Effective 8 keeps drag bit8: E100 calls EC60 with the current wind
-    // after gravity, reading the basis F70 published after the tasks.
-    apply_effective8_flyer_environment(entity, physics, terrain, frame.elapsed_micros)
+    // after gravity, reading the basis F70 published after the tasks. Type 13
+    // is admitted without Sub-C, so E100 has no water response.
+    apply_effective8_flyer_environment(entity, physics, terrain, false, 0, frame.elapsed_micros)
         .map_err(|_| Intro2Type13WorldBlock::WindFrameUnavailable)?;
     // Type 13 authors +72/+73/+74 = 0/0/0. E370 therefore takes its common
     // saturating timer decay without terrain, bubbles or lifecycle callbacks.
