@@ -750,3 +750,101 @@ fn workers_take_the_static_contact_chain_against_authored_objects() {
         world.step(7, 20_000);
     }
 }
+
+/// The same 11AD0 -> 12CF0 chain for the Type78 and Type95 people: every
+/// task slot whose task carries 02CA0 turns Sub-I a quarter and retargets
+/// X/Z with two shared words (Primary, then Secondary, then Tertiary); the
+/// hookless tasks draw nothing; a soft overlap delivers no damage.
+#[v2k_test_support::retail_test]
+fn people_take_the_static_contact_chain_against_authored_objects() {
+    use v2k_game::{
+        intro2_contacts::Intro2ContactFrame,
+        native_type86::contact::{
+            resolve_type86_family_static_contact, Type86StaticContactOutcome,
+        },
+    };
+    let private = |task: &ActorTaskRuntime| match task {
+        ActorTaskRuntime::OrdinaryType9Wander(task) => Some(task.private_state()),
+        ActorTaskRuntime::GoToJob(task) => Some(task.private_state()),
+        ActorTaskRuntime::SharedRetarget(task) => Some(task.private_state()),
+        ActorTaskRuntime::RunAway(task) => Some(task.private_state()),
+        ActorTaskRuntime::AttractAttentionTargetRoute(task) => Some(task.private_state()),
+        _ => None,
+    };
+    for (level, kind) in [(19, 78), (40, 95)] {
+        let mut world = World::load(level, false);
+        let id = world.ids(kind)[0];
+        world.adopt(true);
+        world.step(5, 100_000);
+        let terrain = world.session.cache.terrain().unwrap();
+        let spots: Vec<[i16; 3]> = (0..256usize)
+            .flat_map(|x| (0..256usize).map(move |z| (x, z)))
+            .filter(|&(x, z)| terrain.cell(x, z).unwrap().attribute != 0)
+            .map(|(x, z)| {
+                let [x, z] = [(x * 256 + 128) as u16 as i16, (z * 256 + 128) as u16 as i16];
+                [x, terrain.bilinear_height_raw(x, z), z]
+            })
+            .collect();
+        world.fx = WorldFx::new();
+        let mut expected_fx = WorldFx::new();
+        let mut applied = None;
+        for position in spots {
+            world
+                .entities
+                .entity_mut(id)
+                .unwrap()
+                .set_motion_raw(position, [0; 3]);
+            let heading = world.actor(id).heading_raw();
+            let tasks = ActorTaskSlot::IN_RETAIL_TICK_ORDER
+                .map(|slot| world.actor(id).actor_task_state(slot).copied());
+            let outcome = resolve_type86_family_static_contact(
+                &mut Intro2ContactFrame {
+                    entities: &mut world.entities,
+                    resources: &mut world.session.cache,
+                    world_fx: &mut world.fx,
+                    static_damage: &mut world.static_damage,
+                    notifications: &mut world.notifications,
+                    retail_tick: 6,
+                    actor_tasks: &mut world.tasks,
+                },
+                id,
+            );
+            match outcome {
+                Type86StaticContactOutcome::Miss => continue,
+                Type86StaticContactOutcome::Applied(contact) => {
+                    applied = Some((position, heading, tasks, contact));
+                    break;
+                }
+                other => panic!("level {level} at {position:?}: {other:?}"),
+            }
+        }
+        let (position, heading, tasks, contact) =
+            applied.unwrap_or_else(|| panic!("level {level}: no static object reached"));
+        assert_eq!(contact.position_before_raw, position);
+        assert_eq!(world.actor(id).position_raw(), contact.position_after_raw);
+        assert_eq!((contact.impact_raw, contact.actor_damage), (0, None));
+        let mut expected_heading = heading;
+        for (slot, before) in ActorTaskSlot::IN_RETAIL_TICK_ORDER.into_iter().zip(tasks) {
+            let after = world.actor(id).actor_task_state(slot);
+            let Some(mut expected) = before.as_ref().and_then(private) else {
+                assert_eq!(after.copied(), before, "level {level} {slot:?}");
+                continue;
+            };
+            let x_word = expected_fx.next_shared_retail_random_u16();
+            let z_word = expected_fx.next_shared_retail_random_u16();
+            expected.target_position_raw[0] =
+                position[0].wrapping_add(((x_word >> 6) as i16).wrapping_sub(0x200));
+            expected.target_position_raw[2] =
+                position[2].wrapping_add(((z_word >> 6) as i16).wrapping_sub(0x200));
+            expected_heading = expected_heading.wrapping_add(0x2000);
+            assert_eq!(
+                after.and_then(private),
+                Some(expected),
+                "level {level} {slot:?}"
+            );
+        }
+        assert_eq!(world.actor(id).heading_raw(), expected_heading);
+        assert_eq!(format!("{:?}", world.fx), format!("{expected_fx:?}"));
+        world.step(7, 20_000);
+    }
+}

@@ -12552,6 +12552,24 @@ fn run_game(
                                 break 'subject;
                             }
                         }
+                        // D920 static callbacks precede this subject's pair walk.
+                        {
+                            use v2k_game::native_type86::contact::{
+                                resolve_type86_family_static_contact, Type86StaticContactOutcome,
+                            };
+                            let result =
+                                resolve_type86_family_static_contact(&mut contact_frame, id);
+                            if !matches!(
+                                result,
+                                Type86StaticContactOutcome::Ineligible
+                                    | Type86StaticContactOutcome::Miss
+                            ) {
+                                log!("Ordinary person {id} static contact: {result:?}");
+                            }
+                            if matches!(result, Type86StaticContactOutcome::Blocked { .. }) {
+                                break 'subject;
+                            }
+                        }
                         // 11AD0 retains the peasant's entry admission, runs its
                         // fence response, then visits successor actor pairs.
                         if contact_frame

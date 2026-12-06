@@ -303,6 +303,12 @@ exploding person's `032A0`, each with `02CA0` (heading `+0x2000`, X/Z
 retargeted with two shared words); the carried None keeps `05FF0`'s null
 hook. Every worker style leaves `D920` on `11760`. Intro2's Type9 peasants
 take the ordinary Type9 owner.
+The Type7/78/86/95 people take the same chain in the same order (`412CF0`:
+sound, `27E20`, then each slot's `02CA0`, then `D920`): their Shared Retarget,
+Wander, Go To Job, Run Away and attract-attention route carry `02CA0`; None,
+Target Acquisition and the attract-attention candidate (`01F80`) and cue
+(`02A10`) carry none. Their styles' `+1C` is null and `+34` sets at most
+`0x80`, so `D920` goes straight to `11760`.
 Attachment audio uses the parent's capabilities, not the worker's1404:
 Type79's cue72 is audible with a capability-bit3 carrier. Player/materialiser
 carriers without that bit stay quiet.
