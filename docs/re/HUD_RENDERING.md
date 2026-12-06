@@ -59,7 +59,7 @@ range cull. At and beyond `0x4000`, retail substitutes saturated Q31 sine and
 pins the marker toward the globe rim. A near blip's halo (`0044B144`) shows
 when `(tick / 20 + slot) & 1` is set, `slot` being the low ten bits of the
 body handle's high word, so bodies built one after the other pulse in turn; the
-port uses its body id, which counts in the same order. The M screen likewise presents the fixed
+port reads the body's handle from its run-long table. The M screen likewise presents the fixed
 full 256x256 world (X left-to-right, Z inverted vertically), with no
 recentering, rotation, pan, zoom, or discovery mask.
 
@@ -71,7 +71,10 @@ byte full-resolution shade grid (FNV-1a64 `050E7DC11506ECE9`), a 36,864 byte
 (`29CC61647BA2F525`), and a 2,304 byte 48x48 edge mask
 (`0559F4559EB25648`). Radar palette entries originate as Section-7 RGB555;
 retail expands them into its live RGB565 table by shifting the red and green
-lanes left once without duplicating the new green low bit. The M-map layout is
+lanes left once without duplicating the new green low bit. The globe's half
+mask is that table's entry 15 (`FUN_004494A0`), disk `0x3DEF`, so live
+`0x7BCF`: every halving also clears green's low bit, and the globe's greens
+stay even. The M-map layout is
 `(x=2,y=7,w=464,h=464)` in the 640x480 virtual canvas. Each loaded entity type
 selects its centered native-size map icon with the `u16` sprite selector at
 type-record `+0x70`; zero means no icon.

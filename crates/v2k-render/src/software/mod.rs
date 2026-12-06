@@ -60,11 +60,15 @@ pub struct GlobeRimPixel {
     pub mask: u8,
 }
 
+/// Colour entry 15 as retail loads it into the RGB565 table: disk 0x3DEF with
+/// green moved up one place, so green's low bit is clear too.
+pub const GLOBE_HALF_MASK_RGB565: u16 = 0x7BCF;
+
 impl GlobeRimPixel {
     /// 4498AE-449900: halve each word, then the two pairs; no shade. The mask
     /// is colour entry 15, which keeps every channel in its field.
     pub fn mix(self, framebuffer: u16) -> u16 {
-        let half = |word: u32| (word >> 1) & 0x7BEF;
+        let half = |word: u32| (word >> 1) & u32::from(GLOBE_HALF_MASK_RGB565);
         let [a, b, c, d] = std::array::from_fn(|index| {
             half(u32::from(if self.mask & (1 << index) != 0 {
                 framebuffer
@@ -219,7 +223,7 @@ mod globe_rim_tests {
             samples: [0xF800, 0x07E0, 0x001F, 0x001F],
             mask: 0b1100,
         };
-        assert_eq!(pixel.mix(0xFFFF), 0xB5CF);
+        assert_eq!(pixel.mix(0xFFFF), 0xB58F);
         let mut surface = Surface565::new(3, 2);
         surface.pixels = vec![0xFFFF; 6];
         surface.mix_globe_rim(&[pixel], [1, 1], (1, 0, 2, 2));

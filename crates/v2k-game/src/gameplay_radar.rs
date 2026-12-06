@@ -37,7 +37,10 @@ const COVERAGE_BYTES: usize = WORLD_PIXELS / 2;
 const TERRAIN_PALETTE_LEN: usize = 35;
 const SHADE_PALETTE_LEN: usize = 16;
 const MARKER_PALETTE_LEN: usize = 7;
-const PACKED_HALF_MASK_RGB565: u16 = 0x7bef;
+/// `FUN_004494A0` reads its half mask from colour entry 15 of the converted
+/// table at `DAT_004FE63C`: disk 0x3DEF, whose green moves up one place and
+/// so keeps its low bit clear.
+const PACKED_HALF_MASK_RGB565: u16 = 0x7bcf;
 const PLAYER_ENTITY_TYPE: u32 = 46;
 const MAP_BLINK_INTERVAL_US: u32 = 100_000;
 
@@ -369,7 +372,9 @@ impl GameplayRadar {
         );
         let globe = [self.config.width as i32, self.config.height as i32];
         for entity in entities.iter() {
-            if let Some(marker) = self.hud_marker(terrain, player, entity, retail_tick, next_random)
+            let handle = entities.body_handle(entity.id);
+            if let Some(marker) =
+                self.hud_marker(terrain, player, entity, handle, retail_tick, next_random)
             {
                 grow_for_marker(&mut image, globe, marker);
                 plot_marker(&mut image, globe, marker);
@@ -515,9 +520,13 @@ impl GameplayRadar {
         terrain: TerrainRadarView<'_>,
         player: &Entity,
         entity: &Entity,
+        handle: Option<u32>,
         retail_tick: u32,
         next_random: &mut impl FnMut() -> u16,
     ) -> Option<Marker> {
+        // 44B000: a handle the table doesn't hold looks up no body, before
+        // any gate or random draw.
+        let handle = handle?;
         let capabilities = entity.capability_flags;
         if capabilities & 0x10 == 0 {
             let state = entity.collision.state_flags_at_0x08;
@@ -551,13 +560,10 @@ impl GameplayRadar {
         let center_x = self.config.width as i32 / 2;
         let center_y = self.config.height as i32 / 2;
         // 44B144: a near blip's halo shows when the tick's 20s plus its body
-        // handle's slot is odd, so bodies built one after the other pulse in
-        // turn. The port's id is that creation order (a constant offset from
-        // the slot only shifts the whole blink). Retail recycles freed slots
-        // once its 255 have been used; which blips then pulse together depends
-        // on the whole session and is not carried.
+        // handle's high word is odd, so bodies built one after the other
+        // pulse in turn.
         let variant = if distance < 0x4000 {
-            ((retail_tick / 20).wrapping_add(entity.id) & 1) as u8
+            ((retail_tick / 20).wrapping_add(handle >> 16) & 1) as u8
         } else {
             0
         };
@@ -1648,10 +1654,17 @@ mod tests {
             entity.capability_flags = capability;
             entity.collision.state_flags_at_0x08 = state;
             let mut draws = 0;
-            let marker = presenter.hud_marker(terrain, &player, &entity, 20, &mut || {
-                draws += 1;
-                word
-            });
+            let marker = presenter.hud_marker(
+                terrain,
+                &player,
+                &entity,
+                Some(0x04FC_0001),
+                20,
+                &mut || {
+                    draws += 1;
+                    word
+                },
+            );
             assert_eq!(
                 draws, expected_draws,
                 "type={entity_type} cap={capability:#x} state={state:?}"
@@ -1665,7 +1678,7 @@ mod tests {
     }
 
     #[v2k_test_support::retail_test]
-    fn near_blips_of_consecutive_bodies_pulse_in_turn() {
+    fn near_blips_of_consecutive_handles_pulse_in_turn() {
         let (_session, presenter) = presentation_fixture();
         let player =
             Entity::unresolved_port_entity(1, crate::entity::EntityKind::from_type(46), 46);
@@ -1676,17 +1689,24 @@ mod tests {
             indices: &indices,
             revision: 1,
         };
-        let halo = |id: u32, tick: u32| {
-            let mut entity =
-                Entity::unresolved_port_entity(id, crate::entity::EntityKind::from_type(2), 2);
-            entity.capability_flags = 4;
-            entity.collision.state_flags_at_0x08 = RetailStateWord::exact(0x80);
-            let marker = presenter.hud_marker(terrain, &player, &entity, tick, &mut || 0);
+        let mut entity =
+            Entity::unresolved_port_entity(2, crate::entity::EntityKind::from_type(2), 2);
+        entity.capability_flags = 4;
+        entity.collision.state_flags_at_0x08 = RetailStateWord::exact(0x80);
+        let halo = |entry: u32, tick: u32| {
+            let handle = Some(0x0400_0001 | entry << 16);
+            let marker = presenter.hud_marker(terrain, &player, &entity, handle, tick, &mut || 0);
             marker.unwrap().shape & 1 == 1
         };
-        assert_eq!([halo(2, 0), halo(3, 0)], [false, true]);
-        assert_eq!([halo(2, 19), halo(3, 19)], [false, true]);
-        assert_eq!([halo(2, 20), halo(3, 20)], [true, false]);
+        assert_eq!([halo(0xFC, 0), halo(0xFB, 0)], [false, true]);
+        assert_eq!([halo(0xFC, 19), halo(0xFB, 19)], [false, true]);
+        assert_eq!([halo(0xFC, 20), halo(0xFB, 20)], [true, false]);
+        // No body under a handle the table doesn't hold.
+        assert!(presenter
+            .hud_marker(terrain, &player, &entity, None, 0, &mut || panic!(
+                "drew RNG"
+            ))
+            .is_none());
     }
 
     #[v2k_test_support::retail_test]
@@ -2047,14 +2067,25 @@ mod tests {
 
     #[test]
     fn packed_mean_matches_retail_two_stage_masking() {
-        assert_eq!(packed_mean_four([0xffff; 4]), 0x7bef);
+        assert_eq!(packed_mean_four([0xffff; 4]), 0x7bcf);
         assert_eq!(packed_mean_four([0, 0, 0, 0]), 0);
         assert_eq!(
             packed_mean_four([0xf800, 0x07e0, 0x001f, 0xffff]),
-            (((0xf800_u16.wrapping_add(0x07e0) >> 1) & 0x7bef)
-                .wrapping_add((0x001f_u16.wrapping_add(0xffff) >> 1) & 0x7bef)
+            (((0xf800_u16.wrapping_add(0x07e0) >> 1) & 0x7bcf)
+                .wrapping_add((0x001f_u16.wrapping_add(0xffff) >> 1) & 0x7bcf)
                 >> 1)
-                & 0x7bef
+                & 0x7bcf
+        );
+    }
+
+    #[v2k_test_support::retail_test]
+    fn half_mask_is_colour_entry_fifteen_as_loaded() {
+        let (session, _) = presentation_fixture();
+        let entry = session.cache.global_palette_entry(15).unwrap();
+        assert_eq!(radar_palette_rgb565(entry), PACKED_HALF_MASK_RGB565);
+        assert_eq!(
+            PACKED_HALF_MASK_RGB565,
+            v2k_render::software::GLOBE_HALF_MASK_RGB565
         );
     }
 
