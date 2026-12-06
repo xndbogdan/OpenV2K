@@ -96,6 +96,16 @@ impl GameplayHudSprite {
     pub const fn global_id(self) -> u16 {
         self as u16
     }
+
+    /// `FUN_004292B0` submits these through `FUN_0042A570`: a `FUN_0047AA20`
+    /// textured quad over the sprite's rectangle. The others go through
+    /// `FUN_0042A690`'s unscaled blit.
+    pub const fn drawn_as_quad(self) -> bool {
+        matches!(
+            self,
+            Self::FinalFrame | Self::Fuel | Self::Hull | Self::CenterShade
+        )
+    }
 }
 
 /// One decoded sprite, retained at its authored size and with its Section-3
@@ -341,9 +351,9 @@ pub enum GameplayHudLayerRole {
     FinalFrame,
 }
 
-/// One ordered sprite submission in the authored composition space.
-/// Retail queues each masked layer through `FUN_0042A690`: one unscaled
-/// sprite (fill slot `+0x1030`) at the layout base plus the layer's point.
+/// One ordered sprite submission in the authored composition space, at the
+/// layout base plus the layer's point ([`GameplayHudSprite::drawn_as_quad`]
+/// tells the blit from the quad).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GameplayHudLayer {
     pub role: GameplayHudLayerRole,

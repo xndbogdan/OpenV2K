@@ -17621,7 +17621,18 @@ fn draw_gameplay_hud(
         );
         renderer.set_sprite_clip(layer.clip.map(|clip| map_gameplay_hud_clip(clip, mapping)));
         let scaled = scale_rgba(&sprite.rgba, sprite.width, sprite.height, width, height);
-        renderer.draw_material_sprite(&scaled, width, height, x, y, sprite.blend);
+        if layer.sprite.drawn_as_quad() {
+            let (right, bottom) = (x + width as i32, y + height as i32);
+            renderer.draw_material_sprite_quad(
+                &scaled,
+                width,
+                height,
+                [(x, y), (right, y), (right, bottom), (x, bottom)],
+                sprite.blend,
+            );
+        } else {
+            renderer.draw_material_sprite(&scaled, width, height, x, y, sprite.blend);
+        }
     }
     renderer.set_sprite_clip(None);
 }
