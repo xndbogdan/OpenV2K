@@ -157,7 +157,11 @@ and the entry burst. Every style a fish holds has a null `+14`, and a null
 A Zebrafish built fully above a wave takes that entry on its first visit past
 the `+70` scan gate: on attract row 10 the one at (-22784, 1024, -32512)
 scatters four class-13 particles at pass 3056, which the port's pool lacked
-until this phase ran.
+until this phase ran. On Level 1 (lab `g122-poolc`) the Type62 fish
+`04B70001` drops into the sea at pass 873 and its burst takes particle slots
+43 to 46, freed at 874; without it later allocations landed in other slots
+and split the keyed game-over run's random words at pass 1325. That run now
+stays in step through pass 1329.
 
 ## Particle hits and quiet death
 
