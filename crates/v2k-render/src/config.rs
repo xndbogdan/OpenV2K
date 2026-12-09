@@ -388,8 +388,9 @@ pub struct PortExtras {
     /// default.
     #[serde(default = "default_true")]
     pub depth_buffer: bool,
-    /// When a game begins, say for five seconds that F1 lists the controls.
-    /// F1 lists them either way. On by default.
+    /// When a game begins, say for five seconds that H lists the controls.
+    /// H lists them either way; the player's first opening turns this off.
+    /// On by default.
     #[serde(default = "default_true")]
     pub controls_hint: bool,
 }

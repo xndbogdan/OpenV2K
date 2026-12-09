@@ -125,11 +125,13 @@ original behavior:
   (`fixes.pad_notice`).
 - **Button names:** after a pad press, the save/continue prompt under the progress map names
   pad buttons instead of keys (`fixes.pad_prompts`).
-- **Controller hint:** when a game begins, a line says for five seconds that F1 lists the controls
-  (`extras.controls_hint`). Either way, F1 on the keyboard shows or hides that list in play, at the
-  right of the screen: the controls of what you are flying, the craft or a possessed creature, on
-  the device you last used, with your controller layout's buttons. The game runs on underneath;
-  the original has no such list.
+- **Controller hint:** when a game begins, a line says for five seconds that H lists the controls
+  (`extras.controls_hint`). Either way, H on the keyboard, or the left stick click under the
+  Console original and Remastered layouts, shows or hides that list in play, at the right of the
+  screen: the controls of what you are flying, the craft or a possessed creature, on the device you
+  last used, with your controller layout's buttons. Shift+H stays the original's cheat digit. The
+  first time you open the list, the hint turns itself off; the launcher's option brings it back.
+  The game runs on underneath; the original has no such list.
 
 **Cheats and extras** go beyond the original; turning one off in the launcher's Options restores
 the original:

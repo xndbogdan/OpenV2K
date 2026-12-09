@@ -82,6 +82,11 @@ impl InputReplay {
         Ok(Self { keys, next: 0 })
     }
 
+    /// No script: the keys are the player's.
+    pub fn is_empty(&self) -> bool {
+        self.keys.is_empty()
+    }
+
     /// The scripted events of `frame`, once.
     pub fn events(&mut self, frame: u64) -> Vec<GameEvent> {
         let mut events = Vec::new();
