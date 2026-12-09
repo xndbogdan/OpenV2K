@@ -91,6 +91,33 @@ pub enum PossessedFuelCue {
     Empty,
 }
 
+/// What the controls reach on a possessed body, by the parts its visit
+/// reads, for the port's controls list.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PossessedControls {
+    /// Sub-D turns it.
+    pub turns: bool,
+    pub movement: PossessedMovement,
+    /// Sub-E: the fire key shoots its own weapon (`FUN_00444FA0`).
+    pub fires: bool,
+    /// It holds a captured body, which the drop key sets down
+    /// (`FUN_00446D30`).
+    pub carries: bool,
+}
+
+/// What the throttle and the pitch channel do to a possessed body.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PossessedMovement {
+    /// Sub-C: the throttle's sign drives it forward or back.
+    Drives,
+    /// Sub-G: the throttle lifts it on the craft's fuel and the pitch
+    /// channel tilts it (`FUN_00445310`).
+    Flies,
+    /// A swimmer (Sub-F) or a body with neither: neither channel moves it.
+    #[default]
+    Neither,
+}
+
 /// A value the possessed body's visit needs that the port does not hold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PossessedBodyBlock {
@@ -130,6 +157,45 @@ pub struct PossessedStaticContact {
 }
 
 impl EntityManager {
+    /// The controls that reach possessed body `id`, read from the parts
+    /// [`Self::possessed_body_player_control`] uses; `None` for a body or type
+    /// the port does not run Player Control on.
+    pub fn possessed_controls(&self, id: u32) -> Option<PossessedControls> {
+        let entity = self
+            .iter_all()
+            .find(|entity| entity.id == id && entity.active)?;
+        if !crate::possession::PLAYER_CONTROL_TYPES.contains(&entity.entity_type) {
+            return None;
+        }
+        let metadata = self.type_runtime_metadata(entity.entity_type)?;
+        let turns = matches!(
+            metadata.sub_d_steering_descriptor,
+            RetailRuntimeValue::Known(Some(_))
+        );
+        let movement = match (
+            &metadata.sub_c_lift_descriptor,
+            &metadata.sub_f_swimming_descriptor,
+            &metadata.common_mover_gkl_payloads,
+        ) {
+            (RetailRuntimeValue::Known(Some(_)), ..) => PossessedMovement::Drives,
+            (
+                RetailRuntimeValue::Known(None),
+                RetailRuntimeValue::Known(None),
+                RetailRuntimeValue::Known(gkl),
+            ) if gkl.sub_g.is_some() && turns => PossessedMovement::Flies,
+            _ => PossessedMovement::Neither,
+        };
+        Some(PossessedControls {
+            turns,
+            movement,
+            fires: matches!(
+                metadata.projectile_emitter_descriptor,
+                RetailRuntimeValue::Known(Some(_))
+            ),
+            carries: crate::native_actor_capture::holds_captured_child(self, id),
+        })
+    }
+
     /// `FUN_00412DA0`'s prefix for the possessed body, which no owner of its
     /// own runs: the visit's time, with what the body had saved up, or `None`
     /// when retail leaves an off-screen body out of this tick.

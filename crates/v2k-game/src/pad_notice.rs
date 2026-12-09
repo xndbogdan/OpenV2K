@@ -78,17 +78,11 @@ impl PadNotice {
         let pad = (font.line_step * 0.4).round();
         let box_width = font.measure(&text) + 2.0 * pad;
         let left = ((fonts.virtual_w - box_width) * 0.5).round();
-        let w = (box_width * mapping.scale).round().max(1.0) as u32;
-        let h = ((font.line_step + pad) * mapping.scale).round().max(1.0) as u32;
-        let dark = [0, 0, 0, 160].repeat(w as usize * h as usize);
-        renderer.begin_scene(RenderScene::Menu);
-        renderer.set_sprite_clip(None);
-        renderer.draw_sprite(
-            &dark,
-            w,
-            h,
-            mapping.offset_x + (left * mapping.scale) as i32,
-            mapping.offset_y + ((baseline - font.line_step) * mapping.scale) as i32,
+        dark_box(
+            renderer,
+            mapping,
+            [left, baseline - font.line_step],
+            [box_width, font.line_step + pad],
         );
         draw_menu_text(
             renderer,
@@ -100,6 +94,27 @@ impl PadNotice {
             mapping,
         );
     }
+}
+
+/// The port's dark box under its own lines, at canvas `top_left` and `size`;
+/// it starts the menu scene the lines then draw in.
+pub(super) fn dark_box(
+    renderer: &mut dyn Renderer,
+    mapping: UiMapping,
+    top_left: [f32; 2],
+    size: [f32; 2],
+) {
+    let [w, h] = size.map(|extent| (extent * mapping.scale).round().max(1.0) as u32);
+    let dark = [0, 0, 0, 160].repeat(w as usize * h as usize);
+    renderer.begin_scene(RenderScene::Menu);
+    renderer.set_sprite_clip(None);
+    renderer.draw_sprite(
+        &dark,
+        w,
+        h,
+        mapping.offset_x + (top_left[0] * mapping.scale) as i32,
+        mapping.offset_y + (top_left[1] * mapping.scale) as i32,
+    );
 }
 
 #[cfg(test)]

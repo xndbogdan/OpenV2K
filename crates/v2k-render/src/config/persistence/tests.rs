@@ -455,6 +455,32 @@ fn the_depth_buffer_extra_is_on_by_default_and_saved() {
 }
 
 #[test]
+fn the_controls_hint_is_on_by_default_and_saved() {
+    let dir = Directory::new();
+    assert!(load_from_sources(&dir.0, None, None).extras.controls_hint);
+    // A file from before the option, naming only the depth buffer.
+    let older: PortPreferences = serde_json::from_str(
+        r#"{"renderer":"auto","width":800,"height":600,"extras":{"depth_buffer":false}}"#,
+    )
+    .unwrap();
+    assert!(older.extras.controls_hint && !older.extras.depth_buffer);
+    let mut config = GameConfig::default();
+    config.extras.controls_hint = false;
+    let mut written = None;
+    save_with_registry(&mut config, &dir.0, |native| {
+        written = Some(native.clone());
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(
+        written.clone().unwrap(),
+        native_to_save(&GameConfig::default())
+    );
+    let restored = load_from_sources(&dir.0, written, None);
+    assert!(!restored.extras.controls_hint && restored.extras.depth_buffer);
+}
+
+#[test]
 fn low_detail_uses_minimum_window_while_preserving_native_low_tier_on_save() {
     let dir = Directory::new();
     let mut retail = NativeSettings::default();

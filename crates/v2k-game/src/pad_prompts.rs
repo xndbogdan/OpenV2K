@@ -32,6 +32,11 @@ impl PadPrompts {
         }
     }
 
+    /// The last pad pressed: its button prints.
+    pub(super) const fn family(&self) -> PadFamily {
+        self.family
+    }
+
     /// Put the pad's names into `text`. Both pad layouts save with the top
     /// face button and continue with the bottom one; under the PC original a
     /// pad does nothing there, so its text stays.

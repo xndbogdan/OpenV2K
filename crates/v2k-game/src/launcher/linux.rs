@@ -165,6 +165,7 @@ struct Pending {
     pad_pause: bool,
     pad_notice: bool,
     pad_prompts: bool,
+    controls_hint: bool,
     depth_buffer: bool,
     skip: bool,
     crash_reports: bool,
@@ -539,6 +540,7 @@ impl Launcher {
             pad_pause: config.fixes.pad_removal_pause,
             pad_notice: config.fixes.pad_notice,
             pad_prompts: config.fixes.pad_prompts,
+            controls_hint: config.extras.controls_hint,
             depth_buffer: config.extras.depth_buffer,
             skip: self.request.preferences.skip_launcher,
             crash_reports: v2k_game::crash_reports::available()
@@ -596,6 +598,7 @@ impl Launcher {
         config.fixes.pad_removal_pause = pending.pad_pause;
         config.fixes.pad_notice = pending.pad_notice;
         config.fixes.pad_prompts = pending.pad_prompts;
+        config.extras.controls_hint = pending.controls_hint;
         config.extras.depth_buffer = pending.depth_buffer;
         let skip = pending.skip;
         let crash_reports = pending.crash_reports;
@@ -807,6 +810,7 @@ impl Launcher {
                     &mut p.pad_prompts,
                     "Show controller buttons in on-screen prompts while you use one",
                 );
+                ui.checkbox(&mut p.controls_hint, "Show controller hint");
             });
             group(ui, |ui| {
                 ui.strong("Fixes for retail bugs (off restores retail)");
