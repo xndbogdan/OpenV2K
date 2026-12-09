@@ -1211,6 +1211,41 @@ fn a_possessed_type26_and_type73_match_the_retail_lab_pass_for_pass() {
     assert_eq!(mismatches, Vec::<String>::new(), "Type26 after the crush");
 }
 
+/// The controls list reads each body's parts as its visit does: a driver, an
+/// armed driver, a flyer, a swimmer, an armed swimmer and Type43, which has
+/// no Sub-D and only fires.
+#[v2k_test_support::retail_test]
+fn the_controls_list_reads_what_reaches_each_possessed_body() {
+    use crate::entity::{PossessedControls, PossessedMovement::*};
+    let control = |turns, movement, fires| PossessedControls {
+        turns,
+        movement,
+        fires,
+        carries: false,
+    };
+    for (level, entity_type, expected) in [
+        (18, 26, control(true, Drives, false)),
+        (14, 58, control(true, Drives, true)),
+        (22, 41, control(true, Flies, false)),
+        (22, 20, control(true, Neither, false)),
+        (22, 19, control(true, Neither, true)),
+        (42, 43, control(false, Neither, true)),
+    ] {
+        let (session, mut manager, mut fx) = crate::native_type28::tests::fixture(level);
+        let placed = manager
+            .iter_all()
+            .find(|entity| entity.entity_type == entity_type)
+            .map(|entity| entity.id);
+        let id = placed
+            .unwrap_or_else(|| hive_born(&session, &mut manager, &mut fx, entity_type).entity_id());
+        assert_eq!(
+            manager.possessed_controls(id),
+            Some(expected),
+            "Type{entity_type}"
+        );
+    }
+}
+
 /// `FUN_004480E0`'s install as the session makes it, on a body in its own
 /// native owner's custody.
 fn possess(
@@ -1915,6 +1950,7 @@ fn a_possessed_captor_carries_its_captured_body_and_drops_it() {
         .map(|axis| (i32::from(at[axis]) - i32::from(parent.position_raw()[axis])).pow(2))
         .sum::<i32>();
     assert!((100 * 100..=130 * 130).contains(&reach), "{reach}");
+    assert!(f.manager.possessed_controls(body).unwrap().carries);
 
     let dropped = live::drop_cargo(
         &mut live::PossessionWorld {
@@ -1948,6 +1984,7 @@ fn a_possessed_captor_carries_its_captured_body_and_drops_it() {
         set_down.collision.state_flags_at_0x08.masked(0x1000),
         RetailRuntimeValue::Known(0)
     );
+    assert!(!f.manager.possessed_controls(body).unwrap().carries);
     // An empty hold drops nothing.
     assert_eq!(
         live::drop_cargo(

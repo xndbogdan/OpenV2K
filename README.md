@@ -125,6 +125,11 @@ original behavior:
   (`fixes.pad_notice`).
 - **Button names:** after a pad press, the save/continue prompt under the progress map names
   pad buttons instead of keys (`fixes.pad_prompts`).
+- **Controller hint:** when a game begins, a line says for five seconds that F1 lists the controls
+  (`extras.controls_hint`). Either way, F1 on the keyboard shows or hides that list in play, at the
+  right of the screen: the controls of what you are flying, the craft or a possessed creature, on
+  the device you last used, with your controller layout's buttons. The game runs on underneath;
+  the original has no such list.
 
 **Cheats and extras** go beyond the original; turning one off in the launcher's Options restores
 the original:

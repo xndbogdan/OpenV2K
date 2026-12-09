@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
+mod controls_overlay;
 mod diagnostic_console;
 mod launcher;
 mod launcher_startup;
@@ -3585,6 +3586,9 @@ fn run_game(
 
     let mut pad_notice = pad_notice::PadNotice::new(port_fixes.pad_notice);
     let mut pad_prompts = pad_prompts::PadPrompts::new(port_fixes.pad_prompts);
+    let mut controls_overlay = controls_overlay::ControlsOverlay::new(config.extras.controls_hint);
+    // The controls hint waits for the first pass of play after the frontend.
+    let mut controls_hint_pending = true;
 
     'main_loop: loop {
         renderer.set_bilinear_filtering(config.bilinear_filtering);
@@ -3753,6 +3757,16 @@ fn run_game(
                     }
                 }
                 GameEvent::KeyUp(Keycode::Backquote) => {}
+                // F1 shows or hides the port's controls list in play. The
+                // game never reads it, so the simulation runs the same either
+                // way, a replay's and a network peer's included.
+                GameEvent::KeyDown(Keycode::F1)
+                    if matches!(state, GameState::Playing) && closing_scene.is_none() =>
+                {
+                    controls_overlay.toggle();
+                }
+                GameEvent::KeyUp(Keycode::F1)
+                    if matches!(state, GameState::Playing) && closing_scene.is_none() => {}
                 // F12 belongs to the diagnostics layer in every game state;
                 // consuming it here prevents it from skipping the intro or
                 // reaching menu/game controls. In play with the Repairs cheat
@@ -3867,6 +3881,7 @@ fn run_game(
         }
         pad_notice.update(&events, u64::from(frame_delta_micros));
         pad_prompts.update(&events);
+        controls_overlay.update(frame_delta_micros);
         if removal_pauses(
             &events,
             port_fixes.pad_removal_pause,
@@ -4599,6 +4614,16 @@ fn run_game(
                 // frontend clock advance.
                 frame_pump.restart();
             }};
+        }
+        // A game begins, new or loaded, at its first pass of play after the
+        // frontend: the controls hint shows. Attract demos are not games.
+        match &state {
+            GameState::Menu(_) => controls_hint_pending = true,
+            GameState::Playing if closing_scene.is_none() && controls_hint_pending => {
+                controls_hint_pending = false;
+                controls_overlay.arm();
+            }
+            _ => {}
         }
         let menu_is_paused = matches!(&state, GameState::Paused { .. });
         match &mut state {
@@ -15209,6 +15234,45 @@ fn run_game(
                     });
                     state = GameState::Paused { shell };
                 } else {
+                    if controls_overlay.showing()
+                        && closing_scene.is_none()
+                        && !world_complete_results.is_progress_map_active()
+                    {
+                        let possessed = specialized_actor_tasks
+                            .possession
+                            .map(|custody| custody.state.body);
+                        let controlled_id = possessed.or_else(|| em.player().map(|craft| craft.id));
+                        let turnable_hold = em
+                            .iter_all()
+                            .find(|entity| Some(entity.id) == controlled_id)
+                            .is_some_and(|entity| {
+                                matches!(&entity.sub_j_attachment_runtime,
+                                    RetailRuntimeValue::Known(Some(hold)) if hold.len() > 1)
+                            });
+                        let situation = controls_overlay::Situation {
+                            device: controls_overlay::Device::of(
+                                keyboard_last,
+                                controller,
+                                pad_bindings.layout(),
+                                pad_prompts.family(),
+                            ),
+                            controlled: match possessed {
+                                Some(body) => controls_overlay::Controlled::Body(
+                                    em.possessed_controls(body).unwrap_or_default(),
+                                ),
+                                None => controls_overlay::Controlled::Craft(player_craft.mode),
+                            },
+                            network: network_game.is_some(),
+                            special_weapon: player_capabilities.megablasts() > 0,
+                            targetter: player_capabilities.has_targetter(),
+                            turnable_hold,
+                            old_craft: possessed.is_none()
+                                && waiting_craft.is_some_and(|id| {
+                                    em.iter_all().any(|entity| entity.id == id && entity.active)
+                                }),
+                        };
+                        controls_overlay.draw(&mut *renderer, menu_fonts.as_ref(), &situation);
+                    }
                     pad_notice.draw(&mut *renderer, menu_fonts.as_ref());
                     renderer.present();
                 }

@@ -160,6 +160,9 @@ OpenGL that cannot start falls back to Software.
 Controls offers the controller layout: PC original, Console original
 (PlayStation) or Remastered ([layouts](docs/re/CONTROLS.md#port-controller-layouts)), saved as a
 port preference. `--controller-layout` chooses one for a single run.
+**Show controller hint**, on by default and saved as `extras.controls_hint`,
+says for five seconds when a game begins that F1 lists the controls. Off
+removes only that line: F1 shows and hides the list in play either way.
 Fixes for retail bugs (off restores retail) lists the port's fixes, worded as
 in OpenInfestation's launcher. Each is on by default and saved under `fixes`
 in `port-config.json`; turning one off restores retail's behavior. **The C and

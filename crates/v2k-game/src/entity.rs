@@ -49,8 +49,8 @@ pub(crate) use possessed_body::flight_parts;
 #[cfg(test)]
 pub(crate) use possessed_body::kl_components;
 pub use possessed_body::{
-    MindBallBlock, PossessedBodyBlock, PossessedBodyFrame, PossessedFuelCue,
-    PossessedStaticContact, PossessionReleaseBlock,
+    MindBallBlock, PossessedBodyBlock, PossessedBodyFrame, PossessedControls, PossessedFuelCue,
+    PossessedMovement, PossessedStaticContact, PossessionReleaseBlock,
 };
 mod native_type56_construction;
 pub mod network_body;

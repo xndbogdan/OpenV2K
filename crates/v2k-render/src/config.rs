@@ -388,11 +388,18 @@ pub struct PortExtras {
     /// default.
     #[serde(default = "default_true")]
     pub depth_buffer: bool,
+    /// When a game begins, say for five seconds that F1 lists the controls.
+    /// F1 lists them either way. On by default.
+    #[serde(default = "default_true")]
+    pub controls_hint: bool,
 }
 
 impl Default for PortExtras {
     fn default() -> Self {
-        Self { depth_buffer: true }
+        Self {
+            depth_buffer: true,
+            controls_hint: true,
+        }
     }
 }
 

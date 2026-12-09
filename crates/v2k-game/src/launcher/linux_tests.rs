@@ -161,6 +161,7 @@ fn options_save_writes_the_chosen_rows() {
         "Skip the launcher when this installation is ready",
     );
     click(&mut harness, "Depth buffer (OpenGL)");
+    click(&mut harness, "Show controller hint");
     click(&mut harness, "Save");
     assert!(harness.state().options.is_none());
     assert_eq!(harness.state().progress, "Options saved.");
@@ -171,5 +172,6 @@ fn options_save_writes_the_chosen_rows() {
     assert!(!saved.fixes.hidden_trophy_stops_clock);
     assert!(!saved.fixes.ignore_background_mouse);
     assert!(!saved.extras.depth_buffer);
+    assert!(!saved.extras.controls_hint);
     assert!(LauncherPreferences::load(&dir.join("launcher.json")).skip_launcher);
 }
