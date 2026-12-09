@@ -174,6 +174,17 @@ fn native_type10_aim_both_births_use_override_cadence_sound_and_method10_drain()
         for _ in 0..3 {
             expected_rng.next_shared_retail_random_u16();
         }
+        // FUN_004147A0 pulses an infected flyer's wings and asks for its hint
+        // only while it is drawn in full detail.
+        let full_detail = spawn == 56;
+        let entity = manager.entity_mut(id).unwrap();
+        assert_ne!(entity.capability_flags & 8, 0);
+        if full_detail {
+            entity
+                .collision
+                .state_flags_at_0x08
+                .overwrite(u32::MAX, 0x0400_0004);
+        }
         let result = tick_intro2_type10_aim(
             CommonMoverDispatchMode::Normal,
             &mut manager,
@@ -185,6 +196,16 @@ fn native_type10_aim_both_births_use_override_cadence_sound_and_method10_drain()
         .unwrap();
         assert_eq!(result.queued_shots_added, 3);
         assert_eq!(age(&manager, id), 600);
+        let RetailRuntimeValue::Known(Some(sub_g)) =
+            manager.entity_mut(id).unwrap().sub_g_06070_runtime
+        else {
+            panic!("Type10 retains Sub-G");
+        };
+        assert_eq!(
+            sub_g.decaying_output_raw_at_0x30(),
+            RetailRuntimeValue::Known(if full_detail { 0x3000 } else { 0 })
+        );
+        assert_eq!(fx.take_firing_hint_request(), full_detail);
         assert_eq!(
             fx.next_shared_retail_random_u16(),
             expected_rng.next_shared_retail_random_u16()

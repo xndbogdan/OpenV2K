@@ -10,14 +10,19 @@ use std::path::{Path, PathBuf};
 
 use sdl2::keyboard::Keycode;
 use serde::{Deserialize, Serialize};
-use v2k_render::GameEvent;
+use v2k_render::{GameEvent, PadButton, PadFamily};
+
+use crate::session_log::pad_button_named;
 
 /// One scripted key change of `--input-replay`.
 #[derive(Debug, Deserialize)]
 struct ScriptedKey {
     frame: u64,
     /// SDL key name: `Up`, `Space`, `Return`, `Tab`, `Right Shift`, `A`...
-    /// or `Window Focus`, the window gaining (pressed) or losing focus.
+    /// or `Window Focus`, the window gaining (pressed) or losing focus;
+    /// `Pad:South` and the like, a pad control; `Pad Xbox` or `Pad
+    /// PlayStation`, such a pad plugged in and taken up (pressed) or
+    /// unplugged while in use.
     key: String,
     pressed: bool,
 }
@@ -26,11 +31,18 @@ struct ScriptedKey {
 /// without taking focus from the desktop.
 const WINDOW_FOCUS: &str = "Window Focus";
 
+#[derive(Debug, Clone, Copy)]
+enum Scripted {
+    Key(Keycode),
+    Focus,
+    Pad(PadButton),
+    PadDevice(PadFamily),
+}
+
 /// `--input-replay`: key changes by frame, in file order within a frame.
 #[derive(Debug, Default)]
 pub struct InputReplay {
-    /// `None` is the window's focus.
-    keys: Vec<(u64, Option<Keycode>, bool)>,
+    keys: Vec<(u64, Scripted, bool)>,
     next: usize,
 }
 
@@ -55,11 +67,15 @@ impl InputReplay {
                 }
                 previous = key.frame;
                 let code = match key.key.as_str() {
-                    WINDOW_FOCUS => None,
-                    name => Some(Keycode::from_name(name).ok_or_else(|| {
-                        format!("input replay: {:?} is not an SDL key name", key.key)
-                    })?),
-                };
+                    WINDOW_FOCUS => Some(Scripted::Focus),
+                    "Pad Xbox" => Some(Scripted::PadDevice(PadFamily::Xbox)),
+                    "Pad PlayStation" => Some(Scripted::PadDevice(PadFamily::PlayStation)),
+                    name => match name.strip_prefix("Pad:") {
+                        Some(control) => pad_button_named(control).map(Scripted::Pad),
+                        None => Keycode::from_name(name).map(Scripted::Key),
+                    },
+                }
+                .ok_or_else(|| format!("input replay: {:?} is not an SDL key name", key.key))?;
                 Ok((key.frame, code, key.pressed))
             })
             .collect::<Result<_, _>>()?;
@@ -74,12 +90,30 @@ impl InputReplay {
                 break;
             }
             self.next += 1;
-            events.push(match (key, pressed) {
-                (Some(key), true) => GameEvent::KeyDown(key),
-                (Some(key), false) => GameEvent::KeyUp(key),
-                (None, true) => GameEvent::FocusGained,
-                (None, false) => GameEvent::FocusLost,
-            });
+            let event = match key {
+                Scripted::Key(key) if pressed => GameEvent::KeyDown(key),
+                Scripted::Key(key) => GameEvent::KeyUp(key),
+                Scripted::Focus if pressed => GameEvent::FocusGained,
+                Scripted::Focus => GameEvent::FocusLost,
+                Scripted::Pad(button) => GameEvent::PadButton { button, pressed },
+                Scripted::PadDevice(family) => {
+                    let name = match family {
+                        PadFamily::Xbox => "Xbox controller",
+                        PadFamily::PlayStation => "PlayStation controller",
+                    }
+                    .to_string();
+                    if pressed {
+                        events.push(GameEvent::PadConnected { name });
+                        GameEvent::PadInUse { family }
+                    } else {
+                        GameEvent::PadRemoved {
+                            name,
+                            was_active: true,
+                        }
+                    }
+                }
+            };
+            events.push(event);
         }
         events
     }
@@ -426,6 +460,37 @@ mod tests {
             replay.events(9).as_slice(),
             [GameEvent::FocusGained]
         ));
+    }
+
+    #[test]
+    fn pad_controls_and_devices_are_scripted_as_pad_events() {
+        let mut replay = InputReplay::from_keys(vec![
+            key(1, "Pad PlayStation", true),
+            key(1, "Pad:South", true),
+            key(2, "Pad PlayStation", false),
+        ])
+        .unwrap();
+        assert!(matches!(
+            replay.events(1).as_slice(),
+            [
+                GameEvent::PadConnected { .. },
+                GameEvent::PadInUse {
+                    family: PadFamily::PlayStation
+                },
+                GameEvent::PadButton {
+                    button: PadButton::South,
+                    pressed: true
+                }
+            ]
+        ));
+        assert!(matches!(
+            replay.events(2).as_slice(),
+            [GameEvent::PadRemoved {
+                was_active: true,
+                ..
+            }]
+        ));
+        assert!(InputReplay::from_keys(vec![key(1, "Pad:Nowhere", true)]).is_err());
     }
 
     #[test]

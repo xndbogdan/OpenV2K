@@ -206,6 +206,12 @@ fn delivered_publication_never_advances_an_ordinary_task_before_removal() {
             .unwrap()
             .current_behavior_context;
         let mut expected_fx = f.fx.fork_for_main_base_abort_transaction();
+        // 12DA0 still visits the queued body: its two gate words are drawn
+        // (lab row10-rngpair-21357: 412E44 and 412E9D on the delivered walker).
+        let mut gate = f.entities.entity_mut(f.child).unwrap().collision.clone();
+        let _ = gate.advance_common_scheduler_prefix(40_000, &mut || {
+            u32::from(expected_fx.next_shared_retail_random_u16())
+        });
         let pass = f.scheduler.tick(
             &mut f.entities,
             SpecializedActorTaskProductionFrame {
@@ -243,6 +249,14 @@ fn delivered_publication_never_advances_an_ordinary_task_before_removal() {
         assert_eq!(
             f.fx.next_shared_retail_random_u16(),
             expected_fx.next_shared_retail_random_u16()
+        );
+        assert_eq!(
+            f.entities
+                .entity_mut(f.child)
+                .unwrap()
+                .collision
+                .subject_scan_gate_at_0x70,
+            gate.subject_scan_gate_at_0x70
         );
         assert!(f
             .scheduler

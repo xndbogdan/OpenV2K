@@ -157,6 +157,31 @@ impl OrdinaryType9OuterTailCustody {
             } => (*expected_state, *expected_animation_offset_at_0xb2),
         }
     }
+
+    /// A lab's memory write between visits: the completed tail expects the
+    /// body as written.
+    #[cfg(test)]
+    pub(crate) fn observe_written_body_for_test(
+        &mut self,
+        manager: &EntityManager,
+        actor_lease: MainBaseAbortActorLease,
+    ) -> bool {
+        let Self::Complete {
+            expected_state,
+            expected_animation_offset_at_0xb2,
+        } = self
+        else {
+            return false;
+        };
+        let (Some(state), Some(offset)) = (
+            snapshot_outer_tail_state(manager, actor_lease),
+            snapshot_outer_tail_animation_offset(manager, actor_lease),
+        ) else {
+            return false;
+        };
+        (*expected_state, *expected_animation_offset_at_0xb2) = (state, offset);
+        true
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

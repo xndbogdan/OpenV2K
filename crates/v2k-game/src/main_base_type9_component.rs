@@ -21,8 +21,9 @@
 
 use crate::common_mover::SubAPropulsionRuntime;
 use crate::entity::Entity;
-use crate::entity_collision_state::{PairOrientationPolicy, RetailRuntimeValue};
-use crate::hover::{dot_q31, HoverBasis};
+use crate::entity_collision_state::RetailRuntimeValue;
+use crate::hover::dot_q31;
+use crate::player_active_contact::entity_pair_basis;
 
 /// Authored first-world peasant type accepted by the Main Base callback.
 pub const FIRST_WORLD_MAIN_BASE_SOURCE_ENTITY_TYPE: u32 = 9;
@@ -101,9 +102,9 @@ pub struct Type9MainBaseComponentOutcome {
 /// Retail subtracts the entity's three signed 8.8 position words from the
 /// target with word wrapping, projects that displacement onto the entity's
 /// stored signed-Q31 forward basis, and accepts projection zero as well as the
-/// positive half-space. The port reconstructs that exact forward basis only
-/// when the allocation retained a proven live-heading/authored-pitch-roll
-/// policy; an unavailable basis remains explicitly unresolved.
+/// positive half-space. The stored matrix carries any ground tilt; the census
+/// rebuild stands in only where no writer has run (see
+/// [`entity_pair_basis`]), and an unavailable basis stays unresolved.
 ///
 /// The first-world type-9 Main Base component passes the contacted Main Base
 /// position as `target_position_raw`, then forwards this value directly to
@@ -122,19 +123,10 @@ fn forward_projection_raw(
     entity: &Entity,
     target_position_raw: [i16; 3],
 ) -> RetailRuntimeValue<i32> {
-    let PairOrientationPolicy::LiveHeadingWithAuthoredPitchRoll {
-        pitch_raw,
-        roll_raw,
-    } = match entity.collision.pair_callbacks.orientation_policy {
-        RetailRuntimeValue::Known(policy) => policy,
-        RetailRuntimeValue::Unresolved => return RetailRuntimeValue::Unresolved,
+    let RetailRuntimeValue::Known(basis) = entity_pair_basis(entity) else {
+        return RetailRuntimeValue::Unresolved;
     };
-    let forward = HoverBasis::from_angle_words(
-        entity.heading_raw() as i16,
-        pitch_raw as i16,
-        roll_raw as i16,
-    )
-    .forward;
+    let forward = basis.forward;
     let entity_position_raw = entity.position_raw();
     let displacement_raw = std::array::from_fn(|axis| {
         target_position_raw[axis].wrapping_sub(entity_position_raw[axis])
@@ -253,6 +245,7 @@ mod tests {
     use crate::actor_animation::ActorAnimationController;
     use crate::entity::{Entity, EntityKind};
     use crate::entity_collision_state::EntityCollisionRuntimeState;
+    use crate::entity_collision_state::PairOrientationPolicy;
     use v2k_formats::collision::ActorAnimationDescriptor;
 
     const TYPE9_ANIMATION: ActorAnimationDescriptor = ActorAnimationDescriptor {
@@ -333,6 +326,7 @@ mod tests {
             native_type30_aim_runtime: None,
             native_type40_runtime: None,
             native_type40_aim_runtime: None,
+            native_type31_aim_runtime: None,
             native_type43_runtime: None,
             portable_radar_runtime: None,
             network_body: None,
@@ -615,5 +609,23 @@ mod tests {
             panic!("Sub-A runtime must remain installed");
         };
         assert_eq!(runtime.direction_multiplier(), 1);
+    }
+
+    /// `FUN_0041E930` reads the stored forward row, ground tilt included, not
+    /// a matrix rebuilt from the heading word.
+    #[test]
+    fn the_facing_test_reads_the_stored_tilted_forward_row() {
+        let mut entity = type9_entity(0);
+        entity.position = world_from_raw([0, 0, 0]);
+        entity.physical_body_basis_q31 =
+            RetailRuntimeValue::Known(crate::common_mover::type9_attitude::Type9BodyBasis {
+                lateral: [0x7FFF_0000, 0, 0],
+                up: [0, 0x5A82_0000, -0x5A82_0000],
+                forward: [0, 0x5A82_0000, 0x5A82_0000],
+            });
+        assert_eq!(
+            forward_projection_raw(&entity, [0, 0x100, 0]),
+            RetailRuntimeValue::Known(0xB5)
+        );
     }
 }

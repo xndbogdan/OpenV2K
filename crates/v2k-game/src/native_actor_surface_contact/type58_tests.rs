@@ -159,9 +159,7 @@ impl Fixture {
                 .collide_terrain_raw_oriented(
                     self.session.cache.terrain().unwrap(),
                     position,
-                    basis
-                        .orientation_world_from_model()
-                        .map(|row| row.map(f64::from)),
+                    &NativeModelFrame::contact(basis),
                     &entity.presentation_anim_vars(0),
                 )
                 .unwrap()

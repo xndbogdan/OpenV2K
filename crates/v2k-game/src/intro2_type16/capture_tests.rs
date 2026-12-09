@@ -144,6 +144,11 @@ fn type16_worlds_run_a_minute_with_pairs() {
         let ids = captor_ids(&manager);
         activate(&mut manager, &ids);
         let mut tasks = adopt_world(&mut manager);
+        // The game adopts the world's ordinary people too: a captor's pairs
+        // with them need their completed owners.
+        tasks
+            .adopt_fresh_level1_type9_selected(&mut manager)
+            .unwrap();
         let mut static_damage = StaticDamageScheduler::new();
         let mut notifications = GameplayNotifications::new();
         let mut classes = std::collections::BTreeSet::new();

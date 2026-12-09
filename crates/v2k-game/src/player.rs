@@ -16,10 +16,12 @@
 //! type-46 yaw/bank step round trip through the executable's native signed-angle
 //! domain every frame.
 
+use crate::entity_collision_state::RetailRuntimeValue;
 use std::collections::HashSet;
 
 use sdl2::keyboard::Keycode;
 
+use crate::common_mover::type9_attitude::Type9BodyBasis;
 use crate::key_hold::FrameKeyEvents;
 use v2k_formats::models::AnimVars;
 use v2k_formats::terrain::TerrainGrid;
@@ -35,8 +37,8 @@ use crate::hover::{
     HoverPhysicsConfig, RETAIL_DEFAULT_SENSITIVITY, RETAIL_FRAME_DELTA_MAX_US,
 };
 use crate::retail_input::{
-    absolute_steering, joystick_pitch_raw, joystick_turn_raw, mouse_pitch_raw, mouse_turn_raw,
-    AbsoluteSteeringRequest, JoystickMode, JoystickSample, SteeringStyle,
+    absolute_steering, joystick_pitch_raw, joystick_turn_raw, AbsoluteSteeringRequest,
+    JoystickMode, JoystickSample, SteeringStyle,
 };
 use crate::vtol::{VehicleFrameForces, VtolControlFrame};
 
@@ -110,7 +112,12 @@ pub struct FuelWarningCadence {
 impl FuelWarningCadence {
     /// Consume the exact post-burn VTOL warning condition.
     pub fn poll(&mut self, frame: VehicleFrameForces, fuel_raw: i32, tick: i32) -> bool {
-        if !frame.vtol_started_with_fuel() || fuel_raw >= FUEL_LOW_WARNING_BELOW_RAW {
+        frame.vtol_started_with_fuel() && self.poll_powered(fuel_raw, tick)
+    }
+
+    /// [`Self::poll`] for a flight visit that started with fuel.
+    pub(crate) fn poll_powered(&mut self, fuel_raw: i32, tick: i32) -> bool {
+        if fuel_raw >= FUEL_LOW_WARNING_BELOW_RAW {
             return false;
         }
 
@@ -176,6 +183,43 @@ pub struct PlayerHoverAttitudeRequest<'a> {
     pub elapsed_micros: u32,
 }
 
+/// `FUN_00420920`'s drive over a Sub-O's `+20` (rate) and `+24` (gain).
+pub(crate) fn step_fan_drive(
+    rpm_state_q16: &mut i32,
+    gain_envelope_q16: &mut i32,
+    elapsed_micros: u32,
+    powered: bool,
+) {
+    // The native delta is first divided by 16; the signed shifts reduce to
+    // these integer steps for a positive, frame-capped delta.
+    let quantum = (elapsed_micros >> 4) as i32;
+    let mut rpm_excess = (*rpm_state_q16 - FAN_RPM_IDLE_Q16).max(0);
+    if powered {
+        rpm_excess = (rpm_excess + (quantum << 2)).min(FAN_RPM_EXCESS_MAX_Q16);
+        *gain_envelope_q16 = FAN_GAIN_POWERED_Q16;
+    } else {
+        let gain_step = if *gain_envelope_q16 <= FAN_GAIN_RELEASE_THRESHOLD_Q16 {
+            quantum >> 2
+        } else {
+            quantum << 1
+        };
+        *gain_envelope_q16 = (*gain_envelope_q16 - gain_step).max(FAN_GAIN_IDLE_Q16);
+        rpm_excess = (rpm_excess - (quantum << 1)).max(0);
+    }
+    *rpm_state_q16 = FAN_RPM_IDLE_Q16 + rpm_excess;
+}
+
+/// The two loops' rates and gains for that state.
+pub(crate) fn fan_sound_frame(rpm_state_q16: i32, gain_envelope_q16: i32) -> PlayerFanSoundFrame {
+    PlayerFanSoundFrame {
+        upper_rate_q16: rpm_state_q16 * 3 / 2,
+        upper_start_gain_q16: gain_envelope_q16,
+        upper_update_gain_q16: gain_envelope_q16 / 6,
+        lower_rate_q16: 0x8000,
+        lower_gain_q16: gain_envelope_q16 / 2 + 0x2000,
+    }
+}
+
 // ── Authored PLAYER4 mode joints (Sub-O / FUN_00420A50) ─────────────────────
 
 /// Hover writes one and VTOL writes zero to the two Sub-O mode targets. The
@@ -188,14 +232,6 @@ const MODE_JOINT_DEPLOYED_TARGET: u16 = u16::MAX;
 pub enum VehicleMode {
     Hover,
     Vtol,
-}
-
-/// Result of one edge-triggered TAB request.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum VehicleModeToggleOutcome {
-    Changed(VehicleMode),
-    /// Hover -> VTOL was refused because controller fuel `+0x88` was empty.
-    RefusedNoFuel,
 }
 
 impl VehicleMode {
@@ -259,10 +295,10 @@ pub struct MotionChannels {
 /// Mouse and joystick state for one reader call.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct AnalogInput {
-    /// Mouse motion since the previous reader call, in mickeys (positive
-    /// right and towards the player).
-    pub mouse_dx: i32,
-    pub mouse_dy: i32,
+    /// The mouse's turn and pitch terms for this reader call
+    /// (`MouseReader::read`).
+    pub mouse_turn: i16,
+    pub mouse_pitch: i16,
     /// Mouse button 1 (left), which shares Space's bindings.
     pub mouse_thrust: bool,
     /// The first attached controller, if any.
@@ -376,8 +412,8 @@ impl MotionChannels {
         let joystick = analog.joystick;
         let joystick_turn = joystick.map_or(0, |j| joystick_turn_raw(j, sensitivity));
         let joystick_pitch = joystick.map_or(0, |j| joystick_pitch_raw(j, sensitivity));
-        let mouse_turn = i32::from(mouse_turn_raw(analog.mouse_dx, sensitivity));
-        let mouse_pitch = i32::from(mouse_pitch_raw(analog.mouse_dy, sensitivity));
+        let mouse_turn = i32::from(analog.mouse_turn);
+        let mouse_pitch = i32::from(analog.mouse_pitch);
 
         let (pitch_raw, analog_turn_raw, absolute) = match settings.joystick_mode {
             JoystickMode::Relative => (
@@ -464,11 +500,28 @@ impl MotionChannels {
         }
     }
 
-    /// The Hovering style's turn word for a body at `heading_raw` and
-    /// `body_pitch_raw` (Joystick Absolute steers toward a bearing from it).
-    pub fn hover_turn_raw(&self, heading_raw: i16, body_pitch_raw: i16) -> i16 {
-        self.reader_words(heading_raw, body_pitch_raw, SteeringStyle::Ground)
-            .turn
+    /// A possessed body's turn word at `heading_raw` and `body_pitch_raw`
+    /// (Joystick Absolute steers toward a bearing from it, by the controller's
+    /// style `+86`: a swimmer's flight style steers as a flyer).
+    pub fn body_turn_raw(&self, heading_raw: i16, body_pitch_raw: i16, flying: bool) -> i16 {
+        let style = if flying {
+            SteeringStyle::Flying
+        } else {
+            SteeringStyle::Ground
+        };
+        self.reader_words(heading_raw, body_pitch_raw, style).turn
+    }
+
+    /// A possessed flyer's pitch word, with the reader's powered trim.
+    pub fn body_pitch_raw(&self, heading_raw: i16, body_pitch_raw: i16, self_righting: u8) -> i16 {
+        vtol_effective_pitch_raw(
+            self.reader_words(heading_raw, body_pitch_raw, SteeringStyle::Flying)
+                .pitch,
+            body_pitch_raw,
+            self.positive_thrust_limit,
+            self.fine_pitch_active,
+            self_righting,
+        )
     }
 
     fn throttle_normalized(self) -> f32 {
@@ -483,6 +536,15 @@ pub struct PlayerCraft {
     /// Movement style (TAB swaps hover ↔ fly): retail's Player Control variant,
     /// which its initializer reads back through FUN_0040D150.
     pub mode: VehicleMode,
+    /// Controller `+20D`: a style swap asked for and not yet made. TAB
+    /// (`FUN_004442B0`) and a restored profile whose style differs from the
+    /// built body's (`FUN_00443560`) raise it; the craft's visit
+    /// (`FUN_00446640`, 0x446A42) takes it after the integrator.
+    mode_change_requested: bool,
+    /// Controller `+86` between a restore that raised `+20D` and the visit
+    /// that takes it: the saved style, while the body still runs the style it
+    /// was built in.
+    restored_style: Option<u8>,
     /// Gun barrel joint elevation (16-bit angle domain; clamp per §3 hover).
     /// Both integrators keep it a whole signed word; it is stored as f32 for
     /// the renderer and diagnostics.
@@ -491,12 +553,15 @@ pub struct PlayerCraft {
     pub body_pitch: f32,
     /// Body roll (radians) — bank-to-turn lean in fly.
     pub body_roll: f32,
-    /// Fan spin accumulator (radians, wrapped).
-    pub spin_angle: f32,
+    /// The fan's model variable 8 (Sub-O `+0x0C`), which PLAYER4 turns the
+    /// blades by.
+    fan_var: u16,
     /// Sub-O +0x20: shared visual/global-47 RPM state.
     fan_rpm_state_q16: i32,
     /// Sub-O +0x24: shared gain envelope for globals 47 and 31.
     fan_gain_envelope_q16: i32,
+    /// The last fan tick's throttle word was nonzero.
+    fan_powered: bool,
     /// Type-46 Sub-O animation callback words 5 and 6. Hover eases both toward
     /// 0xFFFF (deployed gear / horizontal fan); VTOL eases both toward zero.
     mode_joint_5: u16,
@@ -510,6 +575,9 @@ pub struct PlayerCraft {
     /// Weapon-component callback words 2 and 3. A successful shot pulses only
     /// the selected side to `0xFFFF`; the weapon scheduler owns the decay.
     primary_joint_pulses: [u16; 2],
+    /// `+0x197` bit 1: 0x420A50 publishes it as callback word 7, which swaps
+    /// the engine shroud's sprite and rides the network record.
+    turbo: bool,
     /// Decoded type-46 Section-12 A/B/C/D values.
     hover_physics: HoverPhysicsConfig,
     /// Persistent target created by `FUN_00420450` once per craft spawn.
@@ -537,17 +605,21 @@ impl PlayerCraft {
     ) -> Self {
         Self {
             mode: VehicleMode::Hover,
+            mode_change_requested: false,
+            restored_style: None,
             gun_barrel: 0.0,
             body_pitch: 0.0,
             body_roll: 0.0,
-            spin_angle: 0.0,
+            fan_var: 0,
             fan_rpm_state_q16: 0,
             fan_gain_envelope_q16: 0,
+            fan_powered: false,
             mode_joint_5: 0,
             mode_joint_6: 0,
             fuel_raw: 0,
             weapon_selector: 0,
             primary_joint_pulses: [0; 2],
+            turbo: false,
             hover_physics,
             hover_target_speed_raw,
         }
@@ -582,31 +654,11 @@ impl PlayerCraft {
         self.hover_target_speed_raw
     }
 
-    /// Child model names that carry the spinning fan.
-    ///
-    /// **Blades only** (`pl4engine`). User ground truth (2026-07-03): only the
-    /// fan BLADES rotate, not the ring/shroud (`pl4enginesurround`). The blades
-    /// are nested *inside* the surround's own instance list, so the renderer
-    /// propagates this spin down the sub-model recursion (see
-    /// `draw_model_tree`'s spin descriptor in `main.rs`).
-    pub fn fan_spin_names() -> &'static [&'static str] {
-        &["pl4engine"]
-    }
-
-    /// Whether this child is an authored fan blade (`pl4engine`).
-    pub fn spins_fan(child_name: Option<&str>) -> bool {
-        child_name.is_some_and(|name| Self::fan_spin_names().contains(&name))
-    }
-
     /// Request a mode toggle (TAB).
     ///
-    /// **Retail-observed result:** Hover→VTOL with an empty fuel bar leaves the
-    /// craft in Hover. Static disassembly closes the mechanism: TAB itself is
-    /// unconditional, but the first `FUN_00445310` callback sees fuel `< 1`,
-    /// submits event `0x0B` and sound `0x31`, and requests Hover again. Because
-    /// that round trip performs no motion, the port represents its net state as
-    /// `RefusedNoFuel`; the runtime call site owns the exact feedback. Vtol→Hover
-    /// remains unconditional.
+    /// The swap never tests fuel. Hover→VTOL with an empty tank installs
+    /// VTOL, and the next visit's `FUN_00445310` sees fuel `< 1`, gives its
+    /// cue and asks for Hover again ([`Self::finish_fuel_frame`]).
     ///
     /// The swap is retail's style initializers `FUN_00447970` (to VTOL) and
     /// `FUN_004479F0` (to Hover), which reinstall Player Control
@@ -614,22 +666,42 @@ impl PlayerCraft {
     ///
     /// A successful swap changes only the behavior style. The live model joints
     /// retain their current words and ease toward the new mode's targets.
-    pub fn toggle_mode(&mut self) -> VehicleModeToggleOutcome {
-        let new_mode = match self.mode {
-            // Collapse retail's empty-tank VTOL callback and immediate
-            // mode-change request into its identical stable Hover state.
-            VehicleMode::Hover => {
-                if self.fuel_raw > 0 {
-                    VehicleMode::Vtol
-                } else {
-                    return VehicleModeToggleOutcome::RefusedNoFuel;
-                }
-            }
-            // Vtol→Hover always allowed.
+    pub fn toggle_mode(&mut self) -> VehicleMode {
+        self.mode = match self.mode {
+            VehicleMode::Hover => VehicleMode::Vtol,
             VehicleMode::Vtol => VehicleMode::Hover,
         };
-        self.mode = new_mode;
-        VehicleModeToggleOutcome::Changed(self.mode)
+        self.mode
+    }
+
+    /// Raise controller `+20D` (TAB's `FUN_004442B0`): the craft's visit swaps
+    /// the style after its integrator has run in the current one.
+    pub fn request_mode_change(&mut self) {
+        self.mode_change_requested = true;
+    }
+
+    /// `FUN_00443560`'s end: the body was built in the controller's style
+    /// (`FUN_004438A0`) before the saved profile was copied in, so a different
+    /// saved style only raises `+20D`.
+    pub fn restore_style(&mut self, saved: u8) {
+        if saved != self.controller_style() {
+            self.mode_change_requested = true;
+            self.restored_style = Some(saved);
+        }
+    }
+
+    /// Take a raised `+20D`, as `FUN_00446640` does at 0x446A42.
+    pub fn take_mode_change_request(&mut self) -> bool {
+        self.restored_style = None;
+        std::mem::take(&mut self.mode_change_requested)
+    }
+
+    /// Controller `+86`, the style a save records.
+    pub fn controller_style(&self) -> u8 {
+        self.restored_style.unwrap_or(match self.mode {
+            VehicleMode::Hover => 0,
+            VehicleMode::Vtol => 1,
+        })
     }
 
     /// Advance control state one frame and write attitude/heading into `player`.
@@ -680,9 +752,12 @@ impl PlayerCraft {
     ) -> VehicleFrameForces {
         let elapsed_micros = elapsed_micros.min(RETAIL_FRAME_DELTA_MAX_US);
         let frame_forces = match self.mode {
-            VehicleMode::Hover => {
-                VehicleFrameForces::Hover(self.integrate_hover(elapsed_micros, ch, player))
-            }
+            VehicleMode::Hover => VehicleFrameForces::Hover(self.integrate_hover(
+                elapsed_micros,
+                ch,
+                player,
+                self_righting.min(15),
+            )),
             VehicleMode::Vtol => VehicleFrameForces::Vtol(self.integrate_fly(
                 elapsed_micros,
                 ch,
@@ -698,8 +773,7 @@ impl PlayerCraft {
         let prior_rpm_excess = (self.fan_rpm_state_q16 - FAN_RPM_IDLE_Q16).max(0);
         self.advance_fan_drive(elapsed_micros, ch.throttle_q16 != 0);
         let spin_step = fan_visual_step_raw(prior_rpm_excess, elapsed_micros);
-        let spin_raw = radians_to_angle_word(self.spin_angle).wrapping_add(spin_step);
-        self.spin_angle = angle_word_to_rad(spin_raw);
+        self.fan_var = self.fan_var.wrapping_add(spin_step as u16);
 
         // FUN_00444CF0 writes targets {1,1} in Hover; FUN_00445310 writes
         // {0,0} in VTOL. FUN_00444F60 then calls FUN_00420A50, whose signed
@@ -735,35 +809,23 @@ impl PlayerCraft {
 
     /// Current fixed-point requests for the two retail fan loops.
     pub fn fan_sound_frame(&self) -> PlayerFanSoundFrame {
-        PlayerFanSoundFrame {
-            upper_rate_q16: self.fan_rpm_state_q16 * 3 / 2,
-            upper_start_gain_q16: self.fan_gain_envelope_q16,
-            upper_update_gain_q16: self.fan_gain_envelope_q16 / 6,
-            lower_rate_q16: 0x8000,
-            lower_gain_q16: self.fan_gain_envelope_q16 / 2 + 0x2000,
-        }
+        fan_sound_frame(self.fan_rpm_state_q16, self.fan_gain_envelope_q16)
+    }
+
+    /// Whether the last fan tick saw a nonzero throttle word (`+288`), which
+    /// a network game sends as state bit `0x40`.
+    pub fn fan_powered(&self) -> bool {
+        self.fan_powered
     }
 
     fn advance_fan_drive(&mut self, elapsed_micros: u32, powered: bool) {
-        // FUN_00420920 first divides the native delta by 16. Its subsequent
-        // signed shifts reduce to the exact integer steps below for the
-        // positive, frame-capped gameplay delta.
-        let quantum = (elapsed_micros >> 4) as i32;
-        let mut rpm_excess = (self.fan_rpm_state_q16 - FAN_RPM_IDLE_Q16).max(0);
-        if powered {
-            rpm_excess = (rpm_excess + (quantum << 2)).min(FAN_RPM_EXCESS_MAX_Q16);
-            self.fan_gain_envelope_q16 = FAN_GAIN_POWERED_Q16;
-        } else {
-            let gain_step = if self.fan_gain_envelope_q16 <= FAN_GAIN_RELEASE_THRESHOLD_Q16 {
-                quantum >> 2
-            } else {
-                quantum << 1
-            };
-            self.fan_gain_envelope_q16 =
-                (self.fan_gain_envelope_q16 - gain_step).max(FAN_GAIN_IDLE_Q16);
-            rpm_excess = (rpm_excess - (quantum << 1)).max(0);
-        }
-        self.fan_rpm_state_q16 = FAN_RPM_IDLE_Q16 + rpm_excess;
+        self.fan_powered = powered;
+        step_fan_drive(
+            &mut self.fan_rpm_state_q16,
+            &mut self.fan_gain_envelope_q16,
+            elapsed_micros,
+            powered,
+        );
     }
 
     /// EC60 may change the retained angles after the last F70 writer. Force
@@ -792,6 +854,7 @@ impl PlayerCraft {
         elapsed_micros: u32,
         ch: &MotionChannels,
         player: &mut Entity,
+        self_righting: u8,
     ) -> HoverFrameForces {
         // Retail rebuilds the entity matrix only after FUN_00444CF0 returns.
         // Preserve that one-tick lag by capturing the force basis before yaw.
@@ -806,7 +869,16 @@ impl PlayerCraft {
         // pitch channel → gun barrel, once per callback and not scaled by the
         // frame delta: `*barrel += -(channel / 2)` as a signed word, clamped.
         // Mouse motion therefore aims by the same angle at any frame rate.
-        let barrel_step = -(i32::from(words.pitch) / 2) as i16;
+        // The key reader (`FUN_004445E0`, shared by both styles) has already
+        // subtracted the powered pitch trim from that channel.
+        let channel = vtol_effective_pitch_raw(
+            words.pitch,
+            radians_to_angle_word(self.body_pitch),
+            ch.positive_thrust_limit,
+            ch.fine_pitch_active,
+            self_righting,
+        );
+        let barrel_step = -(i32::from(channel) / 2) as i16;
         self.gun_barrel = f32::from(
             (self.gun_barrel as i16)
                 .wrapping_add(barrel_step)
@@ -1076,17 +1148,20 @@ impl PlayerCraft {
         [basis.lateral, basis.up, basis.forward]
     }
 
-    /// Bit-faithful local-to-world orientation for authored collision models.
-    ///
-    /// Retail stores lateral/up/forward as Q31 columns. Collision geometry uses
-    /// those narrowed words directly, so this transposes them into the row-major
-    /// `world = M * local` convention without rebuilding the attitude in float.
-    pub fn collision_model_orientation(&self, heading: f32) -> [[f64; 3]; 3] {
-        const Q31_SCALE: f64 = 2_147_483_648.0;
-        let columns = self.retail_body_basis_q31(heading);
-        std::array::from_fn(|world_axis| {
-            std::array::from_fn(|local_axis| f64::from(columns[local_axis][world_axis]) / Q31_SCALE)
-        })
+    /// The craft's stored matrix words, or those its angle words build where
+    /// no writer has run: what every contact walk consumes.
+    pub fn body_basis(&self, player: &crate::entity::Entity) -> Type9BodyBasis {
+        match player.physical_body_basis_q31() {
+            RetailRuntimeValue::Known(basis) => basis,
+            RetailRuntimeValue::Unresolved => {
+                let [lateral, up, forward] = self.retail_body_basis_q31(player.heading);
+                Type9BodyBasis {
+                    lateral,
+                    up,
+                    forward,
+                }
+            }
+        }
     }
 
     /// Current body-forward vector retained as a convenience for projectile
@@ -1130,6 +1205,8 @@ impl PlayerCraft {
         v.dynamic[4] = self.weapon_selector;
         v.dynamic[5] = i32::from(self.mode_joint_5);
         v.dynamic[6] = i32::from(self.mode_joint_6);
+        v.dynamic[7] = i32::from(self.turbo);
+        v.dynamic[8] = i32::from(self.fan_var);
         v
     }
 
@@ -1147,6 +1224,11 @@ impl PlayerCraft {
     /// the player hierarchy's callback words 2 and 3.
     pub fn set_primary_joint_pulses(&mut self, pulses: [u16; 2]) {
         self.primary_joint_pulses = pulses;
+    }
+
+    /// Publish the turbo capability into callback word 7 (0x420B56).
+    pub fn set_turbo(&mut self, turbo: bool) {
+        self.turbo = turbo;
     }
 
     /// Install descriptor +0x08's callback selector for the equipped weapon.
@@ -1184,8 +1266,9 @@ fn step_mode_joint(current: u16, deployed: bool, elapsed_micros: u32) -> u16 {
     current.wrapping_add(step as u16)
 }
 
-/// `FUN_00445310` adds a powered pitch/self-right term unless the S/X fine
-/// channel is active. SPACE gates it; reverse thrust deliberately does not.
+/// The key reader (`FUN_004445E0` at 0x444A90) subtracts a powered pitch trim
+/// from the pitch channel of either style unless the S/X fine channel is
+/// active. SPACE gates it; reverse thrust deliberately does not.
 fn vtol_effective_pitch_raw(
     pitch_raw: i16,
     pitch_before_raw: i16,
@@ -1253,7 +1336,11 @@ fn angle_word_to_rad(angle: i16) -> f32 {
 
 /// `FUN_00445310`'s independently recovered manual body-pitch contribution.
 /// The authored type-46 Sub-D dword is 28 in every difficulty overlay.
-fn fly_manual_pitch_delta_raw(elapsed_micros: u32, pitch_raw: i16, divisor_raw: i32) -> i16 {
+pub(crate) fn fly_manual_pitch_delta_raw(
+    elapsed_micros: u32,
+    pitch_raw: i16,
+    divisor_raw: i32,
+) -> i16 {
     debug_assert!(divisor_raw > 0);
     if divisor_raw <= 0 {
         return 0;
@@ -1266,6 +1353,7 @@ fn fly_manual_pitch_delta_raw(elapsed_micros: u32, pitch_raw: i16, divisor_raw: 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::retail_input::MouseReader;
     use v2k_formats::terrain::{TerrainCell, GRID_SIZE};
 
     #[test]
@@ -1338,7 +1426,7 @@ mod tests {
             let previous = match frame {
                 VehicleFrameForces::Hover(frame) => frame.basis,
                 VehicleFrameForces::Vtol(frame) => frame.previous_basis,
-                VehicleFrameForces::DyingCommon => {
+                VehicleFrameForces::DyingCommon | VehicleFrameForces::HoverCommon => {
                     unreachable!("control integrator cannot return Dying")
                 }
             };
@@ -1420,10 +1508,7 @@ mod tests {
         let step = |mode: VehicleMode, pressed: &[Keycode]| {
             let mut craft = fueled_craft();
             if mode == VehicleMode::Vtol {
-                assert_eq!(
-                    craft.toggle_mode(),
-                    VehicleModeToggleOutcome::Changed(VehicleMode::Vtol)
-                );
+                assert_eq!(craft.toggle_mode(), VehicleMode::Vtol);
             }
             let mut player = dummy_entity();
             let channels = MotionChannels::from_keys(&keys(pressed));
@@ -1433,7 +1518,7 @@ mod tests {
             for _ in 0..2 {
                 craft.integrate_configured_micros(20_000, &channels, &mut player, 1);
             }
-            craft.spin_angle
+            craft.anim_vars().dynamic[8]
         };
 
         for mode in [VehicleMode::Hover, VehicleMode::Vtol] {
@@ -1571,25 +1656,6 @@ mod tests {
     }
 
     #[test]
-    fn collision_orientation_transposes_the_exact_retail_q31_body_columns() {
-        let mut craft = PlayerCraft::new();
-        craft.body_pitch = angle_word_to_rad(68);
-        craft.body_roll = angle_word_to_rad(702);
-        let heading = angle_word_to_rad(37_125u16 as i16);
-        let columns = craft.retail_body_basis_q31(heading);
-        let orientation = craft.collision_model_orientation(heading);
-
-        for local_axis in 0..3 {
-            for world_axis in 0..3 {
-                assert_eq!(
-                    (orientation[world_axis][local_axis] * 2_147_483_648.0).round() as i32,
-                    columns[local_axis][world_axis]
-                );
-            }
-        }
-    }
-
-    #[test]
     fn retail_heading_basis_makes_named_keys_turn_toward_screen_side() {
         let spawn_heading = std::f32::consts::FRAC_PI_2;
 
@@ -1681,10 +1747,15 @@ mod tests {
         assert_eq!(craft.gun_barrel, 1151.0);
     }
 
+    /// The terms of one reader call after the given mouse movement at the
+    /// default Sensitivity, from a fresh mouse.
     fn analog(mouse_dx: i32, mouse_dy: i32) -> AnalogInput {
+        let mut mouse = MouseReader::default();
+        mouse.sample(mouse_dx, mouse_dy, RETAIL_DEFAULT_SENSITIVITY);
+        let (mouse_turn, mouse_pitch) = mouse.read();
         AnalogInput {
-            mouse_dx,
-            mouse_dy,
+            mouse_turn,
+            mouse_pitch,
             ..AnalogInput::default()
         }
     }
@@ -1940,6 +2011,24 @@ mod tests {
     }
 
     #[test]
+    fn hover_barrel_takes_the_readers_powered_pitch_trim_when_self_righting_is_above_one() {
+        // 4445E0 0x444A90 runs for the hover style too: with SPACE held and
+        // Self Righting above 1 the body pitch's sixth is taken off the pitch
+        // channel that aims the barrel.
+        let channels = MotionChannels::from_keys(&keys(&[Keycode::Space]));
+        let barrel_after = |self_righting: u8| {
+            let mut craft = fueled_craft();
+            craft.body_pitch = angle_word_to_rad(0x600);
+            craft.gun_barrel = 0x1000 as f32;
+            let mut player = dummy_entity();
+            craft.integrate_configured_micros_forces(20_000, &channels, &mut player, self_righting);
+            craft.gun_barrel as i16
+        };
+        assert_eq!(barrel_after(1), 0x1000);
+        assert_eq!(barrel_after(2), 0x1000 + 0x80);
+    }
+
+    #[test]
     fn vtol_powered_pitch_requires_self_righting_above_one_and_not_net_throttle() {
         assert_eq!(vtol_effective_pitch_raw(0, 0x600, 0x600, false, 0), 0);
         assert_eq!(vtol_effective_pitch_raw(0, 0x600, 0x600, false, 1), 0);
@@ -1984,10 +2073,7 @@ mod tests {
 
         for (extreme_pitch_raw, clamped_pitch_raw) in [(19_220, 0x1800), (-17_166, -0x1800)] {
             let mut craft = fueled_craft();
-            assert_eq!(
-                craft.toggle_mode(),
-                VehicleModeToggleOutcome::Changed(VehicleMode::Vtol)
-            );
+            assert_eq!(craft.toggle_mode(), VehicleMode::Vtol);
             craft.body_pitch = angle_word_to_rad(extreme_pitch_raw);
             craft.body_roll = 0.0;
 
@@ -1998,10 +2084,7 @@ mod tests {
             let velocity_before = player.velocity;
             let extreme_basis = HoverBasis::from_angle_words(0x2000, extreme_pitch_raw, 0);
 
-            assert_eq!(
-                craft.toggle_mode(),
-                VehicleModeToggleOutcome::Changed(VehicleMode::Hover)
-            );
+            assert_eq!(craft.toggle_mode(), VehicleMode::Hover);
             assert_eq!(
                 radians_to_angle_word(craft.body_pitch),
                 extreme_pitch_raw,
@@ -2087,10 +2170,7 @@ mod tests {
     fn sustained_up_keeps_retail_space_and_reverse_thrust_attitude_regimes_separate() {
         fn sustained_pitch(pressed: &[Keycode], self_righting: u8) -> i16 {
             let mut craft = fueled_craft();
-            assert_eq!(
-                craft.toggle_mode(),
-                VehicleModeToggleOutcome::Changed(VehicleMode::Vtol)
-            );
+            assert_eq!(craft.toggle_mode(), VehicleMode::Vtol);
             // The keyed acceleration trace begins each isolated input window
             // from mode-10's neutral dead band.
             craft.body_pitch = angle_word_to_rad(6_029);
@@ -2154,10 +2234,7 @@ mod tests {
     fn powered_pitch_reaches_the_force_basis_on_the_following_retail_frame() {
         fn two_frames(keys_down: &[Keycode]) -> (i16, HoverBasis) {
             let mut craft = fueled_craft();
-            assert_eq!(
-                craft.toggle_mode(),
-                VehicleModeToggleOutcome::Changed(VehicleMode::Vtol)
-            );
+            assert_eq!(craft.toggle_mode(), VehicleMode::Vtol);
             craft.body_pitch = angle_word_to_rad(6_029);
             let mut player = dummy_entity();
             let channels = MotionChannels::from_keys_with_sensitivity(
@@ -2353,17 +2430,11 @@ mod tests {
         assert!(craft.finish_fuel_frame(empty_frame));
         assert_eq!(craft.mode, VehicleMode::Hover);
 
-        // The empty callback has completed the return and VTOL stays locked
-        // until another pickup supplies a positive controller value.
-        assert_eq!(craft.toggle_mode(), VehicleModeToggleOutcome::RefusedNoFuel);
         assert!(matches!(
             craft.collect_fuel_pickup_raw(10_000),
             FuelPickupOutcome::Collected { .. }
         ));
-        assert_eq!(
-            craft.toggle_mode(),
-            VehicleModeToggleOutcome::Changed(VehicleMode::Vtol)
-        );
+        assert_eq!(craft.toggle_mode(), VehicleMode::Vtol);
     }
 
     #[test]
@@ -2439,7 +2510,6 @@ mod tests {
     fn player_starts_empty_and_pickup_stub_preserves_retail_threshold_and_cap() {
         let mut craft = PlayerCraft::new();
         assert_eq!(craft.fuel_raw, 0);
-        assert_eq!(craft.toggle_mode(), VehicleModeToggleOutcome::RefusedNoFuel);
 
         assert_eq!(
             craft.collect_fuel_pickup_raw(10_000),
@@ -2448,14 +2518,8 @@ mod tests {
                 fuel_raw: 10_000,
             }
         );
-        assert_eq!(
-            craft.toggle_mode(),
-            VehicleModeToggleOutcome::Changed(VehicleMode::Vtol)
-        );
-        assert_eq!(
-            craft.toggle_mode(),
-            VehicleModeToggleOutcome::Changed(VehicleMode::Hover)
-        );
+        assert_eq!(craft.toggle_mode(), VehicleMode::Vtol);
+        assert_eq!(craft.toggle_mode(), VehicleMode::Hover);
 
         craft.fuel_raw = 190_000;
         assert_eq!(
@@ -2482,7 +2546,7 @@ mod tests {
         craft.gun_barrel = 0.5;
         craft.body_pitch = -0.4;
         craft.body_roll = 0.25;
-        craft.spin_angle = 1.5;
+        craft.fan_var = 1_500;
         craft.fan_rpm_state_q16 = 12_345;
         craft.fan_gain_envelope_q16 = 23_456;
         craft.mode_joint_5 = 30_000;
@@ -2498,7 +2562,7 @@ mod tests {
         assert_eq!(replacement.gun_barrel, 0.0);
         assert_eq!(replacement.body_pitch, 0.0);
         assert_eq!(replacement.body_roll, 0.0);
-        assert_eq!(replacement.spin_angle, 0.0);
+        assert_eq!(replacement.anim_vars().dynamic[8], 0);
         assert_eq!(replacement.fan_rpm_state_q16, 0);
         assert_eq!(replacement.fan_gain_envelope_q16, 0);
         assert_eq!(replacement.mode_joint_words(), [0, 0]);
@@ -2543,10 +2607,7 @@ mod tests {
         assert_eq!(craft.anim_vars().dynamic[5], 65_509);
         assert_eq!(craft.anim_vars().dynamic[6], 65_509);
 
-        assert_eq!(
-            craft.toggle_mode(),
-            VehicleModeToggleOutcome::Changed(VehicleMode::Vtol)
-        );
+        assert_eq!(craft.toggle_mode(), VehicleMode::Vtol);
         assert_eq!(craft.mode_joint_words(), [65_509, 65_509]);
         craft.integrate_configured_micros(20_000, &ch, &mut player, 1);
         assert_eq!(craft.mode_joint_words(), [63_010, 63_010]);
@@ -2567,36 +2628,27 @@ mod tests {
     }
 
     #[test]
-    fn toggle_needs_fuel() {
-        // User ground truth (2026-07-03): Hover→VTOL is refused on an empty
-        // tank; the craft stays in Hover. With fuel it enters VTOL, and
-        // VTOL→Hover is always allowed regardless of fuel.
+    fn turbo_publishes_to_callback_word_seven() {
         let mut craft = PlayerCraft::new();
-        craft.fuel_raw = 0;
-        // Empty tank: TAB refused, stays Hover.
-        assert_eq!(craft.toggle_mode(), VehicleModeToggleOutcome::RefusedNoFuel);
-        assert_eq!(craft.mode, VehicleMode::Hover);
-        // With fuel: TAB enters VTOL.
-        craft.fuel_raw = FUEL_FULL_RAW;
-        assert_eq!(
-            craft.toggle_mode(),
-            VehicleModeToggleOutcome::Changed(VehicleMode::Vtol)
-        );
-        // Empty in VTOL: TAB back to Hover is still allowed.
-        craft.fuel_raw = 0;
-        assert_eq!(
-            craft.toggle_mode(),
-            VehicleModeToggleOutcome::Changed(VehicleMode::Hover)
-        );
+        assert_eq!(craft.anim_vars().dynamic[7], 0);
+        craft.set_turbo(true);
+        assert_eq!(craft.anim_vars().dynamic[7], 1);
+    }
+
+    #[test]
+    fn toggle_never_tests_fuel() {
+        // FUN_00447970 installs VTOL on an empty tank; the next VTOL visit
+        // (FUN_00445310) asks for Hover again.
+        let mut craft = PlayerCraft::new();
+        assert_eq!(craft.fuel_raw, 0);
+        assert_eq!(craft.toggle_mode(), VehicleMode::Vtol);
+        assert_eq!(craft.toggle_mode(), VehicleMode::Hover);
     }
 
     #[test]
     fn vtol_control_frame_preserves_pre_update_force_state_without_translation() {
         let mut craft = fueled_craft();
-        assert_eq!(
-            craft.toggle_mode(),
-            VehicleModeToggleOutcome::Changed(VehicleMode::Vtol)
-        );
+        assert_eq!(craft.toggle_mode(), VehicleMode::Vtol);
         craft.body_pitch = angle_word_to_rad(0x600);
         craft.body_roll = angle_word_to_rad(-0x300);
         let mut player = dummy_entity();
@@ -2628,10 +2680,7 @@ mod tests {
     #[test]
     fn vtol_control_frame_preserves_partial_q16_throttle_without_float_round_trip() {
         let mut craft = fueled_craft();
-        assert_eq!(
-            craft.toggle_mode(),
-            VehicleModeToggleOutcome::Changed(VehicleMode::Vtol)
-        );
+        assert_eq!(craft.toggle_mode(), VehicleMode::Vtol);
         let mut player = dummy_entity();
         let frame = craft.integrate_configured_micros_forces(
             8_000,
@@ -2720,6 +2769,7 @@ mod tests {
             native_type30_aim_runtime: None,
             native_type40_runtime: None,
             native_type40_aim_runtime: None,
+            native_type31_aim_runtime: None,
             native_type43_runtime: None,
             portable_radar_runtime: None,
             network_body: None,

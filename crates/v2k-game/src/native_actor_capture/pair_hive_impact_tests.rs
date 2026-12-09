@@ -1,4 +1,4 @@
-//! Authored boulders retain their boundary before a Hive latch can escape.
+//! The Hive's `4259F0` pair hook: boulders, people and the null callers.
 
 use super::*;
 use crate::{
@@ -8,8 +8,10 @@ use crate::{
     static_damage::StaticDamageScheduler,
 };
 
+/// `41CE10`: a boulder moving fast enough at the Hive's mouth latches the
+/// forced death its next walk runs.
 #[v2k_test_support::retail_test]
-fn hive_pair_rejects_actual_type3_and_type27_before_an_unowned_suffix() {
+fn a_fast_boulder_latches_the_hives_forced_death() {
     for (world, kind) in [(31, 3), (27, 27)] {
         let (mut session, mut entities, mut fx) = native_fixture(world);
         let hive = entities
@@ -22,28 +24,23 @@ fn hive_pair_rejects_actual_type3_and_type27_before_an_unowned_suffix() {
             .find(|entity| entity.entity_type == kind)
             .unwrap()
             .id;
-        let metadata = entities.type_runtime_metadata(kind).unwrap();
-        assert_eq!(metadata.capability_flags, 0x2000);
-        assert_eq!(
-            metadata.initializer.as_ref().unwrap().behavior_choices[0].behavior_class_id,
-            20
+        let attachment = crate::sub_n_runtime::sub_n_descriptor_attachment(
+            entities
+                .type_runtime_metadata(67)
+                .and_then(|metadata| metadata.sub_n_payload)
+                .unwrap(),
         );
-        assert_eq!(
-            hive_impact_counterpart(
-                actor(&entities, hive).unwrap(),
-                actor(&entities, boulder).unwrap()
-            ),
-            Some(boulder)
-        );
-        assert_eq!(
-            hive_impact_counterpart(
-                actor(&entities, boulder).unwrap(),
-                actor(&entities, hive).unwrap()
-            ),
-            Some(boulder)
-        );
-        let before = actor(&entities, hive).unwrap().sub_n_runtime;
+        let [x, y, z] = actor(&entities, hive).unwrap().position_raw();
+        let body = entities.entity_mut(boulder).unwrap();
+        body.set_position_raw([
+            x.wrapping_add(attachment[0]).wrapping_add(1000),
+            y.wrapping_add(attachment[1]),
+            z.wrapping_add(attachment[2]),
+        ]);
+        body.set_velocity_raw([-4000, 0, 0]);
+        assert_eq!(entities.hive_walk_death_due(hive), None);
         let mut tasks = SpecializedActorTaskScheduler::new();
+        tasks.adopt_rolling_boulders(&entities);
         let mut notifications = GameplayNotifications::new();
         let mut static_damage = StaticDamageScheduler::new();
         let mut committed = false;
@@ -63,15 +60,12 @@ fn hive_pair_rejects_actual_type3_and_type27_before_an_unowned_suffix() {
             None,
             &mut committed,
         );
-        assert_eq!(
-            result,
-            Err(NativeCaptorPairBlock::UnsupportedHiveImpactCounterpart {
-                entity_id: boulder,
-                entity_type: kind
-            })
-        );
-        assert!(!committed);
-        assert_eq!(actor(&entities, hive).unwrap().sub_n_runtime, before);
+        assert_eq!(result, Ok(NativeCaptorPairBehaviorResult::Null));
+        assert!(committed);
+        assert!(matches!(
+            entities.hive_walk_death_due(hive),
+            Some(crate::entity::HiveWalkDeath::Branch { forced: true, .. })
+        ));
     }
 }
 

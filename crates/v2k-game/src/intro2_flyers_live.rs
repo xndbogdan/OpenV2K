@@ -475,8 +475,20 @@ pub struct Intro2FlyerFrameOwner {
     /// The fan variable (model variable 8) Sub-O's `+0x0C` binds, which
     /// `FUN_00401430` advances after its first target correction.
     pub fan_var_raw: i16,
-    /// The type's shared Sub-G `+0x1C` once `FUN_00401BB0` wrote it.
+    /// The type's shared Sub-G `+0x1C` once `FUN_00401BB0` wrote it, staged
+    /// for one visit's mover; `WorldFx` keeps it between visits.
     pub sub_g_target_limit_raw: Option<i32>,
+    /// Phase 4's craft once dead: what `FUN_00447280` left it.
+    pub craft_wreck: Option<CraftWreck>,
+}
+
+/// `FUN_00447280` on phase 4's craft: slot 0's 3000 ms timed object with
+/// word 7 (`FUN_004476F0`), and the controller's `+208` burst clock, which
+/// only the Dying bounce's contacts (`FUN_00447AF0`) read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CraftWreck {
+    pub death: crate::player_hull::PlayerDeathLifecycle,
+    pub next_burst_retail_tick: i32,
 }
 
 /// The authored Intro2 subset and a native zero-record flyer keep distinct
@@ -695,6 +707,7 @@ fn publish_flyer_behavior_phase(
         anchor_raw: entity.position_raw(),
         fan_var_raw: 0,
         sub_g_target_limit_raw: None,
+        craft_wreck: None,
     });
     // Native birth policy for retail's unwritten heap word +B2:
     // initialize the transient callback-mass offset deterministically once.
@@ -827,30 +840,6 @@ fn apply_task_constructor_sub_a_reset(
         TYPE46_SUB_A.target_speed_base_raw,
         next_random() as u16,
     );
-    Ok(())
-}
-
-/// The two 06070 suffixes of ADE0's task constructors, Aim then Chase.
-fn apply_ade0_component_resets(
-    entity: &mut Entity,
-    metadata: &EntityTypeRuntimeMetadata,
-    next_random: &mut impl FnMut() -> u32,
-) -> Result<(), Intro2FlyerRuntimeBlock> {
-    let descriptor = authenticate_flyer_mover_metadata(entity.entity_type, metadata)
-        .map_err(Intro2FlyerRuntimeBlock::CommonMover)?;
-    let RetailRuntimeValue::Known(Some(mut sub_g)) = entity.sub_g_06070_runtime else {
-        return Err(Intro2FlyerRuntimeBlock::StateUnavailable);
-    };
-    for _ in 0..2 {
-        apply_task_constructor_sub_g_reset(&mut sub_g, descriptor, next_random);
-        apply_task_constructor_sub_a_reset(
-            entity.entity_type,
-            &mut entity.sub_a_propulsion_runtime,
-            next_random,
-        )
-        .map_err(|_| Intro2FlyerRuntimeBlock::StateUnavailable)?;
-    }
-    entity.sub_g_06070_runtime = RetailRuntimeValue::Known(Some(sub_g));
     Ok(())
 }
 
@@ -1152,6 +1141,12 @@ pub enum Intro2FlyerSchedulerProductionOutcome {
         entity_id: u32,
         reason: Intro2FlyerSchedulerProductionDrop,
     },
+    /// The dead craft's slot-0 timed object; `expired` when it ran out and
+    /// the Dying bounce's next frame retired the body (`FUN_004478E0`).
+    CraftWreckVisit {
+        entity_id: u32,
+        expired: bool,
+    },
 }
 
 impl Intro2FlyerSchedulerProductionOutcome {
@@ -1165,7 +1160,8 @@ impl Intro2FlyerSchedulerProductionOutcome {
             | Self::Type14Visit { entity_id, .. }
             | Self::Type41Visit { entity_id, .. }
             | Self::Blocked { entity_id, .. }
-            | Self::Dropped { entity_id, .. } => *entity_id,
+            | Self::Dropped { entity_id, .. }
+            | Self::CraftWreckVisit { entity_id, .. } => *entity_id,
         }
     }
 }
@@ -1219,6 +1215,7 @@ impl Intro2FlyerSchedulerOwner {
             && !type41::acquiring_graph_authenticates(entity)
             && !type41::fleeing_graph_authenticates(entity)
             && !type41::dying_graph_authenticates(entity)
+            && !craft_wreck_graph_authenticates(entity)
         {
             return Err(Intro2FlyerSchedulerAdoptionError::GraphUnavailable {
                 entity_id: entity.id,
@@ -1263,8 +1260,16 @@ pub(crate) fn flyer_identity_authenticates(entity: &Entity) -> bool {
     };
     entity.active
         && entity.entity_type == expected.0
-        && entity.model_slots == expected.1.map(|model| Some(usize::from(model)))
-        && entity.model_index == Some(usize::from(expected.1[0]))
+        // A peer's copy shows the models its owner's records name.
+        && (entity.is_network_remote()
+            || entity.model_slots == expected.1.map(|model| Some(usize::from(model)))
+                // The craft's wreck shows slot 1 or 3; every other flyer
+                // has one model in all four.
+                && entity.model_index
+                    == match entity.collision.active_model_slot() {
+                        RetailRuntimeValue::Known(slot) => Some(usize::from(expected.1[slot])),
+                        RetailRuntimeValue::Unresolved => Some(usize::from(expected.1[0])),
+                    })
         && owner.entity_type == entity.entity_type
         && matches!(
             entity.sub_g_06070_runtime,
@@ -1355,6 +1360,21 @@ fn intro2_flyer_acquiring_graph_authenticates(entity: &Entity) -> bool {
             Some(ActorTaskRuntime::TargetAcquisition(_))
         )
         && entity.actor_task_state(ActorTaskSlot::Tertiary).is_none()
+}
+
+/// Phase 4's dead craft: the Dying bounce over cleared slots, its 3000 ms
+/// timed object held by the wreck.
+fn craft_wreck_graph_authenticates(entity: &Entity) -> bool {
+    flyer_identity_authenticates(entity)
+        && entity
+            .intro2_flyer_frame_owner
+            .is_some_and(|owner| owner.craft_wreck.is_some())
+        && matches!(entity.current_behavior_context,
+            RetailRuntimeValue::Known(Some(context))
+                if context.active_style().style_address() == 0x004c_daa8)
+        && ActorTaskSlot::IN_RETAIL_TICK_ORDER
+            .into_iter()
+            .all(|slot| entity.actor_tasks.task_in_slot(slot).is_none())
 }
 
 fn intro2_flyer_aimless_graph_authenticates(entity: &Entity) -> bool {
@@ -1520,6 +1540,12 @@ impl<'a> FlyerTaskFrame<'a> {
             } else {
                 None
             },
+            waves_enabled: self
+                .resources
+                .level_desc()
+                .and_then(|level| level.raw_u32(0x84))
+                .unwrap_or(0)
+                != 0,
             retail_tick: self.retail_tick,
             elapsed_micros: self.elapsed_micros,
             global_elapsed_micros: self.global_elapsed_micros,
@@ -1833,7 +1859,14 @@ fn tick_flyer_tasks(
     // 01430 births the downwash inside the mover, before Sub-G;
     // nothing after it in the mover draws a word, so it lands here in order.
     if let Some(downwash) = downwash {
-        world_fx.emit_player_surface_effect_raw(downwash, frame.terrain.sea_level_raw());
+        world_fx.emit_player_surface_effect_raw(
+            downwash,
+            frame.terrain.sea_level_raw(),
+            crate::world_fx::ParticleBirthContext::current_level(
+                frame.resources,
+                frame.retail_tick,
+            ),
+        );
     }
     if let Some(sound) = sound {
         world_fx.queue_networked_positional_sound_raw_at_rate(
@@ -1890,10 +1923,6 @@ fn tick_flyer_tasks(
     }
     // The generic owner freshly reads Secondary after Primary/C690. ADE0 may
     // replace the graph here, but the new Primary never runs twice this pass.
-    let was_pursuing = manager
-        .iter_all()
-        .find(|entity| entity.id == entity_id)
-        .is_some_and(intro2_flyer_pursuing_graph_authenticates);
     let acquisition = apply_search_attack_acquisition_live(
         manager,
         entity_id,
@@ -1905,31 +1934,8 @@ fn tick_flyer_tasks(
     if let SearchAttackLiveAcquisitionOutcome::Blocked { reason, .. } = acquisition {
         return park_flyer(owner, Intro2FlyerRuntimeBlock::Acquisition(reason));
     }
-    // shortcut: retail runs these resets for every flyer; the port applies
-    // them to the craft only until the flyers' scenarios are re-proven
-    // against the lab (docs/re/MENU_SYSTEM.md, the attract demo).
-    let craft = manager
-        .iter_all()
-        .find(|entity| entity.id == entity_id)
-        .is_some_and(|entity| entity.entity_type == TYPE46_ENTITY_TYPE);
-    if craft
-        && !was_pursuing
-        && manager
-            .iter_all()
-            .find(|entity| entity.id == entity_id)
-            .is_some_and(intro2_flyer_pursuing_graph_authenticates)
-    {
-        // ADE0's Aim (02220) and Chase (03360) constructors each end in
-        // 06030 -> 01020 -> 06070: its Sub-G branch draws a word, and a Sub-A
-        // draws another, in that order, before the same-pass Aim.
-        if let Err(reason) = apply_ade0_component_resets(
-            manager.intro2_flyer_entity_mut(entity_id).unwrap(),
-            frame.metadata,
-            &mut || next_random(world_fx),
-        ) {
-            return park_flyer(owner, reason);
-        }
-    }
+    // ADE0's Aim and Chase constructors drew 06070's Sub-G and Sub-A words
+    // inside the handoff above, once each, before the same-pass Aim.
     let mut aim = None;
     if manager
         .iter_all()
@@ -2037,6 +2043,6 @@ pub use mover::{
 };
 pub(crate) use type41::{
     finished_dying_authenticates as type41_finished_dying_authenticates,
-    publish_standard_death as publish_type41_standard_death,
+    publish_dying as publish_type41_dying, publish_standard_death as publish_type41_standard_death,
 };
 pub use world::Intro2FlyerWorldBlock;

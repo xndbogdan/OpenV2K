@@ -3,9 +3,11 @@
 use super::*;
 use crate::{
     actor_task_dispatcher::{
-        prepare_follow_beacons_acquiring_runtime_task, SharedGenericConstructorEffect,
+        prepare_follow_beacons_acquiring_runtime_task, prepare_shared_generic_constructor_suffix,
+        SharedGenericConstructorEffect,
     },
     common_mover::SubAPropulsionRuntime,
+    defecate_virus_owner::apply_defecate_virus_setup_with_component_suffix,
     entity_behavior::{initial_behavior_state_policy, select_initial_behavior, BehaviorWeightRule},
     follow_beacons::apply_follow_beacons_acquiring_task_setup,
     sub_h_external_frame::SubHRuntimeState,
@@ -84,8 +86,15 @@ pub(super) fn publish_retained_birth(
     };
     let h =
         SubHRuntimeState::new(TYPE26_SUB_H_RECORD_COUNT).map_err(|_| Error::MetadataMismatch)?;
-    let mut position = entity.position_raw();
-    position[1] = terrain.bilinear_height_raw(position[0], position[2]);
+    // D4A0 snaps to terrain and adds the authored Sub-C's base clearance.
+    let RetailRuntimeValue::Known(position) = crate::entity_initializer::constructor_position_raw(
+        metadata,
+        entity.position_raw(),
+        Some(terrain),
+        None,
+    ) else {
+        return Err(Error::MetadataMismatch);
+    };
     entity.set_position_raw(position);
     entity.sub_h_external_frame_runtime = RetailRuntimeValue::Known(Some(h));
     entity.sub_a_propulsion_runtime = RetailRuntimeValue::Known(Some(
@@ -162,15 +171,50 @@ pub(super) fn publish_selection(
         let RetailRuntimeValue::Known(Some(a)) = &mut entity.sub_a_propulsion_runtime else {
             return Err(Error::SubARuntimeUnavailable);
         };
-        apply_defecate_virus_setup(
+        let RetailRuntimeValue::Known(Some(h)) = &mut entity.sub_h_external_frame_runtime else {
+            return Err(Error::SubHRuntimeUnavailable);
+        };
+        // B9E0's two preparations (02820, 032A0) each end in 06070's suffix.
+        use crate::defecate_virus_owner::DefecateVirusSetupFailure as Failure;
+        apply_defecate_virus_setup_with_component_suffix(
             &mut entity.actor_tasks,
             DefecateVirusSetupRequest {
                 terrain_task_lifetime_ms: INTRO2_DEFECATE_VIRUS_TERRAIN_LIFETIME_MS,
             },
             DefecateVirusSubATopology::Authored(a),
-            |preparation| prepare_defecate_virus_runtime_task(preparation, position),
+            |preparation, topology| {
+                let task =
+                    prepare_defecate_virus_runtime_task(preparation, position).map_err(Some)?;
+                let prepared =
+                    prepare_shared_generic_constructor_suffix(task, metadata).map_err(|_| None)?;
+                let DefecateVirusSubATopology::Authored(a) = topology else {
+                    return Err(None);
+                };
+                Ok(
+                    prepared.apply_suffix(&mut *next_random, |effect| match effect {
+                        SharedGenericConstructorEffect::WriteSubHState08 { value } => {
+                            h.set_enabled(value != 0)
+                        }
+                        SharedGenericConstructorEffect::WriteSubADirection {
+                            direction_multiplier,
+                        } => a.set_direction_multiplier(direction_multiplier),
+                        SharedGenericConstructorEffect::WriteSubATargetSpeed {
+                            target_speed_raw,
+                            ..
+                        } => a.apply_shared_initializer_target_speed_write(target_speed_raw),
+                    }),
+                )
+            },
         )
-        .map_err(Error::Setup)?;
+        .map_err(|error| match error.failure {
+            Failure::Preparation(Some(failure)) => Error::Setup(DefecateVirusSetupError {
+                phase_index: error.phase_index,
+                slot: error.slot,
+                role: error.role,
+                failure: Failure::Preparation(failure),
+            }),
+            _ => Error::MetadataMismatch,
+        })?;
     } else {
         if selection.program.class_id == 33 {
             let RetailRuntimeValue::Known(Some(a)) = &mut entity.sub_a_propulsion_runtime else {

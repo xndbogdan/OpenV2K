@@ -295,6 +295,9 @@ fn emit(
             payload[at + offset] = corner.fade;
         }
     }
+    queue.set_depth(std::array::from_fn(|at| {
+        corners.get(at).map_or(0, |corner| corner.view[2])
+    }));
     Ok(())
 }
 
@@ -431,6 +434,7 @@ pub fn construct_billboard(
         payload[0x18..0x1C].copy_from_slice(&context.fog_colour.to_le_bytes());
         payload[0x1C..0x20].fill(anchor.fade);
     }
+    queue.set_depth([depth; 4]);
     Ok(())
 }
 
@@ -515,28 +519,6 @@ pub fn construct_edge(
             if b.clip & 0x40 != 0 || (fog && a.fade == 0xFF && b.fade == 0xFF) {
                 return Ok(());
             }
-            let dx = i32::from(b.screen[0].wrapping_sub(a.screen[0]));
-            let dy = i32::from(b.screen[1].wrapping_sub(a.screen[1]));
-            let root = v2k_formats::fixed_math::retail_integer_sqrt(
-                dx.wrapping_mul(dx).wrapping_add(dy.wrapping_mul(dy)),
-            );
-            let length = i32::from((root as i16).wrapping_add(1));
-            let (Some(ux), Some(uy)) = (
-                (dx << 15).checked_div(length),
-                (dy << 15).checked_div(length),
-            ) else {
-                return Ok(());
-            };
-            let (ux, uy) = (i32::from(ux as i16), i32::from(uy as i16));
-            let (width, height) = sprite_size(sprite);
-            let (width, height) = (u32::from(width), u32::from(height));
-            let Some(reach) = (height.wrapping_mul(length as u32) as i32)
-                .checked_div(width.wrapping_sub(height).wrapping_mul(2) as i32)
-            else {
-                return Ok(());
-            };
-            let ex = reach.wrapping_mul(ux) >> 15;
-            let ey = reach.wrapping_mul(uy) >> 15;
             let depth = a.view[2].wrapping_add(b.view[2]) / 2;
             // Both depths are at least 0x40 once neither point has the
             // near flag; retail reads stale words otherwise.
@@ -545,36 +527,17 @@ pub fn construct_edge(
             } else {
                 (0, 0)
             };
-            let mut px = -((i32::from(hx) * uy) >> 15);
-            let mut py = (i32::from(hy) * ux) >> 15;
-            if px as i16 == 0 {
-                px = 1;
-            }
-            if py as i16 == 0 {
-                py = 1;
-            }
-            let (px, py, ex, ey) = (px as i16, py as i16, ex as i16, ey as i16);
-            let [ax, ay] = a.screen;
-            let [bx, by] = b.screen;
-            let corners = [
-                (
-                    ax.wrapping_add(px).wrapping_sub(ex),
-                    ay.wrapping_add(py).wrapping_sub(ey),
-                ),
-                (
-                    bx.wrapping_add(ex).wrapping_add(px),
-                    by.wrapping_add(ey).wrapping_add(py),
-                ),
-                (
-                    bx.wrapping_add(ex).wrapping_sub(px),
-                    by.wrapping_add(ey).wrapping_sub(py),
-                ),
-                (
-                    ax.wrapping_sub(px).wrapping_sub(ex),
-                    ay.wrapping_sub(py).wrapping_sub(ey),
-                ),
-            ];
-            let outcode = corners.iter().fold(0u8, |code, &(x, y)| {
+            let (width, height) = sprite_size(sprite);
+            let Some(corners) = crate::edge_quads::ribbon_corners(
+                a.screen,
+                b.screen,
+                (hx, hy),
+                (u32::from(width), u32::from(height)),
+                lens.screen.drop_wrapped_ribbons,
+            ) else {
+                return Ok(());
+            };
+            let outcode = corners.iter().fold(0u8, |code, &[x, y]| {
                 code | super::terrain::outcode_of(i32::from(x), i32::from(y), lens.bounds)
             });
             if OUTCODE_VISIBLE[usize::from(outcode)] == 0 {
@@ -586,7 +549,7 @@ pub fn construct_edge(
                 (FillSlot::TexturedQuad, 0x18)
             };
             let payload = queue.push(a.view[2], slot, bytes)?;
-            for (index, (x, y)) in corners.into_iter().enumerate() {
+            for (index, [x, y]) in corners.into_iter().enumerate() {
                 payload[4 * index..4 * index + 2].copy_from_slice(&x.to_le_bytes());
                 payload[4 * index + 2..4 * index + 4].copy_from_slice(&y.to_le_bytes());
             }
@@ -596,6 +559,7 @@ pub fn construct_edge(
                 payload[0x18..0x1C].copy_from_slice(&context.fog_colour.to_le_bytes());
                 payload[0x1C..0x20].copy_from_slice(&[a.fade, b.fade, b.fade, a.fade]);
             }
+            queue.set_depth([a.view[2], b.view[2], b.view[2], a.view[2]]);
         }
     }
     Ok(())

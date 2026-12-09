@@ -8,6 +8,7 @@
 //! the Autobot under the class0 host ([`Class11TumbleHost`]).
 
 use super::death::*;
+use crate::native_model_frame::NativeModelFrame;
 use crate::{
     class49_terminal::Class49RadialReport,
     damage::{velocity_delta_impact_raw, DamageDeliveryRecord, DamagePacket},
@@ -219,9 +220,7 @@ fn resolve(
             .collide_terrain_raw_oriented(
                 terrain,
                 entity.position_raw(),
-                basis
-                    .orientation_world_from_model()
-                    .map(|row| row.map(f64::from)),
+                &NativeModelFrame::contact(basis),
                 &entity.presentation_anim_vars(frame.retail_tick),
             )
             .map_err(Block::Geometry)?;
@@ -357,9 +356,7 @@ fn resolve_static_phase(
             .resources
             .global_model(model_id)
             .ok_or(Block::Runtime("entry model"))?,
-        active_model_to_world_basis: basis
-            .orientation_world_from_model()
-            .map(|row| row.map(f64::from)),
+        active_model_basis: basis,
         active_anim_vars: &entity.presentation_anim_vars(frame.retail_tick),
         position_raw: entity.position_raw(),
     })
@@ -441,6 +438,7 @@ pub(crate) fn terminal_callback(
         frame.resources,
         frame.world_fx,
         contact,
+        frame.retail_tick,
     )
     .map_err(Block::Death)?
     .ok_or(Block::Runtime("pending terminal receipt"))?;
@@ -471,6 +469,7 @@ pub(crate) fn terminal_callback(
                 frame.world_fx,
                 receipt.position_raw,
                 receipt.radial_damage,
+                frame.retail_tick,
             )
             .map_err(Block::StaticLookup)?;
             let dynamic = frame
@@ -608,18 +607,21 @@ fn apply_terrain_tail(
         .overwrite(0x800000, 0x800000);
     entity.set_position_raw(response.position_raw);
     *committed = true;
-    if response.particle_scale_raw != 0 {
-        // Type10 +86 is null; unlike +88/+8A, a nonzero solid cue needs the
-        // gain derived from inward velocity and is not a fixed full-gain call.
-        if frame
+    let solid_sound = {
+        let record = frame
             .resources
             .global_entity_type(own_type as usize)
-            .ok_or(Block::Runtime("type record"))?
-            .raw_header[0x86..0x88]
-            != [0, 0]
-        {
-            return Err(Block::Runtime("solid gain cue"));
-        }
+            .ok_or(Block::Runtime("type record"))?;
+        u16::from_le_bytes([record.raw_header[0x86], record.raw_header[0x87]])
+    };
+    // 141D0's +86 cue follows separation and precedes scatter.
+    frame.world_fx.queue_ground_contact_sound_raw(
+        solid_sound,
+        response.position_raw,
+        contact.normal_q12,
+        entity.velocity_raw(),
+    );
+    if response.particle_scale_raw != 0 {
         let selector = context.ground_response_selectors[usize::from(material)];
         let class = *[7, 8, 9, 10, 7, 11, 13, 12, 59, 10, 10, 10, 7]
             .get(usize::from(selector))
@@ -861,6 +863,7 @@ fn apply_static_tail(
                         cell,
                         frame.resources,
                         frame.world_fx,
+                        frame.retail_tick,
                     )
                     .map_err(|error| {
                         Block::StaticLookup(

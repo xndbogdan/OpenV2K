@@ -2,7 +2,7 @@
 use super::*;
 use crate::{
     actor_task_dispatcher::{prepare_run_away_runtime_task, RunAwayRuntimeConstructorEffect},
-    actor_task_owner::{ActorTaskVisit, PreparedActorTask},
+    actor_task_owner::{run_retail_task_pass, ActorTaskVisit, PreparedActorTask},
     attract_attention::{
         execute_attract_attention_target_setup, AttractAttentionTargetSetupAdapter,
         AttractAttentionTargetTaskPreparation,
@@ -59,6 +59,26 @@ pub(super) fn run_task(
     frame: &TaskFrame<'_>,
     fx: &mut WorldFx,
 ) -> Result<bool, Type86Block> {
+    run_retail_task_pass(|from| run_task_from(manager, owner, frame, fx, from))
+}
+
+/// One 0A800 walk from `from` (see [`run_retail_task_pass`]).
+fn run_task_from(
+    manager: &mut EntityManager,
+    owner: &mut Type86Owner,
+    frame: &TaskFrame<'_>,
+    fx: &mut WorldFx,
+    from: ActorTaskSlot,
+) -> Result<Option<bool>, Type86Block> {
+    if from != ActorTaskSlot::Primary
+        && !matches!(
+            owner.kind,
+            TaskKind::AttractAcquiring | TaskKind::RunAwayAcquiring
+        )
+    {
+        // Every other graph holds only a Primary task.
+        return Ok(Some(false));
+    }
     let id = owner.entity_id();
     // Snapshots that require the manager precede the exclusive entity borrow.
     // The enclosing scheduler guarantees this owner still holds the birth or
@@ -135,13 +155,13 @@ pub(super) fn run_task(
                 run_go_to_job(entity, frame, visit, target.clone(), &mut next_random)
             }
             TaskKind::AttractAcquiring => {
-                run_attract_acquiring(entity, frame, visit, &candidates, &mut next_random)
+                run_attract_acquiring(entity, frame, visit, from, &candidates, &mut next_random)
             }
             TaskKind::AttractTarget => {
                 run_attract_target(entity, frame, visit, target.clone(), &mut next_random)
             }
             TaskKind::RunAwayAcquiring => {
-                run_runaway_acquiring(entity, frame, visit, &search_snaps, &mut next_random)
+                run_runaway_acquiring(entity, frame, visit, from, &search_snaps, &mut next_random)
             }
             TaskKind::RunAwayFleeing => {
                 run_runaway_fleeing(entity, frame, visit, target.clone(), &mut next_random)
@@ -159,16 +179,25 @@ pub(super) fn run_task(
     if transition == TaskVisitOutcome::Readopt {
         *owner = Type86Owner::adopt_published(entity)
             .ok_or(Type86Block::Runtime("variant publication"))?;
-        return Ok(false);
+        return Ok(Some(false));
     }
-    if !transition.requests_reselect()
-        || bits(
-            entity,
-            ACTOR_OWNER_TRANSITION_SUPPRESSED_STATE_BIT,
-            "owner suppression",
-        )? != 0
+    if !transition.requests_reselect() {
+        return Ok(Some(false));
+    }
+    // After a Primary transition 0A800 goes on to Secondary, reselected or
+    // not; a Tertiary one ends the pass.
+    let rest_of_pass = if transition == TaskVisitOutcome::Reselect {
+        None
+    } else {
+        Some(false)
+    };
+    if bits(
+        entity,
+        ACTOR_OWNER_TRANSITION_SUPPRESSED_STATE_BIT,
+        "owner suppression",
+    )? != 0
     {
-        return Ok(false);
+        return Ok(rest_of_pass);
     }
     if owner.kind == TaskKind::Exploding {
         let context =
@@ -190,16 +219,19 @@ pub(super) fn run_task(
         }
         entity.mark_actor_deferred_destroy_pending();
         manager.queue_actor_deferred_destroy(id);
-        return Ok(true);
+        return Ok(Some(true));
     }
     *owner = birth::reselect(manager, id, fx)?;
-    Ok(false)
+    Ok(rest_of_pass)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TaskVisitOutcome {
     Continue,
+    /// The Primary task ended: choose a new root.
     Reselect,
+    /// The Tertiary cue expired: choose a new root; the pass is over.
+    ReselectAfterTertiary,
     /// A variant change published a new graph through a same-pass handoff
     /// (C7D0/AF50, B3F0). The owner re-adopts it without a root-selector word.
     Readopt,
@@ -207,7 +239,7 @@ enum TaskVisitOutcome {
 
 impl TaskVisitOutcome {
     const fn requests_reselect(self) -> bool {
-        matches!(self, Self::Reselect)
+        matches!(self, Self::Reselect | Self::ReselectAfterTertiary)
     }
 }
 
@@ -458,13 +490,16 @@ fn run_attract_acquiring(
     entity: &mut Entity,
     frame: &TaskFrame<'_>,
     primary_visit: ActorTaskVisit,
+    from: ActorTaskSlot,
     candidates: &[GuardLocationEntityRef],
     next_random: &mut impl FnMut() -> u32,
 ) -> Result<TaskVisitOutcome, Type86Block> {
     // Primary first: a variant change below must not tick a newborn task in
-    // the same visit, and IN_RETAIL_TICK_ORDER leads with Primary. Stop after
-    // any graph change; later slots are gone with it.
-    if run_local_wander(entity, frame, primary_visit, next_random)? {
+    // the same visit, and IN_RETAIL_TICK_ORDER leads with Primary. A Primary
+    // transition hands the rest of the pass back to the owner.
+    if from == ActorTaskSlot::Primary
+        && run_local_wander(entity, frame, primary_visit, next_random)?
+    {
         return Ok(TaskVisitOutcome::Reselect);
     }
     // Secondary candidate acquisition may publish the target-route graph
@@ -474,7 +509,7 @@ fn run_attract_acquiring(
         return Ok(TaskVisitOutcome::Readopt);
     }
     if run_cue(entity, frame)? {
-        return Ok(TaskVisitOutcome::Reselect);
+        return Ok(TaskVisitOutcome::ReselectAfterTertiary);
     }
     Ok(TaskVisitOutcome::Continue)
 }
@@ -885,12 +920,16 @@ fn run_runaway_acquiring(
     entity: &mut Entity,
     frame: &TaskFrame<'_>,
     primary_visit: ActorTaskVisit,
+    from: ActorTaskSlot,
     search_snaps: &[(u32, u32, [i16; 3], u32, EntityCollisionRuntimeState)],
     next_random: &mut impl FnMut() -> u32,
 ) -> Result<TaskVisitOutcome, Type86Block> {
     // Primary first: the 500ms wander must not tick a newborn fleeing task
-    // in the same visit. Stop after any graph change.
-    if run_acquiring_wander(entity, frame, primary_visit, next_random)? {
+    // in the same visit. A Primary transition hands the rest of the pass
+    // back to the owner.
+    if from == ActorTaskSlot::Primary
+        && run_acquiring_wander(entity, frame, primary_visit, next_random)?
+    {
         return Ok(TaskVisitOutcome::Reselect);
     }
     // Secondary acquisition may publish fleeing through B3F0; the wander

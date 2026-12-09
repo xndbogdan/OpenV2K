@@ -80,6 +80,7 @@ fn callback_policy(style: ActiveBehaviorStyle, entry: HitEntry) -> Option<Impact
         (0x004C_7F18, 0, 0, 0),                               // completed class12
         (0x004C_7420, 0, 0, 0),                               // completed quiet death
         (0x004C_7150, 0, 0, 0),                               // completed Class1 terminal
+        (0x004C_DAA8, 0, 0, 0),                               // class25 dying bounce
     ]
     .into_iter()
     .find(|(address, _, _, _)| *address == style.style_address())?;
@@ -180,7 +181,8 @@ fn apply(
 ) -> NativeFlyerImpactOutcome {
     if !entities.iter_all().any(|entity| {
         entity.id == impact.target_entity_id
-            && matches!(entity.entity_type, 14 | 15 | 39 | 41 | 87 | 108)
+            && (matches!(entity.entity_type, 14 | 15 | 39 | 41 | 87 | 108)
+                || entity.is_attract_craft())
     }) {
         return NativeFlyerImpactOutcome::NotApplicable;
     }
@@ -233,16 +235,11 @@ fn run(
     let delivery = impact
         .packet_delivery()
         .map_err(|()| Block::Runtime("particle provenance"))?;
-    // 11180 is a distinct static-route wrapper with eightfold force and
-    // pre-cue ordering. It must never become this primary entry by coincidence.
-    if crate::world_fx::particle_uses_static_route_entity_hit(impact.source_particle_class) {
-        return Err(Block::Runtime("static-route wrapper unowned"));
-    }
     let entity = manager.iter_all().find(|entity| entity.id == id).unwrap();
     let explodes = crate::intro2_flyers_live::flyer_explodes(entity.entity_type);
-    let metadata = manager
-        .type_runtime_metadata(entity.entity_type)
-        .cloned()
+    let craft = entity.is_attract_craft();
+    // The craft's context draws type 51's list.
+    let metadata = crate::intro2_flyers_live::flyer_runtime_metadata(manager, entity.entity_type)
         .ok_or(Block::Runtime("metadata"))?;
     if !flyer_manager_identity_authenticates(manager, id) {
         return Err(Block::Runtime("native flyer allocation"));
@@ -250,7 +247,8 @@ fn run(
     authenticate_flyer_mover_metadata(entity.entity_type, &metadata)
         .map_err(|_| Block::Runtime("flyer metadata"))?;
     if metadata.mass_raw != crate::intro2_flyers_live::flyer_mass(entity.entity_type)
-        || metadata.capability_flags != 8
+        || metadata.capability_flags
+            != crate::intro2_flyers_live::flyer_capability(entity.entity_type)
         || metadata.model_slots.map(usize::from).map(Some) != entity.model_slots
         || metadata.constructor_sound_attachment_id
             != RetailRuntimeValue::Known(flyer_attachment_sound(entity.entity_type))
@@ -289,6 +287,10 @@ fn run(
             .collision
             .last_hit_presentation_tick_at_0x34 = RetailRuntimeValue::Known(retail_tick);
         *committed = true;
+        if crate::shared_actor_impact::static_route_hit(&impact) {
+            crate::shared_actor_impact::play_static_route_cue(manager, world_fx, id)
+                .map_err(Block::Runtime)?;
+        }
     }
     let entity = manager.entity_mut(id).unwrap();
     let RetailRuntimeValue::Known(Some(context)) = entity.current_behavior_context else {
@@ -338,7 +340,7 @@ fn run(
     let reaction = apply_impact_reaction(
         &mut body,
         id,
-        delivery.packet.impact_sum_raw(),
+        crate::shared_actor_impact::impact_strength(&impact, delivery.packet.impact_sum_raw()),
         impact.velocity_raw,
         || u32::from(world_fx.next_shared_retail_random_u16()),
     )
@@ -401,6 +403,38 @@ fn run(
                 },
             )
             .map_err(|error| NativeFlyingSurfaceDeathBlock::Class1(Box::new(error))),
+            // Phase 4's craft dies the player's death (447280).
+            (
+                HitResources::Playing {
+                    resources,
+                    player_hull,
+                    extra_lives: RetailRuntimeValue::Known(extra_lives),
+                    ..
+                },
+                Some(feedback),
+            ) if craft => manager
+                .kill_attract_craft(
+                    id,
+                    crate::entity::PlayerCheckedDamageFrame {
+                        tasks: scheduler,
+                        hull: player_hull,
+                        resources,
+                        world_fx,
+                        retail_tick: feedback.retail_tick,
+                        notifications: feedback.notifications,
+                        extra_lives: *extra_lives,
+                    },
+                )
+                .map(
+                    |()| crate::live_actor_checked_damage::LiveActorDeathResult {
+                        returned_nonzero: true,
+                        publication: None,
+                    },
+                )
+                .map_err(NativeFlyingSurfaceDeathBlock::AttractCraft),
+            _ if craft => Err(NativeFlyingSurfaceDeathBlock::Runtime(
+                "attract craft death outside Playing",
+            )),
             _ => publish_native_flying_standard_death(manager, id, world_fx),
         },
     )
@@ -417,8 +451,12 @@ fn run(
 
     // 10EB0 tests the signed nonzero 15040 return, before buffer absorption.
     // Dying suppresses +80 sound only; capability8's class5 suffix still runs.
-    // 11250/11320 never execute this primary-only suffix and never stamps +34.
-    if !infected && !cured && checked.filtered_damage_raw != 0 {
+    // 11180, 11250 and 11320 never execute this primary-only suffix.
+    if !infected
+        && !cured
+        && !crate::shared_actor_impact::static_route_hit(&impact)
+        && checked.filtered_damage_raw != 0
+    {
         let entity = manager.entity_mut(id).unwrap();
         let flags = state_bits(entity, DYING_STATE_BIT | 0x2000 | 0x4000 | 0x8000_0000)?;
         if flags & DYING_STATE_BIT == 0 {
@@ -440,16 +478,22 @@ fn run(
                 .radius;
             let mut position = entity.position_raw();
             position[2] = position[2].wrapping_sub(extent as i16);
-            world_fx.emit_primary_hit_capability_follow_up_raw(PrimaryHitCapabilityEmission {
-                target_handle: id,
-                target_allocation_identity: u64::from(id),
-                selected_model_slot: slot,
-                selected_global_model_id: model as u16,
-                position_raw: position,
-                particle_class: 5,
-                particle_scale_raw: 0x800,
-                owner_sign: flags >> 31,
-            });
+            world_fx.emit_primary_hit_capability_follow_up_raw(
+                PrimaryHitCapabilityEmission {
+                    target_handle: id,
+                    target_allocation_identity: u64::from(id),
+                    selected_model_slot: slot,
+                    selected_global_model_id: model as u16,
+                    position_raw: position,
+                    particle_class: 5,
+                    particle_scale_raw: 0x800,
+                    owner_sign: flags >> 31,
+                },
+                crate::world_fx::ParticleBirthContext::current_level(
+                    resources.cache(),
+                    retail_tick,
+                ),
+            );
         }
     }
     Ok(checked)
@@ -745,16 +789,19 @@ fn run_peer_craft(
                 .radius;
             let mut position = entity.position_raw();
             position[2] = position[2].wrapping_sub(extent as i16);
-            world_fx.emit_primary_hit_capability_follow_up_raw(PrimaryHitCapabilityEmission {
-                target_handle: id,
-                target_allocation_identity: u64::from(id),
-                selected_model_slot: slot,
-                selected_global_model_id: model as u16,
-                position_raw: position,
-                particle_class: 5,
-                particle_scale_raw: 0x800,
-                owner_sign: flags >> 31,
-            });
+            world_fx.emit_primary_hit_capability_follow_up_raw(
+                PrimaryHitCapabilityEmission {
+                    target_handle: id,
+                    target_allocation_identity: u64::from(id),
+                    selected_model_slot: slot,
+                    selected_global_model_id: model as u16,
+                    position_raw: position,
+                    particle_class: 5,
+                    particle_scale_raw: 0x800,
+                    owner_sign: flags >> 31,
+                },
+                crate::world_fx::ParticleBirthContext::current_level(resources, retail_tick),
+            );
         }
     }
     Ok(checked.filtered_damage_raw)

@@ -146,8 +146,8 @@ pub struct WorldCompleteStats {
     pub time_trophy: bool,
     pub hidden_trophy: bool,
     /// `FUN_00456EF0`'s score, named at presentation by
-    /// [`rank_name_from_strings`]. The EXE has no writer of controller
-    /// `+0x126`, so it is the saved-world count.
+    /// [`rank_name_from_strings`]: the saved worlds plus the trophies
+    /// collected (its record's `+0x126` is controller `+0x19A`).
     pub rank_score: i32,
 }
 
@@ -225,7 +225,7 @@ impl WorldCompleteTally {
         virus_percent: i32,
         time_trophy: bool,
         hidden_trophy: bool,
-        saved_worlds: i32,
+        rank_score: i32,
     ) -> WorldCompleteStats {
         WorldCompleteStats {
             ticks_0x2bc: self.ticks_0x2bc,
@@ -235,7 +235,7 @@ impl WorldCompleteTally {
             virus_percent,
             time_trophy,
             hidden_trophy,
-            rank_score: saved_worlds,
+            rank_score,
         }
     }
 }
@@ -458,6 +458,7 @@ impl WorldCompleteResultsRuntime {
             baseline_percent: RESULTS_CONTINUE_BASELINE_PERCENT,
             width_percent: 100,
             center_x: true,
+            centre_text: None,
         })
     }
 
@@ -572,6 +573,7 @@ fn present_results_line(
         baseline_percent,
         width_percent,
         center_x: false,
+        centre_text: None,
     });
     Some(PresentedResultsLine {
         line,
@@ -610,7 +612,7 @@ fn type_on_results_body(
 /// Cases `0xC`/`0xE` empty the buffer; they do not skip the type-on visit.
 /// Unrecovered face commands keep the authored body instead of inventing the
 /// live-entity walk.
-fn fun_00452270_apply(
+pub(crate) fn fun_00452270_apply(
     field7: i32,
     body: &str,
     stats: WorldCompleteStats,

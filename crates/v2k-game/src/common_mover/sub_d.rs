@@ -1331,6 +1331,12 @@ pub struct Type9SubDFrameOwner {
 }
 
 impl Type9SubDFrameOwner {
+    /// `FUN_004203D0` writes the process counter (0x004DB0B0) into +3A; a
+    /// capture table's seed is that counter in a process that began at zero.
+    pub(crate) fn set_process_seed(&mut self, seed: u8) {
+        self.cache.stagger_counter = seed;
+    }
+
     pub const fn flyer() -> Self {
         Self {
             cache: Type9SubDClassifierCache::pending_constructor_origin(0),

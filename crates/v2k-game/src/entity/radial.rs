@@ -47,7 +47,8 @@ pub struct DynamicRadialApplied {
     /// requested.
     pub accepted_targets: usize,
     pub sounds: Vec<DynamicRadialSound>,
-    /// Hive67 lethal follow-ups for the caller's `FUN_00440950` burst.
+    /// Hive67 lethal follow-ups: the caller runs each Hive's `FUN_00440950`
+    /// burst and `FUN_004566E0` radial before the next target.
     pub hive_dying_bursts: Vec<HiveDyingBurst>,
     /// `FUN_00414E90`'s kind 9 for peers' bodies: id, amount, attacker type.
     pub peer_damage: Vec<(u32, u16, u16)>,
@@ -222,6 +223,7 @@ impl EntityManager {
         let plan = match plan_dynamic_radial_damage(
             self.entities.iter().enumerate(),
             self.player_id,
+            self.attract_craft_id(),
             self.player_pair_damage_modifier_context_empty(),
             player_hull.as_deref().copied(),
             origin_raw,
@@ -257,6 +259,7 @@ impl EntityManager {
         plan_dynamic_radial_damage(
             self.entities.iter().enumerate(),
             self.player_id,
+            self.attract_craft_id(),
             self.player_pair_damage_modifier_context_empty(),
             Some(*player_hull),
             origin_raw,
@@ -281,6 +284,7 @@ impl EntityManager {
                 .enumerate()
                 .filter(|(_, entity)| entity.id == target_id),
             self.player_id,
+            self.attract_craft_id(),
             self.player_pair_damage_modifier_context_empty(),
             Some(*player_hull),
             origin_raw,
@@ -315,6 +319,7 @@ impl EntityManager {
         plan_dynamic_radial_damage(
             self.entities.iter().enumerate(),
             self.player_id,
+            self.attract_craft_id(),
             self.player_pair_damage_modifier_context_empty(),
             Some(*player_hull),
             origin_raw,
@@ -360,7 +365,7 @@ impl EntityManager {
                 .get_mut(mutation.index)
                 .expect("radial plan index remains live until commit");
             debug_assert_eq!(entity.id, mutation.target_id);
-            entity.velocity = super::raw_position_world(mutation.velocity_raw);
+            entity.set_peer_velocity_raw(mutation.velocity_raw);
             entity.collision = mutation.collision;
             entity.base_factory_runtime = mutation.base_factory_runtime;
             if mutation.class2_death {
@@ -407,6 +412,8 @@ impl EntityManager {
 fn plan_dynamic_radial_damage<'a>(
     entities: impl Iterator<Item = (usize, &'a Entity)>,
     player_id: Option<u32>,
+    // Phase 4's craft, whose type46 body also carries 4484A0.
+    attract_craft: Option<u32>,
     player_modifier_context_empty: RetailRuntimeValue<bool>,
     player_hull: Option<PlayerHull>,
     origin_raw: [i16; 3],
@@ -548,7 +555,7 @@ fn plan_dynamic_radial_damage<'a>(
         admit_damage_modifier(
             target.id,
             collision_before,
-            player_id,
+            player_id.or(attract_craft),
             player_modifier_context_empty,
         )?;
         if player_id == Some(target.id) {
@@ -665,10 +672,6 @@ fn plan_dynamic_radial_damage<'a>(
                             crate::hive_death::hive_dying_initializer_ready(
                                 target.entity_type,
                                 target.model_slots,
-                                match collision.active_model_slot() {
-                                    RetailRuntimeValue::Known(slot) => slot,
-                                    RetailRuntimeValue::Unresolved => usize::MAX,
-                                },
                                 live,
                             )
                         })
@@ -806,24 +809,6 @@ fn required<T: Copy>(
 
 fn unresolved(target_id: u32, reason: DynamicRadialUnresolvedReason) -> DynamicRadialUnresolved {
     DynamicRadialUnresolved { target_id, reason }
-}
-
-fn require_local_ownership(
-    target_id: u32,
-    collision: &EntityCollisionRuntimeState,
-) -> Result<(), DynamicRadialUnresolved> {
-    let remote = required(
-        collision.state_flags_at_0x08.masked(REMOTE_OWNED_STATE_BIT),
-        target_id,
-        DynamicRadialRuntimeField::RemoteOwnership,
-    )?;
-    if remote != 0 {
-        return Err(unresolved(
-            target_id,
-            DynamicRadialUnresolvedReason::RemoteDamageDispatchRequired,
-        ));
-    }
-    Ok(())
 }
 
 fn admit_damage_modifier(
@@ -1053,6 +1038,7 @@ mod tests {
             native_type30_aim_runtime: None,
             native_type40_runtime: None,
             native_type40_aim_runtime: None,
+            native_type31_aim_runtime: None,
             native_type43_runtime: None,
             portable_radar_runtime: None,
             network_body: None,
@@ -1111,6 +1097,7 @@ mod tests {
     fn manager(entities: Vec<Entity>) -> EntityManager {
         EntityManager {
             common_body_stamps: None,
+            body_slots: Default::default(),
             next_entity_id: entities
                 .iter()
                 .map(|entity| entity.id)
@@ -1141,8 +1128,10 @@ mod tests {
             born_native_type69: Vec::new(),
             player_id: None,
             player_dying_contact_runtime: None,
+            controller_less_crafts: Vec::new(),
             network_player_hits: None,
             network_death_drops: Default::default(),
+            network_death_selection_clear: false,
             player_pending_replacement_handle: RetailRuntimeValue::Known(None),
             type_primary_models: Vec::new(),
             type_metadata: Vec::new(),
@@ -1153,6 +1142,7 @@ mod tests {
             factory_output_materialiser_births: Vec::new(),
             cargo_drop_proxies: Vec::new(),
             cargo_proxy_events: Vec::new(),
+            campaign_loss_requested: false,
             hover_physics: HoverPhysicsConfig::default(),
             environment_physics: CommonEnvironmentPhysics {
                 runtime_wind_mode: 0,

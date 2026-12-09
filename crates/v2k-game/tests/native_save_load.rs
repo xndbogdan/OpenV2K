@@ -115,7 +115,8 @@ fn completed_hive_constructor_damage_survives_final_hull_readback() {
     let damage = v2k_game::hive_death::HIVE_DEATH_RADIAL_TEMPLATE_BASE
         .packet
         .filtered_raw(Some(&profile.damage));
-    assert_eq!(damage, 7_900);
+    // 0x004C9748: channels 1 and 3, 8000 each (lab and the exe's bytes).
+    assert_eq!(damage, 18_000);
     // World 2's native Hive stands at [-15872, -512, 27904]. Put the
     // restored player 256 raw units away, inside the full-damage radius.
     let position_raw = [-15_616_i16, -512, 27_904];

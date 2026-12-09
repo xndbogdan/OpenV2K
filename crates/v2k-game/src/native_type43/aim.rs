@@ -112,6 +112,15 @@ pub fn tick_type43_aim(
     }
 }
 
+/// A possessed Type43 queues into its own Sub-E in direct mode.
+pub(crate) fn fire_possessed_type43(
+    entity: &mut Entity,
+    metadata: Option<&EntityTypeRuntimeMetadata>,
+    fire: shared::PossessedFire,
+) -> Result<(usize, Option<u16>), Type43AimError> {
+    shared::fire_possessed::<Type43AimProfile>(entity, metadata, fire)
+}
+
 pub fn drain_type43_shots(
     manager: &mut EntityManager,
     world_fx: &mut WorldFx,

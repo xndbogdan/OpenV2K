@@ -23,6 +23,7 @@
 //! Every death is the shared class49 terminal (BAF0, then BAC0 or BC90).
 
 pub mod aim;
+pub(crate) mod cargo;
 pub(crate) mod construction;
 pub mod contact;
 pub mod impact;

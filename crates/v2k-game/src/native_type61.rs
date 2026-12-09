@@ -8,7 +8,10 @@ use crate::{
     actor_task_owner::ActorTaskSlot,
     entity::{Entity, EntityManager},
     entity_behavior::{select_initial_behavior, BehaviorWeightRule},
-    entity_collision_state::{EntityTypeRuntimeMetadata, RetailRuntimeValue, SURFACE_STATE_MASK},
+    entity_collision_state::{
+        EntityCollisionRuntimeState, EntityTypeRuntimeMetadata, RetailRuntimeValue,
+        SURFACE_STATE_MASK,
+    },
     entity_initializer::{
         resolve_entity_initializer_with_selected_behavior, EntityInitializerRequest,
         ResourceDomainRelation,
@@ -258,38 +261,54 @@ fn publish_power_up(
     entity.collision.state_flags_at_0x08 = state;
     entity.initial_behavior = initializer.initial_behavior;
     entity.current_behavior_context = initializer.current_behavior_context;
-    entity.collision.pair_callbacks.damage_modifier_address = RetailRuntimeValue::Known(None);
-    entity
-        .collision
-        .pair_callbacks
-        .damage_modifier_identity_context_empty = RetailRuntimeValue::Known(true);
-    entity.collision.pair_callbacks.type_hit_callback_address = RetailRuntimeValue::Known(None);
+    clear_damage_hooks(&mut entity.collision);
     // 12DA0 visits a power-up every frame and leaves +B2 zero; attached
     // particles add their mass to it later in the frame.
     entity.collision.animation_offset_at_0xb2 = RetailRuntimeValue::Known(0);
     Ok(())
 }
 
+/// Class23's Power Up has neither a damage modifier nor a type hit hook,
+/// whichever path built it.
+pub(crate) fn clear_damage_hooks(collision: &mut EntityCollisionRuntimeState) {
+    collision.pair_callbacks.damage_modifier_address = RetailRuntimeValue::Known(None);
+    collision
+        .pair_callbacks
+        .damage_modifier_identity_context_empty = RetailRuntimeValue::Known(true);
+    collision.pair_callbacks.type_hit_callback_address = RetailRuntimeValue::Known(None);
+}
+
 pub(crate) fn has_native_allocation(entity: &Entity) -> bool {
     entity.native_type61_allocation.is_some()
+}
+
+/// A Working Factory's product (`append_factory_pickup`): the same 104B0 body
+/// and class23 style, so its hits and class49 death are a Power Up's. Its
+/// birth provenance, set only there, stands for the receipt; the Main Base
+/// abort keeps its own route for it (`has_native_allocation` stays false).
+fn factory_product(entity: &Entity) -> bool {
+    entity.native_type61_allocation.is_none()
+        && entity.authored_spawn_index.is_none()
+        && entity.factory_type61_birth_provenance().is_some()
 }
 
 pub(crate) fn entity_authenticates(entity: &Entity) -> bool {
     entity.active
         && entity.entity_type == 61
         && entity.capability_flags == 0x40
-        && entity.native_type61_allocation.is_some_and(|receipt| {
-            receipt.allocation.entity_id == entity.id
-                && match receipt.origin {
-                    NativeType61Origin::Authored { spawn_index } => {
-                        entity.authored_spawn_index == Some(spawn_index)
+        && (factory_product(entity)
+            || entity.native_type61_allocation.is_some_and(|receipt| {
+                receipt.allocation.entity_id == entity.id
+                    && match receipt.origin {
+                        NativeType61Origin::Authored { spawn_index } => {
+                            entity.authored_spawn_index == Some(spawn_index)
+                        }
+                        NativeType61Origin::AutoPilot(_) | NativeType61Origin::Network { .. } => {
+                            entity.authored_spawn_index.is_none()
+                                && entity.factory_type61_birth_provenance().is_none()
+                        }
                     }
-                    NativeType61Origin::AutoPilot(_) | NativeType61Origin::Network { .. } => {
-                        entity.authored_spawn_index.is_none()
-                            && entity.factory_type61_birth_provenance().is_none()
-                    }
-                }
-        })
+            }))
 }
 
 pub(crate) fn allocation_authenticates(manager: &EntityManager, id: u32) -> bool {
@@ -297,11 +316,12 @@ pub(crate) fn allocation_authenticates(manager: &EntityManager, id: u32) -> bool
         return false;
     };
     entity_authenticates(entity)
-        && manager
-            .main_base_abort_actor_observation(id)
-            .is_some_and(|observed| {
-                Some(observed.lease) == entity.native_type61_allocation.map(|r| r.allocation)
-            })
+        && (factory_product(entity)
+            || manager
+                .main_base_abort_actor_observation(id)
+                .is_some_and(|observed| {
+                    Some(observed.lease) == entity.native_type61_allocation.map(|r| r.allocation)
+                }))
 }
 
 #[cfg(test)]

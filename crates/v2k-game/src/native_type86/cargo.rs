@@ -7,6 +7,7 @@ use super::*;
 use crate::{
     entity_behavior::{
         audited_behavior_style, BehaviorChoiceListSource, BehaviorDescriptorIdentity,
+        ReleaseCallbackPolicy,
     },
     entity_relation_release::relation_release_state_word_after,
     native_actor_attachment::{NativeActorAttachOutcome, NativeActorAttachmentPlan},
@@ -177,15 +178,19 @@ pub(crate) fn prepare_release(
     birth::validate_metadata(entity.native_type86_runtime.unwrap().profile, metadata)?;
     let (task_id, context, kind) =
         Type86Owner::published_graph(entity).ok_or(Type86Block::Runtime("Type86 release graph"))?;
-    if !matches!(kind, TaskKind::Carried | TaskKind::Exploding)
-        || (entity.attached_to != Some(parent)
-            && !(kind == TaskKind::Exploding
-                && crate::native_actor_capture::self_released_corpse(entity)))
-        || entity
-            .collision
-            .state_flags_at_0x08
-            .masked(crate::entity_collision_state::REMOTE_OWNED_STATE_BIT)
-            != RetailRuntimeValue::Known(0)
+    // 16750 has no parent test, and DC50 runs the current style's +0C: CE90
+    // on a carrying style; a free or class14 style has none, so only the
+    // release writes run (a person another captor's drop already freed).
+    let reselect = match context.active_style().release_callback_policy() {
+        ReleaseCallbackPolicy::EnablePairAndReselect if kind == TaskKind::Carried => true,
+        ReleaseCallbackPolicy::None if kind != TaskKind::Carried => false,
+        _ => return Err(Type86Block::Runtime("Type86 release hook")),
+    };
+    if entity
+        .collision
+        .state_flags_at_0x08
+        .masked(crate::entity_collision_state::REMOTE_OWNED_STATE_BIT)
+        != RetailRuntimeValue::Known(0)
         || !manager.iter_all().any(|entity| {
             entity.id == parent
                 && entity.active
@@ -206,7 +211,7 @@ pub(crate) fn prepare_release(
     {
         return Err(Type86Block::Runtime("Type86 release components"));
     }
-    let callback = if kind == TaskKind::Carried {
+    let callback = if reselect {
         let mut state = entity.collision.state_flags_at_0x08;
         let release_position = match position {
             Type9CargoReleasePosition::Retained => entity.position_raw(),

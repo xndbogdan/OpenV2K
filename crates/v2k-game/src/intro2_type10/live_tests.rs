@@ -78,6 +78,7 @@ fn detached_request<'a>(
         self_mass_raw: 100,
         attached_cargo_mass: 0,
         capability_flags: 8,
+        waves_enabled: terrain.water_enabled(),
         retail_tick: 0,
         elapsed_micros: 19_500,
         global_elapsed_micros: 19_500,

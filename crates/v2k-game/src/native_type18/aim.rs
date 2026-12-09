@@ -60,6 +60,13 @@ pub fn ensure_native_type18_aim_runtime(
 ) -> Result<(), Type18AimError> {
     shared::ensure_native_aim_runtime::<Type18AimProfile>(entity, metadata)
 }
+pub(crate) fn fire_possessed_type18(
+    entity: &mut Entity,
+    metadata: Option<&EntityTypeRuntimeMetadata>,
+    fire: shared::PossessedFire,
+) -> Result<(usize, Option<u16>), Type18AimError> {
+    shared::fire_possessed::<Type18AimProfile>(entity, metadata, fire)
+}
 pub fn tick_type18_aim(
     dispatch_mode: CommonMoverDispatchMode,
     manager: &mut EntityManager,

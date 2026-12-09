@@ -18,14 +18,10 @@ pub use time_trophy::{
     GameplayHudTimeTrophyFrame, GameplayHudTimeTrophyLayout, TIME_TROPHY_HUD_MODEL_ID,
 };
 
-use v2k_formats::{
-    fixed_math::retail_sine_q15,
-    models::{AnimVars, ModelEntry},
-};
+use v2k_formats::{fixed_math::retail_sine_q15, models::AnimVars};
 use v2k_render::WorldSpriteBlend;
 
 use crate::hover::RETAIL_FRAME_DELTA_MAX_US;
-use crate::model_tree::model_is_camera_facing_actor;
 use crate::player::FUEL_FULL_RAW;
 use crate::player_hull::{smooth_visible_hull_health_raw, PLAYER_TYPE_46_HULL_PROFILE};
 use crate::resource_cache::ResourceCache;
@@ -99,6 +95,16 @@ pub enum GameplayHudSprite {
 impl GameplayHudSprite {
     pub const fn global_id(self) -> u16 {
         self as u16
+    }
+
+    /// `FUN_004292B0` submits these through `FUN_0042A570`: a `FUN_0047AA20`
+    /// textured quad over the sprite's rectangle. The others go through
+    /// `FUN_0042A690`'s unscaled blit.
+    pub const fn drawn_as_quad(self) -> bool {
+        matches!(
+            self,
+            Self::FinalFrame | Self::Fuel | Self::Hull | Self::CenterShade
+        )
     }
 }
 
@@ -345,9 +351,9 @@ pub enum GameplayHudLayerRole {
     FinalFrame,
 }
 
-/// One ordered sprite submission in the authored composition space.
-/// Retail queues each masked layer through `FUN_0042A690`: one unscaled
-/// sprite (fill slot `+0x1030`) at the layout base plus the layer's point.
+/// One ordered sprite submission in the authored composition space, at the
+/// layout base plus the layer's point ([`GameplayHudSprite::drawn_as_quad`]
+/// tells the blit from the quad).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GameplayHudLayer {
     pub role: GameplayHudLayerRole,
@@ -451,6 +457,9 @@ pub struct GameplayHudWeaponFrame {
     /// centre by this percentage. Section-8 models ignore this argument.
     pub sprite_size_percent_raw: u32,
     pub spin_raw: u16,
+    /// `FUN_0042A6F0` draws through `FUN_004292B0`'s record, whose callback
+    /// is `FUN_0042A520`, as cargo's is.
+    pub animation: GameplayHudCargoAnimation,
 }
 
 impl GameplayHudWeaponFrame {
@@ -459,10 +468,13 @@ impl GameplayHudWeaponFrame {
         retail_weapon_depth_raw(self.carousel_offset_y, display_width)
     }
 
-    /// Convert `FUN_0042A2E0`'s lateral/up/forward Q31 vectors to the shared
-    /// renderer's row-major `world = M * local` convention.
-    pub fn orientation(self) -> [[f32; 3]; 3] {
-        retail_weapon_orientation(self.spin_raw)
+    /// The record's basis: `FUN_0042A2E0(0x9000, 0x0C00, spin)`.
+    pub fn basis_q31(self) -> [[i32; 3]; 3] {
+        retail_weapon_basis_q31(self.spin_raw)
+    }
+
+    pub fn animation_vars(self) -> AnimVars {
+        self.animation.anim_vars()
     }
 }
 
@@ -488,29 +500,16 @@ impl GameplayHudCargoFrame {
         CARGO_MODEL_DEPTH_RAW
     }
 
-    /// Exact `FUN_0042A2E0(cargo_spin, 0, 0)` orientation.
-    pub fn orientation(self) -> [[f32; 3]; 3] {
-        retail_orientation(self.spin_raw, 0, 0)
-    }
-
-    /// Cargo orientation after applying the model's presentation policy.
-    ///
-    /// Rigid 3D cargo uses the recovered shared angle. Flat actors consume the
-    /// same linked walk callback but remain face-on in the HUD, matching their
-    /// camera-facing render semantics rather than visibly yawing edge-on.
-    pub fn orientation_for_model(self, model: &ModelEntry) -> [[f32; 3]; 3] {
-        if model_is_camera_facing_actor(model) {
-            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
-        } else {
-            self.orientation()
-        }
+    /// The record's basis: `FUN_0042A2E0(cargo_spin, 0, 0)`.
+    pub fn basis_q31(self) -> [[i32; 3]; 3] {
+        retail_euler_basis_q31(self.spin_raw, 0, 0)
     }
 
     /// Materialize this slot through the retail cargo callback installed at
     /// `0x42977D`. The same callback is used for every attached entity; flat
     /// people select their authored walk frames while ordinary 3D cargo simply
-    /// ignores these dynamic inputs. Flat-actor facing is an independent
-    /// presentation policy applied by [`Self::orientation_for_model`].
+    /// ignores these dynamic inputs. Flat actors face the camera by their own
+    /// model stream (0x0F, 0x10).
     pub fn animation_vars(self) -> AnimVars {
         self.animation.anim_vars()
     }
@@ -910,6 +909,7 @@ impl GameplayHud {
             weapon_roster,
             self.weapon_carousel_offset_y,
             self.weapon_spin_raw,
+            GameplayHudCargoAnimation::from_retail_tick(retail_tick),
         );
 
         GameplayHudFrame {
@@ -941,11 +941,14 @@ impl GameplayHud {
 
         if self.weapon_selected_index != roster.selected_index {
             if self.weapon_selected_selector != selected.selector {
-                self.weapon_carousel_offset_y = retail_weapon_selection_offset(
-                    self.weapon_selected_index,
-                    roster.selected_index,
-                    spacing_y,
-                );
+                // FUN_004292B0 adds the change to what is left of the slide.
+                self.weapon_carousel_offset_y =
+                    self.weapon_carousel_offset_y
+                        .wrapping_add(retail_weapon_selection_offset(
+                            self.weapon_selected_index,
+                            roster.selected_index,
+                            spacing_y,
+                        ));
                 self.weapon_selected_selector = selected.selector;
             }
             self.weapon_selected_index = roster.selected_index;
@@ -996,6 +999,7 @@ fn weapon_carousel_frames(
     roster: &GameplayHudWeaponRoster,
     selected_offset_y: i32,
     spin_raw: u16,
+    animation: GameplayHudCargoAnimation,
 ) -> Vec<GameplayHudWeaponFrame> {
     let Some(selected) = roster.selected() else {
         return Vec::new();
@@ -1003,33 +1007,32 @@ fn weapon_carousel_frames(
 
     let transition_percent = selected_offset_y.unsigned_abs().saturating_mul(3).min(100);
     let mut frames = Vec::with_capacity(if selected_offset_y == 0 { 1 } else { 2 });
-    if roster.weapons.len() > 1 {
-        let neighbor = if selected_offset_y < 0 {
-            Some((
-                (roster.selected_index + 1) % roster.weapons.len(),
-                selected_offset_y.wrapping_add(layout.weapon_spacing.y),
-            ))
-        } else if selected_offset_y > 0 {
-            Some((
-                if roster.selected_index == 0 {
-                    roster.weapons.len() - 1
-                } else {
-                    roster.selected_index - 1
-                },
-                selected_offset_y.wrapping_sub(layout.weapon_spacing.y),
-            ))
-        } else {
-            None
-        };
-        if let Some((index, offset_y)) = neighbor {
-            frames.push(weapon_frame(
-                layout,
-                roster.weapons[index],
-                offset_y,
-                transition_percent,
-                spin_raw,
-            ));
-        }
+    let neighbor = if selected_offset_y < 0 {
+        Some((
+            (roster.selected_index + 1) % roster.weapons.len(),
+            selected_offset_y.wrapping_add(layout.weapon_spacing.y),
+        ))
+    } else if selected_offset_y > 0 {
+        Some((
+            if roster.selected_index == 0 {
+                roster.weapons.len() - 1
+            } else {
+                roster.selected_index - 1
+            },
+            selected_offset_y.wrapping_sub(layout.weapon_spacing.y),
+        ))
+    } else {
+        None
+    };
+    if let Some((index, offset_y)) = neighbor {
+        frames.push(weapon_frame(
+            layout,
+            roster.weapons[index],
+            offset_y,
+            transition_percent,
+            spin_raw,
+            animation,
+        ));
     }
     frames.push(weapon_frame(
         layout,
@@ -1041,6 +1044,7 @@ fn weapon_carousel_frames(
             100 - transition_percent
         },
         spin_raw,
+        animation,
     ));
     frames
 }
@@ -1051,6 +1055,7 @@ fn weapon_frame(
     offset_y: i32,
     sprite_size_percent_raw: u32,
     spin_raw: u16,
+    animation: GameplayHudCargoAnimation,
 ) -> GameplayHudWeaponFrame {
     let offset = GameplayHudPoint { x: 0, y: offset_y };
     GameplayHudWeaponFrame {
@@ -1062,6 +1067,7 @@ fn weapon_frame(
         carousel_offset_y: offset_y,
         sprite_size_percent_raw,
         spin_raw,
+        animation,
     }
 }
 
@@ -1323,20 +1329,25 @@ pub fn retail_weapon_depth_raw(carousel_offset_y: i32, display_width: u32) -> i3
     }
 }
 
-/// Exact `FUN_0042A2E0(0x9000, 0x0C00, spin)` orientation, transposed from
-/// retail's contiguous lateral/up/forward vectors into renderer rows.
-pub fn retail_weapon_orientation(spin: u16) -> [[f32; 3]; 3] {
-    retail_orientation(DEFAULT_WEAPON_ANGLE_A, DEFAULT_WEAPON_ANGLE_B, spin)
+/// `FUN_0042A2E0(0x9000, 0x0C00, spin)`: the selected weapon's basis.
+pub fn retail_weapon_basis_q31(spin: u16) -> [[i32; 3]; 3] {
+    retail_euler_basis_q31(DEFAULT_WEAPON_ANGLE_A, DEFAULT_WEAPON_ANGLE_B, spin)
 }
 
-fn retail_orientation(angle_a: u16, angle_b: u16, angle_c: u16) -> [[f32; 3]; 3] {
-    let raw = retail_euler_basis_q31(angle_a, angle_b, angle_c);
+/// A HUD record's basis as the port's camera pose. The vectors are VIEW axes
+/// of `FUN_004292B0`'s identity context (+Z away from the eye); the HUD camera
+/// is the renderer's identity, which looks down -Z, so Z is negated, as the
+/// model's depth is. Without it the eye sits behind the model in model space.
+/// Pixels come from the record's integer frame; this pose only keeps the
+/// floating fallbacks beside it.
+pub fn hud_camera_orientation(basis_q31: [[i32; 3]; 3]) -> [[f32; 3]; 3] {
     std::array::from_fn(|row| {
-        std::array::from_fn(|column| raw[column][row] as f32 / 2_147_483_648.0)
+        let sign = if row == 2 { -1.0 } else { 1.0 };
+        std::array::from_fn(|column| sign * basis_q31[column][row] as f32 / 2_147_483_648.0)
     })
 }
 
-fn retail_euler_basis_q31(angle_a: u16, angle_b: u16, angle_c: u16) -> [[i32; 3]; 3] {
+pub(crate) fn retail_euler_basis_q31(angle_a: u16, angle_b: u16, angle_c: u16) -> [[i32; 3]; 3] {
     let sin_b = duplicated_sine_q31(angle_b);
     let cos_b = duplicated_sine_q31(angle_b.wrapping_add(0x4000));
     let sin_a = duplicated_sine_q31(angle_a);
@@ -1798,7 +1809,8 @@ mod tests {
             &[],
             TimeTrophyRuntime::default(),
         );
-        assert_eq!(hud.weapon_carousel_offset_y(), -14);
+        // Switched back mid-slide: 14 left plus -20, then one easing step.
+        assert_eq!(hud.weapon_carousel_offset_y(), -4);
         assert_eq!(
             backward
                 .weapons
@@ -1809,7 +1821,28 @@ mod tests {
                     weapon.sprite_size_percent_raw,
                 ))
                 .collect::<Vec<_>>(),
-            [(2, 6, 42), (1, -14, 58)]
+            [(2, 16, 12), (1, -4, 88)]
+        );
+
+        // One weapon left mid-slide: the neighbour is that same weapon.
+        let alone = hud.frame(
+            &resources,
+            layout,
+            FUEL_FULL_RAW,
+            HULL_FULL_RAW,
+            0,
+            0,
+            &initial_roster,
+            &[],
+            TimeTrophyRuntime::default(),
+        );
+        assert_eq!(
+            alone
+                .weapons
+                .iter()
+                .map(|weapon| weapon.selector)
+                .collect::<Vec<_>>(),
+            [1, 1]
         );
     }
 
@@ -2024,10 +2057,26 @@ mod tests {
             assert!((length - 1.0).abs() < 0.001);
         }
 
-        let actual = retail_weapon_orientation(0x1234);
+        let actual = hud_camera_orientation(retail_weapon_basis_q31(0x1234));
         for row in actual {
             let length = row.iter().map(|value| value * value).sum::<f32>().sqrt();
             assert!((length - 1.0).abs() < 0.001);
+        }
+    }
+
+    #[test]
+    fn hud_orientation_maps_each_record_axis_into_the_minus_z_camera() {
+        // Lab New Game, Level 1 pass 6000: retail draws the weapon at spin
+        // 0xC4C2. Taking the camera's -Z back to VIEW must give the record's
+        // own vectors, so the eye stays in front of the model.
+        let raw = retail_euler_basis_q31(DEFAULT_WEAPON_ANGLE_A, DEFAULT_WEAPON_ANGLE_B, 0xC4C2);
+        let camera = hud_camera_orientation(retail_weapon_basis_q31(0xC4C2));
+        for (axis, vector) in raw.iter().enumerate() {
+            let view = [camera[0][axis], camera[1][axis], -camera[2][axis]];
+            for component in 0..3 {
+                let expected = vector[component] as f32 / 2_147_483_648.0;
+                assert!((view[component] - expected).abs() < 1e-6, "axis {axis}");
+            }
         }
     }
 }

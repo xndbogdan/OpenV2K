@@ -250,10 +250,15 @@ fn every_authored_casualty_world_has_a_loss_transition_and_explicit_actor_cleanu
         let mut fx = WorldFx::new();
         let mut manager = construct_world(&session, &metadata, world, &mut fx);
         let mut tasks = adopt_authored_tasks(&mut manager);
+        // 433E30's crater listeners redraw the world's radar.
+        session
+            .cache
+            .initialize_level_terrain_radar(&mut || fx.next_shared_retail_random_u16())
+            .unwrap();
         let count_before = manager.iter_all().count();
         let (mut controller, _) = MainBaseAbortControllerStorage::from_loaded_level(
             NonZeroU64::new(u64::from(world)).unwrap(),
-            level,
+            session.cache.level_desc().unwrap(),
             false,
             &mut progress,
         )
@@ -343,11 +348,13 @@ fn every_authored_casualty_world_has_a_loss_transition_and_explicit_actor_cleanu
                     .collision
                     .clone();
                 let report = failure.apply_bounded_world_fallback(MainBaseAbortFallbackRequest {
+                    retail_tick: 0,
                     world_control_lease: controller.world_control_lease(),
                     controller: &mut controller,
                     entities: &mut manager,
                     resources: &mut session.cache,
                     world_fx: &mut fx,
+                    static_damage: &mut StaticDamageScheduler::new(),
                 });
                 assert_eq!(report.diagnostic, diagnostic);
                 assert!(
@@ -364,6 +371,12 @@ fn every_authored_casualty_world_has_a_loss_transition_and_explicit_actor_cleanu
                 let mut control_fx = WorldFx::new();
                 let mut control_manager =
                     construct_world(&control_session, &metadata, world, &mut control_fx);
+                control_session
+                    .cache
+                    .initialize_level_terrain_radar(&mut || {
+                        control_fx.next_shared_retail_random_u16()
+                    })
+                    .unwrap();
                 let factories = control_manager.arm_live_factories_for_main_base_abort();
                 for started in &factories {
                     if let Some(sound_id) = started.death_sound_id {
@@ -373,11 +386,14 @@ fn every_authored_casualty_world_has_a_loss_transition_and_explicit_actor_cleanu
                         );
                     }
                 }
-                let terrain = control_session
-                    .cache
-                    .apply_main_base_abort_terrain_transform(|| {
-                        control_fx.next_shared_retail_random_u16()
-                    });
+                let terrain = v2k_game::static_terrain_burn::apply_abort_terrain_transform(
+                    &mut control_session.cache,
+                    &mut control_manager,
+                    &mut control_fx,
+                    &mut StaticDamageScheduler::new(),
+                    0,
+                )
+                .unwrap();
                 assert_eq!(report.factories, factories);
                 assert_eq!(report.terrain, terrain);
                 assert_eq!(
@@ -459,6 +475,11 @@ fn bounded_fallback_keeps_terrain_and_factory_prefix_when_handoff_lease_is_stale
     let mut fx = WorldFx::new();
     let mut manager = construct_world(&session, &metadata, WORLD, &mut fx);
     let mut tasks = adopt_authored_tasks(&mut manager);
+    // 433E30's crater listeners redraw the world's radar.
+    session
+        .cache
+        .initialize_level_terrain_radar(&mut || fx.next_shared_retail_random_u16())
+        .unwrap();
     let flyer = manager
         .iter_all()
         .find(|entity| entity.entity_type == 41)
@@ -498,11 +519,13 @@ fn bounded_fallback_keeps_terrain_and_factory_prefix_when_handoff_lease_is_stale
             lease.allocation_identity += 1;
         }
         let report = failure.apply_bounded_world_fallback(MainBaseAbortFallbackRequest {
+            retail_tick: 0,
             world_control_lease: lease,
             controller: &mut controller,
             entities: &mut manager,
             resources: &mut session.cache,
             world_fx: &mut fx,
+            static_damage: &mut StaticDamageScheduler::new(),
         });
         if stale {
             assert!(report.frame_request.is_err());
@@ -572,6 +595,10 @@ impl PlayingWorld {
             HiveComponentProductionContext, SpecializedActorTaskProductionFrame,
             SpecializedActorTaskWorld,
         };
+        self.tasks.publish_presented_view_detail(
+            &mut self.manager,
+            RetailViewDetailContext::from_raw(self.view, 0, (52, 30)),
+        );
         let pass = self.tasks.tick(
             &mut self.manager,
             SpecializedActorTaskProductionFrame {
@@ -582,7 +609,6 @@ impl PlayingWorld {
                 // The Hive gives birth through its own components.
                 hive_components: Some(HiveComponentProductionContext {
                     world_complete_tally: &mut self.tally,
-                    view_detail: RetailViewDetailContext::from_raw(self.view, 0, (52, 30)),
                 }),
                 notification_phase: GameplayNotificationPhase::Playing,
                 resources: &mut session.cache,
@@ -711,24 +737,38 @@ fn an_understaffed_type125_dies_and_its_broadcast_kills_the_type106() {
         .as_mut()
         .unwrap()
         .understaffed_countdown_micros_raw = limit - 20_000;
-    playing.tick(&mut session, 40, 1);
+    // The factory's scheduler prefix may hold it in a random wait first.
+    let mut first = 1;
+    loop {
+        playing.tick(&mut session, 40, first);
+        if factory(&playing.manager)
+            .1
+            .progressive_death
+            .elapsed_micros_raw
+            != 0
+            || first == 50
+        {
+            break;
+        }
+        first += 1;
+    }
     let (_, base, health) = factory(&playing.manager);
     assert_eq!(base.progressive_death.elapsed_micros_raw, 1);
     assert_eq!(health, RetailRuntimeValue::Known(10_000_000));
     let mut texts = Vec::new();
     playing
         .notifications
-        .presentation(1, &mut TextTypewriterCadence::default(), |id| {
+        .presentation(first as i32, &mut TextTypewriterCadence::default(), |id| {
             texts.push(id);
             Some("")
         });
     assert!(texts.contains(&0xcf), "{texts:x?}");
     // 3.2 seconds of staged death, then the terminal template.
-    for tick in 2..=200 {
+    for tick in first + 1..=first + 199 {
         playing.tick(&mut session, 40, tick);
     }
     let (_, base, _) = factory(&playing.manager);
     assert_eq!(base.progressive_death.elapsed_micros_raw, -1);
     assert_eq!(playing.manager.fun_0042e210_bucket_counts()[1], 0);
-    playing.abort(&mut session, 40, 201);
+    playing.abort(&mut session, 40, first + 200);
 }

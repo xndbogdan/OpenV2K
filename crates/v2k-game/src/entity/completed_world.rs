@@ -10,9 +10,11 @@ impl EntityManager {
         id: u32,
         spawn: &EntitySpawn,
         world_flags: u32,
-        completed_world: Option<&mut NativeSaveWorldState<'_>>,
+        completed_world: Option<&mut CompletedWorldState<'_>>,
         type_metadata: &[EntityTypeRuntimeMetadata],
         world_fx: &mut WorldFx,
+        level: Option<&LevelDescriptor>,
+        retail_tick: u32,
     ) -> Result<(), String> {
         if world_flags & 3 == 0 {
             return Ok(());
@@ -44,6 +46,8 @@ impl EntityManager {
                     completed_world.ok_or("native save terrain owner")?,
                     type_metadata,
                     world_fx,
+                    level,
+                    retail_tick,
                 )?;
             }
             return Ok(());
@@ -62,9 +66,11 @@ impl EntityManager {
     fn publish_completed_world_hive_death(
         &mut self,
         id: u32,
-        saved: &mut NativeSaveWorldState<'_>,
+        saved: &mut CompletedWorldState<'_>,
         type_metadata: &[EntityTypeRuntimeMetadata],
         world_fx: &mut WorldFx,
+        level: Option<&LevelDescriptor>,
+        retail_tick: u32,
     ) -> Result<(), String> {
         let entity = self
             .entities
@@ -122,8 +128,20 @@ impl EntityManager {
                 .water_enabled()
                 .then(|| saved.terrain.sea_level_raw()),
             id,
+            crate::world_fx::ParticleBirthContext {
+                environment: level.map_or(crate::world_fx::ParticleEnvironment::Dry, |level| {
+                    crate::world_fx::ParticleEnvironment::Terrain(
+                        crate::world_fx::TerrainCollisionContext::for_level(
+                            saved.terrain,
+                            saved.resources.terrain_objects(),
+                            level,
+                        ),
+                    )
+                }),
+                retail_tick,
+            },
         );
-        apply_constructor_static_radial(saved, position, template, world_fx)?;
+        apply_constructor_static_radial(saved, position, template, world_fx, level, retail_tick)?;
 
         // The player already exists at this point. Supply its actual restored
         // hull to the shared callback-free radial owner; unresolved actor
@@ -170,10 +188,12 @@ impl EntityManager {
 /// Static targets resolve the private live terrain and the canonical global
 /// model pool. Immediate burns complete before the dynamic walk or next birth.
 fn apply_constructor_static_radial(
-    saved: &mut NativeSaveWorldState<'_>,
+    saved: &mut CompletedWorldState<'_>,
     origin: [i16; 3],
     template: crate::radial_damage::RadialDamageTemplate,
     world_fx: &mut WorldFx,
+    level: Option<&LevelDescriptor>,
+    retail_tick: u32,
 ) -> Result<(), String> {
     use crate::static_damage::{scan_static_radial, StaticDamageOutcome};
     let table = saved
@@ -213,6 +233,8 @@ fn apply_constructor_static_radial(
                     table,
                     saved.resources,
                     world_fx,
+                    level,
+                    retail_tick,
                 )?;
             }
             StaticDamageOutcome::BurnedKind10Transition { cell, .. } => {

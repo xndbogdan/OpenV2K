@@ -404,7 +404,7 @@ fn living_release_resource_callback_precedes_cue_and_primary_rng() {
         .state_flags_at_0x08
         .overwrite(0x1000, 0x1000);
     entity.attached_to = Some(captor.id);
-    let carried = ordinary_type9_cargo::commit_attach(&mut entity, allocation, plan).unwrap();
+    let carried = ordinary_type9_cargo::commit_attach(&mut entity, allocation, plan, || 0).unwrap();
     let candidates = [
         (entity.id, 9, entity.capability_flags),
         (0x7100, 17, 8),

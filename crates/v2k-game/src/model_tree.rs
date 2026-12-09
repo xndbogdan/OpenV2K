@@ -22,8 +22,8 @@ use v2k_render::renderer::{
 };
 use v2k_render::{
     mat3_mul, orientation_f32, BillboardMaterial, ExternalFrameMode, FaceMaterial,
-    ModelBillboardDraw, ModelDepthFade, ModelDraw, ModelMesh, ModelNearClip, ModelOverlayKind,
-    ModelPainterNode, ModelTransform, Renderer, ViewPinMode, WorldSurfaceProjection,
+    ModelBillboardDraw, ModelDepthFade, ModelDraw, ModelMesh, ModelNearClip, ModelPainterNode,
+    ModelTransform, Renderer, ViewPinMode, WorldSurfaceProjection,
 };
 
 use crate::model_color::ModelMaterialCache;
@@ -172,6 +172,7 @@ impl<'a> ModelJitterOwner<'a> {
 /// and tf3's process words.
 struct FrontendModelVertexResolver<'a> {
     jitter: ModelJitterOwner<'a>,
+    view: Option<ModelTreeView>,
 }
 
 impl ModelVertexResolver for FrontendModelVertexResolver<'_> {
@@ -183,13 +184,29 @@ impl ModelVertexResolver for FrontendModelVertexResolver<'_> {
         Some(ResolvedModelSlot::clear(source.position_raw))
     }
 
+    fn view_axes_raw(&self) -> [[f64; 3]; 3] {
+        node_view_axes_raw(self.view, self.jitter.transform.orientation)
+    }
+
     fn owns_process_random(&self) -> bool {
-        true
+        self.jitter.random.is_some()
     }
 
     fn resolve_jitter_raw(&self, jitter: ModelVertexJitter) -> Option<ResolvedModelSlot> {
+        // A resolver installed for the camera alone keeps the source point.
+        if self.jitter.random.is_none() {
+            return Some(ResolvedModelSlot::clear(jitter.source.position_raw));
+        }
         self.jitter.resolve(jitter)
     }
+}
+
+/// Without a camera the node's own axes stand.
+fn node_view_axes_raw(view: Option<ModelTreeView>, orientation: [[f32; 3]; 3]) -> [[f64; 3]; 3] {
+    view.map_or(
+        [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        |view| view.axes_raw(orientation),
+    )
 }
 
 /// World tf12/tf13 callbacks resolve inside the slot dependency graph.
@@ -197,6 +214,9 @@ impl ModelVertexResolver for FrontendModelVertexResolver<'_> {
 /// collision and intrinsic asset decoding deliberately retain the pure alias.
 struct WorldModelVertexResolver<'a> {
     surface: Option<WorldSurfaceProjection<'a>>,
+    /// tf12/tf13 project onto the world surface; a context without the pin
+    /// (frontend, HUD) keeps their source points.
+    surface_pin: bool,
     transform: ModelTransform,
     view: Option<ModelTreeView>,
     native_view: Option<ModelViewSelection>,
@@ -221,6 +241,8 @@ struct WorldModelVertexResolver<'a> {
     jitter: ModelJitterOwner<'a>,
     /// A static object's fixed callback point (`FUN_00427050`), raw world.
     fixed_world_point_raw: Option<[i32; 3]>,
+    /// Sub-M's selector-zero callback point (`FUN_004198E0`), raw world.
+    selector_zero_world_point_raw: Option<[i32; 3]>,
 }
 
 impl ModelVertexResolver for WorldModelVertexResolver<'_> {
@@ -229,6 +251,17 @@ impl ModelVertexResolver for WorldModelVertexResolver<'_> {
         kind: ModelVertexKind,
         source: ResolvedModelSlot,
     ) -> Option<ResolvedModelSlot> {
+        if !self.surface_pin {
+            // The default slot table (0x4D4A78): tf12 (46E9F0, 46EA60,
+            // 46EAE0) copies the source's VIEW point; tf13 (46EB60, 46EBD0,
+            // 46EC60) keeps its X and Z and sets Y to -0x7FFF.
+            let mut slot = ResolvedModelSlot::clear(source.position_raw);
+            slot.native_view_point = source.native_view_point.map(|view| match kind {
+                ModelVertexKind::Alias => view,
+                ModelVertexKind::ViewPin => [view[0], -0x7FFF, view[2]],
+            });
+            return Some(slot);
+        }
         let surface = self.surface?;
         let source_raw = source.position_raw;
         if let Some((_, viewport)) = self.native_context.as_ref() {
@@ -330,13 +363,37 @@ impl ModelVertexResolver for WorldModelVertexResolver<'_> {
             0 | 4 => Some(frame.plain_slot_view_raw(slot, kind, [a, b, c])),
             // FUN_0046ECF0/0046EE70/0046F010 subtract the viewport origin from
             // the callback's point and turn it into VIEW; both slots share it.
-            14 => self.fixed_world_point_raw.map(|point| {
-                viewport.world_vector_to_view(std::array::from_fn(|axis| {
-                    point[axis].wrapping_sub(viewport.origin_raw[axis])
-                }))
-            }),
+            // A static object's callback ignores the operands; Sub-M owns
+            // selector zero alone.
+            14 => self
+                .fixed_world_point_raw
+                .or(self.selector_zero_world_point_raw.filter(|_| a == 0))
+                .map(|point| {
+                    viewport.world_vector_to_view(std::array::from_fn(|axis| {
+                        point[axis].wrapping_sub(viewport.origin_raw[axis])
+                    }))
+                }),
             _ => None,
         }
+    }
+
+    /// After 0x10 the node basis is Q31 identity with the identity word clear.
+    fn resolve_published_view_point(&self, slot: u16, vars: &AnimVars) -> Option<[i32; 3]> {
+        if let Some((frame, _)) = self.native_context.as_ref() {
+            let &[kind, a, b, c] = self.model.records.get(usize::from(slot >> 1))?;
+            if matches!(kind, 0 | 4) {
+                return Some(
+                    frame
+                        .view_aligned()
+                        .plain_slot_view_raw(slot, kind, [a, b, c]),
+                );
+            }
+        }
+        self.resolve_native_view_point(slot, vars)
+    }
+
+    fn view_axes_raw(&self) -> [[f64; 3]; 3] {
+        node_view_axes_raw(self.view, self.transform.orientation)
     }
 
     fn resolve_native_spatial_point(
@@ -352,6 +409,11 @@ impl ModelVertexResolver for WorldModelVertexResolver<'_> {
     }
 
     fn resolve_jitter_raw(&self, jitter: ModelVertexJitter) -> Option<ResolvedModelSlot> {
+        // A context without the pin and without the generator keeps the
+        // source point, as `FrontendModelVertexResolver` does.
+        if !self.surface_pin && self.jitter.random.is_none() {
+            return Some(ResolvedModelSlot::clear(jitter.source.position_raw));
+        }
         self.jitter.resolve(jitter)
     }
 
@@ -476,60 +538,6 @@ impl ModelSceneLight {
     };
 }
 
-/// Whether a Section-8 model is one of the engine's camera-facing flat actors.
-///
-/// These actors are authored as one textured XY quad plus type-13 footprint
-/// supports rather than as Section-8 billboard commands. Keep the policy
-/// structural so world, cinematic, and HUD cargo presentations agree without
-/// naming `man2`, `lev1sci2`, or any other particular resource.
-pub fn model_is_camera_facing_actor(model: &ModelEntry) -> bool {
-    let is_footprint = |triangle: &&[u16; 3]| {
-        triangle
-            .iter()
-            .all(|&index| model.vertex_type_flags[index as usize] == 13)
-    };
-    let body_face_count = model
-        .triangles
-        .iter()
-        .filter(|face| !is_footprint(face))
-        .count();
-    let body_materials_are_textured = model
-        .triangles
-        .iter()
-        .enumerate()
-        .filter(|(_, face)| !is_footprint(face))
-        .all(|(index, _)| {
-            model
-                .face_materials
-                .get(index)
-                .is_some_and(|material| *material & 0x8000 != 0)
-        });
-    let vertex_indices = ModelNodeGeometry::from_static(model).submitted_vertex_indices();
-    if body_face_count != 2
-        || !model.billboards.is_empty()
-        || !model.instances.is_empty()
-        || model.face_materials.len() != model.triangles.len()
-        || !body_materials_are_textured
-        || vertex_indices
-            .iter()
-            .filter(|&&index| model.vertex_type_flags.get(index) == Some(&13))
-            .count()
-            < 2
-    {
-        return false;
-    }
-    let extent = |axis: usize| {
-        let (min, max) = vertex_indices
-            .iter()
-            .map(|&index| &model.vertices[index])
-            .fold((f64::INFINITY, f64::NEG_INFINITY), |(min, max), vertex| {
-                (min.min(vertex[axis]), max.max(vertex[axis]))
-            });
-        max - min
-    };
-    extent(0) > 1.0 && extent(1) > 1.0 && extent(2).abs() < 1.0e-6
-}
-
 /// Per-child orientation hook for special live animation layered over an
 /// authored instance transform (for example the player fan-blade spin).
 pub trait ModelTreeChildTransform {
@@ -632,6 +640,16 @@ pub struct ModelTreeNamedTipRequest<'a> {
 pub struct ModelTreeStyle {
     pub textures: bool,
     pub shadows: bool,
+}
+
+/// The workbench previews' flat colours: solid fills read only the word.
+const UNTEXTURED_PREVIEW_RGB555: u16 = 20 << 10 | 21 << 5 | 22;
+const SHADOW_PREVIEW_RGB555: u16 = 4 << 10 | 4 << 5 | 5;
+
+fn flatten(material: &mut FaceMaterial, rgb555: u16) {
+    material.color = [1.0; 3];
+    material.palette_rgb555 = Some(rgb555);
+    material.emissive = [0.0; 3];
 }
 
 /// Borrowed geometry for one static or live-materialized hierarchy node.
@@ -853,7 +871,6 @@ pub struct ModelTreeRenderer<'a> {
     view_pin: ViewPinMode,
     world_surface: Option<WorldSurfaceProjection<'a>>,
     external_frame: ModelTreeExternalFrame<'a>,
-    overlay: ModelOverlayKind,
     style: ModelTreeStyle,
     palette_override: Option<&'a [PaletteEntry]>,
     light_direction_raw: [i32; 3],
@@ -868,6 +885,7 @@ pub struct ModelTreeRenderer<'a> {
     native_edge_failures: Vec<ModelTreeNativeEdgeFailure>,
     native_vertex_failures: Vec<ModelTreeNativeVertexFailure>,
     process_random: Option<ModelTreeProcessRandom<'a>>,
+    child_lens: Option<[i32; 6]>,
 }
 
 impl<'a> ModelTreeRenderer<'a> {
@@ -892,7 +910,6 @@ impl<'a> ModelTreeRenderer<'a> {
             view_pin,
             world_surface: None,
             external_frame: ModelTreeExternalFrame::Fixed(ExternalFrameMode::Raw),
-            overlay: ModelOverlayKind::None,
             style: ModelTreeStyle::default(),
             palette_override: None,
             light_direction_raw: RETAIL_ORDINARY_MODEL_LIGHT_DIRECTION_RAW,
@@ -907,7 +924,17 @@ impl<'a> ModelTreeRenderer<'a> {
             native_edge_failures: Vec::new(),
             native_vertex_failures: Vec::new(),
             process_random: None,
+            child_lens: None,
         }
+    }
+
+    /// `FUN_00467410`'s child test under a world view: a child whose sphere
+    /// (its attach point in VIEW, its model radius) misses the display block
+    /// `lens` is not walked. `None` (no lens, or a frame shown wider than the
+    /// authored one) walks every child.
+    pub fn with_child_lens(mut self, lens: Option<[i32; 6]>) -> Self {
+        self.child_lens = lens;
+        self
     }
 
     /// Lend the draw the process generator, for tf3 vertices.
@@ -1031,6 +1058,21 @@ impl<'a> ModelTreeRenderer<'a> {
             mode: external_frame,
             native_context: root,
         };
+        let fixed = self.external_frame.native_fixed_world_point_raw();
+        if let (
+            Some(point),
+            ModelTreeExternalFrame::NativeFixed {
+                native_context: Some((frame, viewport)),
+                ..
+            },
+        ) = (fixed, &mut self.external_frame)
+        {
+            // FUN_0046ECF0 turns the callback's point into VIEW.
+            frame.external_view_raw =
+                Some(viewport.world_vector_to_view(std::array::from_fn(|axis| {
+                    point[axis].wrapping_sub(viewport.origin_raw[axis])
+                })));
+        }
         self
     }
 
@@ -1052,16 +1094,6 @@ impl<'a> ModelTreeRenderer<'a> {
         presentation: crate::actor_emitter_external_frame::ActorEmitterModelPresentation<'a>,
     ) -> Self {
         self.external_frame = ModelTreeExternalFrame::Emitter(presentation);
-        self
-    }
-
-    /// Opt this hierarchy into the terrain-overlay depth policy.
-    ///
-    /// Use for draws that sit on the recovered terrain hit without authored
-    /// type-13 vertices (the Targetter terrain crosshair). All-type-13 world
-    /// surfaces already detect themselves from vertex flags.
-    pub fn with_overlay(mut self, overlay: ModelOverlayKind) -> Self {
-        self.overlay = overlay;
         self
     }
 
@@ -1223,9 +1255,7 @@ impl<'a> ModelTreeRenderer<'a> {
         if !self.style.textures {
             for material in materials {
                 if material.texture.take().is_some() {
-                    material.color = [0.65, 0.68, 0.72];
-                    material.palette_rgb555 = None;
-                    material.emissive = [0.0; 3];
+                    flatten(material, UNTEXTURED_PREVIEW_RGB555);
                 }
             }
         }
@@ -1237,9 +1267,7 @@ impl<'a> ModelTreeRenderer<'a> {
         }
         for (billboard, material) in billboards.iter().zip(materials) {
             if billboard.textured && material.face.texture.take().is_some() {
-                material.face.color = [0.65, 0.68, 0.72];
-                material.face.palette_rgb555 = None;
-                material.face.emissive = [0.0; 3];
+                flatten(&mut material.face, UNTEXTURED_PREVIEW_RGB555);
             }
         }
     }
@@ -1276,8 +1304,8 @@ impl<'a> ModelTreeRenderer<'a> {
         }
         let materials = vec![
             FaceMaterial {
-                color: [0.12, 0.12, 0.15],
-                palette_rgb555: None,
+                color: [1.0; 3],
+                palette_rgb555: Some(SHADOW_PREVIEW_RGB555),
                 emissive: [0.0; 3],
                 texture: None,
                 blend: v2k_render::WorldSpriteBlend::Masked,
@@ -1311,6 +1339,7 @@ impl<'a> ModelTreeRenderer<'a> {
                 shade_table: None,
                 light_direction_raw: RETAIL_ORDINARY_MODEL_LIGHT_DIRECTION_RAW,
                 native_light_raw: None,
+                native_view_origin_raw: None,
                 shade_shift: 0,
                 materials: &materials,
             },
@@ -1321,12 +1350,14 @@ impl<'a> ModelTreeRenderer<'a> {
             },
             depth_fade: self.depth_fade,
             near_clip: self.near_clip,
-            depth_policy: ModelDepthPolicy::Geometry,
+            // The farthest key: under the whole model in the painter queue.
+            depth_policy: ModelDepthPolicy::PainterGroup {
+                view_depth_raw: i32::MAX,
+            },
             view_pin: ViewPinMode::Raw,
             surface_resolution: ModelSurfaceResolution::Intrinsic,
             world_surface: None,
             external_frame: ExternalFrameMode::Raw,
-            overlay: ModelOverlayKind::None,
             painter: None,
         });
     }
@@ -1433,6 +1464,12 @@ impl<'a> ModelTreeRenderer<'a> {
                 .external_frame
                 .native_context()
                 .map(|(frame, _)| frame.model_light_raw(self.light_direction_raw)),
+            native_view_origin_raw: match self.external_frame.native_view_selection() {
+                Some(ModelViewSelection::Retail {
+                    local_origin_from_camera_raw,
+                }) => Some(local_origin_from_camera_raw),
+                _ => None,
+            },
             shade_shift: self.shade_shift,
             materials: &face_materials,
         };
@@ -1451,7 +1488,6 @@ impl<'a> ModelTreeRenderer<'a> {
             surface_resolution,
             world_surface: self.world_surface,
             external_frame,
-            overlay: self.overlay,
             painter: match painter {
                 NodePainter::Tree { parent_instance } => Some(ModelPainterNode {
                     program: geometry.painter_program,
@@ -1749,7 +1785,17 @@ impl<'a> ModelTreeRenderer<'a> {
                 self.view_pin == ViewPinMode::WorldSurface,
                 self.world_surface.map(|surface| surface.terrain()),
             );
-            if !self.external_frame.native_child_is_owned(&native_parent) {
+            let child_in_view = || {
+                let (Some(lens), Some(point), Some(child)) = (
+                    self.child_lens,
+                    self.external_frame.native_origin_view(),
+                    self.cache.global_model(child_id),
+                ) else {
+                    return true;
+                };
+                crate::game_state::native_root_in_view(point, child.radius, lens)
+            };
+            if !self.external_frame.native_child_is_owned(&native_parent) || !child_in_view() {
                 self.external_frame.end_child(native_parent);
                 continue;
             }
@@ -1800,6 +1846,8 @@ impl<'a> ModelTreeRenderer<'a> {
         let native_view = self.external_frame.native_view_selection();
         let native_context = self.external_frame.native_context();
         let fixed_world_point_raw = self.external_frame.native_fixed_world_point_raw();
+        let selector_zero_world_point_raw =
+            self.external_frame.native_selector_zero_world_point_raw();
         let owner = RefCell::new(&mut self.external_frame);
         let resolve_external = |parameters, node_view: &mut dyn FnMut(u16) -> Option<[i32; 3]>| {
             owner
@@ -1813,9 +1861,14 @@ impl<'a> ModelTreeRenderer<'a> {
         };
         let process_random = self.process_random;
         let jitter = || ModelJitterOwner::new(model_id, process_random, transform);
+        // Every context that owns an integer frame resolves its vertices
+        // in VIEW through that frame (465870's node, then the slot
+        // handlers), surface pin or not.
+        let surface_pin = self.view_pin == ViewPinMode::WorldSurface;
         let world_vertex =
-            (self.view_pin == ViewPinMode::WorldSurface).then(|| WorldModelVertexResolver {
+            (surface_pin || native_context.is_some()).then(|| WorldModelVertexResolver {
                 surface: self.world_surface,
+                surface_pin,
                 transform,
                 view: self.view_policy.view(),
                 native_view,
@@ -1831,9 +1884,15 @@ impl<'a> ModelTreeRenderer<'a> {
                 admit_every_face: false,
                 jitter: jitter(),
                 fixed_world_point_raw,
+                selector_zero_world_point_raw,
             });
-        let frontend_vertex = (world_vertex.is_none() && self.process_random.is_some())
-            .then(|| FrontendModelVertexResolver { jitter: jitter() });
+        let view = self.view_policy.view();
+        let frontend_vertex = (world_vertex.is_none()
+            && (self.process_random.is_some() || (view.is_some() && model.has_view_commands)))
+            .then(|| FrontendModelVertexResolver {
+                jitter: jitter(),
+                view,
+            });
         let context = ModelMaterializationContext {
             vars,
             linked,
@@ -2440,6 +2499,26 @@ pub(crate) fn build_child_linked_slots(
 ) -> LinkedModelSlots {
     let child_origin = instance.attach_pos.unwrap_or([0.0; 3]);
     let child_basis = instance.orientation;
+    let link_slot = |slot: u16, resolved: ResolvedModelSlot| {
+        let local = policy.point(slot, resolved.position_raw);
+        // A widened support moves its VIEW point along the node's own X.
+        let widened = local[0] - resolved.position_raw[0];
+        let native_view_point = match (resolved.native_view_point, vertex_resolver) {
+            (Some(view), Some(resolver)) if widened != 0.0 => {
+                let axes = resolver.view_axes_raw();
+                Some(std::array::from_fn(|axis| {
+                    view[axis].wrapping_add((axes[axis][0] * widened).round() as i32)
+                }))
+            }
+            (view, _) => view,
+        };
+        ResolvedModelSlot {
+            world_point: resolved.world_point,
+            position_raw: child_local_from_parent(local, child_origin, child_basis),
+            native_view_point,
+            ..resolved
+        }
+    };
     let mut instance_vars = vars.clone();
     instance_vars.registers = instance.registers;
     instance
@@ -2456,15 +2535,7 @@ pub(crate) fn build_child_linked_slots(
                         view_selection: ModelViewSelection::IntrinsicAllBranches,
                     },
                 )
-                .map(|resolved| ResolvedModelSlot {
-                    world_point: resolved.world_point,
-                    position_raw: child_local_from_parent(
-                        policy.point(slot, resolved.position_raw),
-                        child_origin,
-                        child_basis,
-                    ),
-                    ..resolved
-                });
+                .map(|resolved| link_slot(slot, resolved));
             let odd = parent_model
                 .resolve_slot_with_context(
                     slot ^ 1,
@@ -2475,15 +2546,7 @@ pub(crate) fn build_child_linked_slots(
                         view_selection: ModelViewSelection::IntrinsicAllBranches,
                     },
                 )
-                .map(|resolved| ResolvedModelSlot {
-                    world_point: resolved.world_point,
-                    position_raw: child_local_from_parent(
-                        policy.point(slot ^ 1, resolved.position_raw),
-                        child_origin,
-                        child_basis,
-                    ),
-                    ..resolved
-                });
+                .map(|resolved| link_slot(slot ^ 1, resolved));
             [even, odd]
         })
         .collect()
@@ -2535,7 +2598,6 @@ mod tests {
         surface_resolution: ModelSurfaceResolution,
         has_world_surface: bool,
         external_frame: ExternalFrameMode,
-        overlay: ModelOverlayKind,
     }
 
     #[derive(Debug)]
@@ -2605,6 +2667,7 @@ mod tests {
             _frames: Option<&TerrainFrames>,
             _lights: Option<&TerrainLightWindow>,
             _elapsed_micros: u32,
+            _random_u16: &mut dyn FnMut() -> u16,
         ) {
         }
 
@@ -2642,7 +2705,6 @@ mod tests {
                 surface_resolution: draw.surface_resolution,
                 has_world_surface: draw.world_surface.is_some(),
                 external_frame: draw.external_frame,
-                overlay: draw.overlay,
             });
         }
 
@@ -2716,6 +2778,8 @@ mod tests {
         let view = ModelTreeView {
             position: [0.0; 3],
             forward: [0.0, 0.0, -1.0],
+            right: [1.0, 0.0, 0.0],
+            up: [0.0, 1.0, 0.0],
         };
         for (root_flags, child_flags, child_z, expected) in [
             (0, 0x20, 1024, 0),  // Near child cannot bypass a rejected parent.
@@ -2819,6 +2883,8 @@ mod tests {
                 .with_view(ModelTreeView {
                     position: [0.0; 3],
                     forward: [0.0, 0.0, -1.0],
+                    right: [1.0, 0.0, 0.0],
+                    up: [0.0, 1.0, 0.0],
                 })
                 .with_sub_h_presentation(SubHPresentation {
                     runtime: &mut runtime,
@@ -3003,6 +3069,8 @@ mod tests {
                                 ModelTreeView {
                                     position: [0.0; 3],
                                     forward: [0.0, 0.0, -1.0],
+                                    right: [1.0, 0.0, 0.0],
+                                    up: [0.0, 1.0, 0.0],
                                 },
                                 ModelTreePainterComposition::Isolated,
                             )
@@ -3324,28 +3392,6 @@ mod tests {
     }
 
     #[test]
-    fn hidden_midpoint_sources_do_not_turn_flat_actors_into_volume_models() {
-        let model = model_entry(
-            0,
-            "flat-midpoint-actor",
-            vec![
-                [0, -100, 0, 0],
-                [0, 100, 0, 0],
-                [0, 100, 200, 0],
-                [1, 0, 8, 10],
-                [0, -100, 200, -1000],
-                [0, -100, 200, 1000],
-                [13, 0, 0, 0],
-                [13, 2, 0, 0],
-                [13, 4, 0, 0],
-            ],
-            vec![0x84, 1, 0, 0, 2, 4, 6, 0x03, 1, 0, 12, 14, 16, 0],
-        );
-        assert!(model.vertices.iter().any(|vertex| vertex[2] != 0.0));
-        assert!(model_is_camera_facing_actor(&model));
-    }
-
-    #[test]
     fn geometry_measurement_keeps_edge_billboard_and_point_cloud_vertices() {
         let records = vec![[0, -100, 0, 0], [0, 100, 0, 0], [0, 0, 100, 0]];
         for words in [vec![0x02, 1, 0, 2, 0x68, 4, 1, 3, 0, 0], vec![0]] {
@@ -3500,6 +3546,8 @@ mod tests {
                     let view = ModelTreeView {
                         position: [0.0, 0.0, camera_z],
                         forward: [0.0, 0.0, -1.0],
+                        right: [1.0, 0.0, 0.0],
+                        up: [0.0, 1.0, 0.0],
                     };
                     let mut tree = ModelTreeRenderer::new(
                         &mut renderer,
@@ -3624,39 +3672,7 @@ mod tests {
             "the diagnostic shadow toggle must not duplicate WorldSurface faces"
         );
         assert_eq!(renderer.bodies[0].view_pin, ViewPinMode::WorldSurface);
-        assert_eq!(renderer.bodies[0].overlay, ModelOverlayKind::None);
         assert!(renderer.bodies[0].has_world_surface);
-    }
-
-    #[test]
-    fn with_overlay_tags_the_hierarchy_as_a_terrain_surface_draw() {
-        let model = model_entry(
-            0,
-            "terrain-overlay",
-            vec![[0, 0, 0, 0], [0, 100, 0, 0], [0, 0, 0, 100]],
-            vec![0x03, 1, 0, 0, 2, 4, 0x00],
-        );
-        let cache = synthetic_cache_with_terrain(vec![model], None);
-        let colors = ModelMaterialCache::new();
-        let mut renderer = RecordingRenderer::default();
-        ModelTreeRenderer::new(
-            &mut renderer,
-            &cache,
-            &colors,
-            1.0,
-            None,
-            ViewPinMode::WorldSurface,
-        )
-        .with_overlay(ModelOverlayKind::TerrainSurface)
-        .draw_static(
-            0,
-            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
-            [0.0; 3],
-            0,
-            None,
-        );
-        assert_eq!(renderer.bodies.len(), 1);
-        assert_eq!(renderer.bodies[0].overlay, ModelOverlayKind::TerrainSurface);
     }
 
     #[test]
@@ -3705,6 +3721,8 @@ mod tests {
             ModelTreeView {
                 position: [0.0; 3],
                 forward: [0.0, 0.0, -1.0],
+                right: [1.0, 0.0, 0.0],
+                up: [0.0, 1.0, 0.0],
             },
             ModelTreePainterComposition::Isolated,
         )
@@ -3770,6 +3788,8 @@ mod tests {
                             ModelTreeView {
                                 position: [0.0; 3],
                                 forward: [0.0, 0.0, -1.0],
+                                right: [1.0, 0.0, 0.0],
+                                up: [0.0, 1.0, 0.0],
                             },
                             ModelTreePainterComposition::Isolated,
                         );
@@ -3846,6 +3866,8 @@ mod tests {
                     ModelTreeView {
                         position: [0.0; 3],
                         forward: [0.0, 0.0, -1.0],
+                        right: [1.0, 0.0, 0.0],
+                        up: [0.0, 1.0, 0.0],
                     },
                     ModelTreePainterComposition::OpaqueSceneGroup,
                 )
@@ -3873,6 +3895,166 @@ mod tests {
                 assert!(renderer.billboards.is_empty());
             }
         }
+    }
+
+    #[v2k_test_support::retail_test]
+    fn frontend_klaus_paints_his_whole_hierarchy_through_native_frames() {
+        use crate::native_model_frame::NativeModelFrame;
+        use v2k_render::projection::{NativeScreenProjection, SceneProjectionAuthority};
+        use v2k_render::ProjectionEffect;
+        // The frontend camera's viewport and Klaus's lab record at rest
+        // (p114-klausrec2: position words (0, 63, 510), the camera's rows).
+        let dir = v2k_test_support::retail_dir();
+        let mut session = crate::session::GameSession::init(&dir).unwrap();
+        session.load_auxiliary_ovl(2, 1).unwrap();
+        let colors = ModelMaterialCache::new();
+        let viewport =
+            crate::chase_camera::native_viewport_from_spring_points([0, 0, -2048], [0, 0, 249]);
+        let frame = NativeModelFrame::from_actor(viewport, [0, 63, 510], viewport.axes_q31);
+        let mut vars = AnimVars::default();
+        vars.dynamic[2] = 1;
+        let mut renderer = RecordingRenderer::default();
+        let origin = frame.origin_view_raw;
+        ModelTreeRenderer::new(
+            &mut renderer,
+            &session.cache,
+            &colors,
+            100.0 / 256.0,
+            None,
+            ViewPinMode::WorldSurface,
+        )
+        .with_scene_projection_authority(SceneProjectionAuthority::Native(
+            NativeScreenProjection::new([512, 512], [320, 240], [640, 480], ProjectionEffect::None)
+                .unwrap(),
+        ))
+        .with_native_external_frame(ExternalFrameMode::Raw, Some((frame.clone(), viewport)))
+        .with_painter_view(
+            ModelTreeView {
+                position: [0.0; 3],
+                forward: [0.0, 0.0, -1.0],
+                right: [1.0, 0.0, 0.0],
+                up: [0.0, 1.0, 0.0],
+            },
+            ModelTreePainterComposition::OpaqueSceneGroup,
+        )
+        .draw_linked(
+            1,
+            crate::gameplay_hud::hud_camera_orientation(frame.axes_view_q31),
+            [
+                origin[0] as f32 / 256.0,
+                origin[1] as f32 / 256.0,
+                -origin[2] as f32 / 256.0,
+            ],
+            8,
+            None,
+            &vars,
+        );
+        assert_eq!(origin, [0, 62, 2556]);
+        assert!(renderer.bodies.len() > 1, "children submit too");
+        for body in &renderer.bodies {
+            assert_eq!(body.vertex_view_raw.len(), body.vertices.len());
+            assert!(body.vertex_view_raw.iter().all(Option::is_some));
+            assert!(body.native_light_raw.is_some());
+            // Slot 12's VIEW Z (local +0xA00 through the rows) keys the
+            // outer group, not the private depth plus 0xA00.
+            assert_eq!(
+                body.depth_policy,
+                ModelDepthPolicy::PainterGroup {
+                    view_depth_raw: 0x13F9
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn klaus_matte_widens_native_view_points_of_the_black_cover_only() {
+        use crate::native_model_frame::NativeModelFrame;
+        use v2k_render::projection::{NativeScreenProjection, SceneProjectionAuthority};
+        use v2k_render::ProjectionEffect;
+        let dir = v2k_test_support::retail_dir();
+        let mut session = crate::session::GameSession::init(&dir).unwrap();
+        session.load_auxiliary_ovl(2, 1).unwrap();
+        let colors = ModelMaterialCache::new();
+        let viewport =
+            crate::chase_camera::native_viewport_from_spring_points([0, 0, -2048], [0, 0, 249]);
+        let frame = NativeModelFrame::from_actor(viewport, [0, 63, 510], viewport.axes_q31);
+        let origin = frame.origin_view_raw;
+        // Iris mode: the head and jaw export the matte supports.
+        let vars = AnimVars::default();
+        let draw = |policy| {
+            let mut renderer = RecordingRenderer::default();
+            ModelTreeRenderer::new(
+                &mut renderer,
+                &session.cache,
+                &colors,
+                100.0 / 256.0,
+                None,
+                ViewPinMode::WorldSurface,
+            )
+            .with_scene_projection_authority(SceneProjectionAuthority::Native(
+                NativeScreenProjection::new(
+                    [512, 512],
+                    [320, 240],
+                    [640, 480],
+                    ProjectionEffect::None,
+                )
+                .unwrap(),
+            ))
+            .with_native_external_frame(ExternalFrameMode::Raw, Some((frame.clone(), viewport)))
+            .with_root_link_policy(policy)
+            .with_painter_view(
+                ModelTreeView {
+                    position: [0.0; 3],
+                    forward: [0.0, 0.0, -1.0],
+                    right: [1.0, 0.0, 0.0],
+                    up: [0.0, 1.0, 0.0],
+                },
+                ModelTreePainterComposition::OpaqueSceneGroup,
+            )
+            .draw_linked(
+                1,
+                crate::gameplay_hud::hud_camera_orientation(frame.axes_view_q31),
+                [
+                    origin[0] as f32 / 256.0,
+                    origin[1] as f32 / 256.0,
+                    -origin[2] as f32 / 256.0,
+                ],
+                8,
+                None,
+                &vars,
+            );
+            renderer
+        };
+        let authored = draw(ModelTreeRootLinkPolicy::Authored);
+        let wide = draw(ModelTreeRootLinkPolicy::KlausMatte {
+            viewport: (2560, 1080),
+        });
+        assert_eq!(authored.bodies.len(), wide.bodies.len());
+        let mut widened = 0;
+        for (before, after) in authored.bodies.iter().zip(&wide.bodies) {
+            assert_eq!(before.triangles, after.triangles);
+            for (face, triangle) in before.triangles.iter().enumerate() {
+                for &vertex in triangle {
+                    let (Some(a), Some(b)) = (
+                        before.vertex_view_raw[vertex as usize],
+                        after.vertex_view_raw[vertex as usize],
+                    ) else {
+                        panic!("native VIEW points on every vertex");
+                    };
+                    if a != b {
+                        assert_eq!(
+                            before.materials[face].unlit_color(),
+                            [0.0; 3],
+                            "only the black matte may move"
+                        );
+                        assert_eq!(a[1..], b[1..], "the matte moves along X only");
+                        assert!((b[0] - origin[0]).abs() > (a[0] - origin[0]).abs());
+                        widened += 1;
+                    }
+                }
+            }
+        }
+        assert!(widened > 0, "a wide viewport widens the cover");
     }
 
     #[test]
@@ -4128,7 +4310,17 @@ mod tests {
         let shadow = &renderer.bodies[0];
         assert_eq!(shadow.triangles.len(), 1);
         assert_eq!(shadow.view_pin, ViewPinMode::Raw);
-        assert_eq!(shadow.materials[0].unlit_color(), [0.12, 0.12, 0.15]);
+        // A faint grey word under the whole model in the painter queue.
+        assert_eq!(
+            shadow.materials[0].unlit_color(),
+            [32.0 / 255.0, 32.0 / 255.0, 40.0 / 255.0]
+        );
+        assert_eq!(
+            shadow.depth_policy,
+            ModelDepthPolicy::PainterGroup {
+                view_depth_raw: i32::MAX
+            }
+        );
         assert_eq!(shadow.transform.position, root_position);
         assert_eq!(shadow.depth_fade, depth_fade);
 
@@ -4241,6 +4433,8 @@ mod tests {
             .with_view(ModelTreeView {
                 position: [0.0; 3],
                 forward: [0.0, 0.0, -1.0],
+                right: [1.0, 0.0, 0.0],
+                up: [0.0, 1.0, 0.0],
             })
             .with_sub_m_presentation(SubMPresentation::new(
                 descriptor,
@@ -4278,6 +4472,8 @@ mod tests {
             .with_view(ModelTreeView {
                 position: [0.0; 3],
                 forward: [0.0, 0.0, -1.0],
+                right: [1.0, 0.0, 0.0],
+                up: [0.0, 1.0, 0.0],
             })
             .with_sub_m_presentation(SubMPresentation::new(
                 descriptor,
@@ -4455,6 +4651,8 @@ mod tests {
             .with_view(ModelTreeView {
                 position: [position[0], position[1] + 4.0, position[2] + 8.0],
                 forward: [0.0, 0.0, -1.0],
+                right: [1.0, 0.0, 0.0],
+                up: [0.0, 1.0, 0.0],
             })
             .with_sub_m_presentation(presentation)
             .draw_linked(model_id, orientation, position, 8, None, &vars);
@@ -4573,6 +4771,8 @@ mod tests {
                 .with_view(ModelTreeView {
                     position: [0.0; 3],
                     forward: [0.0, 0.0, -1.0],
+                    right: [1.0, 0.0, 0.0],
+                    up: [0.0, 1.0, 0.0],
                 })
                 .with_sub_h_presentation(SubHPresentation {
                     runtime: &mut runtime,
@@ -4735,6 +4935,8 @@ mod tests {
                 .with_view(ModelTreeView {
                     position: [142.0, 590.0 / 256.0, 30834.0 / 256.0],
                     forward: [0.0, 0.0, 1.0],
+                    right: [1.0, 0.0, 0.0],
+                    up: [0.0, 1.0, 0.0],
                 })
                 .with_native_external_frame(
                     ExternalFrameMode::WorldPoint([position[0], 0.0, position[2]]),
@@ -4834,6 +5036,8 @@ mod tests {
                 .with_view(ModelTreeView {
                     position: viewport.origin_raw.map(|value| value as f32 / 256.0),
                     forward: [0.0, 0.0, -1.0],
+                    right: [1.0, 0.0, 0.0],
+                    up: [0.0, 1.0, 0.0],
                 })
                 .with_native_external_frame(
                     ExternalFrameMode::WorldPoint(instance.external_frame_world_point()),
@@ -4874,6 +5078,54 @@ mod tests {
         expected.sort();
         assert_eq!(rope_ends, expected);
         assert!(body.vertex_view_raw.iter().all(Option::is_some));
+    }
+
+    /// Overlay 49's rope walks hang a child from a tf7 slot over the object's
+    /// tf14 point: the child frame keeps that point, so it stays integer.
+    #[v2k_test_support::retail_test]
+    fn static_object_children_keep_its_callback_point_in_view() {
+        use crate::native_model_frame::{NativeModelFrame, NativeWorldViewport};
+        let data = v2k_test_support::retail_dir();
+        let mut session = crate::session::GameSession::init(&data).unwrap();
+        session.load_auxiliary_ovl(3, 1).unwrap();
+        session.load_level_by_id(49, 1).unwrap();
+        let (cache, vars) = (&session.cache, AnimVars::default());
+        let model = (0..2048)
+            .filter_map(|id| cache.global_model(id))
+            .find(|model| model.name.as_deref() == Some("ropewlk1end2"))
+            .unwrap();
+        assert_eq!(model.records[0], [14, 0, 0, 0]);
+        assert_eq!(model.records[2], [7, 1, 0, 2]);
+        let instances = model.materialize(&vars).instances;
+        let hung = instances
+            .iter()
+            .find(|instance| instance.attach_slot == 4)
+            .unwrap();
+        let viewport = NativeWorldViewport {
+            origin_raw: [100, 1024, 1536],
+            axes_q31: [[i32::MAX, 0, 0], [0, i32::MAX, 0], [0, 0, i32::MAX]],
+            identity: false,
+        };
+        let point = ExternalFrameMode::WorldPoint([0.0; 3]);
+        let mut renderer = RecordingRenderer::default();
+        let colors = ModelMaterialCache::new();
+        let tree = ModelTreeRenderer::new_world(&mut renderer, cache, &colors, 1.0, None, 0)
+            .with_native_external_frame(
+                point,
+                Some((
+                    NativeModelFrame::from_static_object(viewport, [0; 3]),
+                    viewport,
+                )),
+            );
+        let (root, _) = tree.external_frame.native_context().unwrap();
+        let child = root.child_with_surface(
+            model,
+            hung,
+            &vars,
+            crate::native_model_frame::NativeSlotSurface::Intrinsic,
+        );
+        assert!(child.is_some());
+        assert_eq!(child.unwrap().external_view_raw, root.external_view_raw);
     }
 
     #[v2k_test_support::retail_test]
@@ -4924,6 +5176,8 @@ mod tests {
         let view = ModelTreeView {
             position: viewport.origin_raw.map(|value| value as f32 / 256.0),
             forward: viewport.axes_q31[2].map(|value| -(value as f32 / 2147483648.0)),
+            right: [1.0, 0.0, 0.0],
+            up: [0.0, 1.0, 0.0],
         };
         let mut vars = AnimVars::default();
         vars.dynamic[0] = 952;
@@ -5152,6 +5406,8 @@ mod tests {
                 ModelTreeView {
                     position: [0.0, 4.0, 8.0],
                     forward: [0.0, 0.0, -1.0],
+                    right: [1.0, 0.0, 0.0],
+                    up: [0.0, 1.0, 0.0],
                 },
                 ModelTreePainterComposition::Isolated,
             )
@@ -5257,6 +5513,8 @@ mod tests {
                 ModelTreeView {
                     position: [0.0; 3],
                     forward: [0.0, 0.0, 1.0],
+                    right: [1.0, 0.0, 0.0],
+                    up: [0.0, 1.0, 0.0],
                 },
                 ModelTreePainterComposition::Isolated,
             )
@@ -5361,6 +5619,8 @@ mod tests {
                     ModelTreeView {
                         position: [0.0; 3],
                         forward: [0.0, 0.0, -1.0],
+                        right: [1.0, 0.0, 0.0],
+                        up: [0.0, 1.0, 0.0],
                     },
                     ModelTreePainterComposition::Isolated,
                 )
@@ -5492,6 +5752,8 @@ mod tests {
         let divergent_view = ModelTreeView {
             position: [-5000.0; 3],
             forward: [0.0, 0.0, 1.0],
+            right: [1.0, 0.0, 0.0],
+            up: [0.0, 1.0, 0.0],
         };
         assert!(!divergent_view.admits_model(
             model.flags,
@@ -5765,6 +6027,8 @@ mod tests {
                 ModelTreeView {
                     position: [0.0; 3],
                     forward: [0.0, 0.0, 1.0],
+                    right: [1.0, 0.0, 0.0],
+                    up: [0.0, 1.0, 0.0],
                 },
                 ModelTreePainterComposition::Isolated,
             )
@@ -5880,6 +6144,8 @@ mod tests {
         let view = ModelTreeView {
             position: [-5000.0; 3],
             forward: [0.0, 0.0, 1.0],
+            right: [1.0, 0.0, 0.0],
+            up: [0.0, 1.0, 0.0],
         };
         let colors = ModelMaterialCache::new();
         for (name, authority, owns_raw, owns_frame, owns_view, requested, expected) in [
@@ -6086,6 +6352,8 @@ mod tests {
         .with_view(ModelTreeView {
             position: [-5000.0; 3],
             forward: [0.0, 0.0, 1.0],
+            right: [1.0, 0.0, 0.0],
+            up: [0.0, 1.0, 0.0],
         })
         .with_sub_h_presentation(SubHPresentation {
             runtime: &mut runtime,

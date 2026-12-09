@@ -183,6 +183,43 @@ fn fresh_level1_adopts_spawn18_follow_beacons_and_ticks_03ce0_to_sub_d() {
     assert_eq!(empty.adopt_fresh_level1_type17_follow_beacons(&direct), 0);
 }
 
+/// Stand-in for the presentation traversal's model walk on a drawn body.
+fn draw_legs(
+    manager: &mut EntityManager,
+    id: u32,
+    session: &GameSession,
+    metadata: &EntityTypeRuntimeMetadata,
+) {
+    let RetailRuntimeValue::Known(Some(descriptor)) = &metadata.sub_h_external_frame_descriptor
+    else {
+        return;
+    };
+    let entity = manager.entity_mut(id).expect("spawn 18 remains");
+    let Some(model) = entity
+        .model_index
+        .and_then(|id| session.cache.global_model(id))
+    else {
+        return;
+    };
+    let axes = match entity.physical_body_basis_q31() {
+        RetailRuntimeValue::Known(basis) => Some([basis.lateral, basis.up, basis.forward]),
+        RetailRuntimeValue::Unresolved => None,
+    };
+    let origin_raw = entity.position_raw();
+    let RetailRuntimeValue::Known(Some(runtime)) = &mut entity.sub_h_external_frame_runtime else {
+        return;
+    };
+    let terrain = session.cache.level_terrain();
+    let _ = v2k_game::sub_h_external_frame::commit_sub_h_geometry(
+        runtime,
+        descriptor,
+        &model.records,
+        origin_raw,
+        axes,
+        |x, z| terrain.map_or(0, |grid| grid.bilinear_height_raw(x, z)),
+    );
+}
+
 #[v2k_test_support::retail_test]
 fn spawn18_follow_beacons_starts_a_sub_h_stride() {
     let dir = v2k_test_support::retail_dir();
@@ -259,6 +296,9 @@ fn spawn18_follow_beacons_starts_a_sub_h_stride() {
             other => panic!("spawn 18 unexpected {other:?} on frame {frame}"),
         }
         owner = tick.retained_owner.expect("spawn 18 owner stays live");
+        // The body's visit is followed by its draw: the model walk (0x41D360)
+        // is what sets the leg flags the next stride reads.
+        draw_legs(&mut manager, spider_id, &session, &metadata);
         if manager
             .iter_all()
             .find(|entity| entity.id == spider_id)

@@ -31,7 +31,14 @@ pub struct NativeSaveRestore {
     /// the world session.
     pub state_payload: [u8; STATE_PAYLOAD_SIZE],
     pub player: SavedPlayerState,
-    pub mode: VehicleMode,
+    /// Controller `+86` as saved. A world start builds the body in the
+    /// controller's own style and takes any other byte here as a request for
+    /// the built style's TAB style (`FUN_00443560`, `FUN_00447970`).
+    pub style_raw: u8,
+    /// The controller already held this profile when the body was built:
+    /// Replay this World (`FUN_004561A0`) copies it in before the reload, so
+    /// `FUN_004438A0` builds the craft in the saved style.
+    pub style_built: bool,
     pub fuel_raw: i32,
     pub inventory: WeaponInventory,
     pub capabilities: PlayerCapabilities,
@@ -52,11 +59,14 @@ impl NativeSaveRestore {
                 logical_level_id,
             ));
         }
-        let mode = match payload[0x36] {
-            0 => VehicleMode::Hover,
-            1 => VehicleMode::Vtol,
-            style => return Err(NativeSaveRestoreError::UnsupportedMovementStyle(style)),
-        };
+        // A style byte above 1 only asks the first visit for a swap, and the
+        // hook picks the new style from the body selector +198: Hover and
+        // VTOL for bodies 0 and 2, styles the port does not own otherwise.
+        if payload[0x36] > 1 && !matches!(payload[0x148], 0 | 2) {
+            return Err(NativeSaveRestoreError::UnsupportedMovementStyle(
+                payload[0x36],
+            ));
+        }
         // 4438A0 constructs the controller's +190 type, rather than using a
         // guessed Section-13 player. This port owns the ordinary type46 body.
         if word(payload, 0x140) != 46 {
@@ -102,7 +112,8 @@ impl NativeSaveRestore {
             logical_level_id,
             state_payload: *payload,
             player,
-            mode,
+            style_raw: payload[0x36],
+            style_built: false,
             fuel_raw: word(payload, 0x38) as i32,
             inventory,
             capabilities: PlayerCapabilities::from_native_flags(payload[0x147])
@@ -117,7 +128,14 @@ impl NativeSaveRestore {
     /// Apply persistent controller fields to the newly constructed component;
     /// its timers, animation joints, and constructor RNG state stay fresh.
     pub fn restore_craft(&self, craft: &mut PlayerCraft) {
-        craft.mode = self.mode;
+        if self.style_built {
+            craft.mode = match self.style_raw {
+                0 => VehicleMode::Hover,
+                _ => VehicleMode::Vtol,
+            };
+        } else {
+            craft.restore_style(self.style_raw);
+        }
         craft.fuel_raw = self.fuel_raw;
         craft.restore_body_angle_words([self.player.pitch_raw as i16, self.player.roll_raw as i16]);
         craft.select_weapon_callback(self.inventory.selected_descriptor().callback_selector());
@@ -212,7 +230,18 @@ mod tests {
         }
         let mut craft = PlayerCraft::new();
         restore.restore_craft(&mut craft);
-        assert_eq!(craft.mode, VehicleMode::Vtol);
+        // The fresh body stays in Hover until its first visit takes +20D.
+        assert_eq!(craft.mode, VehicleMode::Hover);
+        assert_eq!(craft.controller_style(), 1);
+        assert!(craft.take_mode_change_request());
+        assert!(!craft.take_mode_change_request());
+        assert_eq!(craft.controller_style(), 0);
+        let mut replayed = PlayerCraft::new();
+        let mut built = restore.clone();
+        built.style_built = true;
+        built.restore_craft(&mut replayed);
+        assert_eq!(replayed.mode, VehicleMode::Vtol);
+        assert!(!replayed.take_mode_change_request());
         assert_eq!(craft.fuel_raw, 199_123);
         assert_eq!(craft.body_angle_words(), [-1234, 2345]);
     }
@@ -241,11 +270,21 @@ mod tests {
     #[test]
     fn unsupported_controller_modes_and_overflowing_cargo_remain_explicit() {
         let mut native = native();
+        // Any style byte but the built one is a swap request on bodies 0
+        // and 2; the save keeps the byte until the first visit takes it.
         native.state_payload[0x36] = 2;
+        let mut craft = PlayerCraft::new();
+        NativeSaveRestore::decode(&native)
+            .unwrap()
+            .restore_craft(&mut craft);
+        assert_eq!(craft.controller_style(), 2);
+        assert!(craft.take_mode_change_request());
+        native.state_payload[0x148] = 1;
         assert_eq!(
             NativeSaveRestore::decode(&native).unwrap_err(),
             NativeSaveRestoreError::UnsupportedMovementStyle(2)
         );
+        native.state_payload[0x148] = 0;
         native.state_payload[0x36] = 0;
         native.state_payload[0x149] = 9;
         assert_eq!(

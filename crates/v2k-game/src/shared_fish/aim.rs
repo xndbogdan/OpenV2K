@@ -1,4 +1,5 @@
-//! Type21's class7 Aim (method 24): fish custody over the shared transaction.
+//! Fish custody over the shared shot transaction: Type21's class7 Aim
+//! (method 24), and the possessed Types 19 and 117 (method 20).
 
 use crate::{
     actor_task_dispatcher::ActorTaskRuntime,
@@ -40,12 +41,18 @@ pub(crate) fn pursuing_graph_authenticates(entity: &Entity) -> bool {
         && entity.actor_task_state(ActorTaskSlot::Secondary).is_none()
 }
 
-struct Type21AimProfile;
-impl shared::sealed::Sealed for Type21AimProfile {}
-impl NativeBallisticProfile for Type21AimProfile {
-    const ID: NativeBallisticProfileId = NativeBallisticProfileId::Type21;
+/// One profile per armed swimmer; only Type21 aims by itself.
+struct FishAimProfile<const TYPE: u32>;
+type Type21AimProfile = FishAimProfile<21>;
+impl<const TYPE: u32> shared::sealed::Sealed for FishAimProfile<TYPE> {}
+impl<const TYPE: u32> NativeBallisticProfile for FishAimProfile<TYPE> {
+    const ID: NativeBallisticProfileId = match TYPE {
+        19 => NativeBallisticProfileId::Type19,
+        117 => NativeBallisticProfileId::Type117,
+        _ => NativeBallisticProfileId::Type21,
+    };
     fn allocation_authenticates(entity: &Entity) -> bool {
-        super::searches_and_attacks(entity.entity_type) && entity.shared_fish_runtime.is_some()
+        entity.entity_type == TYPE && entity.shared_fish_runtime.is_some()
     }
     fn graph_authenticates(entity: &Entity) -> bool {
         pursuing_graph_authenticates(entity)
@@ -64,6 +71,19 @@ impl NativeBallisticProfile for Type21AimProfile {
     }
     fn queue_slot_mut(entity: &mut Entity) -> &mut Option<FishAimRuntime> {
         &mut entity.shared_fish_aim_runtime
+    }
+}
+
+/// A possessed Type19, 21 or 117's fire, through its own row.
+pub(crate) fn fire_possessed_fish(
+    entity: &mut Entity,
+    metadata: Option<&EntityTypeRuntimeMetadata>,
+    fire: shared::PossessedFire,
+) -> Result<(usize, Option<u16>), FishAimError> {
+    match entity.entity_type {
+        19 => shared::fire_possessed::<FishAimProfile<19>>(entity, metadata, fire),
+        117 => shared::fire_possessed::<FishAimProfile<117>>(entity, metadata, fire),
+        _ => shared::fire_possessed::<Type21AimProfile>(entity, metadata, fire),
     }
 }
 
@@ -100,7 +120,16 @@ pub fn drain_fish_shots(
     if !super::allocation_authenticates(manager, source_entity_id) {
         return Err(FishShotDrainError::EntityUnavailable);
     }
-    shared::drain_native_shots::<Type21AimProfile>(
+    let entity_type = manager
+        .iter_all()
+        .find(|entity| entity.id == source_entity_id)
+        .map(|entity| entity.entity_type);
+    let drain = match entity_type {
+        Some(19) => shared::drain_native_shots::<FishAimProfile<19>>,
+        Some(117) => shared::drain_native_shots::<FishAimProfile<117>>,
+        _ => shared::drain_native_shots::<Type21AimProfile>,
+    };
+    drain(
         manager,
         world_fx,
         source_entity_id,

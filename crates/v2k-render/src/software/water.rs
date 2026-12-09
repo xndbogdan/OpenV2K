@@ -231,6 +231,9 @@ impl Pass<'_, '_> {
         if fogged {
             payload[colour..colour + 4].copy_from_slice(&fog_colour.to_le_bytes());
         }
+        let points = corners.map(|corner| corner.point);
+        self.queue
+            .set_depth_at(at, super::terrain::ground_depths(&points, slots, true));
         Ok(())
     }
 }

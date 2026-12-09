@@ -444,23 +444,34 @@ fn type92_own_damage_threshold_reaches_class49_then_the_real_type60_lifetime() {
     assert_eq!(ring.model_slots, [Some(243); 4]);
     let ring_id = ring.id;
     assert!(scheduler.family_for(ring_id).is_some());
-    let pass = scheduler.tick(
-        &mut manager,
-        SpecializedActorTaskProductionFrame {
-            world: crate::specialized_actor_task_production::SpecializedActorTaskWorld::Cinematic,
-            hive_components: None,
-            notification_phase:
-                crate::gameplay_notifications::GameplayNotificationPhase::NonGameplay,
-            resources: &mut session.cache,
-            world_fx: &mut fx,
-            static_damage: &mut static_damage,
-            elapsed_micros: 158 << 12,
-            global_elapsed_micros: 158 << 12,
-            retail_tick: 94,
-            main_base_abort_active: false,
-        },
-        &mut notifications,
-    );
+    // 12DA0 hands a visit at most 125,000 us, and a 125,000 us visit never
+    // waits; the ring's control decays a share of itself each visit until the
+    // real Type60 terminal.
+    let mut pass = None;
+    for visit in 1..=200 {
+        if fx.exploding_rings().is_empty() {
+            break;
+        }
+        pass = Some(scheduler.tick(
+            &mut manager,
+            SpecializedActorTaskProductionFrame {
+                world:
+                    crate::specialized_actor_task_production::SpecializedActorTaskWorld::Cinematic,
+                hive_components: None,
+                notification_phase:
+                    crate::gameplay_notifications::GameplayNotificationPhase::NonGameplay,
+                resources: &mut session.cache,
+                world_fx: &mut fx,
+                static_damage: &mut static_damage,
+                elapsed_micros: 125_000,
+                global_elapsed_micros: visit * 125_000,
+                retail_tick: 88 + visit,
+                main_base_abort_active: false,
+            },
+            &mut notifications,
+        ));
+    }
+    let pass = pass.unwrap();
     assert_eq!(pass.block, None);
     assert!(fx.exploding_rings().is_empty());
     assert!(manager

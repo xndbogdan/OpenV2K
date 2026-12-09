@@ -1,4 +1,4 @@
-# Direct3D fill table (unused)
+# Direct3D fill table (the "Hardware" renderer)
 
 `FUN_00480D10` binds Graph2D's 43 fill slots (`+0x101C..+0x10C4`) from a mode
 descriptor. Bits per pixel must be 16, and the descriptor's table word selects
@@ -9,8 +9,24 @@ Direct3D table. Any other combination fails with error `0x802`.
 bits per pixel from byte `+0x0C`, the table from byte `+0x0D`. It also passes
 whether that byte is 1 to the surface setup, `FUN_004A8920`. Retail's four
 records (320x240, 640x480, 800x600 and 1024x768, in `1X2XX.OVL`) all hold 16
-and 0. Retail V2000 therefore never installs this table: it is FGDK code
-compiled into the executable. The port does not implement it.
+and 0 on disk, but the table byte is not final: with the Renderer option on
+Hardware (the default), `FUN_0042D2A0` copies the options into the record
+before the mode is set, so retail does install this table. The software
+raster is the fallback if that fails. The port's OpenGL backend draws
+through this table: the shared producers queue retail's primitives, and
+`gl_backend/hw_fill.rs` turns each packet into its vertices and states, with
+no depth test, in the queue's order.
+
+Where it differs from retail, on purpose:
+
+- It draws in full colour (`fixes.full_colour`; retail draws 16-bit).
+- Untextured faces keep their own blend and are fogged once
+  (`fixes.solid_blend`, `fixes.solid_fog`). With those off they inherit the
+  last textured draw's, as below, except that before any textured fog a
+  face's own fog colour stands in for the initial red.
+- Ribbons too long for 16-bit corners are dropped (`fixes.far_ribbons`).
+- The Depth buffer extra, on by default, adds a depth test retail lacks.
+- It fills screens larger than retail's modes.
 
 ## Device
 
@@ -88,10 +104,35 @@ The Direct3D sprite handler draws a half-additive sprite (material flag
 that it blends. It clips any other sprite to the Graph2D rectangle and blits
 it from its DirectDraw surface (`FUN_004A9EB0`, `FUN_004A9DC0`).
 
+## Checked against retail
+
+The scenario lab runs retail with the Hardware renderer on the infbridge
+out-of-process renderer and saves the Direct3D back buffer it presents, the
+game's own output (no screen capture). Its frontend run (one Right, then
+Return into the Load screen) at 640x480 against OpenGL at the lab's
+settings, port frame = lab pass + 400, pixels more than 8 or 24 levels apart:
+
+| Pass | Defaults | All fixes off |
+|---|---|---|
+| 400 (ring) | 124, 123 | 253, 0 |
+| 470 (ring) | 0, 0 | 277, 0 |
+| 560 (ring) | 0, 0 | 201, 0 |
+| 700, 900 (Load list, outside the save rows) | 0, 0 | 156 and 134, 0 |
+
+With the fixes off the rest is 16-bit rounding; with them on, the 123
+pixels at pass 400 are edge texels of the craft icon and the floppy that
+`fixes.solid_fog` fogs once (that fix alone off, they match). The Load
+list's save rows differ because the lab's save folder is empty.
+
+Direct3D's frame has its top row first; OpenGL's has its bottom row first.
+Edges that fall exactly on pixel centres fill on opposite sides under the
+two conventions, so the port draws OpenGL's frame top row first and turns it
+over when it presents (snapshots read it as drawn).
+
 ## Omitted from the progress report
 
-Since retail never installs the table, the progress report omits the 59
-functions only it reaches. They are a forward closure from every function
+The progress report omits the 59 functions only this table reaches (the port
+reproduces its output, not its code). They are a forward closure from every function
 that two dead sites name: the table-1 branch of `FUN_00480D10`
 (`00480D99..00480FAB`) and the block of `FUN_004A8920` that creates the
 Direct3D device and viewport (`FUN_004AA390`, `004A8B6C..004A8C0C`), which

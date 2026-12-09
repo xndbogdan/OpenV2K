@@ -35,7 +35,7 @@ fn attaching_help_cue_retires_its_sub_i_link_after_relation_attach() {
             entity_id: entity.id,
             allocation_identity: 1,
         };
-        let carried = commit_attach(&mut entity, actor, plan).unwrap();
+        let carried = commit_attach(&mut entity, actor, plan, || 0).unwrap();
         assert!(carried.authenticates(&entity));
         assert_eq!(entity.attached_to, Some(parent.id));
         let RetailRuntimeValue::Known(Some(animation)) = entity.actor_animation_runtime else {
@@ -78,7 +78,7 @@ fn attached_fixture() -> (Entity, EntityTypeRuntimeMetadata, Type9CarriedOwner) 
         .state_flags_at_0x08
         .overwrite(0x1000, 0x1000);
     entity.attached_to = Some(relation_owner.id);
-    let carried = commit_attach(&mut entity, actor, plan).unwrap();
+    let carried = commit_attach(&mut entity, actor, plan, || 0).unwrap();
     (entity, metadata, carried)
 }
 
@@ -214,7 +214,20 @@ fn attach_owns_real_none_wrapper_and_retains_mover_components() {
         .ordinary_type9_selected_component_runtime
         .unwrap()
         .components();
-    let sub_a = entity.sub_a_propulsion_runtime;
+    // ADB0's None reaches 06070: direction 1 and a speed drawn from the base.
+    let mut sub_a = entity.sub_a_propulsion_runtime;
+    let (RetailRuntimeValue::Known(Some(runtime)), RetailRuntimeValue::Known(Some(descriptor))) =
+        (&mut sub_a, metadata.sub_a_propulsion_descriptor)
+    else {
+        panic!("Type 9 carries Sub-A");
+    };
+    runtime.set_direction_multiplier(1);
+    runtime.apply_shared_initializer_target_speed_write(
+        crate::common_mover::shared_initializer_target_speed_raw(
+            descriptor.target_speed_base_raw,
+            0,
+        ),
+    );
     let old_primary = entity
         .actor_tasks
         .task_in_slot(ActorTaskSlot::Primary)
@@ -233,7 +246,7 @@ fn attach_owns_real_none_wrapper_and_retains_mover_components() {
         entity_id: entity.id,
         allocation_identity: 1,
     };
-    let carried = commit_attach(&mut entity, actor, plan).unwrap();
+    let carried = commit_attach(&mut entity, actor, plan, || 0).unwrap();
     assert!(carried.authenticates(&entity));
     assert!(matches!(
         entity.actor_task_state(ActorTaskSlot::Primary),
@@ -280,7 +293,7 @@ fn stale_attach_plan_preserves_an_entered_task_and_controller() {
     task.before_callback(20_000);
     let before = entity.actor_animation_runtime;
     assert!(matches!(
-        commit_attach(&mut entity, actor, plan),
+        commit_attach(&mut entity, actor, plan, || 0),
         Err(Type9CargoBlock::StateChanged)
     ));
     assert_eq!(entity.actor_animation_runtime, before);

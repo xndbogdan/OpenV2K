@@ -52,7 +52,8 @@ fn native_type16_birth_uses_own_weighted_graph_and_each_initializers_draw_count(
     // born after tick249. The two Always choices remain separate intervals.
     for (capability, selector, class, choice, expected_draws) in [
         (0, 0, 5, 3, 3),
-        (0, 0xffff, 4, 4, 2),
+        // Lab (Intro2 spawn 42): B9E0's two preparations each draw 06070's word.
+        (0, 0xffff, 4, 4, 4),
         (0xc00, 0, 9, 1, 4),
         (1, 0, 7, 2, 4),
         (0xc01, 0, 9, 1, 4),
@@ -303,7 +304,7 @@ fn native_type16_initial_style_reentry_preserves_d_emitter_b2_and_uncopied_axis(
         .sub_e_runtime
         .cadence_raw = -8123;
     let receipt = entity.intro2_type16_runtime;
-    for (class, expected_draws) in [(4, 0), (5, 1), (7, 2), (9, 2), (4, 0)] {
+    for (class, expected_draws) in [(4, 2), (5, 1), (7, 2), (9, 2), (4, 2)] {
         let altered_axis = v2k_formats::collision::CommonAxisDescriptor {
             strict_axis_limit_raw: 1792,
             raw_word_at_0x04: 0x100,

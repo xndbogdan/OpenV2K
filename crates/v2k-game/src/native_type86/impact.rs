@@ -238,6 +238,9 @@ fn run_hit(
             .collision
             .last_hit_presentation_tick_at_0x34 = RetailRuntimeValue::Known(tick);
         *committed = true;
+        if crate::shared_actor_impact::static_route_hit(&impact) {
+            crate::shared_actor_impact::play_static_route_cue(manager, fx, id).map_err(runtime)?;
+        }
     }
     let entity = manager.entity_mut(id).unwrap();
     let RetailRuntimeValue::Known(Some(context)) = entity.current_behavior_context else {
@@ -298,7 +301,7 @@ fn run_hit(
     apply_impact_reaction(
         &mut body,
         id,
-        delivery.packet.impact_sum_raw(),
+        crate::shared_actor_impact::impact_strength(&impact, delivery.packet.impact_sum_raw()),
         impact.velocity_raw,
         || u32::from(fx.next_shared_retail_random_u16()),
     )
@@ -333,7 +336,10 @@ fn run_hit(
     }
     // Authored Type86 +80 is null and capability1804 bit8 is clear. The
     // accepted-hit cue95 plays for a surviving non-lethal primary hit.
-    if entry == HitEntry::Primary && checked.filtered_damage_raw != 0 {
+    if entry == HitEntry::Primary
+        && !crate::shared_actor_impact::static_route_hit(&impact)
+        && checked.filtered_damage_raw != 0
+    {
         let entity = manager.entity_mut(id).unwrap();
         if entity.capability_flags & 8 != 0 {
             return Err(runtime("capability8 suffix"));

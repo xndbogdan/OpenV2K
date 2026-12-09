@@ -228,7 +228,7 @@ fn progress_map_save_retains_retry_entry_and_exact_controller_state_until_contin
     );
     assert_eq!(restore.capabilities, fixture.capabilities);
     assert_eq!(restore.fuel_raw, fixture.craft.fuel_raw);
-    assert_eq!(restore.mode, fixture.craft.mode);
+    assert_eq!(restore.style_raw, fixture.craft.controller_style());
     assert_eq!(restore.cargo.unlock_raw, fixture.cargo.unlock_raw);
     assert_eq!(
         &restore.cargo.carried_identities()[..fixture.cargo.carried_identities().len()],

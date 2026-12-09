@@ -21,7 +21,7 @@ use std::time::Instant;
 
 use sdl2::keyboard::Keycode;
 use sdl2::mouse::MouseButton;
-use v2k_render::{ControllerSample, GameEvent, PadButton, PadSnapshot};
+use v2k_render::{ControllerSample, GameEvent, PadButton, PadFamily, PadSnapshot};
 
 /// The files of one recorded session, sharing the `run-<stamp>` stem.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -206,7 +206,14 @@ pub enum ReplayEntry {
         pressed: bool,
         offset_us: u32,
     },
+    /// A character the keyboard layout typed.
+    Text(char),
     MouseMotion {
+        x: i32,
+        y: i32,
+    },
+    /// Device motion read while the pointer was not captured.
+    UncapturedMouseMotion {
         x: i32,
         y: i32,
     },
@@ -219,6 +226,13 @@ pub enum ReplayEntry {
         button: PadButton,
         pressed: bool,
     },
+    /// A controller plugged in, by name.
+    PadConnected(String),
+    PadRemoved {
+        name: String,
+        was_active: bool,
+    },
+    PadInUse(PadFamily),
     /// The window gained (true) or lost focus.
     Focus(bool),
     Resize(u32, u32),
@@ -251,6 +265,18 @@ impl ReplayEntry {
 }
 
 const REPLAY_MAGIC: &str = "v2k-game session replay 1";
+
+/// A device name comes from the device; keep it on its line.
+fn one_line(name: &str) -> String {
+    name.replace(['\r', '\n'], " ")
+}
+
+/// The control [`pad_button_name`] spells `name`.
+pub fn pad_button_named(name: &str) -> Option<PadButton> {
+    PAD_BUTTONS
+        .into_iter()
+        .find(|&button| pad_button_name(button) == name)
+}
 
 /// Every positional pad control, in [`pad_button_name`]'s spelling.
 const PAD_BUTTONS: [PadButton; 20] = [
@@ -317,6 +343,9 @@ fn pad_button_name(button: PadButton) -> &'static str {
 /// b <0|1> <button>               a mouse button (SDL's number)
 /// w <notches>                    the mouse wheel
 /// p <0|1> <control>              a game controller's positional control
+/// a <name>                       a controller was plugged in
+/// g <0|1> <name>                 a controller went away; 1 if in use
+/// y <xbox|playstation>           another pad became the one in use
 /// f <0|1>                        the window lost or gained focus
 /// r <W> <H>                      the window was resized
 /// q                              the window was closed
@@ -387,7 +416,9 @@ impl SessionRecorder {
                 key.into_i32(),
                 key.name()
             ),
+            ReplayEntry::Text(c) => format!("u {}", u32::from(*c)),
             ReplayEntry::MouseMotion { x, y } => format!("m {x} {y}"),
+            ReplayEntry::UncapturedMouseMotion { x, y } => format!("d {x} {y}"),
             ReplayEntry::MouseButton { button, pressed } => {
                 format!("b {} {}", u8::from(*pressed), *button as u8)
             }
@@ -395,6 +426,12 @@ impl SessionRecorder {
             ReplayEntry::PadButton { button, pressed } => {
                 format!("p {} {}", u8::from(*pressed), pad_button_name(*button))
             }
+            ReplayEntry::PadConnected(name) => format!("a {}", one_line(name)),
+            ReplayEntry::PadRemoved { name, was_active } => {
+                format!("g {} {}", u8::from(*was_active), one_line(name))
+            }
+            ReplayEntry::PadInUse(PadFamily::Xbox) => "y xbox".to_string(),
+            ReplayEntry::PadInUse(PadFamily::PlayStation) => "y playstation".to_string(),
             ReplayEntry::Focus(gained) => format!("f {}", u8::from(*gained)),
             ReplayEntry::Resize(width, height) => format!("r {width} {height}"),
             ReplayEntry::Quit => "q".to_string(),
@@ -561,6 +598,18 @@ fn flag(field: Option<&str>) -> Option<bool> {
 }
 
 fn parse_entry(tag: &str, rest: &str) -> Option<ReplayEntry> {
+    // A device's name is the rest of its line, spaces and all.
+    match tag {
+        "a" => return Some(ReplayEntry::PadConnected(rest.to_string())),
+        "g" => {
+            let (was_active, name) = rest.split_once(' ')?;
+            return Some(ReplayEntry::PadRemoved {
+                name: name.to_string(),
+                was_active: flag(Some(was_active))?,
+            });
+        }
+        _ => {}
+    }
     let mut fields = rest.split_whitespace();
     let entry = match tag {
         "k" => ReplayEntry::Key {
@@ -572,21 +621,29 @@ fn parse_entry(tag: &str, rest: &str) -> Option<ReplayEntry> {
             x: number(fields.next())?,
             y: number(fields.next())?,
         },
+        "d" => ReplayEntry::UncapturedMouseMotion {
+            x: number(fields.next())?,
+            y: number(fields.next())?,
+        },
         "b" => ReplayEntry::MouseButton {
             pressed: flag(fields.next())?,
             button: MouseButton::from_ll(number(fields.next())?),
         },
+        "u" => ReplayEntry::Text(char::from_u32(number(fields.next())?)?),
         "w" => ReplayEntry::MouseWheel(number(fields.next())?),
         "p" => {
             let pressed = flag(fields.next())?;
             let name = fields.next()?;
             ReplayEntry::PadButton {
-                button: *PAD_BUTTONS
-                    .iter()
-                    .find(|button| pad_button_name(**button) == name)?,
+                button: pad_button_named(name)?,
                 pressed,
             }
         }
+        "y" => ReplayEntry::PadInUse(match fields.next()? {
+            "xbox" => PadFamily::Xbox,
+            "playstation" => PadFamily::PlayStation,
+            _ => return None,
+        }),
         "f" => ReplayEntry::Focus(flag(fields.next())?),
         "r" => ReplayEntry::Resize(number(fields.next())?, number(fields.next())?),
         "q" => ReplayEntry::Quit,
@@ -772,14 +829,27 @@ impl Tape {
                         ReplayEntry::MouseMotion { x, y } => {
                             events.push(GameEvent::MouseMotion { xrel: x, yrel: y })
                         }
+                        ReplayEntry::UncapturedMouseMotion { x, y } => {
+                            events.push(GameEvent::UncapturedMouseMotion { xrel: x, yrel: y })
+                        }
                         ReplayEntry::MouseButton { button, pressed } => events.push(if pressed {
                             GameEvent::MouseButtonDown(button)
                         } else {
                             GameEvent::MouseButtonUp(button)
                         }),
+                        ReplayEntry::Text(c) => events.push(GameEvent::Text(c)),
                         ReplayEntry::MouseWheel(y) => events.push(GameEvent::MouseWheel { y }),
                         ReplayEntry::PadButton { button, pressed } => {
                             events.push(GameEvent::PadButton { button, pressed })
+                        }
+                        ReplayEntry::PadConnected(name) => {
+                            events.push(GameEvent::PadConnected { name })
+                        }
+                        ReplayEntry::PadRemoved { name, was_active } => {
+                            events.push(GameEvent::PadRemoved { name, was_active })
+                        }
+                        ReplayEntry::PadInUse(family) => {
+                            events.push(GameEvent::PadInUse { family })
                         }
                         ReplayEntry::Focus(true) => events.push(GameEvent::FocusGained),
                         ReplayEntry::Focus(false) => events.push(GameEvent::FocusLost),
@@ -813,6 +883,9 @@ impl Tape {
                     GameEvent::MouseMotion { xrel, yrel } => {
                         ReplayEntry::MouseMotion { x: xrel, y: yrel }
                     }
+                    GameEvent::UncapturedMouseMotion { xrel, yrel } => {
+                        ReplayEntry::UncapturedMouseMotion { x: xrel, y: yrel }
+                    }
                     GameEvent::MouseButtonDown(button) => ReplayEntry::MouseButton {
                         button,
                         pressed: true,
@@ -821,10 +894,20 @@ impl Tape {
                         button,
                         pressed: false,
                     },
+                    GameEvent::Text(c) => ReplayEntry::Text(c),
                     GameEvent::MouseWheel { y } => ReplayEntry::MouseWheel(y),
                     GameEvent::PadButton { button, pressed } => {
                         ReplayEntry::PadButton { button, pressed }
                     }
+                    GameEvent::PadConnected { ref name } => ReplayEntry::PadConnected(name.clone()),
+                    GameEvent::PadRemoved {
+                        ref name,
+                        was_active,
+                    } => ReplayEntry::PadRemoved {
+                        name: name.clone(),
+                        was_active,
+                    },
+                    GameEvent::PadInUse { family } => ReplayEntry::PadInUse(family),
                     GameEvent::FocusGained => ReplayEntry::Focus(true),
                     GameEvent::FocusLost => ReplayEntry::Focus(false),
                     GameEvent::Resize(width, height) => ReplayEntry::Resize(width, height),
@@ -1218,7 +1301,9 @@ mod tests {
                 pressed: true,
                 offset_us: 4_321,
             },
+            ReplayEntry::Text('é'),
             ReplayEntry::MouseMotion { x: -3, y: 7 },
+            ReplayEntry::UncapturedMouseMotion { x: 12, y: -5 },
             ReplayEntry::MouseButton {
                 button: MouseButton::Right,
                 pressed: true,
@@ -1229,6 +1314,12 @@ mod tests {
                 pressed: false,
             },
             ReplayEntry::Focus(false),
+            ReplayEntry::PadConnected("Wireless Controller (2)".into()),
+            ReplayEntry::PadInUse(PadFamily::PlayStation),
+            ReplayEntry::PadRemoved {
+                name: "Wireless Controller (2)".into(),
+                was_active: true,
+            },
             ReplayEntry::Resize(1024, 768),
             ReplayEntry::Controller(Some(pad())),
             ReplayEntry::CardDue(true),
@@ -1268,7 +1359,7 @@ mod tests {
         assert_eq!(replay.display, Some((1280, 960)));
         let mut expected = entries;
         // The repeated pad reading is not written again.
-        expected.remove(17);
+        expected.remove(22);
         assert_eq!(replay.entries, expected);
     }
 
@@ -1280,6 +1371,8 @@ mod tests {
             "f",
             "j pad 1 2 3",
             "p 1 Nowhere",
+            "g 2 Pad",
+            "y nintendo",
             "s x",
             "z 1",
             "q 1",

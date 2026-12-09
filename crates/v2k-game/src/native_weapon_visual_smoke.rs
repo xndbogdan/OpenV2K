@@ -96,12 +96,36 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     renderer.begin_scene(RenderScene::Menu);
     renderer.clear(0.0, 0.0, 0.0);
     renderer.set_camera(&menu_camera(SIZE.0 as f32 / SIZE.1 as f32));
+    let config = GameConfig::default();
+    let mut shell = MenuShell::new_frontend(
+        &MenuCtx {
+            cache: &session.cache,
+            config: &config,
+            saves: None,
+            display_modes: &v2k_render::DisplayModes::default(),
+        },
+        false,
+    );
+    shell.step_frontend_camera([0; 3], config.active_camera, 20_000);
+    let klaus = klaus_world_draw(
+        &shell,
+        &session.cache,
+        UiMappingRequest {
+            viewport: [SIZE.0, SIZE.1],
+            authored_canvas: WorldProjection::from_cache(&session.cache)
+                .map(|lens| lens.authored_words())
+                .map(|[_, _, width, height, ..]| [width as u32, height as u32])
+                .ok_or("the frontend display block is absent")?,
+            policy: renderer.ui_submission_policy(),
+        },
+    )
+    .ok_or("the frontend display block is absent")?;
     draw_menu_backdrop(
         &mut renderer,
         &session.cache,
         &colors,
         MenuBackdropFrame {
-            presentation: MenuBackdropPresentation::Frontend,
+            presentation: MenuBackdropPresentation::Frontend(Some(klaus)),
             retail_tick: TICK,
             anim_state: KlausBackdropAnimState {
                 morph_progress: 0,
@@ -112,8 +136,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 model_state: 0,
                 visible: true,
             },
-            view_depth_raw: MENU_BACKDROP_VIEW_DEPTH_RAW,
-            view_y_raw: 0.0,
             depth_fade: ModelDepthFade::Disabled,
         },
         MenuSceneLight::NEUTRAL,
@@ -305,11 +327,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         let (camera, _) = world_camera(&session.cache, eye, focus);
         let draw_pos = camera_relative(&camera, entity.position);
         let orientation =
-            if model_is_camera_facing_actor(session.cache.global_model(model).unwrap()) {
-                camera_facing_entity_orientation(camera.position, draw_pos, camera.left_handed)
-            } else {
-                non_player_entity_orientation(entity.heading, entity.physical_body_basis_q31())
-            };
+            non_player_entity_orientation(entity.heading, entity.physical_body_basis_q31());
         begin_world(&mut renderer, &session.cache, &camera);
         let mut buffer = ModelTreeSubmissionBuffer::default();
         ModelTreeRenderer::new_world(
@@ -347,324 +365,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         output.display()
     );
     Ok(())
-}
-
-/// Controlled production ground views distinguish a depth-buffer failure from
-/// a callback/geometry failure. These constructed poses do not claim a retail
-/// camera or timeline match. No window is shown and no frame is presented.
-#[test]
-#[ignore = "requires retail data, hidden OpenGL, and an explicit .tmp output path"]
-fn export_ground_overlay_visual_smoke() {
-    use v2k_render::OverlayDepthPolicy;
-
-    let (data, output) = visual_paths("V2K_GROUND_OVERLAY_VISUAL_SMOKE_OUTPUT").unwrap();
-    let sdl = sdl2::init().unwrap();
-    let video = sdl.video().unwrap();
-    let attrs = video.gl_attr();
-    attrs.set_context_profile(sdl2::video::GLProfile::Compatibility);
-    attrs.set_context_version(2, 1);
-    attrs.set_double_buffer(true);
-    let window = video
-        .window("V2K ground overlay visual smoke", SIZE.0, SIZE.1)
-        .hidden()
-        .opengl()
-        .build()
-        .unwrap();
-    let mut renderer = GlRenderer::new(window, SIZE.0, SIZE.1).unwrap();
-    renderer.set_scaling_mode(v2k_render::ScalingMode::Native, SIZE.0, SIZE.1);
-    let mut session = GameSession::init(&data).unwrap();
-    for level in [2, 3, 5] {
-        session.load_auxiliary_ovl(level, 1).unwrap();
-    }
-    session.load_level_by_id(13, 1).unwrap();
-    let colors = v2k_game::model_color::ModelMaterialCache::new();
-    let frames = v2k_game::terrain_render::build_terrain_frames(&session.cache, &mut renderer)
-        .expect("authored terrain textures");
-    let terrain = session.cache.terrain().unwrap();
-    let palette = session.cache.color_palettes().unwrap();
-    let (model_id, model) = session.cache.global_model_by_name("player4").unwrap();
-    assert_eq!(model_id, 41);
-    assert!(model.vertex_type_flags.contains(&13));
-    let root_footprint_triangles = model
-        .triangles
-        .iter()
-        .filter(|tri| {
-            tri.iter()
-                .all(|&i| model.vertex_type_flags[i as usize] == 13)
-        })
-        .count();
-    assert_eq!(root_footprint_triangles, 8);
-    let craft = PlayerCraft::new();
-    let basis = Type9BodyBasis::from_angle_words(0x4000, 0, 0);
-    let mut receipts = Vec::new();
-    // draw_terrain consumes elapsed duration, rather than an absolute tick.
-    // Advance the infection motion once, then freeze it for paired captures.
-    let mut terrain_elapsed_micros = TICK * 20_000;
-    for (pose, x, z) in [
-        ("cargo", 75.25_f32, 60.25_f32),
-        ("near-cargo", 80.5, 60.5),
-        ("spawn-slope", 181.25, 126.25),
-        ("spawn-fraction", 183.75, 128.5),
-    ] {
-        let x_raw = (x * 256.0) as i32 as i16;
-        let z_raw = (z * 256.0) as i32 as i16;
-        let floor = terrain.bilinear_height_raw(x_raw, z_raw);
-        assert!(
-            floor >= terrain.sea_level_raw(),
-            "{pose} must be dry ground"
-        );
-        let origin = [x_raw, floor.wrapping_add(256), z_raw];
-        let eye = [
-            origin[0].wrapping_add(900),
-            origin[1].wrapping_add(850),
-            origin[2].wrapping_sub(1800),
-        ];
-        let (camera, viewport) = world_camera(&session.cache, eye, origin);
-        for (policy_name, policy) in [
-            ("terrain-recede", OverlayDepthPolicy::TerrainRecede),
-            ("decal-offset", OverlayDepthPolicy::DecalOffset),
-            ("overlay-always", OverlayDepthPolicy::OverlayAlways),
-        ] {
-            for content in [GroundDrawContent::Complete, GroundDrawContent::SurfaceOnly] {
-                renderer.set_overlay_depth_policy(policy);
-                begin_world(&mut renderer, &session.cache, &camera);
-                renderer.draw_terrain(
-                    terrain,
-                    palette,
-                    Some(&frames),
-                    None,
-                    terrain_elapsed_micros,
-                );
-                terrain_elapsed_micros = 0;
-                if content == GroundDrawContent::Complete {
-                    receipts.push(
-                        save_scene(
-                            &mut renderer,
-                            &output,
-                            &format!("{pose}-{policy_name}-ground"),
-                            None,
-                        )
-                        .unwrap(),
-                    );
-                }
-                let mut submissions = ModelTreeSubmissionBuffer::default();
-                let origins = draw_player_craft(
-                    &mut renderer,
-                    PlayerCraftDrawFrame {
-                        cache: &session.cache,
-                        colors: &colors,
-                        camera: &camera,
-                        model_id,
-                        animation: PlayerCraftDrawAnimation::Live(&craft),
-                        position: origin.map(|axis| f32::from(axis) / 256.0),
-                        body: basis.orientation_world_from_model(),
-                        shade_shift: 0,
-                        retail_tick: TICK,
-                        native_viewport: Some(viewport),
-                        actor_origin_raw: origin,
-                        body_basis: RetailRuntimeValue::Known(basis),
-                        submissions: &mut submissions,
-                    },
-                );
-                assert!(origins.admitted && !origins.blocked);
-                assert!(!submissions.is_empty());
-                let surface = v2k_render::WorldSurfaceProjection::new(terrain, TICK as i32)
-                    .with_waves_enabled(
-                        session
-                            .cache
-                            .level_desc()
-                            .unwrap()
-                            .raw_u32(0x84)
-                            .unwrap_or(0)
-                            != 0,
-                    );
-                let mut audit = GroundDrawAudit {
-                    renderer: &mut renderer,
-                    camera: camera.position,
-                    content,
-                    bodies: Vec::new(),
-                };
-                submissions.flush(&mut audit, Some(surface));
-                let bodies = std::mem::take(&mut audit.bodies);
-                drop(audit);
-                assert_eq!(
-                    bodies
-                        .iter()
-                        .filter(|body| {
-                            body["radius_raw"].as_u64() == Some(u64::from(model.radius))
-                        })
-                        .count(),
-                    root_footprint_triangles,
-                    "{pose}/{policy_name}/{content:?}: main footprint must reach GL"
-                );
-                receipts.push(serde_json::json!({
-                "pose": pose, "policy": policy_name, "content": format!("{content:?}"), "surface_draws": bodies,
-            }));
-                receipts.push(
-                    save_scene(
-                        &mut renderer,
-                        &output,
-                        &format!(
-                            "{pose}-{policy_name}-{}",
-                            match content {
-                                GroundDrawContent::Complete => "craft",
-                                GroundDrawContent::SurfaceOnly => "footprint",
-                            }
-                        ),
-                        None,
-                    )
-                    .unwrap(),
-                );
-            }
-        }
-        receipts.push(serde_json::json!({
-            "pose": pose, "origin_raw": origin, "eye_raw": eye,
-            "surface_raw": floor, "sea_raw": terrain.sea_level_raw(),
-        }));
-    }
-    std::fs::write(output.join("receipt.json"), serde_json::to_vec_pretty(&serde_json::json!({
-        "scope": "constructed real-player/terrain views; depth discriminator, not retail acceptance",
-        "level": 13, "system_variant": 1, "viewport": [SIZE.0, SIZE.1],
-        "model_records": model.records,
-        "model_surface_materials": model.triangles.iter().enumerate().filter(|(_, tri)| {
-            tri.iter().all(|&i| model.vertex_type_flags[i as usize] == 13)
-        }).map(|(i, _)| model.face_materials[i]).collect::<Vec<_>>(),
-        "capture_source": "CurrentScene", "frames": receipts,
-    })).unwrap()).unwrap();
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum GroundDrawContent {
-    Complete,
-    SurfaceOnly,
-}
-
-/// The image receipt carries the actual submitted footprint coordinates and
-/// clip/cull decisions, so a missing raster can be traced to its owned phase.
-struct GroundDrawAudit<'a> {
-    renderer: &'a mut GlRenderer,
-    camera: [f32; 3],
-    content: GroundDrawContent,
-    bodies: Vec<serde_json::Value>,
-}
-
-impl Renderer for GroundDrawAudit<'_> {
-    fn backend_name(&self) -> &str {
-        self.renderer.backend_name()
-    }
-    fn clear(&mut self, r: f32, g: f32, b: f32) {
-        self.renderer.clear(r, g, b);
-    }
-    fn present(&mut self) {
-        self.renderer.present();
-    }
-    fn resize(&mut self, w: u32, h: u32) {
-        self.renderer.resize(w, h);
-    }
-    fn set_camera(&mut self, camera: &Camera) {
-        self.renderer.set_camera(camera);
-    }
-    fn set_fog(&mut self, enabled: bool, near: f32, far: f32, color: [f32; 3]) {
-        self.renderer.set_fog(enabled, near, far, color);
-    }
-    fn draw_terrain(
-        &mut self,
-        terrain: &v2k_formats::terrain::TerrainGrid,
-        palette: &[v2k_formats::system::PaletteEntry],
-        frames: Option<&v2k_render::TerrainFrames>,
-        lights: Option<&v2k_render::TerrainLightWindow>,
-        elapsed: u32,
-    ) {
-        self.renderer
-            .draw_terrain(terrain, palette, frames, lights, elapsed);
-    }
-    fn draw_model_body(&mut self, draw: v2k_render::ModelDraw<'_>) {
-        let mesh = draw.mesh;
-        for (index, tri) in mesh.triangles.iter().enumerate() {
-            if !tri
-                .iter()
-                .all(|&i| mesh.vertex_type_flags[i as usize] == 13)
-            {
-                continue;
-            }
-            let cull = mesh.face_cull.get(index).copied();
-            let visible = match cull {
-                Some(v2k_formats::models::ModelFaceCull::Plane(plane)) => {
-                    v2k_render::gl_backend::authored_face_plane_visible(
-                        plane,
-                        draw.transform.orientation,
-                        draw.transform.position,
-                        draw.transform.scale,
-                        self.camera,
-                    )
-                }
-                _ => true,
-            };
-            self.bodies.push(serde_json::json!({
-                "radius_raw": mesh.radius_raw,
-                "triangle": tri, "raw": tri.map(|i| mesh.vertices[i as usize]),
-                "projection": tri.map(|i| format!("{:?}", mesh.vertex_projection[i as usize])),
-                "clip": tri.map(|i| format!("{:?}", mesh.vertex_clip[i as usize])),
-                "surface_origin": tri.map(|i| format!("{:?}", mesh.vertex_surface_origin[i as usize])),
-                "plane": format!("{cull:?}"), "plane_visible": visible,
-                "material": format!("{:?}", mesh.materials.get(index)),
-                "depth_policy": format!("{:?}", draw.depth_policy),
-                "view_pin": format!("{:?}", draw.view_pin),
-                "transform": { "position": draw.transform.position,
-                    "orientation": draw.transform.orientation, "scale": draw.transform.scale },
-            }));
-            if self.content == GroundDrawContent::SurfaceOnly {
-                let mut face = mesh;
-                face.triangles = &mesh.triangles[index..index + 1];
-                face.face_vertices = mesh.face_vertices.get(index..index + 1).unwrap_or(&[]);
-                face.normals = mesh.normals.get(index..index + 1).unwrap_or(&[]);
-                face.face_cull = mesh.face_cull.get(index..index + 1).unwrap_or(&[]);
-                face.face_uvs = mesh.face_uvs.get(index..index + 1).unwrap_or(&[]);
-                face.face_corner_normals = mesh
-                    .face_corner_normals
-                    .get(index..index + 1)
-                    .unwrap_or(&[]);
-                face.face_shading = mesh.face_shading.get(index..index + 1).unwrap_or(&[]);
-                face.materials = mesh.materials.get(index..index + 1).unwrap_or(&[]);
-                face.edges = &[];
-                face.edge_materials = &[];
-                face.edge_widths = &[];
-                self.renderer
-                    .draw_model_body(v2k_render::ModelDraw { mesh: face, ..draw });
-            }
-        }
-        if self.content == GroundDrawContent::Complete {
-            self.renderer.draw_model_body(draw);
-        }
-    }
-    fn draw_model_billboards(&mut self, draw: v2k_render::ModelBillboardDraw<'_>) {
-        if self.content == GroundDrawContent::Complete {
-            self.renderer.draw_model_billboards(draw);
-        }
-    }
-    fn draw_sprite(&mut self, rgba: &[u8], w: u32, h: u32, x: i32, y: i32) {
-        self.renderer.draw_sprite(rgba, w, h, x, y);
-    }
-    fn draw_material_sprite(
-        &mut self,
-        rgba: &[u8],
-        w: u32,
-        h: u32,
-        x: i32,
-        y: i32,
-        blend: v2k_render::WorldSpriteBlend,
-    ) {
-        self.renderer.draw_material_sprite(rgba, w, h, x, y, blend);
-    }
-    fn draw_fullscreen(&mut self, rgba: &[u8], w: u32, h: u32) {
-        self.renderer.draw_fullscreen(rgba, w, h);
-    }
-    fn draw_color_overlay(&mut self, r: f32, g: f32, b: f32, a: f32) {
-        self.renderer.draw_color_overlay(r, g, b, a);
-    }
-    fn viewport_size(&self) -> (u32, u32) {
-        self.renderer.viewport_size()
-    }
 }
 
 fn authored_player(session: &GameSession) -> (EntityManager, WorldFx) {
@@ -735,6 +435,7 @@ fn begin_world(
     renderer.begin_scene(RenderScene::World);
     renderer.clear(0.0, 0.0, 0.0);
     renderer.set_camera(camera);
+    let fits = renderer.fits_world_lens();
     renderer.set_scene_projection_authority(
         v2k_game::world_projection::scene_projection_authority(
             WorldProjection::from_cache(cache),
@@ -742,6 +443,7 @@ fn begin_world(
             true,
             SIZE,
             v2k_render::ProjectionEffect::None,
+            fits,
         ),
     );
 }

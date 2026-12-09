@@ -25,6 +25,7 @@ use super::fixed::mul_q31;
 use super::material::MaterialId;
 use super::queue::{PrimitiveQueue, QueueError};
 use super::slots::FillSlot;
+use crate::projection::ScreenFit;
 use crate::terrain_tiles::TerrainTile;
 use crate::water::SHORE_TABLE;
 use v2k_formats::fixed_math::retail_sine_q15;
@@ -57,6 +58,7 @@ pub struct GroundProjection {
     /// `Some(clock)` selects the wet projector `FUN_00436440`, which wobbles
     /// every point by the presentation clock at `0x004FED60`.
     pub wet_clock: Option<u32>,
+    pub screen: ScreenFit,
 }
 
 /// One projected ground point: the 8-byte record `FUN_0042FCC0` fills.
@@ -69,6 +71,8 @@ pub struct GroundPoint {
     pub shade: u8,
     /// The Section-10 cell's type byte.
     pub cell: u8,
+    /// View depth, at least the near plane, for the depth buffer extra.
+    pub depth: i32,
 }
 
 impl GroundPoint {
@@ -183,21 +187,23 @@ impl GroundProjection {
     /// Perspective, the 0x1FFF screen cap and the fade byte, shared by the
     /// projectors and `FUN_0042FFF0`; returns the outcode without bit 0x40.
     fn finish(&self, point: &mut GroundPoint, x: i32, y: i32, depth: i32) -> u8 {
+        point.depth = depth;
         let mut sx = quotient(x, self.focal[0], depth).wrapping_add(self.centre[0]);
         let mut sy = self.centre[1].wrapping_sub(quotient(y, self.focal[1], depth));
         let mut control = sx.wrapping_abs() | sy.wrapping_abs();
-        while control > 0x1FFF {
+        while control > self.screen_cap() {
             control >>= 1;
             sx >>= 1;
             sy >>= 1;
         }
         point.fade = self.fade_byte(depth);
         if let Some(clock) = self.wet_clock {
-            let phase = clock
-                .wrapping_add((sy as u32).wrapping_add(sx as u32).wrapping_mul(2))
-                .wrapping_mul(0x200);
-            sx = sx.wrapping_add(wobble(phase.wrapping_add(0x4000)));
-            sy = sy.wrapping_add(wobble(phase));
+            // The ripple keeps retail's size on the screen.
+            let pixel = i64::from(self.screen.pixel_q16);
+            let across = (((i64::from(sy) + i64::from(sx)) * 2) << 16) / pixel;
+            let phase = clock.wrapping_add(across as u32).wrapping_mul(0x200);
+            sx = sx.wrapping_add(wobble(phase.wrapping_add(0x4000), pixel));
+            sy = sy.wrapping_add(wobble(phase, pixel));
         }
         point.screen = [sx as i16, sy as i16];
         outcode(sx, sy, self.bounds)
@@ -209,6 +215,7 @@ impl GroundProjection {
         let [x, y, depth] = self.view(delta);
         if depth < 0x40 {
             point.clip = 0x40;
+            point.depth = 0x40;
             return depth;
         }
         point.clip = self.finish(point, x, y, depth);
@@ -222,6 +229,7 @@ impl GroundProjection {
         let [x, y, depth] = self.view(delta);
         if depth < 0x40 {
             point.clip = 0x40;
+            point.depth = 0x40;
         } else {
             let dry = Self {
                 wet_clock: None,
@@ -260,6 +268,7 @@ impl GroundProjection {
         let [x, y, depth] = view;
         if depth < 0x40 {
             point.clip = 0x40;
+            point.depth = 0x40;
         } else {
             point.clip = self.finish(&mut point, x, y, depth);
         }
@@ -272,12 +281,17 @@ impl GroundProjection {
         let mut x = quotient(value, self.focal[0], depth);
         let mut y = quotient(value, self.focal[1], depth);
         let mut control = x | y;
-        while control > 0x1FFF {
+        while control > self.screen_cap() {
             control >>= 1;
             x >>= 1;
             y >>= 1;
         }
         (x as i16, y as i16)
+    }
+
+    /// Retail's `0x1FFF` screen cap, kept to a signed screen word.
+    fn screen_cap(&self) -> i32 {
+        self.screen.pixels(0x1FFF).min(0x7FFF)
     }
 
     /// `FUN_0042FFF0`: reproject a point behind the near plane at depth 0x40.
@@ -308,8 +322,9 @@ fn quotient(value: i32, focal: i32, depth: i32) -> i32 {
 }
 
 /// `FUN_00436440`'s wobble: the duplicated quarter-sine word as Q31, `>> 30`.
-fn wobble(angle: u32) -> i32 {
-    retail_sine_q15(angle & 0xFFFF).wrapping_mul(0x1_0001) >> 30
+fn wobble(angle: u32, pixel_q16: i64) -> i32 {
+    let q31 = retail_sine_q15(angle & 0xFFFF).wrapping_mul(0x1_0001);
+    ((i64::from(q31) * pixel_q16) >> 46) as i32
 }
 
 /// X bits 1 (left) / 2 (inside) / 4 (right), Y bits 8 (above) / 0x10
@@ -631,9 +646,9 @@ impl Scan<'_, '_> {
             self.write_material_and_uvs(at, material, slots, edge, fraction);
             Some((at, slots))
         };
-        self.write_corners(base, &corners, slots, fogged, 0x4C, 0x48);
+        self.write_corners(base, &corners, slots, fogged, (0x4C, 0x48), false);
         if let Some((at, slots)) = overlay {
-            self.write_corners(at, &corners, slots, fogged, 0x4C, 0x48);
+            self.write_corners(at, &corners, slots, fogged, (0x4C, 0x48), true);
         }
         Ok(())
     }
@@ -664,8 +679,8 @@ impl Scan<'_, '_> {
         corners: &[GroundPoint; 4],
         slots: [usize; 4],
         fogged: bool,
-        fades: usize,
-        colour: usize,
+        (fades, colour): (usize, usize),
+        overlay: bool,
     ) {
         let shade_words = self.scene.shade_words;
         let fog_colour = self.scene.fog_colour;
@@ -681,6 +696,8 @@ impl Scan<'_, '_> {
         if fogged {
             payload[colour..colour + 4].copy_from_slice(&fog_colour.to_le_bytes());
         }
+        self.queue
+            .set_depth_at(at, ground_depths(corners, slots, overlay));
     }
 
     /// An interior cell: a shaded quad with implicit UVs.
@@ -708,7 +725,7 @@ impl Scan<'_, '_> {
             let material =
                 (self.scene.sprite)(self.scene.infection_base + u32::from(SHORE_TABLE[0xF].frame));
             self.write_shaded_material(at, material);
-            self.write_corners(at, &corners, [0, 1, 2, 3], fogged, 0x2C, 0x28);
+            self.write_corners(at, &corners, [0, 1, 2, 3], fogged, (0x2C, 0x28), false);
             return Ok(());
         }
         let base = self.queue.allocate_sorted(key, slot, bytes)?;
@@ -722,9 +739,9 @@ impl Scan<'_, '_> {
             self.write_shaded_material(at, material);
             Some((at, slots))
         };
-        self.write_corners(base, &corners, slots, fogged, 0x2C, 0x28);
+        self.write_corners(base, &corners, slots, fogged, (0x2C, 0x28), false);
         if let Some((at, slots)) = overlay {
-            self.write_corners(at, &corners, slots, fogged, 0x2C, 0x28);
+            self.write_corners(at, &corners, slots, fogged, (0x2C, 0x28), true);
         }
         Ok(())
     }
@@ -734,6 +751,29 @@ impl Scan<'_, '_> {
         payload[0x10..0x14].copy_from_slice(&material.id.to_le_bytes());
         payload[0x24..0x28].copy_from_slice(&0u32.to_le_bytes());
     }
+}
+
+/// A ground or water cell's corner depths for the depth buffer extra, in
+/// payload order. The ground is pushed back so that what lies on it passes in
+/// front. A covering (infection, water) keeps its true depth, less the
+/// difference between the two ways of splitting the cell, as its corner order
+/// may take the other diagonal; with less of a gap the two fight along shores.
+pub(crate) fn ground_depths(
+    corners: &[GroundPoint; 4],
+    slots: [usize; 4],
+    covering: bool,
+) -> [i32; 4] {
+    let [a, b, c, d] = corners.map(|point| point.depth);
+    let lift = (a + c - b - d).abs() / 2;
+    let mut depths = [0; 4];
+    for (point, slot) in corners.iter().zip(slots) {
+        depths[slot] = if covering {
+            point.depth - lift
+        } else {
+            point.depth + 0x10 + point.depth / 128
+        };
+    }
+    depths
 }
 
 /// The first or last cell of a strip.
@@ -785,10 +825,11 @@ pub(crate) fn edge_uvs(
 /// `FUN_004709B0`: the quad's screen winding is counter-clockwise on both
 /// of its triangles.
 fn crossed(p1: GroundPoint, p2: GroundPoint, p3: GroundPoint, p4: GroundPoint) -> bool {
-    let [x1, y1] = p1.screen.map(i32::from);
-    let [x2, y2] = p2.screen.map(i32::from);
-    let [x3, y3] = p3.screen.map(i32::from);
-    let [x4, y4] = p4.screen.map(i32::from);
+    // Wide products: a big screen's cap lets them pass 32 bits.
+    let [x1, y1] = p1.screen.map(i64::from);
+    let [x2, y2] = p2.screen.map(i64::from);
+    let [x3, y3] = p3.screen.map(i64::from);
+    let [x4, y4] = p4.screen.map(i64::from);
     if (x2 - x1) * (y3 - y1) - (y2 - y1) * (x3 - x1) < 1 {
         return false;
     }
@@ -842,4 +883,61 @@ pub fn draw_ground(queue: &mut PrimitiveQueue, scene: &GroundScene<'_>) -> Resul
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod screen_fit_tests {
+    use super::*;
+
+    fn lens(pixel_q16: i32) -> GroundProjection {
+        GroundProjection {
+            axes_q31: [[i32::MAX, 0, 0], [0, i32::MAX, 0], [0, 0, i32::MAX]],
+            translation: [0; 3],
+            focal: [0x4000, 0x4000],
+            bounds: [3840, 2160],
+            centre: [1920, 1080],
+            fade: [0, i32::MAX, i32::MAX],
+            wet_clock: None,
+            screen: ScreenFit {
+                pixel_q16,
+                ..ScreenFit::RETAIL
+            },
+        }
+    }
+
+    #[test]
+    fn the_screen_cap_grows_with_the_screen() {
+        let mut point = GroundPoint::default();
+        // 18304 pixels across: retail halves it twice, a 2160-line screen
+        // keeps it.
+        lens(0x1_0000).project(&mut point, [0x1000, 0, 0x1000]);
+        assert_eq!(point.screen[0], 18304 >> 2);
+        lens(0x4_8000).project(&mut point, [0x1000, 0, 0x1000]);
+        assert_eq!(point.screen[0], 18304);
+    }
+
+    #[test]
+    fn a_huge_strip_quad_keeps_its_winding() {
+        let at = |x, y| GroundPoint {
+            screen: [x, y],
+            ..GroundPoint::default()
+        };
+        let (a, b, c, d) = (
+            at(-0x7FFF, -0x7FFF),
+            at(0x7FFF, -0x7FFF),
+            at(-0x7FFF, 0x7FFF),
+            at(0x7FFF, 0x7FFF),
+        );
+        assert!(crossed(a, b, d, c));
+    }
+
+    #[test]
+    fn widened_views_scan_more_rows() {
+        assert_eq!(ScreenFit::RETAIL.rows(52), 52);
+        let wide = ScreenFit {
+            width_q16: 0x1_5556,
+            ..ScreenFit::RETAIL
+        };
+        assert_eq!(wide.rows(52), 70);
+    }
 }

@@ -287,6 +287,17 @@ fn touching_the_prey_ahead_bites_through_the_checked_hull_path() {
 
 #[v2k_test_support::retail_test]
 fn the_player_pass_lane_runs_the_bite_on_an_overlapping_shark() {
+    bite_through_the_player_pass(false);
+}
+
+/// The parked craft of a possession is still bitten: its `0x4C20C0` leaves the
+/// A900 hooks and the response, and ends the pass.
+#[v2k_test_support::retail_test]
+fn a_possessed_crafts_shark_pair_bites_and_ends_the_pass() {
+    bite_through_the_player_pass(true);
+}
+
+fn bite_through_the_player_pass(possessing: bool) {
     use crate::native_actor_capture::pair::{
         resolve_native_captor_active_contacts_with_playing, CaptureFeedbackPolicy,
         NativeCaptorPairOutcome, NativeCaptorPairStage,
@@ -326,6 +337,22 @@ fn the_player_pass_lane_runs_the_bite_on_an_overlapping_shark() {
     hull.readback_entity_damage_state(&manager.player().unwrap().collision);
     let before = (hull.health_raw, hull.pre_health_damage_buffer_raw);
     fx.set_global_elapsed_micros(20_000);
+    if possessing {
+        let body = sharks(&manager)[1];
+        let RetailRuntimeValue::Known(Some(previous_context)) = manager
+            .iter_all()
+            .find(|e| e.id == body)
+            .unwrap()
+            .current_behavior_context
+        else {
+            panic!("a context")
+        };
+        scheduler.possession = Some(crate::possession::PossessionCustody {
+            state: crate::possession::Possession::take_over(player, body),
+            native_owner: false,
+            previous_context,
+        });
+    }
     let result = resolve_native_captor_active_contacts_with_playing(
         &mut crate::intro2_contacts::Intro2ContactFrame {
             entities: &mut manager,
@@ -361,6 +388,7 @@ fn the_player_pass_lane_runs_the_bite_on_an_overlapping_shark() {
         visit.stages
     );
     assert_ne!((hull.health_raw, hull.pre_health_damage_buffer_raw), before);
+    assert_eq!(scheduler.possession_pair_pass_ended, possessing);
 }
 
 #[v2k_test_support::retail_test]
@@ -705,6 +733,36 @@ fn type20s_are_born_on_the_fish_owner_and_swim_without_a_sub_b() {
             "world{level}: no Type20 moved"
         );
     }
+}
+
+/// 20360 takes Sub-D's yaw step off roll as well as heading when the
+/// descriptor's +0C is set, as Type20's is.
+#[v2k_test_support::retail_test]
+fn a_turning_type20_rolls_with_its_heading() {
+    let (mut session, mut manager, mut fx) = world(22, None);
+    let ids = type20s(&manager);
+    let rotation = |manager: &EntityManager, id| {
+        manager
+            .iter_all()
+            .find(|e| e.id == id)
+            .unwrap()
+            .rotation_heading_pitch_roll_raw()
+    };
+    let before: Vec<_> = ids.iter().map(|&id| rotation(&manager, id)).collect();
+    let mut scheduler = SpecializedActorTaskScheduler::new();
+    scheduler.adopt_shared_fish(&manager);
+    for tick in 1001..1501 {
+        pass(&mut session, &mut manager, &mut fx, &mut scheduler, tick);
+    }
+    let mut turned = 0;
+    for (&id, was) in ids.iter().zip(&before) {
+        let now = rotation(&manager, id);
+        if now[0] != was[0] {
+            turned += 1;
+            assert_ne!(now[2], was[2], "Type20 {id:#x} turned without rolling");
+        }
+    }
+    assert!(turned > 0, "no Type20 turned");
 }
 
 /// Alternate rule 3 class1: BAF0's ten class16 particles and radial, then

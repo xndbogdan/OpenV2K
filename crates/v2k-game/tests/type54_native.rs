@@ -23,7 +23,7 @@ use v2k_game::{
     specialized_actor_task_production::{
         SpecializedActorTaskFamily, SpecializedActorTaskScheduler,
     },
-    world_fx::WorldFx,
+    world_fx::{ParticleBirthContext, WorldFx},
 };
 
 struct World {
@@ -154,6 +154,7 @@ fn abort_type54(world: &mut World, id: u32) -> MainBaseType54DeathAdvance {
             extent,
             MainBaseType54NetworkSession::SoloNetworkingDisabled,
             &mut world.fx,
+            ParticleBirthContext::current_level(&world.session.cache, 0),
         )
         .expect("native Type54 abort");
     let MainBaseType54DeathAdvance::Advanced { outcome, .. } = &advance else {
@@ -273,6 +274,7 @@ fn production_abort_type54(world: &mut World, id: u32, adopt_class0: bool) {
         &mut world.fx,
         &mut scheduler,
         &mut publications,
+        ParticleBirthContext::current_level(&world.session.cache, 0),
     )
     .expect("production Type54 abort");
     let entity = world
@@ -441,6 +443,7 @@ fn native_type54_nonzero_plus88_aborts_with_its_shifted_word() {
             LEVEL_ONE_TYPE54_MODEL_EXTENT_RAW,
             MainBaseType54NetworkSession::SoloNetworkingDisabled,
             &mut world.fx,
+            ParticleBirthContext::current_level(&world.session.cache, 0),
         )
         .expect("405040 takes a nonzero +0x88 as is");
     let outcome = match advance {

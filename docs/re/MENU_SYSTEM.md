@@ -31,10 +31,10 @@ Companion docs: `../port/crates/v2k-game/data/menu_tree.json` (screen tree),
   (int64). The frame pump `FUN_00494070` passes `delta_µs` to every
   update/render chain member. Min frame period (task+0x20) = **8000 µs**
   (125 fps cap); no fixed 30/60 Hz step — everything is delta-driven.
-- Frontend clamps the frame delta to 0x1E848 = 125,000 µs (`DAT_004DB20C`,
+- Frontend clamps the frame delta to 0x1E848 = 125,000 µs (`0x004DB20C`,
   FUN_0042AA10).
-- `DAT_004FED60` = **50 Hz tick counter**: 64-bit µs accumulator
-  `DAT_004DB0E0` ÷ divisor `DAT_004BED80` = 20,000 µs (FUN_00428B00);
+- `0x004FED60` = **50 Hz tick counter**: 64-bit µs accumulator
+  `0x004DB0E0` ÷ divisor `0x004BED80` = 20,000 µs (FUN_00428B00);
   reset to 0 at menu/AVI init (FUN_00428AD0).
 
 **Port implementation (2026-07-17):** one `RetailTickClock` now carries the
@@ -129,13 +129,13 @@ strings at global ids `300..311`. The paired initializers load system overlay
 reuses normal completion activation and substitutes page content; the exact
 Level-15 input writer and post-Space destination remain unclassified.
 
-`DAT_004DB200`: 0 = intro AVI, 1 = **scene-only intro** (3.0 s), 2 =
+`0x004DB200`: 0 = intro AVI, 1 = **scene-only intro** (3.0 s), 2 =
 interactive menu. **There is NO palette/alpha fade during state 1**: the 3D
 scene, background flash, fog animation and Klaus actor all run normally, but
 FUN_0042BA30 skips the screen renderer (FUN_0043AA40) and FUN_0042B5D0 skips
-menu input/animation (FUN_0043C7F0, so the props' spin `DAT_004DCEB0` stands
+menu input/animation (FUN_0043C7F0, so the props' spin `0x004DCEB0` stands
 still too). The draw FUN_0042BA30 sets state 2 once the 50-Hz clock
-`DAT_004FED60` passes 150 and draws that pass without the screen; the next
+`0x004FED60` passes 150 and draws that pass without the screen; the next
 pass's tick starts the ring's fly-in and its draw shows the ring. In the lab
 the clock passes 150 at pass 152 and the ring is first drawn at pass 153; the
 port ends the intro in the same draw (`MenuShell::end_cold_entry`). The
@@ -143,9 +143,9 @@ perceived "fade-in" = 3 s of live scene, then the UI flies in over 0.63 s.
 
 ## Layer 2 — Global resource pools (cumulative ids)
 
-Pool pointer array base `DAT_004FE620`, one slot per section: `pool[k]` at
+Pool pointer array base `0x004FE620`, one slot per section: `pool[k]` at
 `0x4FE620 + 4k`. Populated by LoadPreload `FUN_00493860` from the PRELOAD.DAT
-15×53 count matrix (level order = `PTR_DAT_004D0020`); per-level cumulative
+15×53 count matrix (level order = `PTR0x004D0020`); per-level cumulative
 base at `level_record+0x10+type*8`, count at `+0x14+type*8`.
 
 | Slot | Section | Contents / menu-relevant bases |
@@ -191,7 +191,7 @@ narrow patterned ribbons rather than the sprite's 64×16 card.
 ```
 
 Row-group fields: `pos_id`/`step_id` index the **Section-1 layout-point pool**
-(`DAT_004FE624`, packed s16 x,y): pos = row start (px), step = per-item delta.
+(`0x004FE624`, packed s16 x,y): pos = row start (px), step = per-item delta.
 `window_rows` = max simultaneously visible rows (scrolling window) — the old
 "col_base" reading was wrong. Row-group flags: bit0 = center text
 horizontally, bit1 = 3D-prop ring row (x-coord becomes ring angle),
@@ -245,9 +245,9 @@ screen of the stack is rendered (no parents behind).
   `0x4C1598` Overwrite, `0x4C1660` Format) set it, to 3: they open on No
   (the lab's Replay this World screen shows No selected, then Yes after Up).
 
-- `DAT_004DCEDC` = depth in the screen stack; slots at `0x4DCA10 + depth*8`
+- `0x004DCEDC` = depth in the screen stack; slots at `0x4DCA10 + depth*8`
   = `{screen_ptr, s16 sel_index, s16 window_scroll}` (max 10 deep).
-- `DAT_004DCEBC` (ring/horizontal) / `DAT_004DCEC0` (list/vertical) =
+- `0x004DCEBC` (ring/horizontal) / `0x004DCEC0` (list/vertical) =
   selection scroll interpolators: cursor moves add ±200/step; each tick
   `FUN_0043C7F0` takes `((dt << 13) * (val * 5 / 4)) >> 31` off each, at
   least one unit toward zero → **time constant τ ≈ 0.21 s**. The lab's watch
@@ -255,16 +255,22 @@ screen of the stack is rendered (no parents behind).
   345; the port keeps both as these integers (`scroll_decay_step`). Lists shift by `step.dy × val/200` px (whole list slides;
   the highlight itself snaps instantly via font swap). Ring:
   `x_angle = floor(65535/(count·200)) · (val + (idx−sel)·200)`.
-- `DAT_004DCEB0` = ring prop spin angle, a 16-bit word:
+- `0x004DCEB0` = ring prop spin angle, a 16-bit word:
   `+= ((dt << 11) * 20000) >> 31` (0x17D at 20 ms) ≈ 19,073 units/s → **one
   revolution per 3.436 s** (single axis; b4/b8 = 0). The lab's watch: 0 until
   the first tick after the cold entry (pass 153, 0x17D), 0x69A7 after pass
-  395; the port's word (`prop_spin_step`) matches. `FUN_0042A2E0` turns it
+  395; the port's word (`prop_spin_step`) matches. Nothing resets it: the
+  frontend, pause, suspended and save menus all run `FUN_0043C7F0`, so each
+  menu continues the last one's turn (lab `g143-spin`: 0x9F3B from the game's
+  start at 432 through play to the abort's frontend entry at 1305, then
+  0x17D on the card's pass and 0x2FA on the next). The port carries it from
+  menu to menu.
+  `FUN_0042A2E0` turns it
   into `[sin a, 0, -cos a; 0, 1, 0; cos a, 0, sin a]`, a quarter turn ahead of
   the port's yaw basis: the port draws the props at `a + 0x4000`, the only
   offset (in steps of 0x100) whose ring at pass 395 matches the lab's.
-- `DAT_004DCEC4/C8` = ms since screen open / since last scroll (typewriter).
-- `_DAT_004CB4E0` = **fly transition clock**: armed to 0x7000 by
+- `0x004DCEC4/0x004DCEC8` = ms since screen open / since last scroll (typewriter).
+- `0x004CB4E0` = **fly transition clock**: armed to 0x7000 by
   `FUN_0043A8E0` on a push or pop, from the flags of the screen on top
   before the switch. The frontend tests 0x40 and play (session `+289`)
   0x08; with 0x20 also set the screen flies only when popped from its base
@@ -285,18 +291,18 @@ screen of the stack is rendered (no parents behind).
   must pass 0x3F, and with `c = z + radius` both
   `-radius·c <= cx·c + x·focal_x < (width + radius)·c` and
   `-radius·c <= cy·c - y·focal_y < (height + radius)·c` must hold, over the
-  display block (`DAT_004FEED0`: focals, width, height, the row's centre). A
+  display block (`0x004FEED0`: focals, width, height, the row's centre). A
   rejected prop's model is not walked, so its type-3 vertices draw no words.
   At 640x480 `multipc` (radius 192, item 6 of the idle ring) is drawn through
   the 24th pass of a fly-out and rejected from the 25th. Then the stack
   switches, DCEC4 resets, clock re-arms for fly-in: props at y = 0xDAC +
   clk/2. Full ring↔submenu transition ≈ 1.25 s, then text types on.
-  Prop-draw anim channels (`FUN_0043B610`): ch0 = DAT_004FED60 (50 Hz tick),
+  Prop-draw anim channels (`FUN_0043B610`): ch0 = 0x004FED60 (50 Hz tick),
   ch1-2 = (0x7000−clk) during fly-out / clk during fly-in. This is visible in
   L5 `screenop`: its stream applies op-0x5C Y rotation from callback operand
   `0x81` before instancing `screeno2` (global model 317). The monitor therefore
   turns from 0→0x7000 while leaving the ring and unwinds 0x7000→0 while flying
-  into Display, on top of the continuously advancing DAT_004DCEB0 root spin.
+  into Display, on top of the continuously advancing 0x004DCEB0 root spin.
 - Settings struct base = **0x4CB3D8** (.data): +0 Sound, +4 Ambient,
   +8 Joystick Mode, +0x10 Resolution, +0x1C Full Screen, +0x24 Self
   Righting, +0x28 Full Analogue, +0x2C Sensitivity, +0x30 Camera,
@@ -359,7 +365,7 @@ glyphs are `0x04`-flagged records drawn through the `FUN_0047AD90` blit, so
 they use palette row 28, not the brightest row. With those rules the port's
 frontend label, copyright banner and both logos match DirectDraw trace frame
 `324003` pixel for pixel (2026-10-07). Sprite resolver callback = 0x4291D0 =
-`return DAT_004FE62C[id]` (passing NULL = measure-only pass, used to measure
+`return 0x004FE62C[id]` (passing NULL = measure-only pass, used to measure
 scrolled-out items). Setting rows: value string = `string_pool[label_id + 1 +
 *value_ptr]`, drawn right-aligned at `label_x + pt7.x (185)`. FUN_0043B740
 draws "Off" at value 0; otherwise it passes `filled=value−1` to FUN_0043B690.
@@ -369,16 +375,59 @@ exactly that width, then overwrites the first `filled` glyphs with 0x1E. Thus
 the fill overwrites the left cap as soon as `filled>0`, and can overwrite the
 right cap when `filled == width`. Glyphs: 0x1B '[' cap, 0x1C empty, 0x1D ']'
 cap, 0x1E filled block (L2 sprites 42–45 / yellow 215–218). **No arrow
-sprites on spinner rows.** Active Camera is the exception to the `B740`
-"Off" wrapper: its record calls `FUN_0043B690` directly with packed width 10,
-so value 0 is a zero-filled 10-glyph bar and value N fills N glyphs. A vertical
+sprites on spinner rows.** Sensitivity and Active Camera skip the `B740`
+"Off" wrapper: their records call `FUN_0043B690` directly (packed widths 15
+and 10), so value 0 is an empty bar and value N fills N glyphs; Sound, Ambient,
+Self Righting and the hidden Vibration row go through `B740`. A vertical
 clip rect `[row_y0 − step.dy, row_y0 + 5·step.dy]` is set per text row group.
 
-Runtime comparison on 2026-07-11 exposed a port-only rasterization collapse:
-the 5-pixel bar cells met edge-to-edge after scaling, erasing the visible dark
-cell breaks in both filled and empty runs. The menu bar path now preserves a
-one-virtual-pixel break inside each cell advance while retaining the original
-14/15-glyph total width and cap/fill construction.
+The bar is ordinary text: `FUN_0043B690` hands its glyph string to
+`FUN_0043B1C0`, which right-aligns and draws it like any value string, so the
+five-pixel cells meet edge to edge. A filled run is one solid block and an
+empty run one continuous outline (lab Controls screen, passes 760 to 940).
+Rows sit on the layout points with no extra offset.
+
+**Draw order.** `FUN_0043AA40` blits every row, label and the bottom sprites
+straight to the surface (`FUN_00470F30` calls the sprite fill slot through
+thunk `0047A7A0`), while each prop and the `optionsh` panel only append to
+the primitive queue. The frontend chain at `0x4CA760` resets that queue
+(`42AA40`), queues the hangar scene (`42B870`: Klaus and the billboard),
+runs the UI pass (`42BA30`) and only then drains the queue (`42AA90`). The
+pause chains (`0x4D0768`, `0x4D07A8`) drain the world first, then reset,
+draw the menu (`4514A0` → `AA40`) and drain again. Either way every menu
+model paints over the menu's text. Where `optionsh`'s half-additive fill
+(sprite 628) covers a row, the row's pixel becomes `fill + text / 2`: the
+selected row's yellow `(255,251,132)` becomes `(139,165,90)`, the green
+`(66,227,66)` becomes about `(41,153,57)`.
+
+**Opening the pause.** The pass whose Escape or P opens the pause still runs
+the play tick, then draws through `0x4D0768`: that tick's world and HUD
+without the captions (`452CB0`), with the menu's first frame over it. No tick
+runs again until the menu has flown out after Continue (lab: Escape at pass
+1100 runs tick 598 and shows that world without its caption; Return at 1200
+resumes with tick 599 at pass 1232). That tick's own outcome wins over the
+request, as `FUN_00494050` keeps only the last mode asked for: a game over
+(`FUN_0044FEB0`) goes to the frontend and a spare craft (event 3) respawns,
+neither opening the menu (lab: the respawn's frames and random words match
+the run without Escape); a route's `+290` waits under the menu and leaves
+for the closing leg on the first tick after Continue; a Cheats skip's event 2
+goes straight to the leg. Each keeps the sound mask (see
+[FACTORY_AUDIO.md](FACTORY_AUDIO.md#map-and-pause-masking)).
+
+**Under the menu.** Every paused pass draws the world and HUD again, after
+the menu's input, with that pass's frame time (`44FE20` runs in the pause
+too): the radar's markers (`44B000`) draw their coverage words
+(`0x44B071`) anew, so blips outside the radar's coverage keep flickering;
+the ground and sea draws (`431890`, from `0x42F999` and `0x431A7C`) each
+advance the infection motion (`FUN_00433530`) by the frame-time word; and
+model draws keep rolling their random points (`FUN_0040A980`). Lab, Level 1
+paused from pass 1294 to 1678: four radar words a pass (plus the menu's two
+`004954F1` words first on a Return), and at pass 1490 the infection
+table's 128-word refill; a Volcano (world 31) pause adds
+`FUN_0040A980`'s words each pass. The port draws the world live in
+every paused pass the same way, word for word with retail through that
+route (pass 1899) and a Volcano pause through pass 2249. The pass whose
+tick resumes play draws nothing.
 
 **Typewriter reveal** (row flag 8): each item's text truncated to
 `(strlen+1)·reveal >> 15` chars, `reveal = clamp((DCEC4_ms − idx·100)·100,
@@ -452,7 +501,7 @@ x-coord as 16-bit angle (0x10000 = turn) via quarter-sine u16 table 0x4D14D0;
 angular step = floor(65535/1400)·200 = 9200 (≈50.5°); **selected prop at
 θ=0 = front (Z≈2300), lowest and closest** — distinguished ONLY by position
 + its label (yellow font, centered at pt12, only when transition clock==0).
-All props spin about one axis via DAT_004DCEB0 (3.436 s/rev). The ring row has
+All props spin about one axis via 0x004DCEB0 (3.436 s/rev). The ring row has
 flags `0x03`. Before **every** flag-`0x02` item callback, `FUN_0043AA40` resets
 the local depth-fade pair to
 `near=min(world_ctx.near-0x900,0x200), far=0x200`; `FUN_0043B410` then shifts
@@ -485,7 +534,7 @@ near/far −0x200/0x200, +0x7C terminal depth-fade color.
 > distance is the fixed **0x800=2048 raw**: camera eye `[0,0,-2048]` and
 > focus `[0,0,249]` remain unchanged across every Active Camera value 0..10.
 > The frontend call supplies zero dynamic camera arguments, so the gameplay
-> Active Camera setting must not be added to this scene. `local_20=0xC00` is
+> Active Camera setting must not be added to this scene. The `0xC00` word is
 > the pre-normalization direction basis, not the camera distance. Look-at =
 > entity_pos + 250·forward. The tracked flag stays at origin, but Klaus is
 > separately pinned to the camera: `FUN_0042C090` writes private view XYZ and
@@ -495,10 +544,10 @@ near/far −0x200/0x200, +0x7C terminal depth-fade color.
 > **NO terrain and NO water are rendered** (heightmap ptr NULL,
 > terrain-scatter skipped, world-ctx terrain index 0, water 0) → black
 > background behind the models. **Backdrop model RESOLVED 2026-07-06:** the
-> type→model chain is `DAT_004FE650[type]` (**Section-12** per-type records,
-> 0x128 B) `+0xC` = model index → `DAT_004FE640[idx]` (**Section-8** models).
-> `DAT_004FE640`/`DAT_004FE650` are entries [8]/[12] of the section-pointer
-> table `DAT_004FE620[N]`, concatenated across preloaded OVLs — so L2's 2
+> type→model chain is `0x004FE650[type]` (**Section-12** per-type records,
+> 0x128 B) `+0xC` = model index → `0x004FE640[idx]` (**Section-8** models).
+> `0x004FE640`/`0x004FE650` are entries [8]/[12] of the section-pointer
+> table `0x004FE620[N]`, concatenated across preloaded OVLs — so L2's 2
 > Section-12 records = types 0,1 and L3's 128 = types 2-129 (why the entity
 > catalog starts at type 2). **BACKDROP (type 0) = L2 Section-12 record 0
 > (type_tag 0xE0, activation dist 99999) +0xC = model 1 = GLOBAL MODEL 1 =
@@ -568,8 +617,8 @@ near/far −0x200/0x200, +0x7C terminal depth-fade color.
 > into `ModelDraw`; later submissions do not inherit a prior prop's state.
 
 - Init `FUN_0042B230`: draw window 52×30 cells (`FUN_004330D0(0x1E,0x1E)`),
-  spawns two entities via `FUN_00438080` (type 1 → `DAT_004DB1E0` = the
-  `flag` camera anchor; type 0 → `DAT_004DB1DC` = persistent Klaus),
+  spawns two entities via `FUN_00438080` (type 1 → `0x004DB1E0` = the
+  `flag` camera anchor; type 0 → `0x004DB1DC` = persistent Klaus),
   both heading 0x4000 (90°), flag |= 0x10000000; installs world context 0x4CA838
   (0x2A dwords → BSS 0x4FEC40 via FUN_00433BD0). **The constants
   0x4CA888=−100 / 0x4CA88C=50 / 0x4CA890=−50 are the LIGHT/SHADOW DIRECTION
@@ -583,7 +632,7 @@ near/far −0x200/0x200, +0x7C terminal depth-fade color.
   0..10 setting sweep holds the frontend eye/focus at `[0,0,-2048]` /
   `[0,0,249]`; Active Camera (settings+0x30) affects the gameplay chase camera,
   not this frontend call. Camera/viewport fields refresh every frame from the
-  Section-0 display block (FUN_0042B870 → globals DAT_004FEED0).
+  Section-0 display block (FUN_0042B870 → globals 0x004FEED0).
 - MENU PROP PROJECTION: `FUN_0043B130`/`FUN_0043B410` replace the render
   context's projection centre per prop row (layout pt0 for the ring, pt5 for
   `optionsh`, pt6 for the submenu prop). The model keeps its authored local Y
@@ -619,7 +668,7 @@ near/far −0x200/0x200, +0x7C terminal depth-fade color.
   .data initial state (frame=8, accum=2,000,000) makes it fire once
   immediately at menu entry. The shipped software material flag `0x10`
   composites source + destination; the dormant alternate backend callback
-  `LAB_0048BA20` independently maps that state to D3D `ONE/ONE`. The emblem is
+  `0x0048BA20` independently maps that state to D3D `ONE/ONE`. The emblem is
   therefore **additive**, not an ordinary opaque/alpha quad. Its root-queue
   key `0xC00` is in front of Klaus's complete idle group at `0x1400`; the
   body's own surface Z must not cut holes in the red/yellow emblem. Ring
@@ -703,7 +752,7 @@ near/far −0x200/0x200, +0x7C terminal depth-fade color.
 The type-0/global-model-1 Klaus entity carries named behavior **"Intro
 Sequence"** (behavior table 0x4C8AC0 entry 52 → descriptor 0x4CA8E8 →
 FUN_0042BEE0 → block {ctor FUN_0042BFD0, update FUN_0042C090, dtor
-FUN_0042C050}). State block (0x24 bytes, `DAT_004DB214`): [0] state,
+FUN_0042C050}). State block (0x24 bytes, `0x004DB214`): [0] state,
 [1] spin phase (+= dt/32 → 2.097 s full spin), [2]/[3] idle-twitch phase/rate
 (random 32..63 → 2.1–4.1 s cycle, triggered p=1/32 per callback when phase zero
 in states 0/1/3),
@@ -715,7 +764,7 @@ Progress, phases and Y therefore start at zero; the entity transform receives
 This behavior does **not** own the visible `player4` ring craft or the type-1
 `flag` camera anchor.
 
-Commands (`FUN_0042CEA0(n)` → the single pending word `DAT_004DB210`):
+Commands (`FUN_0042CEA0(n)` → the single pending word `0x004DB210`):
 
 | Command | Callback-owned state change |
 |---|---|
@@ -760,15 +809,15 @@ State 3 drains zoom by integer `dt_us/8`, saturating at zero.
 The billboard consumes raw zoom and Y through the integer layout above;
 these presentation terms do not change the entity's private Z range
 0xA00..0x1400.
-At the start of each callback C090 first copies `DAT_004DB218` to animation
+At the start of each callback C090 first copies `0x004DB218` to animation
 channel 2 and runs C610/C710 with the previous primary/twitch phases and
 transition progress. Only
-after that pose is recorded does it consume `DAT_004DB210`, advance phases,
+after that pose is recorded does it consume `0x004DB210`, advance phases,
 start a random twitch, and update the entity transform. The port retains a
 pre-update render snapshot and a single pending command word to preserve this
 one-callback boundary. Command 3 is the explicit exception: its immediate
 channel-1 write presents the full 0xFFFF morph although the private progress
-has already decreased by callback return. `DAT_004DB218` is 1 in the interactive frontend and 0
+has already decreased by callback return. `0x004DB218` is 1 in the interactive frontend and 0
 after game-start commit until the frontend is initialized again.
 
 States 0/1/3 each call `Random_Next` once per C090 invocation, including
@@ -777,7 +826,7 @@ passes `(sample & 0x1F) == 0` and the already-advanced phase is zero, C090
 sets the phase to 1 and consumes a second word for divisor
 `32 + (sample >> 11)`. States 2/4 consume no words. Command 2 is consumed
 before this switch, so the synchronous opening prime also consumes none.
-`Random_Next`/`FUN_00457930` updates the single process word `DAT_004F7308`
+`Random_Next`/`FUN_00457930` updates the single process word `0x004F7308`
 with `state = state*214013 + 2531011` and returns `state >> 16`; Klaus has no
 private RNG state. The port's `MenuShell::update` and
 `Intro2PresentationStage::advance` consume the caller's shared stream at each
@@ -833,8 +882,13 @@ both mouth handoffs. Their black cover polygons must use the
 otherwise geometric depth hides parts of Klaus in both directions.
 
 `4515E0` sets the game fade planes to `0x1E00/0x2800`; `453C20` preserves
-them while enforcing minima `0xF00/0x1400`. `453570` installs those planes
-and selects terminal colour through `2E8D0` (runtime level `+0xB0`, initialized
+them while enforcing minima `0xF00/0x1400`. In the lab, Intro2's planes
+`0xC00/0x1800` read `0xF00/0x1800` from pass 801, when its close begins;
+Level 1's own `0xD00/0x1500` stand after its load. The port raises the
+world's fog planes to those minima when Intro2's close or a world's closing
+leg begins (`raise_closing_fade_planes`), and draws Klaus there in the
+world's queue ([Klaus over a world](RENDER_PIPELINE.md)). `453570` installs
+those planes and selects terminal colour through `2E8D0` (runtime level `+0xB0`, initialized
 by `2E570` from Section 13 `+0x54`, the sky palette index). Handoff rendering
 therefore stops using the evolving frontend planes and red terminal colour.
 `453BA0` additionally sets world `+0x274=1` and selects world callback
@@ -867,7 +921,7 @@ channel-1 morph. The head also composes the authored `0x1C` rotation using its
 register expression derived from channel 1. Channel 6's idle contribution is
 `q31(sin_q31(tick*250 + 0x4000), (0xFFFF-progress)/50)`, with signed division,
 so a full transition suppresses that sway. Var 2 =
-`DAT_004DB218` (1 in menu, 0 once game start commits).
+`0x004DB218` (1 in menu, 0 once game start commits).
 The port now uses the executable's 4,096-entry quarter-sine table exactly
 (including its low-two-bit mask), repeated-word Q31 values, signed narrowing,
 and phase-zero one-LSB corrections. Matching a particular captured twitch
@@ -875,7 +929,7 @@ onset additionally requires matching the other consumers of the shared RNG.
 
 ## Menu sounds — exact ground truth
 
-`FUN_0042A860(id)` = `FUN_004958C0(DAT_004FE64C[id], &0x4CA6C8)`; param block
+`FUN_0042A860(id)` = `FUN_004958C0(0x004FE64C[id], &0x4CA6C8)`; param block
 0x4CA6C8 = {vol 0x10000, freq 0x10000, pan 0, 1} — **full volume, native
 22050 Hz, centre pan, one-shot**. No settings gating in the path; muting is
 purely master volume. Type-5 aliases resolve recursively with freq/vol
@@ -908,9 +962,9 @@ from the attract-mode key slots; sound 3 from every pause-menu select
 (FUN_0042BBF0 — which also fires prop cmd 5, so **ring select = sound 3 +
 whoosh 0x57 together**); sound 0x57 also plays per enabled vehicle-upgrade
 bit at game start (FUN_00450FC0 ×6). In-game pause sites gated by
-`DAT_004FE60C==0` (not multiplayer).
+`0x004FE60C==0` (not multiplayer).
 
-**Volume math** (FUN_00495830): master `DAT_004FBE6C` (init 0xFFFF); Sound
+**Volume math** (FUN_00495830): master `0x004FBE6C` (init 0xFFFF); Sound
 setting s (0–15) applied as `FUN_00495910(s·0x1111)` (live, on every spinner
 change). Per buffer: `linear = clamp(vol_16.16 · (master>>8)/255, 0,
 0x10000)`; `SetVolume(10000·ln(linear/65536)/ln(65536))` hundredths-of-dB —
@@ -992,7 +1046,7 @@ down), 0, excluded_scancodes u32 (up to 4 packed, NONE may be down), 0}`:
 | Return (excl. Alt), Space | 0x4CA6E0 | FUN_0042BD90 — select |
 | Up 0xC8 / Down 0xD0 / Left 0xCB / Right 0xCD | 0x4CA6F8/700/708/710 | FUN_0042BB30/BB60/BB90/BBC0 |
 | Alt+Enter (0x1C38, both required) | 0x4CA718 | FUN_0042D5D0 fullscreen |
-| 1–6 (0x02–0x07) | 0x4CA720–748 | FUN_0042D240..D290 (DAT_004DB228=1..6) |
+| 1–6 (0x02–0x07) | 0x4CA720–748 | FUN_0042D240..D290 (0x004DB228=1..6) |
 
 Registration: menu init → `FUN_00428F70(ctx, &0x4C0818, mode)`; descriptor
 0x4C0818: +0x00 key table, +0x18/+0x1C two **joystick tables**
@@ -1002,23 +1056,23 @@ Registration: menu init → `FUN_00428F70(ctx, &0x4C0818, mode)`; descriptor
 excluded`; rows sharing a slot accumulate a per-slot match counter; the
 handler fires only on counter **transitions** (0↔1) with state 1=press /
 0=release. **There is no repeat timer anywhere: one press = one action.**
-All nav/select handlers act on the press edge only (`param_2 != 0`) and
+All nav/select handlers act on the press edge only (the press-state argument is nonzero) and
 reset the attract timers on both edges. Results-screen table 0x4C439C
 (7 rows: Return, arrows, P, Alt+Enter → slots 0x4D06A0+).
 
 ## Attract / demo
 
-`DAT_004DB21C` decrements by dt_µs/1000 (ms); first timeout 60,000 ms, then
-reload value `DAT_004DB204` becomes 10,000 ms. Any key press OR release
+`0x004DB21C` decrements by dt_µs/1000 (ms); first timeout 60,000 ms, then
+reload value `0x004DB204` becomes 10,000 ms. Any key press OR release
 restores both to 60,000. On expiry (FUN_0042B5D0, only when
-`DAT_004FE60C==0 && DAT_004F741C==0`): pop one screen (FUN_0043A9A0); if now
-at the ring (depth<2): exit action `DAT_004DB224 = 4`, overwritten to 1 with
+`0x004FE60C==0 && 0x004F741C==0`): pop one screen (FUN_0043A9A0); if now
+at the ring (depth<2): exit action `0x004DB224 = 4`, overwritten to 1 with
 p=1/8, and prop cmd 5 (fly-off, bg zooms out 524 ms). Exit actions are
 consumed by the MAIN-RING screen record 0x4C0CF8's callbacks (+0x0C =
 FUN_0042CED0 handles 6/7 = 0xC01/0xC02 throws; +0x10 = FUN_0042CFA0 handles
 1/2/4/5 → FUN_0042CF40 → FUN_0044F650/FUN_0044F8B0 game start with mode code
-= action; 8 → quit). Direct-slot override DAT_004DB228 (keys 1–6) applies
-when DAT_004F73B8 != 0.
+= action; 8 → quit). Direct-slot override 0x004DB228 (keys 1–6) applies
+when 0x004F73B8 != 0.
 
 ### Late-demo idle-attract selector (STATIC DIFFERENTIAL 2026-08-02)
 
@@ -1121,7 +1175,8 @@ below 4 clear them), the emblem drawn below phase 5 (`FUN_004537F0`), and
 `FUN_00452CB0`'s records from global string `0x77` instead of the world's:
 `\t<    *, *,16,30,   15>Demo`, the caption. Its CD track
 (`FUN_00456AF0`) is 8 when the world's style is not 6 and a random word is
-even, and the world's own (style + 1) otherwise; phases below 3 select
+even (drawn after the craft, the authored actors and the radar: `FUN_00451710`
+calls it after `FUN_0042E570` and `FUN_00451C00`), and the world's own (style + 1) otherwise; phases below 3 select
 track 9, which Intro2 (loaded in phases 1 and 2 only) plays. `FUN_00451710` moves the
 persistent class-1 proxy up 0x200 and along Z by `0x700 - far`, from the
 player when the world has one (its arrival lifted by `FUN_00451C00` to 0x200
@@ -1205,6 +1260,74 @@ the frontend's init follows one pass later, again with no Klaus leg.
   400; Intro2 loads at 432 in both). After a return from a demo world the
   emblem's sound falls on the lab's passes; Klaus's twitches part, as the
   stream does in the world.
+- **The frontend after a game over.** `FUN_0044FFA0` calls `FUN_0044FEB0`
+  in the pass that finds the last craft's wreck gone, and `FUN_004942E0`
+  installs the frontend (`FUN_0042B230`) in that pass, drawing no world, so
+  it is the init's pass and the card is the next (lab `g120-gameover`: the
+  game over at 1479, the card at 1480, the menu's entry events at 1481). The
+  port runs the init on the game-over frame; its frames from 1482, the
+  ring's fly-in included, are the lab's pixel for pixel.
+  - The fly-in's clock. `FUN_0042B230` leaves the fly clock (`0x004CB4E0`)
+    at zero, so the card pass's `FUN_0043C7F0` takes nothing off it before
+    the root's push arms 0x7000; the next pass takes 1,831 (its 40,000 us),
+    then 915 a pass (lab `p138-fly`: 0 at the start of 1480, 0x7000 at
+    1481, 26,841 at 1482, zero from 1512). The port arms the clock on the
+    card pass's step in the same way.
+    That pass also runs the first frontend frame's draw (the ring takes its
+    words), but the card is what it leaves on screen: the menu's first
+    visible frame is the next pass's (lab `p138-quick2`, pass 1316; the
+    save menu's abort, pass 2061).
+  - The rest of the game-over pass: `FUN_0042E980`'s sweep (`FUN_0042EA00`)
+    frees every body whose type word `+0x58` is not 0 or 1, and `44FFA0`
+    still runs the campaign selector (`FUN_0042DD10`) over that empty world,
+    so the casualty row queues text `0xD4` and `FUN_00456960` (from
+    `0042E074`; no `0x3E`, the body is gone). Its `FUN_00433E30` draws
+    27,999 radar words (`FUN_0044A890` for each darkened cell) and 7 from
+    `FUN_004337E0`'s subscribers (`FUN_00440950`'s queued `0x3E` requests).
+    The port's game-over frame now removes the same bodies and runs the
+    selector before the frontend init, matching the lab word for word
+    through 1479.
+  - The card's pass. `FUN_0044FEB0` frees no one-shot record (its only
+    `FUN_0044C940` is the abort's, before those seven are queued), and the
+    frontend draw (`FUN_0042B870`) runs the positional mixer
+    (`FUN_0044C970`, `0044CC1C`) with the frontend camera (`0x4FEEE8`) after
+    the world draw and before the menu's (`FUN_0042D030`). The first record,
+    at (0x5980, −832, 0x3880) and rate 0x11006, starts at volume 0x89E8 and
+    pan 0x1E82 (one word, `FUN_004958C0`); the other six are beyond 0x2000
+    on an axis, and `FUN_0044C940` frees all seven (lab `g120-sndfe`). The
+    port's teardown keeps the queued records, and its frontend draw mixes
+    them through the frontend camera's viewport, matching the lab word for
+    word through pass 1700. Idle demos ending, a key out of a world or
+    Intro2 demo, and Quit from the pause menu reach the teardown with no
+    record, so only a game over carries them.
+- **The frontend after an abort.** Shift+Escape (`FUN_00455C90`, bound in
+  play, under the progress map and in the in-game menus; the console's
+  Start+Select) plays cue 3 (one word) and sets `+28D`; the mode's chain head
+  (`FUN_0044FE20`) clears it and calls `FUN_0044FEB0` in the same pass.
+  - In play (lab `g143-shift-rng`, abort at 1305): `FUN_0044FFA0` still
+    runs. Klaus's walk takes `FUN_0042CEA0`'s command 1 (one word, plus the
+    twitch divisor's when its sample's low five bits are 0 and the twitch
+    phase is 0); with no body and no spare craft in the copied boot record,
+    `FUN_0044FEB0` runs again and the selector queues text `0xD4` and
+    `FUN_00456960`, whose radar and subscriber words come as after a game
+    over. The pass draws 28,008 words, the card's 6, then 4 a pass.
+  - From the pause menu, the save menu or the progress map (labs
+    `g143-pause`, `g143-save`, `g143-map`): the pass draws the cue's word
+    alone and installs the frontend with no menu or map tick or draw.
+  - The card keeps the last world frame in play and the pause menu's frame
+    from the pause menu; under the progress map and its save menu it keeps
+    nothing and is drawn over black (labs `g143-shift` 1306, `g143-pause`
+    1366, `g143-map` 2001, `g143-save` 2061).
+  - No resume runs, so the pause's sound mask (`4F72D0` bit 8) stays set
+    (lab `g143-pause-mask`, still 8 at 1400); the map's exit
+    (`FUN_004556A0`) clears it (lab `g143-map-mask`).
+  - Klaus is one actor throughout: the frontend keeps his phases, and a
+    Klaus selected in the save menu keeps his place, so the card's visit
+    takes command 1 with the whoosh `0x57` (6 words).
+  - The port matches each lab's process word at every pass from the abort
+    through the card and into the menu, and plain Escape still pauses (lab
+    `g143-plain`). Its four cards are the labs' pixel for pixel, and so is
+    the menu, its fly-in included.
 - **Held: the demo world's stream.** The second demo's row word is drawn
   after 2,852 world ticks, so it is retail's only if every draw of the demo
   world is. From 3033 the port parts at once (the lab's idle run to 6450,
@@ -1218,7 +1341,8 @@ the frontend's init follows one pass later, again with no Klaus leg.
     port's other construction words (its Type111s and Type61s) come to 11
     against the lab's 8 lone `FUN_00425680` words.
   - The first tick (3034) draws 249 words in the lab, 128 of them from
-    `FUN_00433530` at its end; the port draws 122 and has no such block.
+    `FUN_00433530` at its end; the port drew 122 and had no such block (it
+    now takes those 128 from the shared stream at its terrain draw).
   - Every later tick in the lab opens with `FUN_00412DA0`'s random gate, two
     words for each of 45 to 47 actors (`00412E44`, `00412E9D`), and the
     actors' own visits follow; the port's demo world draws from its owners
@@ -1242,7 +1366,7 @@ the frontend's init follows one pass later, again with no Klaus leg.
 **The demo player.** `FUN_00451AF0` builds it before any other body of the
 world (before the gate helpers and the authored records). `FUN_004438A0`'s
 request is the controller's: type 46, the controller's pose (the boot record
-`DAT_004D0B30`: `(0x4D00, -500, 0x3A00)`, heading `0x4000`) and, at `+0x48`,
+`0x004D0B30`: `(0x4D00, -500, 0x3A00)`, heading `0x4000`) and, at `+0x48`,
 type 51's `+0x118` list (class 7 at weight 10, alternate class 25). The
 context keeps that list, so `FUN_0040C690`'s reselection draws from it too.
 The body has type 46's components (A, B, C, D, E, G, J, O) and draws seven
@@ -1270,11 +1394,14 @@ restores it only when its result is below `elapsed / 500` and Sub-G `+0x3C`
 is clear, so the craft fires only while lined up on its target. Both
 corrections act only while the private record tracks a body (Chase, not
 Wander). ADE0's Aim and Chase constructors each end in `FUN_00406070`, which
-draws its Sub-G and Sub-A words before the same-pass Aim. The port runs these
-two suffixes for the craft only: the other Sub-G flyers' ADE0 still skips
-them (a known gap; with them, the wasps' synthetic Intro2 firing scenario no
-longer lines up a shot, so their flight needs re-proving against the lab
-first).
+draws its Sub-G and Sub-A words before the same-pass Aim, once per
+constructor; the port draws them in the handoff itself, as for every Sub-G
+flyer.
+
+`FUN_00451AF0` builds the craft before `FUN_0042E570` loads the world, so
+`FUN_004104B0` finds no terrain map (the lab reads a null slot at the craft's
+spawn on a cold start and again at the next demo) and marks it fully above
+the surface without comparing it with the sea.
 
 `FUN_004503C0`'s writes arm it on each visit; the first visit follows the
 first world tick, so the first Aim fires the boot weapon. The type record
@@ -1292,12 +1419,103 @@ retail's craft kills its target, at a time when the port's craft could not
 fire undrawn. Its transform-only pass (`FUN_0040A9F0` with Sub-G) now runs,
 and that comparison has not been run again.
 
-**Held, each with a logged stop:**
+**Retail lab, row 10, cold start** (the row word written at pass 3032): the
+craft's position, velocity and state match the lab's from tick 1, its random
+words and the camera's first subject (the craft) with them; its position
+matches exactly through tick 242 and its velocity to one raw unit, first at
+tick 236 (Z). At tick 241 retail's craft goes coarse (the camera's next pick,
+4741 ms after its first): `FUN_00412DA0` banks its elapsed in `+6C` (20000,
+40000, 60000) and steps it with 80000, then 40000 and 20000. The port's
+first coarse steps are 40000, 40000 and 80000.
 
-- damage to it (`FUN_004484A0`, type 46's modifier) and its death into class
-  25, which park it ("Attract demo craft N stopped");
-- a demo after a played world: the session record then holds that world's
-  player, which the port does not carry ("Attract demo craft held").
+`FUN_00433530` advances the terrain's infection motion by the frame-time word
+`0x004D04E4`, not by the pass's step. The exe's data starts that word at
+100000, and only `FUN_0044FE20`, the head of every world task list
+(`004D0700/10/20`), writes it, with its pass's delta. A load pass still runs
+the previous mode's list before the switch, so a world loaded from the
+frontend draws its load frame with the stale word: on a cold start the
+first demo's two advances take 1562 each, its selector refill falls at the
+first of them, and the next one comes 210 passes later rather than 211. With
+that word the cold demo of row 11 holds the craft and the random state with
+the lab's through tick 766 (it parted at tick 195 before), and through 784
+once ADE0 draws its constructor words
+([ACTOR_TASK_PROGRAMS](ACTOR_TASK_PROGRAMS.md)). At tick 784 retail's
+method-12 bolt from tick 761 hits the chasing Type30: `FUN_00424650` aims it
+at the led point with no gravity lift, since `FUN_0044EA60` calls method 12
+straight. At the end of tick 797 retail then births one more weather flake
+(`FUN_0042DB70`'s shortfall counts fewer survivors): the port's downwash
+debris fell under the meteor scatter's gravity onto bilinear ground, where
+`FUN_004423C0` subtracts the whole gravity word `0x004DCEE0` and lands it on
+`FUN_0043DB60`'s ground (bilinear only while drawn last frame). With that the
+random stream holds draw for draw through tick 850, where a dying body kept
+its randomized Sub-A speed: `FUN_00404120`'s tail writes target speed 1.
+That holds through tick 1203, where the flyer family (types 14, 39, 41, 108)
+take `FUN_00411AD0`'s static contacts in an ordinary world too, a finished
+corpse keeping its style's null hooks. That holds through tick 1336, where a
+body's death scatter spared its last attacker: `FUN_00416F90` follows `+60`
+only for a body whose capability word `+64` has bit `0x40`, else the body owns
+its death. That holds through tick 1794, the campaign abort, whose terrain
+pass `FUN_00433E30` burns every cell holding an object of the active biome
+(any kind but 8) through `FUN_004337E0` and its listeners (radar, crater),
+repeats a kind-10 burn `word % 6` times, and redraws the radar pixel of each
+cell it darkens. A fire trail's `FUN_0043F350` update births its child as
+class 40 behind a class 38 and class 41 behind any other parent; with that,
+the particle pool matches the lab's slot for slot (class, age, position)
+through tick 2071 and the random stream draw for draw through tick 2052.
+Past that, retail depends on memory it never writes. The body constructor
+under `FUN_00438080` writes a new body's mass word `+B0` but leaves the word
+`+B2` beside it as the heap left it, and the scheduler adds `+B2` to the mass
+at the body's first callback and clears it afterwards. In one lab run 11 of
+the 48 new bodies start with leftovers there (`0x0040`, `0x001A`, `0x2000`,
+`0xF720`; `0x2000` is the high half of the lab heap's own addresses), and the
+leftovers change with the lab's own hooks: one more hook in the same scenario
+takes the type-39 Hive child born at tick 1997 from a full first lift to
+none. With `0xF720` there, `FUN_0041B210` divides the child's first lift by a
+mass of 63364 and adds nothing, where the port, which starts the word at 0,
+adds 61 to the vertical speed. The child becomes the craft's pursuit target
+at tick 2020, so the craft's aim point sits 28 higher in the port, its
+steering (`FUN_0041F660`) turns 2 further and its climb control
+(`FUN_0041A690`) pitches 33 further, and the random stream parts at tick
+2053. With that run's three leftovers (the children born at ticks 1896, 1997
+and 2098) placed in the port, the port holds the random stream, the particle
+pool, the craft and the craft's `FUN_00411400` rating with that run through
+tick 2175, its end; against a run whose leftover gives the full first lift,
+the port holds the random stream through tick 2110.
+
+`FUN_00411400` reads the camera context that `FUN_0040F350` fills from
+`FUN_0040F3A0`'s spring eye and axes. The port passes the chase camera's own
+words (the eye, and the up axis's Q31 Z at context `+28`) rather than its
+rounded floating-point pose, whose `+28` word differed from the first tick;
+they match the lab's context word for word until the simulation parts. The
+opening reads the same context, so Intro2's draw, its hidden passes behind
+Klaus and Klaus's own window also take the opening camera's spring words. On
+the Intro2 and Level 1 lockstep runs the rounded pose's `+28` word differed on
+most frames, but it never rated a body differently from the exact one.
+
+With the people's `FUN_00411AD0` static phase and the fish's
+[terrain and water phases](FISH_RUNTIME.md#terrain-and-water-contact), the
+cold demo of row 10 holds the random words with the lab's draw for draw
+through pass 3309 (tick 258, the end of the lab's run), the camera's second
+pick at pass 3290 included. Without the fish's phases the walk at pass 3257
+reached two class 45/46 embers before the water spray (`FUN_0043E8A0`): the
+Zebrafish's entry burst at pass 3056 takes slots 191-194 in retail, and every
+later allocation took other slots. The first fish to part is Type62
+`04F40001` at pass 3090, whose X velocity turns back up in the port (62 to
+72) where retail's keeps falling (51).
+
+A demo after a played world builds the same craft: every return to the
+frontend (`FUN_0044FEB0`) copies the boot record `0x004D0B30` back over the
+session record and the controller.
+
+**Damage and death.** An attached particle's hit lands under the flyer
+custody (OpenV2K `acaa9a07`), and the craft's damage runs the player's
+modifier `FUN_004484A0`; the scheduler parks only the damage paths that still
+have no owner. Its
+death is the player's own: the craft is the controller's body, so
+`FUN_00410C10` reaches class 25's `FUN_00447280` with a controller (hold
+drop, wreck burst, text `D9` at the boot record's zero lives, the 3000 ms
+wreck), after which the session returns to the frontend in the game-over frame
+(OpenV2K `ef0b54c2`).
 
 Its fans turn only through the first correction's word; `FUN_00420920`'s fan
 loop and Player Control's `FUN_00420A50` never run under class 7.
@@ -1461,7 +1679,7 @@ Selecting `slopt` from the root does not jump directly to the slot list. The
 normal root-to-submenu fly first targets **0x4C1740**: after the 0.6264-second
 fly-out commits, its `slopt`/`optionsh` access screen remains visible for the
 complete 0.6264-second fly-in. Its item draw callback **FUN_0043B9A0** waits
-for `_DAT_004CB4E0 == 0`, probes the card state, then replaces the top screen
+for `0x004CB4E0 == 0`, probes the card state, then replaces the top screen
 with **0x4C1D28** without another fly.
 
 0x4C1D28's row group contains **15 rendered rows, but 14 playable save
@@ -1471,6 +1689,15 @@ resource string 80 (**"Used for game settings"**), and has no selection
 callback in the extracted menu tree. It is an informational settings row, not
 a `Slot14` file. This corrects both the old three-slot assumption and the later
 interpretation of all 15 rows as game saves.
+
+Neither list has a heading. `FUN_0043B9A0` is the only code that shows them:
+row argument 0 replaces the access screen with the Load list 0x4C1D28,
+argument 1 with the Save list **0x4C1F08**. Both records carry flag 0x10
+(the optionsh panel) and no screen callback. The Load list's items are the
+fifteen `FUN_0043BB20` rows and the slopt prop; the Save list's are the
+fifteen rows only, with no prop. The port takes the prop and panel from
+those records and draws no title; the lab's Load list at pass 900 (port
+frame 1300) has none, and the port's frame matches it in that band.
 
 For playable rows, `FUN_00448E70` classifies missing/unavailable (states 1/2),
 corrupt (3), and header/state probe-valid (4) files. `FUN_0043BB20` draws
@@ -1603,8 +1830,13 @@ deactivate hook `FUN_004513E0` raises the pause count (`FUN_0044F600`), and
 event 5 picks from the table `0x4D0DA0` the suspended mode `0x4D09C0`, whose
 entry `FUN_00451390` pauses the CD track (`FUN_00456AC0`) and opens the
 suspended screen `0x4C5008`: the pause menu's frame with the single row
-"Suspended" (global string 122), over the frozen world and HUD. It installs
-no keys. The same hooks stay in place (`FUN_004513E0`, `FUN_00451400`); its
+"Suspended" (global string 122). It installs no keys. Both suspended modes
+(`0x4D09C0`, `0x4D0988`) share the pause mode's (`0x4D09F8`) update
+(`0x4D0850`, `FUN_00451480`) and draw list (`0x4D0768`), so the world and
+HUD under the screen are drawn live each pass, as under the pause, and the
+frame loop keeps running while the window is inactive. The deactivating pass
+installs the mode and already draws that list with the screen's first frame,
+without a tick (lab `g131-suspend`, pass 1300). The same hooks stay in place (`FUN_004513E0`, `FUN_00451400`); its
 exit `FUN_00451550` clears them and runs the music poll (`FUN_00456A00`).
 Mode `0x4D0988`, with the same handlers, is the table's pick for an
 inactive window with no pause count.
@@ -1620,7 +1852,14 @@ the resume only lowers the count, and the pause menu shows again with its
 typewriter restarted. The retail lab shows all of it: play stops on the
 deactivating pass, the screen flies in, and play resumes 32 passes (640 ms)
 after the activation; over the pause menu play stays stopped and the menu
-returns on the next frame.
+returns on the next frame. The activation's pass there presents nothing:
+the resume returns the pause mode inside that pass's update. Both hooks'
+push and pop land after the pass's menu step (`FUN_0043C7F0`), so the
+typewriter clock DCEC4 ends that pass at 0 while DCEC8 counts on (lab
+`g131-typewriter`). The port matches these runs word for word (`g131-suspend`
+and `g131-suspend-pause`, passes 1290 to 1599) and pixel for pixel at every
+captured pass (`g131-suspend-shots`: 1299 to 1532; `g131-suspend-pause`:
+1399 to 1560).
 
 One retail lock is not reproduced: a deactivation during the pause menu's
 closing fly-out is ignored by the screen stack (`FUN_0043A960` takes no push
@@ -1718,7 +1957,14 @@ Three presentation details, from lab snapshots at 640x480:
   menu (1673) and the save menu's return to the map (1801) present nothing;
   the next pass, with the new descriptor's entry and first tick, presents.
   The save menu's first pass shows Klaus over black (the menu is still far
-  out on its fly-in). Every exit leg (`4D0A30`) switches this way: its
+  out on its fly-in). `FUN_004557D0` pushes `0x4D1090` with `FUN_0043A960`
+  from an empty stack on the switch pass, which only marks the push
+  (`0x004DCED0`); the first `FUN_004558A0`'s `FUN_0043C7F0` finds the clock
+  at zero, pushes the screen and arms `0x7000` after its step, so that pass
+  draws the full clock (the lab: `0x7000` at 1674, zero at 1706). Escape's
+  pass in a world runs a `FUN_0043C7F0` after the push, so the pause menu's
+  first drawn pass already shows `0x6C6D` (the lab: Escape at 1100, `0x6C6D`
+  drawn at 1101). Every exit leg (`4D0A30`) switches this way: its
   update `FUN_00453E00` runs after the world callbacks' Klaus visit
   (`FUN_00450C00`) in the same pass, so it switches on the pass whose visit
   closes him. After Intro2 the lab's leg switches at 853 (no snapshot), the
@@ -1740,9 +1986,10 @@ Three presentation details, from lab snapshots at 640x480:
   moves him in view space, so the shift on screen follows his depth.
 
 Klaus's twitch
-divisor starts from a fresh shell's, as the existing exit legs do, and the
-map's ED10 on the proxy is not run: nothing is drawn from the eye there,
-and the load restarts it.
+divisor starts from a fresh shell's, as the existing exit legs do. The
+map's tick resets the eye's springs and runs ED10 over the proxy with the
+world's terrain, the save menu's runs it on without a reset, and both draw
+Klaus as a world frame ([Klaus over a world](RENDER_PIPELINE.md#entity-model-visibility)).
 
 | Routine | Does |
 | --- | --- |

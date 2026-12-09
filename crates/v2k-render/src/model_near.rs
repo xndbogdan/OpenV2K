@@ -3,7 +3,7 @@
 //! The float camera adapter is retained; coordinate units belong to the scene,
 //! independently of model size, lighting and near/far fog-table selection.
 
-use v2k_formats::models::{ModelFaceVertices, ModelVertexProjection};
+use v2k_formats::models::ModelVertexProjection;
 
 use crate::renderer::ModelNearClip;
 
@@ -87,21 +87,6 @@ pub(crate) fn vertex_admission(
         .collect()
 }
 
-/// The original quad's fourth corner remains an admission dependency even
-/// for its first GL triangle. Diagnostics without authored provenance keep
-/// their submitted triangle as the primitive boundary.
-pub(crate) fn face_admitted(
-    original: Option<&ModelFaceVertices>,
-    triangle: &[u16; 3],
-    vertex_admitted: &[bool],
-) -> bool {
-    original
-        .map(ModelFaceVertices::indices)
-        .unwrap_or(triangle)
-        .iter()
-        .all(|&index| vertex_admitted.get(usize::from(index)) == Some(&true))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -119,38 +104,6 @@ mod tests {
         assert!(ModelNearClip::Camera.accepts_view_depth(0.1));
         assert!(ModelNearClip::RetailWorld.accepts_view_depth(0.5));
         assert!(!ModelNearClip::RetailFrontend.accepts_view_depth(0.5));
-    }
-
-    #[test]
-    fn original_quad_is_atomic_and_its_mirror_is_independent() {
-        let a = ModelFaceVertices::Quad([0, 1, 2, 3]);
-        let b = ModelFaceVertices::Quad([4, 5, 6, 7]);
-        let accepted = [true, true, true, false, true, true, true, true];
-        assert!(!face_admitted(Some(&a), &[0, 1, 2], &accepted));
-        assert!(!face_admitted(Some(&a), &[0, 2, 3], &accepted));
-        assert!(face_admitted(Some(&b), &[4, 5, 6], &accepted));
-        assert!(face_admitted(Some(&b), &[4, 6, 7], &accepted));
-        assert!(face_admitted(None, &[0, 1, 2], &accepted));
-        assert!(!face_admitted(Some(&a), &[0, 1, 2], &accepted[..3]));
-    }
-
-    #[test]
-    fn a_surface_clipped_fourth_corner_rejects_both_triangles_in_every_scene() {
-        let points = [Some([0.0, 0.0, -2.0]); 3]
-            .into_iter()
-            .chain([None])
-            .collect::<Vec<_>>();
-        let quad = ModelFaceVertices::Quad([0, 1, 2, 3]);
-        for policy in [
-            ModelNearClip::Camera,
-            ModelNearClip::RetailWorld,
-            ModelNearClip::RetailFrontend,
-        ] {
-            let accepted = vertex_admission(policy, &points, &[], [0.0; 3], [0.0, 0.0, 1.0]);
-            assert_eq!(accepted, [true, true, true, false]);
-            assert!(!face_admitted(Some(&quad), &[0, 1, 2], &accepted));
-            assert!(!face_admitted(Some(&quad), &[0, 2, 3], &accepted));
-        }
     }
 
     #[test]

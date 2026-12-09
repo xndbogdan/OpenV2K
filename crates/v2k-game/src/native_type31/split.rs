@@ -99,6 +99,36 @@ pub(crate) fn publish_lethal_split(
     else {
         return Err(Block::Runtime("416820 inline birth custody"));
     };
+    lethal_split_prefix(
+        row,
+        manager,
+        id,
+        resources,
+        fx,
+        *tick,
+        &mut **tasks,
+        split,
+        notifications,
+    )?;
+    super::death::begin_quiet_standard_death(manager, id, row)
+        .map_err(|_| Block::Runtime("416820 quiet death"))
+}
+
+/// What `416820` does before it enters `FUN_00410C10`: the capped births, the
+/// particle, the zeroed buffer and health.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn lethal_split_prefix(
+    row: Type31Row,
+    manager: &mut EntityManager,
+    id: u32,
+    resources: &crate::resource_cache::ResourceCache,
+    fx: &mut WorldFx,
+    tick: u32,
+    tasks: &mut dyn crate::native_ground_actor::NativeGroundTaskCustody,
+    split: LethalSplitRequest,
+    notifications: Option<&mut GameplayNotifications>,
+) -> Result<(), Intro2CommonDyingBlock> {
+    use Intro2CommonDyingBlock as Block;
     if split.births() {
         let bodies = manager
             .iter_all()
@@ -113,7 +143,7 @@ pub(crate) fn publish_lethal_split(
         {
             notifications
                 .ok_or(Block::Runtime("416820 cap hint sink"))?
-                .queue_split_cap_hint(*tick as i32);
+                .queue_split_cap_hint(tick as i32);
         }
         for _ in 0..births.max(0) {
             let parent = manager
@@ -133,7 +163,7 @@ pub(crate) fn publish_lethal_split(
                 &mut || fx.next_shared_retail_random_u16(),
             );
             let birth = manager
-                .construct_native_type31_family_child(request, resources, fx, *tick)
+                .construct_native_type31_family_child(request, resources, fx, tick)
                 .map_err(|_| Block::Runtime("416820 birth"))?;
             tasks
                 .register_split_type31_family_child(birth.owner)
@@ -144,11 +174,16 @@ pub(crate) fn publish_lethal_split(
         .entity_mut(id)
         .ok_or(Block::Runtime("416820 parent"))?;
     let [vx, _, vz] = entity.velocity_raw();
-    fx.emit_lethal_split_particle_raw(split.particle_class, entity.position_raw(), [vx, 0, vz], id);
+    fx.emit_lethal_split_particle_raw(
+        split.particle_class,
+        entity.position_raw(),
+        [vx, 0, vz],
+        id,
+        crate::world_fx::ParticleBirthContext::current_level(resources, tick),
+    );
     entity.collision.pre_health_damage_buffer_raw = RetailRuntimeValue::Known(0);
     entity.collision.health_raw = RetailRuntimeValue::Known(0);
-    super::death::begin_quiet_standard_death(manager, id, row)
-        .map_err(|_| Block::Runtime("416820 quiet death"))
+    Ok(())
 }
 
 /// The radial, pair and attached-particle entry (`414E10`/`415040` through

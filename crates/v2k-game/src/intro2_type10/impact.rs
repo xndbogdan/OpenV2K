@@ -87,12 +87,54 @@ fn callback_policy(style: ActiveBehaviorStyle, entry: HitEntry) -> Option<Impact
     }
 }
 
+/// The style hook on a peer's copy (`FUN_0040DAC0`/`DA00`/`DA60`): C690
+/// chooses the copy's behavior again with shared draws. The copy runs no
+/// task, so nothing is registered. `Ok(false)`: the type is not this family.
+pub(crate) fn run_peer_copy_hook(
+    manager: &mut EntityManager,
+    id: u32,
+    metadata: &crate::entity_collision_state::EntityTypeRuntimeMetadata,
+    hit_entry: crate::damage::EntityHitEntry,
+    retail_tick: u32,
+    next_random: &mut impl FnMut() -> u32,
+) -> Result<bool, String> {
+    let entity = manager.entity_mut(id).ok_or("the copy")?;
+    if super::type10_profile(entity).is_none() {
+        return Ok(false);
+    }
+    let RetailRuntimeValue::Known(Some(context)) = entity.current_behavior_context else {
+        return Err("the copy's style".into());
+    };
+    let entry = match hit_entry {
+        crate::damage::EntityHitEntry::Cured => HitEntry::Cured,
+        crate::damage::EntityHitEntry::Infected => HitEntry::Infected,
+        _ => HitEntry::Primary,
+    };
+    match callback_policy(context.active_style(), entry).ok_or("unaudited style hit slot")? {
+        ImpactCallbackPolicy::None => {}
+        ImpactCallbackPolicy::ReselectBehavior => {
+            super::native::manager_people_nearby(manager, id)
+                .and_then(|people| {
+                    super::native::reselect_acquiring(
+                        manager.entity_mut(id).unwrap(),
+                        metadata,
+                        retail_tick,
+                        people,
+                        next_random,
+                    )
+                })
+                .map_err(|reason| format!("C690 on the copy: {reason:?}"))?;
+        }
+        other => return Err(format!("the copy's hit callback {other:?}")),
+    }
+    Ok(true)
+}
+
 /// Playing lends class63 rows BAF0's mutable static world and its player.
 /// The shared hit frame lends neither, so it holds their lethal hit.
 pub(crate) struct Type10AutoPilotWorld<'a> {
     pub resources: &'a mut ResourceCache,
     pub static_damage: &'a mut crate::static_damage::StaticDamageScheduler,
-    pub notifications: &'a mut crate::gameplay_notifications::GameplayNotifications,
     pub player: Option<crate::native_actor_capture::pair::PlayingPlayerContact<'a>>,
 }
 
@@ -115,6 +157,7 @@ pub(crate) fn apply_intro2_type10_particle_hit(
     resources: &ResourceCache,
     world_fx: &mut WorldFx,
     scheduler: &mut SpecializedActorTaskScheduler,
+    notifications: &mut crate::gameplay_notifications::GameplayNotifications,
     impact: ParticleEntityImpact,
     retail_tick: u32,
 ) -> Intro2Type10ImpactOutcome {
@@ -123,6 +166,7 @@ pub(crate) fn apply_intro2_type10_particle_hit(
         HitResources::Shared(resources),
         world_fx,
         scheduler,
+        notifications,
         impact,
         retail_tick,
     )
@@ -138,7 +182,6 @@ pub(crate) fn apply_playing_type10_family_particle_hit(
         HitResources::AutoPilot(Type10AutoPilotWorld {
             resources: frame.resources,
             static_damage: frame.static_damage,
-            notifications: frame.notifications,
             player: Some(crate::native_actor_capture::pair::PlayingPlayerContact {
                 craft: None,
                 hull: frame.player_hull,
@@ -147,6 +190,7 @@ pub(crate) fn apply_playing_type10_family_particle_hit(
         }),
         frame.world_fx,
         frame.scheduler,
+        frame.notifications,
         impact,
         frame.retail_tick,
     )
@@ -157,6 +201,7 @@ fn apply(
     resources: HitResources<'_>,
     world_fx: &mut WorldFx,
     scheduler: &mut SpecializedActorTaskScheduler,
+    notifications: &mut crate::gameplay_notifications::GameplayNotifications,
     impact: ParticleEntityImpact,
     retail_tick: u32,
 ) -> Intro2Type10ImpactOutcome {
@@ -172,6 +217,7 @@ fn apply(
         resources,
         world_fx,
         scheduler,
+        notifications,
         impact,
         retail_tick,
         &mut committed,
@@ -211,6 +257,7 @@ fn run(
     mut resources: HitResources<'_>,
     world_fx: &mut WorldFx,
     scheduler: &mut SpecializedActorTaskScheduler,
+    notifications: &mut crate::gameplay_notifications::GameplayNotifications,
     impact: ParticleEntityImpact,
     retail_tick: u32,
     committed: &mut bool,
@@ -267,6 +314,10 @@ fn run(
             .collision
             .last_hit_presentation_tick_at_0x34 = RetailRuntimeValue::Known(retail_tick);
         *committed = true;
+        if crate::shared_actor_impact::static_route_hit(&impact) {
+            crate::shared_actor_impact::play_static_route_cue(manager, world_fx, id)
+                .map_err(Block::Runtime)?;
+        }
     }
     let entity = manager.entity_mut(id).unwrap();
     let RetailRuntimeValue::Known(Some(context)) = entity.current_behavior_context else {
@@ -284,19 +335,23 @@ fn run(
     {
         ImpactCallbackPolicy::None => {}
         ImpactCallbackPolicy::ReselectBehavior => {
-            let reselected = super::native::reselect_acquiring(
-                manager.entity_mut(id).unwrap(),
-                &metadata,
-                retail_tick,
-                &mut || u32::from(world_fx.next_shared_retail_random_u16()),
-            )
-            .and_then(|publication| {
-                if publication.initializer_fallback {
-                    Err(super::Intro2Type10Error::ComponentStorage)
-                } else {
-                    Ok(())
-                }
-            });
+            let reselected = super::native::manager_people_nearby(manager, id)
+                .and_then(|people| {
+                    super::native::reselect_acquiring(
+                        manager.entity_mut(id).unwrap(),
+                        &metadata,
+                        retail_tick,
+                        people,
+                        &mut || u32::from(world_fx.next_shared_retail_random_u16()),
+                    )
+                })
+                .and_then(|publication| {
+                    if publication.initializer_fallback {
+                        Err(super::Intro2Type10Error::ComponentStorage)
+                    } else {
+                        Ok(())
+                    }
+                });
             if let Err(reason) = reselected {
                 if let Ok(owner) = Intro2Type10Owner::adopt_blocked_prefix(manager, id) {
                     scheduler.register_intro2_type10(owner);
@@ -327,7 +382,7 @@ fn run(
     let reaction = apply_impact_reaction(
         &mut body,
         id,
-        delivery.packet.impact_sum_raw(),
+        crate::shared_actor_impact::impact_strength(&impact, delivery.packet.impact_sum_raw()),
         impact.velocity_raw,
         || u32::from(world_fx.next_shared_retail_random_u16()),
     )
@@ -347,12 +402,16 @@ fn run(
         LiveActorDamageRequest {
             ratio_numerator: 0,
             ratio_denominator: 0,
-            feedback: None,
+            feedback: Some(crate::live_actor_checked_damage::LiveActorDamageFeedback {
+                notifications: &mut *notifications,
+                retail_tick: retail_tick,
+            }),
             entity_id: id,
             delivery,
             entry: LiveActorDamageEntry::Checked,
         },
-        |manager, world_fx, _feedback| {
+        |manager, world_fx, feedback| {
+            let notifications = crate::live_actor_checked_damage::death_sink(feedback);
             if profile.alternate_behavior_class() == 63 {
                 let HitResources::AutoPilot(world) = &mut resources else {
                     return Err(Intro2Type10DeathBlock::AutoPilotCarrier);
@@ -363,7 +422,7 @@ fn run(
                         resources: &mut *world.resources,
                         world_fx,
                         static_damage: &mut *world.static_damage,
-                        notifications: &mut *world.notifications,
+                        notifications,
                         retail_tick,
                         world: crate::class49_terminal::Class49WorldContext::for_contact(
                             &mut *scheduler,
@@ -402,7 +461,11 @@ fn run(
     // 10EB0 tests the signed nonzero 15040 return, before buffer absorption.
     // Dying suppresses +80 sound only; capability8's class5 suffix still runs.
     // 11250/11320 never execute this primary-only suffix and never stamps +34.
-    if !infected && !cured && checked.filtered_damage_raw != 0 {
+    if !infected
+        && !cured
+        && !crate::shared_actor_impact::static_route_hit(&impact)
+        && checked.filtered_damage_raw != 0
+    {
         let entity = manager.entity_mut(id).unwrap();
         let flags = state_bits(entity, DYING_STATE_BIT | 0x2000 | 0x4000 | 0x8000_0000)?;
         if flags & DYING_STATE_BIT == 0 {
@@ -424,16 +487,22 @@ fn run(
                 .radius;
             let mut position = entity.position_raw();
             position[2] = position[2].wrapping_sub(extent as i16);
-            world_fx.emit_primary_hit_capability_follow_up_raw(PrimaryHitCapabilityEmission {
-                target_handle: id,
-                target_allocation_identity: u64::from(id),
-                selected_model_slot: slot,
-                selected_global_model_id: model as u16,
-                position_raw: position,
-                particle_class: 5,
-                particle_scale_raw: 0x800,
-                owner_sign: flags >> 31,
-            });
+            world_fx.emit_primary_hit_capability_follow_up_raw(
+                PrimaryHitCapabilityEmission {
+                    target_handle: id,
+                    target_allocation_identity: u64::from(id),
+                    selected_model_slot: slot,
+                    selected_global_model_id: model as u16,
+                    position_raw: position,
+                    particle_class: 5,
+                    particle_scale_raw: 0x800,
+                    owner_sign: flags >> 31,
+                },
+                crate::world_fx::ParticleBirthContext::current_level(
+                    resources.cache(),
+                    retail_tick,
+                ),
+            );
         }
     }
     Ok(checked)

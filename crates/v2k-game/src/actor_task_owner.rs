@@ -55,6 +55,19 @@ impl ActorTaskSlot {
     }
 }
 
+/// Retail `FUN_0040A800` for owners whose callback runs a whole graph:
+/// `visit_from(slot)` walks from that freshly re-read slot. `None` (after a
+/// Primary transition, reselected or suppressed) goes on to the graph now in
+/// Secondary and Tertiary in the same pass; `Some(terminal)` ends the pass.
+pub(crate) fn run_retail_task_pass<E>(
+    mut visit_from: impl FnMut(ActorTaskSlot) -> Result<Option<bool>, E>,
+) -> Result<bool, E> {
+    match visit_from(ActorTaskSlot::Primary)? {
+        Some(terminal) => Ok(terminal),
+        None => Ok(visit_from(ActorTaskSlot::Secondary)?.unwrap_or(false)),
+    }
+}
+
 /// Stable identity for one outer retail-style task wrapper.
 ///
 /// IDs are internal runtime identities, not retail pointers or entity handles.
@@ -628,6 +641,33 @@ mod tests {
     use super::*;
     use std::cell::RefCell;
     use std::rc::Rc;
+
+    #[test]
+    fn retail_task_pass_goes_on_to_secondary_only_after_a_primary_transition() {
+        for (primary, expected) in [
+            (Some(false), (vec![ActorTaskSlot::Primary], false)),
+            (Some(true), (vec![ActorTaskSlot::Primary], true)),
+            (
+                None,
+                (
+                    vec![ActorTaskSlot::Primary, ActorTaskSlot::Secondary],
+                    false,
+                ),
+            ),
+        ] {
+            let mut walked = Vec::new();
+            let terminal = run_retail_task_pass(|from| {
+                walked.push(from);
+                Ok::<_, ()>(if from == ActorTaskSlot::Primary {
+                    primary
+                } else {
+                    None
+                })
+            })
+            .unwrap();
+            assert_eq!((walked, terminal), expected);
+        }
+    }
 
     #[test]
     fn inner_retirement_effect_runs_before_callback_unwind_and_only_once() {

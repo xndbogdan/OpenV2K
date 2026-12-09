@@ -93,7 +93,8 @@ fn pursuing(
     .unwrap();
     apply_search_attack_ade0_without_mover(entity, &metadata[53], target_id, &mut fx).unwrap();
     assert!(search::pursuing_graph_authenticates(entity));
-    assert_eq!(random_probe(&fx), before);
+    // 02220 and 03360 each reach 06070, which draws Sub-A's word.
+    assert_eq!(random_probe(&fx)[..2], before[2..]);
     assert_eq!(fx.pending_event_count(), 0);
     assert_eq!(
         entity.collision.state_flags_at_0x08.masked(0x8000),

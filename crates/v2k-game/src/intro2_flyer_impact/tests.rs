@@ -383,33 +383,77 @@ fn native_flyer_committed_hit_prefix_parks_replacement_without_rng_replay() {
     }
 }
 
+/// G75: a class52 shot takes 11180: the same stamp and damage as 10EB0, the
+/// jolt eight times stronger, and no accepted-hit particle after 15040.
 #[v2k_test_support::retail_test]
-fn native_flyer_foreign_custody_and_static_route_reject_before_any_prefix() {
+fn native_flyer_static_route_hit_takes_411180() {
+    for spawn in [44, 46] {
+        let mut runs = Vec::new();
+        for class in [16, 52] {
+            let (session, mut manager) = fixture();
+            let (id, mut scheduler) = setup(&mut manager, spawn);
+            let mut fx = WorldFx::new();
+            // Channel 2 feeds 25590's jolt sum.
+            let mut hit = impact(
+                id,
+                false,
+                DamagePacket {
+                    channels: [3, 2],
+                    amounts_raw: [100, 100],
+                },
+            );
+            hit.source_particle_class = class;
+            let result = apply_shared_actor_particle_hit(
+                SharedActorImpactFrame {
+                    resources: &session.cache,
+                    entities: &mut manager,
+                    world_fx: &mut fx,
+                    scheduler: &mut scheduler,
+                    notifications: &mut GameplayNotifications::new(),
+                    retail_tick: 700,
+                },
+                hit,
+            );
+            let Some(SharedActorImpactOutcome::Flyer(NativeFlyerImpactOutcome::Applied(result))) =
+                result
+            else {
+                panic!("class{class}: {result:?}")
+            };
+            let entity = manager.entity_mut(id).unwrap();
+            assert_eq!(
+                entity.collision.last_hit_presentation_tick_at_0x34,
+                RetailRuntimeValue::Known(700)
+            );
+            runs.push((
+                result.filtered_damage_raw,
+                entity.velocity_raw(),
+                fx.particle_count(),
+            ));
+        }
+        let [(primary_damage, primary_velocity, primary_particles), (static_damage, static_velocity, static_particles)] =
+            runs[..]
+        else {
+            unreachable!()
+        };
+        assert_eq!(primary_damage, static_damage);
+        // 11030 scales the eightfold sum before rounding, so the jolt is
+        // about, not exactly, eight times 10EB0's.
+        assert!(
+            primary_velocity[2] > 0 && static_velocity[2] > 7 * primary_velocity[2],
+            "{primary_velocity:?} {static_velocity:?}"
+        );
+        assert!(primary_particles > 0, "10EB0's capability8 particle");
+        assert_eq!(static_particles, 0, "11180 has no suffix");
+    }
+}
+
+#[v2k_test_support::retail_test]
+fn native_flyer_foreign_custody_rejects_before_any_prefix() {
     for spawn in [44, 46] {
         let (session, mut manager) = fixture();
         let (id, mut scheduler) = setup(&mut manager, spawn);
         let mut fx = WorldFx::new();
         let mut oracle = WorldFx::new();
-        let mut notifications = GameplayNotifications::new();
-        let mut static_hit = impact(id, false, packet(100));
-        static_hit.source_particle_class = 52;
-        let result = apply_shared_actor_particle_hit(
-            SharedActorImpactFrame {
-                resources: &session.cache,
-                entities: &mut manager,
-                world_fx: &mut fx,
-                scheduler: &mut scheduler,
-                notifications: &mut notifications,
-                retail_tick: 700,
-            },
-            static_hit,
-        );
-        assert!(matches!(
-            result,
-            Some(SharedActorImpactOutcome::UnsupportedStaticRouteTarget {
-                entity_type: 15 | 87
-            })
-        ));
         manager.entity_mut(id).unwrap().intro2_flyer_frame_owner = None;
         let result = apply_native_flyer_particle_hit(
             crate::shared_actor_impact::SharedActorImpactFrame {

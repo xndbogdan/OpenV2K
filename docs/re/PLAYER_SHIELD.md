@@ -37,7 +37,7 @@ Otherwise its signed difference is `old_display - shield`:
   not additional damage.
 
 `FUN_004136C0` submits global Section-8 model245 (`shipaura`), referenced by
-`[DAT_004FE640 + 0x3D4]`. It copies the entity basis, then applies `457C30` and
+`[0x004FE640 + 0x3D4]`. It copies the entity basis, then applies `457C30` and
 `457DD0` at the angle `(entity+0x68 >> 8) & 0xFFFF`. In the port's column basis,
 those are local `Ry(-angle)` followed by `Rz(angle)`. Its callback descriptor at
 `004C9360` points to `00413670`: selector zero returns process tick masked to

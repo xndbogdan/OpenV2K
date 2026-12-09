@@ -274,6 +274,7 @@ fn real_factory_worker_runs_carrying_callbacks_and_reselects_at_the_released_anc
                 &mut manager,
                 &mut fx,
                 &mut scheduler,
+                &mut crate::gameplay_notifications::GameplayNotifications::new(),
                 crate::world_fx::ParticleEntityImpact {
                     no_packet: false,
                     source_particle_class: 38,

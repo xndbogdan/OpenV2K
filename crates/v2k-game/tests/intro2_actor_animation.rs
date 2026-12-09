@@ -48,10 +48,10 @@ fn presentation_differs(left: &MaterializedModel, right: &MaterializedModel) -> 
         })
 }
 
-fn has_tick_driven_presentation(model: &ModelEntry, entity_type: u32) -> bool {
-    let first = model.materialize(&intro_actor_anim_vars(entity_type, 0));
+fn has_tick_driven_presentation(model: &ModelEntry) -> bool {
+    let first = model.materialize(&intro_actor_anim_vars(0));
     (1..=256).any(|tick| {
-        let frame = model.materialize(&intro_actor_anim_vars(entity_type, tick));
+        let frame = model.materialize(&intro_actor_anim_vars(tick));
         presentation_differs(&first, &frame)
     })
 }
@@ -69,9 +69,9 @@ fn model<'a>(session: &'a GameSession, global_id: usize, expected_name: &str) ->
 fn captured_intro2_ground_actors_consume_the_retail_tick_channel() {
     let session = intro_actor_session();
 
-    for (entity_type, global_id, expected_name) in [(47, 302, "newant"), (26, 267, "stag")] {
+    for (global_id, expected_name) in [(302, "newant"), (267, "stag")] {
         assert!(
-            has_tick_driven_presentation(model(&session, global_id, expected_name), entity_type),
+            has_tick_driven_presentation(model(&session, global_id, expected_name)),
             "{expected_name} ignored callback selector zero across 256 retail ticks"
         );
     }
@@ -85,10 +85,10 @@ fn ordinary_gameplay_actor_models_identify_their_non_clock_joint_channels() {
         [(558, "man2", &[1][..]), (256, "spider", &[][..])]
     {
         let model = model(&session, global_id, expected_name);
-        let base = model.materialize(&intro_actor_anim_vars(34, 0));
+        let base = model.materialize(&intro_actor_anim_vars(0));
         let mut consumed_channels = Vec::new();
         for index in 0..64 {
-            let mut vars = intro_actor_anim_vars(34, 0);
+            let mut vars = intro_actor_anim_vars(0);
             vars.dynamic[index] = 0x4000;
             if presentation_differs(&base, &model.materialize(&vars)) {
                 consumed_channels.push(index);
@@ -133,11 +133,11 @@ fn captured_flying_insect_uses_authored_sub_g_wing_channels() {
         &[0x00, 0x00, 0x00, 0x10, 0xd2, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00],
         "selector five is the authored +/-0x1000 sine channel"
     );
-    assert!(!has_tick_driven_presentation(ptersect, 13));
-    let base = ptersect.materialize(&intro_actor_anim_vars(13, 0));
+    assert!(!has_tick_driven_presentation(ptersect));
+    let base = ptersect.materialize(&intro_actor_anim_vars(0));
     let mut consumed_channels = Vec::new();
     for index in 1..64 {
-        let mut vars = intro_actor_anim_vars(13, 0);
+        let mut vars = intro_actor_anim_vars(0);
         vars.dynamic[index] = 0x4000;
         if presentation_differs(&base, &ptersect.materialize(&vars)) {
             consumed_channels.push(index);

@@ -53,6 +53,8 @@ pub(crate) enum NativeBallisticProfileId {
     /// Ordinary Type55 guards and Type81 carriers: method 10 at table speed.
     Type55,
     Type81,
+    /// Hive-born Type11: Type81's emitter with sound 81.
+    Type11,
     /// Ordinary emitter-only Type43 shooters: method 10 at Type10's override.
     Type43,
     /// Ordinary Type35 meteor launchers: method 11 births a Type34 actor.
@@ -85,8 +87,15 @@ pub(crate) enum NativeBallisticProfileId {
     Type29,
     /// The Type21 swimmer on the fish owner: method24 at table speed.
     Type21,
+    /// Types 19 and 117 on the fish owner, fired only when possessed.
+    Type19,
+    Type117,
     Type56,
     Type40,
+    /// Types 31, 105 and 109 on the Type31 owner, fired only when possessed.
+    Type31,
+    Type105,
+    Type109,
     Type18,
     Type76,
     Type77,
@@ -105,6 +114,7 @@ impl NativeBallisticProfileId {
             | Self::Type126
             | Self::Type55
             | Self::Type81
+            | Self::Type11
             | Self::Type43
             | Self::Type38
             | Self::Type129
@@ -115,6 +125,8 @@ impl NativeBallisticProfileId {
             | Self::Type58
             | Self::Type94
             | Self::Type30
+            | Self::Type19
+            | Self::Type117
             | Self::Type18 => 20,
             Self::Type57
             | Self::Type122
@@ -124,7 +136,8 @@ impl NativeBallisticProfileId {
             | Self::Type33
             | Self::Type29
             | Self::Type21 => 24,
-            Self::Type56 | Self::Type77 => 30,
+            Self::Type56 | Self::Type77 | Self::Type31 | Self::Type105 => 30,
+            Self::Type109 => 16,
             Self::Type40 => 1,
             Self::Type35 => 11,
             Self::Type2 => 25,
@@ -144,11 +157,14 @@ impl NativeBallisticProfileId {
             | Self::Type32
             | Self::Type12
             | Self::Type127
-            | Self::Type33 => 1500,
+            | Self::Type33
+            | Self::Type31
+            | Self::Type105 => 1500,
             Self::Type107 | Self::Type121 => 2000,
             Self::Type5
             | Self::Type55
             | Self::Type81
+            | Self::Type11
             | Self::Type16
             | Self::Type128
             | Self::Type58
@@ -158,11 +174,14 @@ impl NativeBallisticProfileId {
             | Self::Type30
             | Self::Type56
             | Self::Type40
+            | Self::Type109
             | Self::Type18
             | Self::Type76
             | Self::Type77
             | Self::Type29
             | Self::Type21
+            | Self::Type19
+            | Self::Type117
             | Self::Type35
             | Self::Type2 => 0,
         }
@@ -189,7 +208,7 @@ impl NativeBallisticProfileId {
             Self::Type2 => 8,
             Self::Type107 => 88,
             Self::Type121 => 77,
-            Self::Type10 | Self::Type5 | Self::Type80 | Self::Type55 => 81,
+            Self::Type10 | Self::Type5 | Self::Type80 | Self::Type55 | Self::Type11 => 81,
             Self::Type126 => 82,
             Self::Type43 => 68,
             Self::Type38 => 82,
@@ -201,9 +220,12 @@ impl NativeBallisticProfileId {
             Self::Type57 => 93,
             Self::Type122 | Self::Type56 => 70,
             Self::Type30 => 75,
-            Self::Type33 => 105,
+            Self::Type33 | Self::Type31 | Self::Type105 => 105,
+            Self::Type109 => 64,
             Self::Type29 => 70,
             Self::Type21 => 40,
+            Self::Type19 => 70,
+            Self::Type117 => 0,
             Self::Type18 => 69,
             Self::Type76 | Self::Type77 => 70,
             Self::Type12 | Self::Type127 => 82,
@@ -217,6 +239,7 @@ impl NativeBallisticProfileId {
             Self::Type126 => 0x5459_3132_3653_5243,
             Self::Type55 => 0x5459_5035_3553_5243,
             Self::Type81 => 0x5459_5038_3153_5243,
+            Self::Type11 => 0x5459_5031_3153_5243,
             Self::Type43 => 0x5459_5034_3353_5243,
             Self::Type35 => 0x5459_5033_3553_5243,
             Self::Type2 => 0x5459_5030_3253_5243,
@@ -234,10 +257,15 @@ impl NativeBallisticProfileId {
             Self::Type122 => 0x5459_3132_3253_5243,
             Self::Type56 => 0x5459_5035_3653_5243,
             Self::Type40 => 0x5459_5034_3053_5243,
+            Self::Type31 => 0x5459_5033_3153_5243,
+            Self::Type105 => 0x5459_3130_3553_5243,
+            Self::Type109 => 0x5459_3130_3953_5243,
             Self::Type30 => 0x5459_5033_3053_5243,
             Self::Type33 => 0x5459_5033_3353_5243,
             Self::Type29 => 0x5459_5032_3953_5243,
             Self::Type21 => 0x5459_5032_3153_5243,
+            Self::Type19 => 0x5459_5031_3953_5243,
+            Self::Type117 => 0x5459_3131_3753_5243,
             Self::Type18 => 0x5459_5031_3853_5243,
             Self::Type76 => 0x5459_5037_3653_5243,
             Self::Type12 => 0x5459_5031_3253_5243,
@@ -253,6 +281,7 @@ impl NativeBallisticProfileId {
             Self::Type126 => 0x5459_3132_3654_4754,
             Self::Type55 => 0x5459_5035_3554_4754,
             Self::Type81 => 0x5459_5038_3154_4754,
+            Self::Type11 => 0x5459_5031_3154_4754,
             Self::Type43 => 0x5459_5034_3354_4754,
             Self::Type35 => 0x5459_5033_3554_4754,
             Self::Type2 => 0x5459_5030_3254_4754,
@@ -270,10 +299,15 @@ impl NativeBallisticProfileId {
             Self::Type122 => 0x5459_3132_3254_4754,
             Self::Type56 => 0x5459_5035_3654_4754,
             Self::Type40 => 0x5459_5034_3054_4754,
+            Self::Type31 => 0x5459_5033_3154_4754,
+            Self::Type105 => 0x5459_3130_3554_4754,
+            Self::Type109 => 0x5459_3130_3954_4754,
             Self::Type30 => 0x5459_5033_3054_4754,
             Self::Type33 => 0x5459_5033_3354_4754,
             Self::Type29 => 0x5459_5032_3954_4754,
             Self::Type21 => 0x5459_5032_3154_4754,
+            Self::Type19 => 0x5459_5031_3954_4754,
+            Self::Type117 => 0x5459_3131_3754_4754,
             Self::Type18 => 0x5459_5031_3854_4754,
             Self::Type76 => 0x5459_5037_3654_4754,
             Self::Type12 => 0x5459_5031_3254_4754,
@@ -287,7 +321,7 @@ impl NativeBallisticProfileId {
             Self::Type5 => (300_000, 512, 48, 40_000, 5120),
             Self::Type80 | Self::Type126 => (300_000, 128, 44, 24_000, 5120),
             Self::Type55 => (600_000, 256, 46, 24_000, 5120),
-            Self::Type81 => (600_000, 256, 46, 24_000, 7680),
+            Self::Type81 | Self::Type11 => (600_000, 256, 46, 24_000, 7680),
             Self::Type43 => (300_000, 1024, 0, 65_535, 7680),
             Self::Type35 => (600_000, 65_535, 0, 65_535, 7680),
             Self::Type2 => (400_000, 256, 0, 30_000, 3072),
@@ -302,10 +336,14 @@ impl NativeBallisticProfileId {
             Self::Type122 => (400_000, 100, 150, 12_000, 2560),
             Self::Type56 => (300_000, 64, 96, 32_000, 2560),
             Self::Type40 => (600_000, 256, 0, 16_000, 5120),
+            Self::Type31 => (1_000_000, 256, 0, 4000, 2560),
+            Self::Type105 => (600_000, 256, 0, 4000, 2560),
+            Self::Type109 => (1_500_000, 100, 0, 20_000, 3072),
             Self::Type30 => (500_000, 512, 50, 25_000, 3840),
             Self::Type33 => (400_000, 256, 48, 12_000, 3072),
             Self::Type29 => (300_000, 200, 44, 8000, 3840),
             Self::Type21 => (1_200_000, 100, 38, 4000, 3072),
+            Self::Type19 | Self::Type117 => (100_000, 200, 0, 8000, 3072),
             Self::Type18 => (500_000, 100, 156, 30_000, 3072),
             Self::Type76 => (150_000, 256, 114, 8000, 5120),
             Self::Type12 | Self::Type127 => (200_000, 256, 56, 4000, 3072),
@@ -459,6 +497,17 @@ pub enum NativeBallisticShotDrainError {
 pub struct NativeBallisticShotDrainOutcome {
     pub consumed_requests: usize,
     pub materialized_particle_classes: Vec<u8>,
+}
+
+/// One possessed fire visit's words: the reader's held-fire time, the frame,
+/// slot 0's repeat interval and budget, and the body's forward axis.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PossessedFire {
+    pub fire_micros: u32,
+    pub elapsed_micros: u32,
+    pub interval_micros: u32,
+    pub budget: i32,
+    pub direction_raw: [i32; 3],
 }
 
 pub(crate) fn ensure_native_aim_runtime<P: NativeBallisticProfile>(
@@ -740,6 +789,7 @@ pub(crate) fn drain_native_shots<P: NativeBallisticProfile>(
             | NativeBallisticProfileId::Type126
             | NativeBallisticProfileId::Type55
             | NativeBallisticProfileId::Type81
+            | NativeBallisticProfileId::Type11
             | NativeBallisticProfileId::Type43
             | NativeBallisticProfileId::Type38
             | NativeBallisticProfileId::Type129
@@ -766,6 +816,9 @@ pub(crate) fn drain_native_shots<P: NativeBallisticProfile>(
             | NativeBallisticProfileId::Type30
             | NativeBallisticProfileId::Type56
             | NativeBallisticProfileId::Type40
+            | NativeBallisticProfileId::Type31
+            | NativeBallisticProfileId::Type105
+            | NativeBallisticProfileId::Type109
             | NativeBallisticProfileId::Type18
             | NativeBallisticProfileId::Type76
             | NativeBallisticProfileId::Type77
@@ -773,7 +826,9 @@ pub(crate) fn drain_native_shots<P: NativeBallisticProfile>(
             | NativeBallisticProfileId::Type127
             | NativeBallisticProfileId::Type33
             | NativeBallisticProfileId::Type29
-            | NativeBallisticProfileId::Type21 => world_fx
+            | NativeBallisticProfileId::Type21
+            | NativeBallisticProfileId::Type19
+            | NativeBallisticProfileId::Type117 => world_fx
                 .materialize_descriptor_particle_request(
                     DescriptorParticleRequest {
                         source_class: P::ID.particle_class(),
@@ -879,6 +934,7 @@ pub(crate) fn take_native_shot_solutions<P: NativeBallisticProfile>(
                     | NativeBallisticProfileId::Type126
                     | NativeBallisticProfileId::Type55
                     | NativeBallisticProfileId::Type81
+                    | NativeBallisticProfileId::Type11
                     | NativeBallisticProfileId::Type43
                     | NativeBallisticProfileId::Type38
                     | NativeBallisticProfileId::Type129
@@ -895,6 +951,8 @@ pub(crate) fn take_native_shot_solutions<P: NativeBallisticProfile>(
                     | NativeBallisticProfileId::Type30
                     | NativeBallisticProfileId::Type56
                     | NativeBallisticProfileId::Type40
+                    | NativeBallisticProfileId::Type31
+                    | NativeBallisticProfileId::Type105
                     | NativeBallisticProfileId::Type18
                     | NativeBallisticProfileId::Type76
                     | NativeBallisticProfileId::Type77
@@ -902,8 +960,19 @@ pub(crate) fn take_native_shot_solutions<P: NativeBallisticProfile>(
                     | NativeBallisticProfileId::Type127
                     | NativeBallisticProfileId::Type33
                     | NativeBallisticProfileId::Type29
-                    | NativeBallisticProfileId::Type21 => {
+                    | NativeBallisticProfileId::Type21
+                    | NativeBallisticProfileId::Type19
+                    | NativeBallisticProfileId::Type117 => {
                         drain_intro2_flyer_transient_request(request, origin, entity.velocity_raw())
+                    }
+                    // Method 16's row has a leading 0 too.
+                    NativeBallisticProfileId::Type109 => {
+                        crate::ordinary_type47_shot_math::drain_transient_with_method_row(
+                            request,
+                            origin,
+                            entity.velocity_raw(),
+                            projectile_class_row(16).expect("method 16 is an authored row"),
+                        )
                     }
                     // Method 11's leading dword is 0: drain adds source velocity.
                     NativeBallisticProfileId::Type35 => {
@@ -1178,6 +1247,7 @@ fn handle_generic_action<P: NativeBallisticProfile>(
                 .ok_or(NativeBallisticAimError::RuntimeUnavailable)?
                 .transient_shots
                 .push(request);
+            entity.shot_appended_4147a0(world_fx);
             Ok(GenericEmitterResume::AppendReturned {
                 phase,
                 result_raw: 0,
@@ -1365,7 +1435,111 @@ fn native_emitter_shape<P: NativeBallisticProfile>(entity: &Entity) -> bool {
                 cadence_raw: emitter.cadence_raw,
                 basis_adjustment_identity: None,
             }
+            .keeping_direct_fire_of(emitter)
     })
+}
+
+/// `FUN_00444FA0`'s writes and `FUN_00424650`'s direct-mode loop on a Sub-E
+/// runtime, appending to its family's FIFO. Returns the shots taken.
+pub(crate) fn direct_fire(
+    emitter: &mut GenericEmitterRuntime,
+    id: u32,
+    method: u32,
+    speed_raw: i16,
+    PossessedFire {
+        fire_micros,
+        elapsed_micros,
+        interval_micros,
+        budget,
+        direction_raw,
+    }: PossessedFire,
+    mut push: impl FnMut(GenericEmitterAppendRequest),
+) -> usize {
+    let elapsed = elapsed_micros as i32;
+    emitter.direct_mode = 1;
+    emitter.remaining_time_raw = if fire_micros == 0 {
+        0
+    } else {
+        emitter
+            .remaining_time_raw
+            .wrapping_add(fire_micros.min(elapsed_micros) as i32)
+    };
+    emitter.manual_step_raw = interval_micros as i32;
+    emitter.remaining_bursts_raw = budget;
+    emitter.cadence_raw = if emitter.cadence_raw > 0 {
+        emitter.cadence_raw.wrapping_sub(elapsed)
+    } else {
+        elapsed.wrapping_neg()
+    };
+    let mut shots = 0;
+    let mut time_offset_raw = 0_i32;
+    while emitter.remaining_time_raw > 0 && emitter.remaining_bursts_raw > 0 {
+        let request = GenericEmitterAppendRequest {
+            source_handle: id,
+            owner_handle: id,
+            projectile_method: method,
+            emitter_selector: 0,
+            direction_raw,
+            time_offset_raw,
+            speed_field: GenericEmitterSpeedField::Explicit(speed_raw),
+            auxiliary: false,
+        };
+        push(request);
+        // Direct mode sends rows 10, 22 and 26 twice.
+        if matches!(method, 10 | 22 | 26) {
+            push(request);
+        }
+        emitter.remaining_time_raw = emitter
+            .remaining_time_raw
+            .wrapping_sub(emitter.manual_step_raw);
+        emitter.remaining_bursts_raw -= 1;
+        time_offset_raw = time_offset_raw.wrapping_add(emitter.manual_step_raw);
+        shots += 1;
+    }
+    shots
+}
+
+/// A possessed body's fire: `FUN_00444FA0`'s writes on its Sub-E runtime,
+/// then `FUN_00424650` in direct mode into the FIFO `FUN_00411400` drains.
+/// Returns the shots taken from the budget and the sound to play for them.
+pub(crate) fn fire_possessed<P: NativeBallisticProfile>(
+    entity: &mut Entity,
+    metadata: Option<&EntityTypeRuntimeMetadata>,
+    PossessedFire {
+        fire_micros,
+        elapsed_micros,
+        interval_micros,
+        budget,
+        direction_raw,
+    }: PossessedFire,
+) -> Result<(usize, Option<u16>), NativeBallisticAimError> {
+    // No possessable type sends the E +17 auxiliary command.
+    if P::ID.auxiliary() {
+        return Err(NativeBallisticAimError::DescriptorMismatch);
+    }
+    ensure_native_aim_runtime::<P>(entity, metadata)?;
+    let id = entity.id;
+    let mut emitter = *P::emitter(entity).ok_or(NativeBallisticAimError::RuntimeUnavailable)?;
+    let queue = P::queue_slot_mut(entity)
+        .as_mut()
+        .ok_or(NativeBallisticAimError::RuntimeUnavailable)?;
+    let shots = direct_fire(
+        &mut emitter,
+        id,
+        P::ID.method(),
+        P::ID.launch_speed(),
+        PossessedFire {
+            fire_micros,
+            elapsed_micros,
+            interval_micros,
+            budget,
+            direction_raw,
+        },
+        |request| queue.transient_shots.push(request),
+    );
+    *P::emitter_mut(entity).ok_or(NativeBallisticAimError::RuntimeUnavailable)? = emitter;
+    let sound = P::ID.sound();
+    Ok((shots, (shots != 0 && sound != 0).then_some(sound)))
 }
 
 fn is_exact_transient_request<P: NativeBallisticProfile>(

@@ -236,8 +236,10 @@ fn run_frame(
             | COMMON_SCHEDULER_CALLBACK_ENABLED_STATE_BIT
             | SCHEDULER_RANDOM_WAIT_DISABLED_STATE_BIT,
     )?;
-    if state & (REMOTE_OWNED_STATE_BIT | 0x1000 | 0x4000) != 0 || entity.attached_to.is_some() {
-        return Err(Block::Runtime("local living unattached owner"));
+    if state & (REMOTE_OWNED_STATE_BIT | 0x4000) != 0
+        || (state & 0x1000 != 0) != entity.attached_to.is_some()
+    {
+        return Err(Block::Runtime("local living owner"));
     }
     let metadata = manager
         .type_runtime_metadata(entity.entity_type)
@@ -272,6 +274,17 @@ fn run_frame(
     else {
         return Ok(Intro2GunTurretOutcome::Waiting { entity_id: id });
     };
+    // A carried turret (cargo beam) still runs its callback; its task idles.
+    if state & 0x1000 != 0
+        && !manager
+            .resolve_carried_relation(id)
+            .map_err(Block::Runtime)?
+    {
+        return Err(Block::Runtime(
+            "FUN_004180F0 for a turret whose carrier is gone",
+        ));
+    }
+    let entity = manager.entity_mut(id).ok_or(Block::Allocation)?;
     if enabled {
         let RetailRuntimeValue::Known(mass) = common_scheduler_callback_mass(
             metadata.mass_raw,
@@ -326,15 +339,36 @@ fn run_frame(
                 )
                 .map_err(Block::Task)?
             };
-            match outcome {
-                super::task::TurretTaskOutcome::Continue => {}
-                super::task::TurretTaskOutcome::RetargetRequired => {
-                    super::native::reselect_intro2_gun_turret(
-                        manager.entity_mut(id).ok_or(Block::Allocation)?,
-                        &metadata,
-                        &mut || u32::from(frame.world_fx.next_shared_retail_random_u16()),
+            if outcome == super::task::TurretTaskOutcome::RetargetRequired {
+                let entity = manager.entity_mut(id).ok_or(Block::Allocation)?;
+                super::native::reselect_intro2_gun_turret(entity, &metadata, &mut || {
+                    u32::from(frame.world_fx.next_shared_retail_random_u16())
+                })
+                .map_err(Block::Constructor)?;
+                // 40A800 goes on to the later slots: a turret task the idle
+                // Primary's reselect just put in Tertiary runs in this visit.
+                if class == 0 && super::task::graph_authenticates(entity) {
+                    let again = super::task::tick_intro2_gun_turret_task(
+                        manager,
+                        id,
+                        super::task::TurretTaskFrame {
+                            elapsed_micros: dt,
+                            global_elapsed_micros: frame.elapsed_micros,
+                            retail_tick: frame.retail_tick,
+                            notifications: frame.notifications,
+                            notification_phase: frame.notification_phase,
+                        },
+                        frame.world_fx,
                     )
-                    .map_err(Block::Constructor)?;
+                    .map_err(Block::Task)?;
+                    if again == super::task::TurretTaskOutcome::RetargetRequired {
+                        super::native::reselect_intro2_gun_turret(
+                            manager.entity_mut(id).ok_or(Block::Allocation)?,
+                            &metadata,
+                            &mut || u32::from(frame.world_fx.next_shared_retail_random_u16()),
+                        )
+                        .map_err(Block::Constructor)?;
+                    }
                 }
             }
             finish_world(manager, id, frame, dt, detailed, effective)?;

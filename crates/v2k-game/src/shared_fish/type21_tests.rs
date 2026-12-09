@@ -238,3 +238,63 @@ fn a_dead_type21_takes_the_swimmer_class12() {
     }
     assert!(manager.iter_all().find(|e| e.id == id).unwrap().active);
 }
+
+/// G50: world 34's Hive names Type21 in its own birth rows; the zeroed
+/// record goes through the same B/D/F constructor as an authored one.
+#[v2k_test_support::retail_test]
+fn world34s_hive_births_its_type21_from_a_zeroed_record() {
+    let (session, mut manager, mut fx) = world(34, None);
+    let index = session
+        .cache
+        .level_desc()
+        .unwrap()
+        .entities
+        .iter()
+        .position(|spawn| {
+            spawn.entity_type == 67
+                && spawn.animation.as_ref().is_some_and(|animation| {
+                    animation.frames.iter().any(|frame| {
+                        crate::hive_birth::HiveBirthRecord::decode(*frame).entity_type == 21
+                    })
+                })
+        })
+        .expect("a world-34 Hive births Type21");
+    let hive = manager
+        .iter_all()
+        .find(|e| e.entity_type == 67 && e.authored_spawn_index == Some(index))
+        .unwrap();
+    let (source_id, position) = (hive.id, hive.position_raw());
+    let before = type21s(&manager).len();
+    let born = manager
+        .append_native_hive_child(
+            crate::hive_birth::HiveBirthRequest {
+                entity_type: 21,
+                position_raw: position,
+                objective: false,
+                source_id,
+            },
+            crate::entity::NativeHiveChildConstructionContext {
+                resources: crate::entity::EntityConstructionResources::new(
+                    session.cache.terrain(),
+                    session.cache.terrain_objects(),
+                ),
+                retail_tick: 123,
+                waves_enabled: true,
+            },
+            &mut fx,
+        )
+        .unwrap();
+    let crate::entity::NativeHiveNewborn::SharedFish(owner) = born else {
+        panic!("{born:?}")
+    };
+    let id = owner.entity_id();
+    assert_eq!(type21s(&manager).len(), before + 1);
+    let entity = manager.iter_all().find(|e| e.id == id).unwrap();
+    assert_eq!(entity.authored_spawn_index, None);
+    assert_eq!(entity.position_raw(), position);
+    assert!(allocation_authenticates(&manager, id));
+    let e = entity.shared_fish_runtime.as_ref().unwrap().sub_e.unwrap();
+    assert_eq!((e.projectile_method, e.sound_id), (24, 40));
+    assert!(matches!(class(&manager, id), 5 | 7));
+    assert_eq!(SharedFishOwner::adopt(&manager, id), Ok(owner));
+}

@@ -177,6 +177,24 @@ pub const TURRET_BOLT_DAMAGE_PACKET: DamagePacket = DamagePacket {
     amounts_raw: [3000, 1000],
 };
 
+/// Class 57's F590 packet at retail `0x004CC0C0` (weapon 0x1A's particle).
+pub const CLASS57_DAMAGE_PACKET: DamagePacket = DamagePacket {
+    channels: [5, 0],
+    amounts_raw: [2000, 0],
+};
+
+/// Death-scatter debris class 37's F590/F800 packet at retail `0x004CC018`.
+pub const CLASS37_DEATH_SCATTER_DAMAGE_PACKET: DamagePacket = DamagePacket {
+    channels: [2, 0],
+    amounts_raw: [3000, 0],
+};
+
+/// Aquatic Plasma Vortex class 89's F590/F800 packet at retail `0x004CC120`.
+pub const CLASS89_VORTEX_DAMAGE_PACKET: DamagePacket = DamagePacket {
+    channels: [2, 4],
+    amounts_raw: [4500, 2000],
+};
+
 /// Green plasma class56/82's F590/F800 packet at retail `0x004CC090`.
 /// Method13 retains this distinct row through both sides of its water pair.
 pub const CLASS56_TURRET_BOLT_DAMAGE_PACKET: DamagePacket = DamagePacket {

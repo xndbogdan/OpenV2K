@@ -2,7 +2,7 @@
 
 This document owns the Type10 actors at authored spawns 55 and 56: native
 construction, Search and Attack, fire emission, and Tumble To Death. Ordinary
-Type5, Type80/126, Type55, Type81 and Type29 rows share the same owner through a row
+Type5, Type80/126, Type55, Type81 and Type29 rows, and the Hive-born Type11, share the same owner through a row
 profile (see the last sections). Shared
 task dispatch and component arithmetic remain in [ACTOR_RUNTIME.md](ACTOR_RUNTIME.md);
 damage ownership remains in [ENTITY_DAMAGE_AND_DEATH.md](ENTITY_DAMAGE_AND_DEATH.md).
@@ -410,7 +410,7 @@ ticks of a hit.
   descriptor `+08` (zero). `FUN_00404D50` returns `4BE178` if the target's
   allocation is gone (a dying target is kept), and `4BE180` when the body's
   underside (Y minus the model's `+08`) is within 200 of the surface (the
-  bilinear ground, or the waved sea under `DAT_004FECE4`), or below the
+  bilinear ground, or the waved sea under `0x004FECE4`), or below the
   target's Y. Otherwise it runs `01430`, ignores its result, and returns
   `4BE188` once the target is more than 0x300 away in X or Z. All three are
   `9C00`: `C750` returns to the approach. The record's `+1C` cue is type
@@ -424,10 +424,13 @@ ticks of a hit.
   `+40`, so a body killed mid-dive tumbles normally.
 - **Hooks.** All three styles hold `C690` at `+20/+24/+28`. Both later styles
   hold `FUN_0040CF00` at `+18`: a touched body with capability bit 0 takes a
-  checked `{1, 6000}` packet of kind 29 through `15040`. The craft's channel-1
-  threshold is 6000, so the filter leaves the player's hull untouched. The
+  checked `{1, 6000}` packet of kind 29 through `15040`. It has no player
+  test: the retail lab's attract row 7 (logical world 12) has an approaching
+  Type29 hit the attract craft the same way (caller `0040CF7B`). The craft's
+  channel-1 threshold is 6000, so the filter leaves its hull untouched. The
   dive holds `C750` at `+10`, `+14` and `+1C`, so terrain, water and static
-  contacts return it to the approach before their responses.
+  contacts return it to the approach before their responses. The port's
+  scheduler then takes the approach's new task, as after its own switch.
 
 **Run Away (class10).** Style `4C7618` runs Search's `B6C0` with a zero
 `+44`. `02080`'s target reaches `C7D0`, and style `4C7660`'s `FUN_0040B3F0`
@@ -468,3 +471,51 @@ Retail lab runs (`compare.py`, idle player after Skip to World):
   source -2), the second fall killing them. The port's mobbers reach Y -2231
   in world 24 without that response. This is the shared flyer surface lane,
   not Mobbing's code, and stays open.
+
+## Hive-born Type11 flyers
+
+No level places a Type11. Two Hives author one: world 17's Alpine Hive
+(spawn 18) in the normal session (120 s, one at most, flags 1), and world
+19's Hive (spawn 6) in the row that runs after a Main Base abort. The row
+flies model 1028 with Type5's Sub-D and G words and Type10's K/L, as Type55
+does:
+
+| Field | Type11 |
+|---|---|
+| Health | 32000 |
+| Damage thresholds | `[0, 2000, 200, 0, 0, 200, 0]` |
+| Multipliers (Q8) | `[0, 256, 256, 750, 0, 64, 0]` |
+| Accepted-hit / death sound | none |
+| Axis / `+04` | 5120 / 3 |
+| Emitter | Type55's, tolerance 7680 (method 10, sound 81) |
+| Choices | Always ×1, UnderAttack ×10 and PeopleNearby ×5, each class7 Search |
+| Alternate | class11 Tumble |
+
+- **Birth.** The child takes `09A80` from the Hive's zeroed record, as the
+  family's other Hive children do. `25680` weighs its three rules and draws
+  one word; every choice is Search, so the newborn always searches.
+- **Rule 10.** `FUN_00416590` is `164D0` with the people mask `0xC00` within
+  the live axis's strict limit, the body's `+60` relation as its attached
+  handle. Only Type11's list holds it on this owner, so the port reads it
+  only for a row that weighs it. `C690`'s reselections and a hit's
+  reselection weigh it again.
+- **Fire, death and possession** are the family's: method-10 Aim, the
+  class11 Tumble, and the flyer's Player Control
+  ([PLAYER_CRAFT.md](PLAYER_CRAFT.md)).
+
+A [Hive test](../../crates/v2k-game/src/specialized_actor_task_production/hive/tests.rs)
+checks world 17's birth, its row and its Search style, and the
+[possession tests](../../crates/v2k-game/src/possession/tests.rs) fly the
+retail lab's possessed Type11.
+
+Retail lab run (`compare.py`, idle player 7000 passes after Skip to World 17):
+
+- **Birth.** Retail's Hive births its Type11 on its 6001st visit after the
+  arrival (clock 6019), and so does the port's.
+- **Rule 10.** A hook on `00416590` read 0 for the Type11 at its birth and at
+  its twelve later reselections; the port reads false at the birth.
+- **Flight.** Both wander at about 29 units a tick. The tracks part with the
+  `25680` and wander words, as for the other ordinary flyers, so later
+  contacts are not compared.
+
+World 19's abort row is not lab-run.

@@ -186,6 +186,16 @@ impl PlayerHull {
         }
     }
 
+    /// `FUN_00420A50`'s carried-scientist repair, once per control visit:
+    /// `(dt >> 11)` raw per live carried body of the world's scientist type,
+    /// where `dt` is the whole frame in microseconds. The sum is compared
+    /// unsigned, so a total past 40000 or a negative hull snaps to 40000.
+    pub fn repair_from_carried(&mut self, elapsed_micros: u32, carried_scientists: u32) {
+        let repair = (elapsed_micros >> 11).wrapping_mul(carried_scientists);
+        let total = (self.health_raw as u32).wrapping_add(repair);
+        self.health_raw = if total > 40_000 { 40_000 } else { total as i32 };
+    }
+
     /// Apply the `42E270 ->448070 ->443440` campaign arrival override.
     ///
     /// With the old body gone, controller `+0x290` flag1 replaces health with
@@ -519,6 +529,29 @@ mod tests {
         assert_eq!(cadence.last_tick(), 122);
         assert!(!cadence.poll(HULL_LOW_WARNING_BELOW_RAW + 4_144, 10_061));
         assert_eq!(cadence.last_tick(), 122);
+    }
+
+    #[test]
+    fn carried_scientists_repair_nine_raw_each_per_twenty_ms_tick() {
+        // lab_confirmations.md §1: 20480 -> +9 per scientist, capped at
+        // 40000 (39984 -> 39993 -> 40000), a negative hull snaps to 40000.
+        let mut hull = PlayerHull::default();
+        hull.health_raw = 20_480;
+        hull.repair_from_carried(20_000, 1);
+        assert_eq!(hull.health_raw, 20_489);
+        hull.health_raw = 20_480;
+        hull.repair_from_carried(20_000, 2);
+        assert_eq!(hull.health_raw, 20_498);
+        hull.repair_from_carried(20_000, 0);
+        assert_eq!(hull.health_raw, 20_498);
+        hull.health_raw = 39_984;
+        hull.repair_from_carried(20_000, 1);
+        assert_eq!(hull.health_raw, 39_993);
+        hull.repair_from_carried(20_000, 1);
+        assert_eq!(hull.health_raw, 40_000);
+        hull.health_raw = -256;
+        hull.repair_from_carried(20_000, 1);
+        assert_eq!(hull.health_raw, 40_000);
     }
 
     #[test]

@@ -332,7 +332,12 @@ fn captured_intro2_detailed_callback_uses_constructor_basis_and_section8_extent(
 
     let mut world_fx = WorldFx::new();
     let mut infection_writes = Vec::new();
-    apply_intro2_type26_tertiary_plan(&mut world_fx, &mut infection_writes, &tertiary);
+    apply_intro2_type26_tertiary_plan(
+        &mut world_fx,
+        &mut infection_writes,
+        &tertiary,
+        v2k_game::world_fx::ParticleBirthContext::current_level(&session.cache, 0),
+    );
     assert!(infection_writes.is_empty());
     assert_eq!(
         world_fx.particle_count(),
@@ -425,7 +430,12 @@ fn captured_intro2_detailed_class5_carrier_writes_ordinary_surface_infection() {
 
     let mut world_fx = WorldFx::new();
     let mut coarse_writes = Vec::new();
-    apply_intro2_type26_tertiary_plan(&mut world_fx, &mut coarse_writes, &tertiary);
+    apply_intro2_type26_tertiary_plan(
+        &mut world_fx,
+        &mut coarse_writes,
+        &tertiary,
+        v2k_game::world_fx::ParticleBirthContext::current_level(&session.cache, 0),
+    );
     assert!(coarse_writes.is_empty());
     assert_eq!(world_fx.particle_count(), 1);
 
@@ -434,6 +444,19 @@ fn captured_intro2_detailed_class5_carrier_writes_ordinary_surface_infection() {
     // masquerade as a surface hit.
     const SURFACE_TICKS: u32 = 180;
     const FRAME_MICROS: u32 = 20_000;
+    // 44051A's word ground test lands the carrier at tick 40 in cell
+    // (194,11), which Intro2 authors infected. Clear it so E180 must write.
+    let landing = [194u8, 11];
+    session
+        .cache
+        .apply_particle_terrain_mutations(&[
+            v2k_game::world_fx::ParticleTerrainMutation::Infection {
+                cell: landing,
+                infected: false,
+                position_raw: [(194u16 * 256 + 128) as i16, 11 * 256 + 128],
+            },
+        ])
+        .expect("live Intro2 terrain");
     let mut surface_writes = Vec::new();
     for retail_tick in 1..=SURFACE_TICKS {
         let frame_writes = {
@@ -650,7 +673,12 @@ fn captured_intro2_coarse_callback_writes_direct_infection() {
 
     let mut world_fx = WorldFx::new();
     let mut infection_writes = Vec::new();
-    apply_intro2_type26_tertiary_plan(&mut world_fx, &mut infection_writes, &tertiary);
+    apply_intro2_type26_tertiary_plan(
+        &mut world_fx,
+        &mut infection_writes,
+        &tertiary,
+        v2k_game::world_fx::ParticleBirthContext::current_level(&session.cache, 0),
+    );
     assert_eq!(
         world_fx.particle_count(),
         0,

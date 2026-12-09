@@ -1,13 +1,16 @@
-//! The retained player's 20450 constructor consumes the process stream once.
+//! The world-start player body draws its Sub-G, Sub-A (20450) and behaviour
+//! words from the process stream once.
 
 use v2k_formats::{levels::LevelDescriptor, terrain::TerrainGrid};
 use v2k_game::{
     common_mover::shared_initializer_target_speed_raw,
     entity::{
         AuthoredPlayerArrival, AuthoredWorldConstruction, EntityConstructionResources,
-        EntityManager, NativeSaveWorldState,
+        EntityManager, NativeSaveWorldState, PlayerBuildMap,
     },
-    entity_collision_state::{EntityTypeRuntimeMetadata, RetailRuntimeValue},
+    entity_collision_state::{
+        EntityTypeRuntimeMetadata, RetailRuntimeValue, ACTIVE_MODEL_SLOT_HIGH_STATE_BIT,
+    },
     player::PlayerCraft,
     save::{NativeCompatibilityPreview, NativeSaveRestore},
     session::GameSession,
@@ -113,7 +116,9 @@ fn native_player_constructor_preserves_process_history_and_is_idempotent() {
                 oracle.next_shared_retail_random_u16()
             );
         }
+        oracle.next_shared_retail_random_u16(); // Sub-G
         let expected = fixture.expected_target(oracle.next_shared_retail_random_u16());
+        oracle.next_shared_retail_random_u16(); // behaviour
         let mut manager =
             EntityManager::from_authored_world(fixture.request(true), &mut fx).unwrap();
         assert_eq!(target(&manager), expected);
@@ -123,7 +128,7 @@ fn native_player_constructor_preserves_process_history_and_is_idempotent() {
         assert_eq!(
             fx.next_shared_retail_random_u16(),
             oracle.next_shared_retail_random_u16(),
-            "exactly one 20450 draw, with no replay on binding"
+            "the body's three words, with no replay on binding"
         );
         let physics = v2k_game::hover::HoverPhysicsConfig::from_record(
             fixture.session.cache.global_entity_type(46).unwrap(),
@@ -162,6 +167,7 @@ fn player_draw_precedes_real_marker_helpers_and_authored_actor_constructors() {
             oracle.next_shared_retail_random_u16()
         );
     }
+    oracle.next_shared_retail_random_u16(); // Sub-G
     let expected = fixture.expected_target(oracle.next_shared_retail_random_u16());
     let extent = |id| {
         fixture
@@ -204,7 +210,9 @@ fn native_save_keeps_restored_pose_but_constructs_a_fresh_process_owned_target()
             oracle.next_shared_retail_random_u16()
         );
     }
+    oracle.next_shared_retail_random_u16(); // Sub-G
     let expected = fixture.expected_target(oracle.next_shared_retail_random_u16());
+    oracle.next_shared_retail_random_u16(); // behaviour
     let mut manager = EntityManager::from_authored_world(
         fixture
             .request(false)
@@ -246,6 +254,7 @@ fn portable_reconstruction_requires_explicit_completion_from_the_current_stream(
         [1_000, -500, 2_000],
         0x4000,
         Some(&fixture.terrain),
+        None,
     );
     let RetailRuntimeValue::Known(Some(runtime)) =
         manager.player().unwrap().sub_a_propulsion_runtime
@@ -268,4 +277,46 @@ fn portable_reconstruction_requires_explicit_completion_from_the_current_stream(
         fx.next_shared_retail_random_u16(),
         oracle.next_shared_retail_random_u16()
     );
+}
+
+/// 451AF0 builds the player before 42E570 swaps the map slot, so 104B0 reads
+/// the outgoing world's cell at the controller's pose (lab `g128-skip18-zone`:
+/// slot 0 still holds Level 1's map when world 18's player is built). 451C00
+/// re-classifies the surface later; the cell's terrain-type bit stays.
+#[v2k_test_support::retail_test]
+fn world_load_player_takes_its_terrain_type_bit_from_the_outgoing_map() {
+    let fixture = Fixture::new();
+    let pose = [5_000, -500, 6_000];
+    let mut outgoing = fixture.terrain.clone();
+    outgoing.cells[(pose[0] as usize >> 8) * 256 + (pose[2] as usize >> 8)].terrain_type = 0x10;
+    let mut arriving = fixture.terrain.clone();
+    // The destination's own cell under the arrival is never read.
+    arriving.cells[(1_000 >> 8) * 256 + (2_000 >> 8)].terrain_type = 0x10;
+    let bit = |map: Option<(&TerrainGrid, bool)>| {
+        let mut request = fixture.request(true);
+        request.resources = EntityConstructionResources::new(
+            Some(&arriving),
+            fixture.session.cache.terrain_objects(),
+        );
+        let request = request
+            .with_exit_marker_bits(0)
+            .with_player_build_map(PlayerBuildMap {
+                map,
+                controller_position_raw: pose,
+                network_entry: false,
+            });
+        let manager = EntityManager::from_authored_world(request, &mut WorldFx::new()).unwrap();
+        manager
+            .player()
+            .unwrap()
+            .collision
+            .state_flags_at_0x08
+            .masked(ACTIVE_MODEL_SLOT_HIGH_STATE_BIT)
+    };
+    assert_eq!(
+        bit(Some((&outgoing, true))),
+        RetailRuntimeValue::Known(ACTIVE_MODEL_SLOT_HIGH_STATE_BIT)
+    );
+    // After the frontend the slot is empty.
+    assert_eq!(bit(None), RetailRuntimeValue::Known(0));
 }

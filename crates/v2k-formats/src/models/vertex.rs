@@ -212,6 +212,19 @@ pub trait ModelVertexResolver {
         None
     }
 
+    /// The same leaf reached after a 0x10 publish: a plain record is then
+    /// transformed by the published mount, not the node's body basis.
+    fn resolve_published_view_point(&self, slot: u16, vars: &AnimVars) -> Option<[i32; 3]> {
+        self.resolve_native_view_point(slot, vars)
+    }
+
+    /// The camera's right, up and forward axes in this node's raw-local frame:
+    /// what the mount reset (0x0F, view identity) means to the float geometry.
+    /// Without a camera the node's own axes stand.
+    fn view_axes_raw(&self) -> [[f64; 3]; 3] {
+        [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+    }
+
     /// Evaluate spatial arithmetic from the canonical walker's completed VIEW
     /// caches. Local coordinates are retained separately for intrinsic consumers.
     fn resolve_native_spatial_point(
@@ -268,6 +281,9 @@ pub(super) struct SlotResolver<'a> {
     pub(super) busy: FxHashSet<u16>,
     /// False for the geometry pass after the command walk (see tf3).
     pub(super) command_visit: bool,
+    /// The mount published by 0x10 (retail `ctx+0x18`), as local axis vectors.
+    /// Plain slots first evaluated after it use it; cached slots keep theirs.
+    pub(super) published: Option<[[f64; 3]; 3]>,
 }
 
 impl<'a> SlotResolver<'a> {
@@ -289,6 +305,16 @@ impl<'a> SlotResolver<'a> {
             cache: FxHashMap::with_capacity_and_hasher(records.len(), rustc_hash::FxBuildHasher),
             busy: FxHashSet::default(),
             command_visit: true,
+            published: None,
+        }
+    }
+
+    fn mounted(&self, point: [f64; 3]) -> [f64; 3] {
+        match self.published {
+            Some(axes) => std::array::from_fn(|component| {
+                (0..3).map(|axis| point[axis] * axes[axis][component]).sum()
+            }),
+            None => point,
         }
     }
 
@@ -324,9 +350,13 @@ impl<'a> SlotResolver<'a> {
         self.busy.remove(&slot);
         let v = v.map(|mut value| {
             if value.native_view_point.is_none() && matches!(r[0], 0 | 4 | 14) {
-                value.native_view_point = self
-                    .vertex_resolver
-                    .and_then(|owner| owner.resolve_native_view_point(slot, self.vars));
+                value.native_view_point = self.vertex_resolver.and_then(|owner| {
+                    if self.published.is_some() {
+                        owner.resolve_published_view_point(slot, self.vars)
+                    } else {
+                        owner.resolve_native_view_point(slot, self.vars)
+                    }
+                });
             }
             value
         });
@@ -466,13 +496,15 @@ impl<'a> SlotResolver<'a> {
             match tf {
                 // Plain vertex; mirror slot negates X (far FUN_0046D9F0, near
                 // FUN_0046D7E0, transform-only FUN_0046D610).
-                0 => Some([
+                0 => Some(self.mounted([
                     if odd != 0 { -(a as f64) } else { a as f64 },
                     b as f64,
                     c as f64,
-                ]),
+                ])),
                 // Plain vertex; mirror slot pinned to the symmetry plane (X=0).
-                4 => Some([if odd != 0 { 0.0 } else { a as f64 }, b as f64, c as f64]),
+                4 => {
+                    Some(self.mounted([if odd != 0 { 0.0 } else { a as f64 }, b as f64, c as f64]))
+                }
                 // 46DC00 preserves source 0x40 rejection for screen midpoints.
                 // The XYZ midpoint remains the existing diagnostic proxy; actual
                 // screen coordinates/min depth use ModelVertexProjection.

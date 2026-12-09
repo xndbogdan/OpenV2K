@@ -114,14 +114,17 @@ fn unresolved_fourth_corner_drops_both_quad_halves_and_keeps_following_face() {
 }
 
 #[test]
-fn surviving_degenerate_quad_half_retains_all_authored_corner_references() {
-    for (slots, expected) in [([0, 0, 2, 4], [0, 0, 1, 2]), ([0, 2, 4, 4], [0, 1, 2, 2])] {
+fn a_quad_with_a_repeated_slot_keeps_both_halves_and_all_corner_references() {
+    for (slots, expected, halves) in [
+        ([0, 0, 2, 4], [0, 0, 1, 2], [[0, 0, 1], [0, 1, 2]]),
+        ([0, 2, 4, 4], [0, 1, 2, 2], [[0, 1, 2], [0, 2, 2]]),
+    ] {
         let mut words = vec![0x04, 7, 0];
         words.extend(slots);
         words.push(0);
         let entry = parse_entry(&CORNERS, &words);
-        assert_eq!(entry.triangles, [[0, 1, 2]]);
-        assert_eq!(entry.face_vertices, [ModelFaceVertices::Quad(expected)]);
+        assert_eq!(entry.triangles, halves);
+        assert_eq!(entry.face_vertices, [ModelFaceVertices::Quad(expected); 2]);
         assert_eq!(entry.face_vertices[0].indices(), expected);
     }
 }

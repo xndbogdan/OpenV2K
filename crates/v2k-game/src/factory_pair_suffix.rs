@@ -32,9 +32,7 @@ use crate::descriptor_contact::{
 };
 use crate::entity::{Entity, EntityManager};
 use crate::entity_behavior::PairContactCallbackPolicy;
-use crate::entity_collision_state::{
-    PairComponentContactPolicy, PairOrientationPolicy, RetailRuntimeValue,
-};
+use crate::entity_collision_state::{PairComponentContactPolicy, RetailRuntimeValue};
 use crate::wander_near_location::WanderNearPrivateState;
 
 const LEVEL_ONE_FACTORY_ENTITY_TYPE: u32 = 66;
@@ -87,7 +85,6 @@ pub enum FactoryPairSuffixUnresolved {
     CandidateComponentUnavailable { scientist_id: u32 },
     CandidateComponentMismatch { scientist_id: u32 },
     OrientationUnavailable { scientist_id: u32 },
-    OrientationMismatch { scientist_id: u32 },
     ScientistMetadataUnavailable,
     SubAUnavailable { scientist_id: u32 },
     PrimaryTaskUnavailable { scientist_id: u32 },
@@ -208,7 +205,7 @@ pub fn plan_factory_pair_suffix(
     let pose = scientist_pose(scientist, scientist_id)?;
     let [heading_raw, _, roll_raw] = pose.rotation;
 
-    let private_state = go_to_job_private_state(scientist, scientist_id)?;
+    let private_state = worker_private_state(scientist, scientist_id)?;
     let sub_a = match scientist.sub_a_propulsion_runtime {
         RetailRuntimeValue::Known(Some(runtime)) => runtime,
         RetailRuntimeValue::Known(None) | RetailRuntimeValue::Unresolved => {
@@ -392,8 +389,7 @@ pub(crate) fn validate_factory_pair_suffix_plan(
         || FactoryScientistRuntime::from_entity(scientist) != Some(plan.expected_scientist_runtime)
         || scientist.actor_tasks.task_in_slot(ActorTaskSlot::Primary)
             != Some(plan.expected_scientist_primary)
-        || go_to_job_private_state(scientist, plan.scientist_id)
-            != Ok(plan.expected_scientist_private)
+        || worker_private_state(scientist, plan.scientist_id) != Ok(plan.expected_scientist_private)
         || scientist.current_behavior_context != plan.expected_scientist_behavior
         || scientist_pose(scientist, plan.scientist_id) != Ok(plan.expected_pose)
         || scientist.position_raw() != plan.expected_scientist_position_raw
@@ -465,60 +461,32 @@ fn validate_scientist_component_slots(
     }
 }
 
+/// `FUN_00402DA0` asks `FUN_0041E930`, which reads the stored forward row,
+/// whichever graph built the scientist.
 fn scientist_pose(
     scientist: &Entity,
     scientist_id: u32,
 ) -> Result<ScientistPose, FactoryPairSuffixUnresolved> {
-    if scientist.entity_type == 7
-        || scientist
-            .intro2_type8_runtime
-            .is_some_and(|runtime| runtime.is_native_construction())
-    {
-        let RetailRuntimeValue::Known(basis) = scientist.physical_body_basis_q31() else {
-            return Err(FactoryPairSuffixUnresolved::OrientationUnavailable { scientist_id });
-        };
-        return Ok(ScientistPose {
-            rotation: scientist
-                .rotation_heading_pitch_roll_raw()
-                .map(|angle| angle as u16),
-            basis,
-        });
-    }
-    // Captured/legacy Type8 adapters still require their authored pose proof.
-    let (heading, pitch, roll) = validate_scientist_orientation(scientist, scientist_id)?;
+    let RetailRuntimeValue::Known(basis) =
+        crate::player_active_contact::entity_pair_basis(scientist)
+    else {
+        return Err(FactoryPairSuffixUnresolved::OrientationUnavailable { scientist_id });
+    };
     Ok(ScientistPose {
-        rotation: [heading, pitch, roll],
-        basis: Type9BodyBasis::from_angle_words(heading as i16, pitch as i16, roll as i16),
+        rotation: scientist
+            .rotation_heading_pitch_roll_raw()
+            .map(|angle| angle as u16),
+        basis,
     })
 }
 
-fn validate_scientist_orientation(
-    scientist: &Entity,
-    scientist_id: u32,
-) -> Result<(u16, u16, u16), FactoryPairSuffixUnresolved> {
-    let PairOrientationPolicy::LiveHeadingWithAuthoredPitchRoll {
-        pitch_raw,
-        roll_raw,
-    } = match scientist.collision.pair_callbacks.orientation_policy {
-        RetailRuntimeValue::Known(policy) => policy,
-        RetailRuntimeValue::Unresolved => {
-            return Err(FactoryPairSuffixUnresolved::OrientationUnavailable { scientist_id });
-        }
-    };
-    let rotation = scientist.rotation_heading_pitch_roll_raw();
-    let actual_pitch_roll_raw = [rotation[1] as u16, rotation[2] as u16];
-    if actual_pitch_roll_raw != [pitch_raw, roll_raw] {
-        return Err(FactoryPairSuffixUnresolved::OrientationMismatch { scientist_id });
-    }
-    Ok((scientist.heading_raw(), pitch_raw, roll_raw))
-}
-
-fn go_to_job_private_state(
+pub(crate) fn worker_private_state(
     scientist: &Entity,
     scientist_id: u32,
 ) -> Result<WanderNearPrivateState, FactoryPairSuffixUnresolved> {
     match scientist.actor_task_state(ActorTaskSlot::Primary) {
         Some(ActorTaskRuntime::GoToJob(state)) => Ok(state.private_state()),
+        Some(ActorTaskRuntime::OrdinaryType9Wander(state)) => Ok(state.private_state()),
         _ => Err(FactoryPairSuffixUnresolved::PrimaryTaskUnavailable { scientist_id }),
     }
 }

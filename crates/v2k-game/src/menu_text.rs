@@ -58,6 +58,11 @@ pub struct MenuFont {
 }
 
 impl MenuFont {
+    /// Whether the font has `c` itself, not just its stand-in.
+    pub fn has_glyph(&self, c: char) -> bool {
+        self.glyphs.get(c as usize).is_some_and(Option::is_some)
+    }
+
     pub fn glyph(&self, c: char) -> Option<&Glyph> {
         let idx = c as usize;
         let g = if idx < self.glyphs.len() {
@@ -66,6 +71,31 @@ impl MenuFont {
             None
         };
         g.or_else(|| self.glyphs.get(self.fallback).and_then(|f| f.as_ref()))
+    }
+
+    /// `FUN_00470AE0`'s word wrap (`FUN_00470D00`) into `width` pixels: a word moves down
+    /// once the pen after it, its last kern included, passes the edge. Every
+    /// space counts.
+    pub fn wrap(&self, text: &str, width: i32) -> Vec<String> {
+        let pen = |line: &str| -> i32 {
+            line.chars()
+                .filter_map(|c| self.glyph(c))
+                .map(|glyph| glyph.advance_raw + glyph.kern_raw)
+                .sum()
+        };
+        let mut lines = Vec::new();
+        let mut words = text.split(' ');
+        let mut line = words.next().unwrap_or_default().to_string();
+        for word in words {
+            let candidate = format!("{line} {word}");
+            if pen(&candidate) > width * self.pen_scale {
+                lines.push(std::mem::replace(&mut line, word.to_string()));
+            } else {
+                line = candidate;
+            }
+        }
+        lines.push(line);
+        lines
     }
 
     /// Width of `text` in asset-space pixels.
@@ -98,30 +128,6 @@ impl MenuFont {
             }
         }
         (width / self.pen_scale) as f32
-    }
-
-    /// Largest distance from a glyph baseline to its top edge. This lets the
-    /// scrolling menu clip at the first row's actual visible top instead of
-    /// exposing a whole overscan row over the 3D panel frame.
-    pub fn max_ascent(&self) -> f32 {
-        self.glyphs
-            .iter()
-            .flatten()
-            .filter(|glyph| glyph.height != 0)
-            .map(|glyph| glyph.height as f32 - glyph.yoff - 1.0)
-            .fold(0.0, f32::max)
-    }
-
-    /// Largest distance from the baseline to a glyph quad's lower edge.
-    /// Together with [`Self::max_ascent`], this defines a symmetric list
-    /// scissor without exposing either overscan row through the panel frame.
-    pub fn max_descent(&self) -> f32 {
-        self.glyphs
-            .iter()
-            .flatten()
-            .filter(|glyph| glyph.height != 0)
-            .map(|glyph| glyph.yoff + 1.0)
-            .fold(0.0, f32::max)
     }
 }
 
@@ -420,28 +426,6 @@ mod tests {
     }
 
     #[test]
-    fn max_ascent_uses_baseline_metrics() {
-        let mut glyphs = Vec::new();
-        glyphs.resize_with(256, || None);
-        let mut a = glyph(5.0, 0.0);
-        a.height = 10;
-        a.yoff = 2.0;
-        glyphs[b'A' as usize] = Some(a);
-        assert_eq!(test_font(glyphs).max_ascent(), 7.0);
-    }
-
-    #[test]
-    fn max_descent_uses_baseline_metrics() {
-        let mut glyphs = Vec::new();
-        glyphs.resize_with(256, || None);
-        let mut a = glyph(5.0, 0.0);
-        a.height = 10;
-        a.yoff = 2.0;
-        glyphs[b'A' as usize] = Some(a);
-        assert_eq!(test_font(glyphs).max_descent(), 3.0);
-    }
-
-    #[test]
     fn bar_string_shapes() {
         assert_eq!(
             bar_string(0, 4).chars().collect::<Vec<_>>(),
@@ -470,5 +454,41 @@ mod tests {
                 GLYPH_BAR_FILLED
             ]
         );
+    }
+}
+
+#[cfg(test)]
+mod wrap_tests {
+    use super::*;
+
+    /// Every character is 8 px of advance and 2 px of kern.
+    fn font() -> MenuFont {
+        let glyph = || Glyph {
+            rgba: Vec::new(),
+            width: 0,
+            height: 0,
+            advance: 8.0,
+            kern: 2.0,
+            advance_raw: 800,
+            kern_raw: 200,
+            xoff: 0.0,
+            yoff: 0.0,
+        };
+        MenuFont {
+            glyphs: (0..128).map(|_| Some(glyph())).collect(),
+            fallback: 0,
+            line_step: 10.0,
+            pen_scale: 100,
+        }
+    }
+
+    #[test]
+    fn a_word_wraps_once_the_pen_with_its_last_kern_passes_the_edge() {
+        // "ab cd" ends its pen at 50 px, though it draws only 48 px wide.
+        assert_eq!(font().wrap("ab cd", 50), ["ab cd"]);
+        assert_eq!(font().wrap("ab cd", 49), ["ab", "cd"]);
+        // The first word never moves; a doubled space's second one goes with
+        // the next line.
+        assert_eq!(font().wrap("abcdef  g", 30), ["abcdef", " g"]);
     }
 }

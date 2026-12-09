@@ -7,6 +7,7 @@ fn context(terrain: &TerrainGrid, selector: u8) -> TerrainCollisionContext<'_> {
         terrain_objects: None,
         ground_response_selectors: [selector; 8],
         water_response_selectors: [selector; 8],
+        waves_enabled: true,
     }
 }
 
@@ -180,8 +181,9 @@ fn class50_selector_six_precedes_suppression_and_uses_signed_division() {
                 assert_eq!(fx.direction_cursor, if suppressed { 0 } else { 8 });
                 for child in carriers(&fx) {
                     assert_eq!(
-                        child.owner_id, None,
-                        "default current global is unresolved sentinel"
+                        child.owner_id,
+                        Some(0),
+                        "default current global is the null handle"
                     );
                     assert_eq!(child.source_entity_type_at_birth, Some(0));
                 }
@@ -384,6 +386,7 @@ impl ParticleTraversalHost for InfectionHost {
         &mut self,
         _: &mut WorldFx,
         mutations: &[ParticleTerrainMutation],
+        _: u32,
     ) -> ParticleTerrainPublication {
         for &write in mutations {
             let [x, z] = write.cell();

@@ -88,12 +88,12 @@ impl Evaluators {
     }
 }
 
-pub(super) enum ReselectionEntry {
+pub(crate) enum ReselectionEntry {
     TaskResult,
     DirectCallback,
 }
 
-pub(super) fn reselect(
+pub(crate) fn reselect(
     manager: &mut EntityManager,
     id: u32,
     world_fx: &mut WorldFx,

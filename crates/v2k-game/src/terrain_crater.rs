@@ -79,6 +79,7 @@ pub(crate) fn apply_world_terrain_crater(
     world_fx: &mut WorldFx,
     static_damage: &mut StaticDamageScheduler,
     request: TerrainCraterRequest,
+    retail_tick: u32,
 ) -> Result<TerrainCraterReport, WorldTerrainCraterFailure> {
     let missing = |phase| WorldTerrainCraterFailure {
         phase,
@@ -103,6 +104,8 @@ pub(crate) fn apply_world_terrain_crater(
                 .map(|model| (id, model.radius))
         })
         .collect();
+    // The level's rules for the listener's burst births, also behind the borrow.
+    let level = resources.level().and_then(|level| level.level.clone());
     let report = apply_terrain_crater_with_burn_listener(
         resources
             .level_terrain_mut()
@@ -117,6 +120,8 @@ pub(crate) fn apply_world_terrain_crater(
                 &objects,
                 |id| extents.get(&id).copied(),
                 world_fx,
+                level.as_ref(),
+                retail_tick,
             )
         },
     )

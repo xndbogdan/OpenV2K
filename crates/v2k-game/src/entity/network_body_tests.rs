@@ -45,17 +45,108 @@ fn a_sync_record_moves_the_body_and_its_velocity_carries_it_on() {
             model_variables: vec![1, 2, 3],
             ..BodySync::default()
         },
-        None,
+        &|_| None,
     );
     let body = em.network_entity(id).unwrap();
     assert_eq!(body.position_raw(), [256, 512, -256]);
     assert_eq!(body.network_body().unwrap().model_variables, vec![1, 2, 3]);
-    // 20 ms: (20000 >> 5) * 3200 >> 15 = 61.
-    assert!(em.advance_network_bodies(20_000).is_empty());
+    let mut fx = WorldFx::new();
+    // Without state bit 0x40000 it stays.
+    assert!(em
+        .advance_network_bodies(
+            20_000,
+            &mut fx,
+            None,
+            crate::world_fx::ParticleBirthContext::DRY
+        )
+        .is_empty());
     assert_eq!(
         em.network_entity(id).unwrap().position_raw(),
-        [317, 512, -256]
+        [256, 512, -256]
     );
+    detailed_and_moving(&mut em, id);
+    // 20 ms: (20000 >> 5) * 3200 >> 15 = 61.
+    assert!(em
+        .advance_network_bodies(
+            20_000,
+            &mut fx,
+            None,
+            crate::world_fx::ParticleBirthContext::DRY
+        )
+        .is_empty());
+    let body = em.network_entity(id).unwrap();
+    assert_eq!(body.position_raw(), [317, 512, -256]);
+    assert_eq!(
+        body.collision.state_flags_at_0x08.masked(0x20),
+        RetailRuntimeValue::Known(0x20)
+    );
+}
+
+/// Motion on, and no random scheduler waits.
+fn detailed_and_moving(em: &mut EntityManager, id: u32) {
+    em.entity_mut(id)
+        .unwrap()
+        .collision
+        .state_flags_at_0x08
+        .overwrite(0x0204_0000, 0x0204_0000);
+}
+
+/// The bit-31 branch tests `+84` on every visit, until a newer record.
+#[test]
+fn a_change_word_smokes_each_visit_until_replaced() {
+    let mut em = manager();
+    let id = em
+        .append_network_body(REMOTE_CRAFT_TYPE, None, None)
+        .unwrap()
+        .id();
+    detailed_and_moving(&mut em, id);
+    let record = |resend, extras| BodySync {
+        flags: 0x2 | 0x4,
+        resend,
+        extras,
+        ..BodySync::default()
+    };
+    let mut fx = WorldFx::new();
+    em.apply_network_sync(id, &record(1, CHANGE_PLUME), &|_| None);
+    em.advance_network_bodies(
+        20_000,
+        &mut fx,
+        None,
+        crate::world_fx::ParticleBirthContext::DRY,
+    );
+    em.advance_network_bodies(
+        20_000,
+        &mut fx,
+        None,
+        crate::world_fx::ParticleBirthContext::DRY,
+    );
+    assert_eq!(fx.particle_count(), 2);
+    em.apply_network_sync(id, &record(2, 0), &|_| None);
+    em.advance_network_bodies(
+        20_000,
+        &mut fx,
+        None,
+        crate::world_fx::ParticleBirthContext::DRY,
+    );
+    assert_eq!(fx.particle_count(), 2);
+    // 20 ms of a 0x10 word: one class-31 particle a visit.
+    em.apply_network_sync(id, &record(3, CHANGE_SMOKE_TRAIL), &|_| None);
+    em.advance_network_bodies(
+        20_000,
+        &mut fx,
+        None,
+        crate::world_fx::ParticleBirthContext::DRY,
+    );
+    assert_eq!(fx.particle_count(), 3);
+    // Code 0x28 is a class the copy may not birth: its owner sends them.
+    em.apply_network_sync(id, &record(4, CHANGE_WAKE_TRAIL), &|_| None);
+    em.advance_network_bodies(
+        20_000,
+        &mut fx,
+        None,
+        crate::world_fx::ParticleBirthContext::DRY,
+    );
+    assert_eq!(fx.particle_count(), 3);
 }
 
 #[test]
@@ -65,8 +156,28 @@ fn a_silent_body_lapses_and_is_removed() {
         .append_network_body(REMOTE_CRAFT_TYPE, None, None)
         .unwrap()
         .id();
-    assert!(em.advance_network_bodies(REMOTE_TIMEOUT_US - 1).is_empty());
-    assert_eq!(em.advance_network_bodies(1), vec![id]);
+    detailed_and_moving(&mut em, id);
+    let mut fx = WorldFx::new();
+    // The timeout runs by the scheduler's step, 125 ms at most a visit.
+    for _ in 1..REMOTE_TIMEOUT_US / 125_000 {
+        assert!(em
+            .advance_network_bodies(
+                125_000,
+                &mut fx,
+                None,
+                crate::world_fx::ParticleBirthContext::DRY
+            )
+            .is_empty());
+    }
+    assert_eq!(
+        em.advance_network_bodies(
+            125_000,
+            &mut fx,
+            None,
+            crate::world_fx::ParticleBirthContext::DRY
+        ),
+        vec![id]
+    );
     assert!(em.remove_network_body(id));
     assert!(em.network_entity(id).is_none());
 }
@@ -84,6 +195,19 @@ fn the_basis_rows_survive_the_round_trip() {
             assert!((a[axis] - b[axis]).abs() < 1 << 21, "{a:?} vs {b:?}");
         }
     }
+}
+
+/// A full-scale word saturates before the row is normalized: `-0x1000`
+/// would otherwise widen to `i32::MIN`, which `FUN_00457960` cannot take.
+#[test]
+fn a_full_scale_row_word_saturates() {
+    let basis = basis_from_rows([-0x1000, 0, 0, 0, 0, 0x1000]);
+    assert_eq!(
+        basis.forward,
+        normalize_retail_vector_q31([-i32::MAX, 0, 0])
+    );
+    assert_eq!(basis.lateral, normalize_retail_vector_q31([0, 0, i32::MAX]));
+    assert!(basis.forward[0] < -0x7FF0_0000 && basis.up[1] > 0x7FF0_0000);
 }
 
 /// A player (type 46) with two cargo slots, the first drawn in place (its
@@ -132,7 +256,7 @@ fn a_peer_body_attached_to_a_player_that_does_not_carry_it_is_dropped_by_kind_15
     let (mut em, player, cargo) = cargo_manager();
     // No position of its own: it takes the player's, and the player's X and
     // Z go back to its owner.
-    let repair = em.apply_network_sync(cargo, &sync(0x1000 | 0x800), Some(player));
+    let repair = em.apply_network_sync(cargo, &sync(0x1000 | 0x800), &|_| Some(player));
     assert_eq!(
         repair,
         Some(NetworkRelationRepair::Dropped {
@@ -149,7 +273,7 @@ fn a_peer_body_attached_to_a_player_that_does_not_carry_it_is_dropped_by_kind_15
         .append(cargo)
         .unwrap();
     assert_eq!(
-        em.apply_network_sync(cargo, &sync(0x1000 | 0x820), Some(player)),
+        em.apply_network_sync(cargo, &sync(0x1000 | 0x820), &|_| Some(player)),
         None
     );
     assert_eq!(
@@ -166,7 +290,7 @@ fn a_carried_peer_body_its_owner_released_is_hidden_and_asked_for_again() {
         .append(cargo)
         .unwrap();
     em.entity_mut(cargo).unwrap().attached_to = Some(player);
-    assert_eq!(em.apply_network_sync(cargo, &sync(0x820), None), None);
+    assert_eq!(em.apply_network_sync(cargo, &sync(0x820), &|_| None), None);
     let body = em.network_entity(cargo).unwrap();
     assert_eq!(body.attached_to, None);
     assert_eq!(
@@ -243,6 +367,28 @@ fn cargo_rows_compact_and_the_next_peer_body_takes_the_freed_slot() {
         em.player_sub_j_runtime().unwrap().ordered_entity_ids(),
         &[other]
     );
+}
+
+#[test]
+fn a_local_cargo_row_goes_once_a_peer_carries_the_body() {
+    let (mut em, player, peer) = cargo_manager();
+    let own = em.append_network_body(68, None, None).unwrap().id();
+    em.entity_mut(own).unwrap().network_body = None;
+    em.player_sub_j_runtime_mut().unwrap().append(own).unwrap();
+    em.entity_mut(own).unwrap().attached_to = Some(player);
+    assert!(em.network_player_cargo_rows().is_empty());
+    assert_eq!(
+        em.player_sub_j_runtime().unwrap().ordered_entity_ids(),
+        &[own]
+    );
+    // A peer's kind 13 gave it to the peer's body.
+    em.entity_mut(own).unwrap().attached_to = Some(peer);
+    assert!(em.network_player_cargo_rows().is_empty());
+    assert!(em
+        .player_sub_j_runtime()
+        .unwrap()
+        .ordered_entity_ids()
+        .is_empty());
 }
 
 #[test]
@@ -347,6 +493,7 @@ fn peer_craft(
                 terrain: session.cache.terrain().unwrap(),
                 terrain_objects: session.cache.terrain_objects(),
                 model_extent_raw: Some(&|id| session.cache.global_model(id).map(|m| m.radius)),
+                resources: &session.cache,
                 world_fx: fx,
                 retail_tick: 0,
             }),
@@ -378,6 +525,16 @@ fn a_peers_craft_is_built_by_its_constructor() {
     let expected = fx.fork_for_main_base_abort_transaction();
     let id = peer_craft(&session, &mut manager, &mut fx);
     assert_eq!(fx.next_shared_retail_random_u16(), advanced(expected, 4));
+    // The bit-31 branch moves it by the replicated velocity.
+    assert_eq!(
+        manager
+            .network_entity(id)
+            .unwrap()
+            .collision
+            .state_flags_at_0x08
+            .masked(0x0804_0000),
+        RetailRuntimeValue::Known(0x0004_0000)
+    );
     let craft = manager.network_entity(id).unwrap();
     assert_eq!(craft.entity_type, REMOTE_CRAFT_TYPE);
     assert!(craft.is_network_remote());
@@ -580,9 +737,17 @@ fn a_hit_on_a_peers_non_flyer_copy_jolts_and_sends_kind_10_then_kind_9() {
 
 /// Arena 1 (world 13) as a client builds it: no authored bodies.
 fn client_arena_one(fx: &mut WorldFx) -> (crate::session::GameSession, EntityManager) {
+    client_arena(13, fx)
+}
+
+pub(crate) fn client_arena(
+    world: u16,
+    fx: &mut WorldFx,
+) -> (crate::session::GameSession, EntityManager) {
     let mut session = crate::session::GameSession::init(&v2k_test_support::retail_dir()).unwrap();
     session.load_auxiliary_ovl(3, 1).unwrap();
-    session.load_level_by_id(25, 1).unwrap();
+    let overlay = world + crate::network::arena::OVERLAY_OFFSET;
+    session.load_level_by_id(overlay.into(), 1).unwrap();
     let metadata: Vec<_> = (0..session.cache.global_entity_model_table().len())
         .map(|id| {
             EntityTypeRuntimeMetadata::from_section12(session.cache.global_entity_type(id).unwrap())
@@ -593,7 +758,7 @@ fn client_arena_one(fx: &mut WorldFx) -> (crate::session::GameSession, EntityMan
     let manager = EntityManager::from_authored_world(
         AuthoredWorldConstruction {
             level: &level,
-            logical_world_index: 13,
+            logical_world_index: world.into(),
             type_metadata: &metadata,
             resources: EntityConstructionResources {
                 terrain: session.cache.terrain(),
@@ -636,6 +801,7 @@ fn peer_copy(
                 terrain: session.cache.terrain().unwrap(),
                 terrain_objects: session.cache.terrain_objects(),
                 model_extent_raw: Some(&|id| session.cache.global_model(id).map(|m| m.radius)),
+                resources: &session.cache,
                 world_fx: fx,
                 retail_tick: 0,
             }),
@@ -645,15 +811,14 @@ fn peer_copy(
 
 /// `FUN_00417680`'s birth is `FUN_00438080` with a record that holds only
 /// the handle, the type and the position: the constructor `FUN_0042E440`
-/// runs for an authored record. Every arena-1 type the port builds by its
-/// constructor is built so (state bit 31 from `FUN_004104B0`, its own
-/// components and behavior); the Hive and the Main Base stay held.
+/// runs for an authored record. Every type a host sends is built so (state
+/// bit 31 from `FUN_004104B0`, its own components and behavior).
 #[v2k_test_support::retail_test]
 fn a_peers_copies_are_built_from_a_zeroed_record() {
     let mut fx = WorldFx::new();
     let (session, mut manager) = client_arena_one(&mut fx);
     for entity_type in [
-        8, 9, 15, 39, 61, 66, 68, 71, 79, 82, 90, 91, 102, 103, 116, 126, 128,
+        8, 9, 15, 39, 60, 61, 66, 67, 68, 71, 79, 82, 90, 91, 102, 103, 111, 116, 126, 128,
     ] {
         let mut before = fx.fork_for_main_base_abort_transaction();
         let birth = peer_copy(&session, &mut manager, &mut fx, entity_type);
@@ -667,7 +832,10 @@ fn a_peers_copies_are_built_from_a_zeroed_record() {
             copy.collision.state_flags_at_0x08.masked(REMOTE_STATE_BIT),
             RetailRuntimeValue::Known(REMOTE_STATE_BIT)
         );
-        assert!(copy.authored_spawn_index >= Some(PEER_COPY_RECORD_INDEX));
+        // A ring and a gate are never built from a record, so they carry none.
+        if !matches!(entity_type, 60 | 111) {
+            assert!(copy.authored_spawn_index >= Some(PEER_COPY_RECORD_INDEX));
+        }
         assert!(
             copy.current_behavior_context != RetailRuntimeValue::Unresolved,
             "Type{entity_type} behavior"
@@ -680,11 +848,15 @@ fn a_peers_copies_are_built_from_a_zeroed_record() {
             "Type{entity_type} draws"
         );
     }
-    let hive = peer_copy(&session, &mut manager, &mut fx, 67);
-    assert!(
-        matches!(&hive, PeerBirth::Hollow { reason, .. } if reason == "its constructor is not ported"),
-        "{hive:?}"
-    );
+    // No animation data: no emitter. The ring is the body's own model and no
+    // cleanup holds the gate.
+    let hive = manager
+        .iter_all()
+        .find(|entity| entity.entity_type == 67 && entity.is_network_remote())
+        .unwrap();
+    assert!(hive.authored_radial_emitter.is_none());
+    assert!(fx.exploding_rings().is_empty());
+    assert!(manager.pending_actor_deferred_destroy_ids().is_empty());
 }
 
 /// A hollow copy carries retail's zeroed null-template Sub-M instead of
@@ -695,9 +867,12 @@ fn a_peers_copies_are_built_from_a_zeroed_record() {
 fn a_hollow_copy_does_not_poison_a_worker_copy() {
     let mut fx = WorldFx::new();
     let (session, mut manager) = client_arena_one(&mut fx);
+    // A record without its position cannot be built and stays hollow.
     for entity_type in [60, 67] {
-        let PeerBirth::Hollow { id, .. } = peer_copy(&session, &mut manager, &mut fx, entity_type)
-        else {
+        let birth = manager
+            .append_network_body(entity_type, None, None)
+            .unwrap();
+        let PeerBirth::Hollow { id, .. } = birth else {
             panic!("Type{entity_type} stays hollow");
         };
         let copy = manager.network_entity(id).unwrap();
@@ -790,6 +965,30 @@ fn a_peers_factory_copy_takes_the_null_template() {
         Some((0x1F, 0))
     );
     assert_eq!(production.secondary_voice, None);
+
+    // The owner's loop flags raise the copy's silent loop, which then plays.
+    let sync = BodySync {
+        flags: 2,
+        extras: 4,
+        sequence: 1,
+        ..BodySync::default()
+    };
+    manager.apply_network_sync(id, &sync, &|_| None);
+    let copy = manager.network_entity(id).unwrap();
+    assert_eq!(copy.factory_loop_flags(), Some(1));
+    let RetailRuntimeValue::Known(Some(factory)) = copy.base_factory_runtime else {
+        panic!("Sub-M");
+    };
+    assert_eq!(
+        factory
+            .production
+            .unwrap()
+            .primary_voice
+            .unwrap()
+            .gain_raw_16_16,
+        0x1_0000
+    );
+    assert!(crate::intro2_type66::type66_manager_allocation_authenticates(&manager, id));
 }
 
 /// `FUN_00412DA0` runs none of a peer's body's callbacks: no task owner
@@ -829,7 +1028,7 @@ fn a_hit_on_a_dying_peers_craft_takes_class_25() {
             model_variables: vec![1, 2, 3, 4, 5, 6, 7],
             ..BodySync::default()
         },
-        None,
+        &|_| None,
     );
     fx.set_network_sends(true);
     let expected = fx.fork_for_main_base_abort_transaction();
@@ -893,4 +1092,337 @@ fn a_hit_on_a_dying_peers_craft_takes_class_25() {
         ),
         "{sends:?}"
     );
+    // Class 25's hit slots are null: a later hit only jolts and damages.
+    let expected = fx.fork_for_main_base_abort_transaction();
+    let outcome = crate::intro2_flyer_impact::apply_peer_craft_particle_hit(
+        &mut manager,
+        &session.cache,
+        &mut fx,
+        &mut notifications,
+        8,
+        impact,
+    );
+    assert!(
+        matches!(
+            outcome,
+            crate::intro2_flyer_impact::PeerCraftImpactOutcome::Applied { .. }
+        ),
+        "{outcome:?}"
+    );
+    assert_eq!(fx.next_shared_retail_random_u16(), advanced(expected, 3));
+    assert_eq!(fx.take_network_sends().len(), 2);
+}
+
+#[test]
+fn only_a_newer_record_takes_the_send_count_and_change_word() {
+    let mut em = manager();
+    let id = em
+        .append_network_body(REMOTE_CRAFT_TYPE, None, None)
+        .unwrap()
+        .id();
+    let record = |resend, extras| BodySync {
+        resend,
+        flags: 0x2,
+        extras,
+        ..BodySync::default()
+    };
+    let stored = |em: &EntityManager| {
+        let body = em.network_entity(id).unwrap().network_body().unwrap();
+        (body.resend, body.change)
+    };
+    em.apply_network_sync(id, &record(5, 8), &|_| None);
+    assert_eq!(stored(&em), (5, 8));
+    em.apply_network_sync(id, &record(3, 0x10), &|_| None);
+    assert_eq!(stored(&em), (5, 8));
+    em.apply_network_sync(id, &record(6, 0), &|_| None);
+    assert_eq!(stored(&em), (6, 0));
+}
+
+#[test]
+fn a_record_names_the_models_the_relation_and_an_unknown_parent() {
+    let mut metadata = vec![EntityTypeRuntimeMetadata::default(); 60];
+    metadata[REMOTE_CRAFT_TYPE as usize].model_variable_count_raw = RetailRuntimeValue::Known(2);
+    let mut em =
+        EntityManager::from_entities_with_type_metadata_for_test(Vec::new(), metadata, false);
+    let id = em
+        .append_network_body(REMOTE_CRAFT_TYPE, None, None)
+        .unwrap()
+        .id();
+    let sync = BodySync {
+        flags: 0x1000 | 0x80 | 0x2,
+        extras: 0x3,
+        words: [965, 967, 965, 967],
+        owner: 77,
+        parent: 88,
+        model_variables: vec![1, 2, 3],
+        ..BodySync::default()
+    };
+    em.apply_network_sync(id, &sync, &|handle| (handle == 77).then_some(9));
+    let body = em.network_entity(id).unwrap();
+    assert_eq!(
+        body.model_slots,
+        [Some(965), Some(967), Some(965), Some(967)]
+    );
+    assert_eq!(body.model_index, Some(965));
+    assert_eq!(
+        body.collision.recent_relation_id_at_0x60,
+        RetailRuntimeValue::Known(Some(9))
+    );
+    let network = body.network_body().unwrap();
+    assert_eq!(network.model_variables, vec![1, 2]);
+    assert_eq!(
+        (body.attached_to, network.unresolved_parent),
+        (None, Some(88))
+    );
+}
+
+/// Arena 5 (world 29) has the Type35 launchers whose meteors a host sends.
+/// The copy is the meteor's own birth: class19, one selector word, no owner.
+#[v2k_test_support::retail_test]
+fn a_peers_meteor_is_built_by_the_meteor_constructor() {
+    let mut fx = WorldFx::new();
+    let (session, mut manager) = client_arena(29, &mut fx);
+    let mut expected = fx.fork_for_main_base_abort_transaction();
+    expected.next_shared_retail_random_u16();
+    let birth = peer_copy(&session, &mut manager, &mut fx, 34);
+    let PeerBirth::Native(id) = birth else {
+        panic!("{birth:?}");
+    };
+    assert_eq!(
+        fx.next_shared_retail_random_u16(),
+        expected.next_shared_retail_random_u16()
+    );
+    let copy = manager.network_entity(id).unwrap();
+    assert_eq!(copy.entity_type, 34);
+    assert_eq!(copy.position_raw(), [0x5000, 0x600, 0x5000]);
+    assert_eq!(
+        copy.collision.state_flags_at_0x08.masked(REMOTE_STATE_BIT),
+        RetailRuntimeValue::Known(REMOTE_STATE_BIT)
+    );
+    assert!(crate::native_entity_weapons::entity_authenticates(copy));
+    assert!(copy
+        .actor_tasks
+        .task_in_slot(crate::actor_task_owner::ActorTaskSlot::Primary)
+        .is_some());
+    // The harmful sea's radial does not stop on it for want of a task owner.
+    assert!(
+        crate::native_checked_damage::prepare_native_actor_damage_mutation(
+            &manager,
+            id,
+            crate::native_checked_damage::NativeMutationCaller::Radial,
+            &mut |_: &EntityManager, _: u32| false,
+        )
+    );
+    // No weapon lane claims it: the late walk takes the craft's pair with it.
+    let copy = manager.network_entity(id).unwrap();
+    assert!(crate::player_active_contact::player_pair_unvisited(
+        &manager, copy
+    ));
+}
+
+/// The Power Up style's hit slots are null: a hit on a peer's power-up
+/// holds nothing.
+#[v2k_test_support::retail_test]
+fn a_hit_on_a_peers_power_up_holds_nothing() {
+    let mut fx = WorldFx::new();
+    let (session, mut manager) = client_arena_one(&mut fx);
+    let birth = peer_copy(&session, &mut manager, &mut fx, 61);
+    let PeerBirth::Native(id) = birth else {
+        panic!("{birth:?}");
+    };
+    let outcome = crate::peer_copy_impact::apply_peer_copy_particle_hit(
+        &mut manager,
+        &session.cache,
+        &mut fx,
+        7,
+        crate::world_fx::ParticleEntityImpact {
+            source_particle_class: 2,
+            impact_position_argument_va: 0,
+            target_entity_id: id,
+            position_world: [0x50 as f32, 6.0, 0x50 as f32],
+            velocity_raw: [0x4000, 0, 0],
+            damage: None,
+            no_packet: true,
+        },
+    );
+    assert!(
+        matches!(&outcome, crate::peer_copy_impact::PeerCopyImpactOutcome::Applied { held, .. } if held.is_empty()),
+        "{outcome:?}"
+    );
+}
+
+/// A Type71 gunner's and a Type126 carrier's style slots are `FUN_0040C690`:
+/// a hit on either copy chooses its behavior again with shared draws, before
+/// the jolt, and holds nothing.
+#[v2k_test_support::retail_test]
+fn a_hit_on_a_peers_gunner_or_carrier_reselects_its_behavior() {
+    let mut fx = WorldFx::new();
+    let (session, mut manager) = client_arena_one(&mut fx);
+    for entity_type in [71, 126] {
+        let birth = peer_copy(&session, &mut manager, &mut fx, entity_type);
+        let PeerBirth::Native(id) = birth else {
+            panic!("Type{entity_type}: {birth:?}");
+        };
+        let mut before = fx.fork_for_main_base_abort_transaction();
+        let outcome = crate::peer_copy_impact::apply_peer_copy_particle_hit(
+            &mut manager,
+            &session.cache,
+            &mut fx,
+            7,
+            crate::world_fx::ParticleEntityImpact {
+                source_particle_class: 2,
+                impact_position_argument_va: 0,
+                target_entity_id: id,
+                position_world: [0x50 as f32, 6.0, 0x50 as f32],
+                velocity_raw: [0x4000, 0, 0],
+                damage: None,
+                no_packet: true,
+            },
+        );
+        assert!(
+            matches!(&outcome, crate::peer_copy_impact::PeerCopyImpactOutcome::Applied { held, .. } if held.is_empty()),
+            "Type{entity_type}: {outcome:?}"
+        );
+        assert_ne!(
+            fx.fork_for_main_base_abort_transaction()
+                .next_shared_retail_random_u16(),
+            before.next_shared_retail_random_u16(),
+            "Type{entity_type}: C690's draws"
+        );
+    }
+}
+
+/// A player's rocket, missile, mine, grenade or depth charge arrives as an
+/// ordinary record: `FUN_00438080` runs the weapon's own constructor, with
+/// the same draws as a local birth, and a hit on the copy has no style hook
+/// to hold. Its owner's destroy is the only death it takes.
+#[v2k_test_support::retail_test]
+fn a_peers_weapon_bodies_are_built_by_their_constructors() {
+    use crate::actor_task_owner::ActorTaskSlot;
+    use crate::native_entity_weapons::{EntityWeaponConstructionRequest, EntityWeaponKind};
+    let mut fx = WorldFx::new();
+    let (session, mut manager) = client_arena_one(&mut fx);
+    for kind in [
+        EntityWeaponKind::Rocket,
+        EntityWeaponKind::GuidedMissile,
+        EntityWeaponKind::ProximityMine,
+        EntityWeaponKind::Grenade,
+    ] {
+        let entity_type = kind.entity_type() as u32;
+        let mut local_fx = fx.fork_for_main_base_abort_transaction();
+        let mut local_world = client_arena_one(&mut WorldFx::new()).1;
+        local_world
+            .construct_entity_weapon(
+                EntityWeaponConstructionRequest {
+                    kind,
+                    source_actor_id: 0,
+                    position_raw: [0x5000, 0x600, 0x5000],
+                    velocity_raw: [0; 3],
+                    rotation_raw: [0; 3],
+                },
+                &session.cache,
+                &mut local_fx,
+                0,
+            )
+            .unwrap();
+        let birth = peer_copy(&session, &mut manager, &mut fx, entity_type);
+        let PeerBirth::Native(id) = birth else {
+            panic!("Type{entity_type}: {birth:?}");
+        };
+        assert_eq!(
+            fx.next_shared_retail_random_u16(),
+            local_fx.next_shared_retail_random_u16(),
+            "Type{entity_type} draws"
+        );
+        let copy = manager.network_entity(id).unwrap();
+        assert!(copy.is_network_remote());
+        assert!(crate::native_entity_weapons::entity_authenticates(copy));
+        assert!(copy
+            .actor_tasks
+            .task_in_slot(ActorTaskSlot::Primary)
+            .is_some());
+        for slot in ActorTaskSlot::IN_RETAIL_TICK_ORDER {
+            assert!(
+                crate::native_actor_descriptor_contact::peer_slot_contact_ported(
+                    &manager, id, slot
+                )
+            );
+        }
+        assert_eq!(
+            copy.collision.pair_callbacks.damage_modifier_address,
+            RetailRuntimeValue::Known(None)
+        );
+        // FUN_00410C10 returns at once on a copy.
+        assert!(crate::class49_death::begin_class49_standard_death(
+            &mut manager,
+            id,
+            &session.cache,
+            &mut fx,
+            0
+        )
+        .unwrap()
+        .is_none());
+        let outcome = crate::peer_copy_impact::apply_peer_copy_particle_hit(
+            &mut manager,
+            &session.cache,
+            &mut fx,
+            7,
+            crate::world_fx::ParticleEntityImpact {
+                source_particle_class: 2,
+                impact_position_argument_va: 0,
+                target_entity_id: id,
+                position_world: [0x50 as f32, 6.0, 0x50 as f32],
+                velocity_raw: [0x4000, 0, 0],
+                damage: None,
+                no_packet: true,
+            },
+        );
+        assert!(
+            matches!(&outcome, crate::peer_copy_impact::PeerCopyImpactOutcome::Applied { held, .. } if held.is_empty()),
+            "Type{entity_type}: {outcome:?}"
+        );
+        // FUN_00414AE0 moves the copy (the words it integrates), and its
+        // owner gets the damage (kind 9) and the held kind 10.
+        let origin = manager.network_entity(id).unwrap().position_raw();
+        fx.set_network_sends(true);
+        let blasted = manager.apply_native_playing_radial_target(
+            id,
+            &mut crate::entity::DynamicRadialLiveRequest {
+                origin_raw: [origin[0].wrapping_sub(0x40), origin[1], origin[2]],
+                template: crate::radial_damage::RadialDamageTemplate {
+                    inner_radius_raw: 0x100,
+                    outer_radius_raw: 0x200,
+                    impulse_raw: 2_000,
+                    packet: crate::damage::DamagePacket {
+                        channels: [1, 3],
+                        amounts_raw: [1_000, 1_000],
+                    },
+                    trailing_raw: [46, 0],
+                },
+                world_fx: &mut fx,
+                retail_tick: 0,
+                notifications: &mut Default::default(),
+                callbacks: &mut |_: &EntityManager, _: u32| false,
+            },
+            &mut Default::default(),
+        );
+        assert!(
+            matches!(blasted, Ok(true)),
+            "Type{entity_type}: {blasted:?}"
+        );
+        let moved = manager.network_entity(id).unwrap();
+        assert_ne!(moved.network_body().unwrap().velocity_raw, [0; 3]);
+        let sends = fx.take_network_sends();
+        assert!(
+            matches!(sends[0], crate::world_fx::NetworkSend::BlastImpulse { entity_id } if entity_id == id)
+                && sends.iter().any(|send| matches!(send, crate::world_fx::NetworkSend::Damage { entity_id, .. } if *entity_id == id)),
+            "Type{entity_type}: {sends:?}"
+        );
+        fx.set_network_sends(false);
+        // Only the mine has Sub-K words to send.
+        assert_eq!(
+            manager.weapon_model_words(id).is_some(),
+            kind == EntityWeaponKind::ProximityMine
+        );
+    }
 }

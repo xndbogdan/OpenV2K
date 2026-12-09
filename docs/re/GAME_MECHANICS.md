@@ -138,11 +138,8 @@ and campaign replacement use that owner. Player-controller `+0x1EC` is the
 independent time-trophy countdown and must never seed or display fuel.
 
 `FUN_0042F100` reads the time-trophy controller for presentation, not the fuel
-system:
-```c
-*param_1 = *(uint32_t *)(controller + 0x1f0); // time-trophy/results state
-*param_2 = *(int *)(controller + 0x1ec) / 1000; // signed whole seconds
-```
+system: it returns the controller's time-trophy/results state word at `+0x1F0`,
+and the signed whole seconds at `+0x1EC` divided by 1000.
 
 `FUN_0042E570` initializes that timer from the **level descriptor's** Section-13
 `+0x5C` deadline. It is not an entity-type fuel capacity. User verification on
@@ -204,7 +201,7 @@ repair leaves the same world object available for a later contact.
 - Sets out-of-fuel flag at vehicle_state `+0x20D`
 - Plays positional Section-11 sound `0x31` at the player's live position and
   submits session-deduplicated gameplay-notification event `0x0B`;
-  `DAT_004CAD80[0x0B]` selects global Section-2 string `0xEC`,
+  `0x004CAD80[0x0B]` selects global Section-2 string `0xEC`,
   `You cannot fly without any fuel`
 - Common post-mode physics still runs; the pending flag then selects Hover
 - An empty-fuel TAB therefore briefly selects VTOL and reaches this same
@@ -257,17 +254,12 @@ belong to building Sub-M status/notification, not that player buffer.
 | +0x94 | int32 | Progressive damage accumulator |
 | +0xB0 | int32 | Weapon state machine (0-4) |
 
-**Damage application** (`FUN_00418c20`, game_logic.c line 10338):
-```c
-health = health + param_2;  // param_2 is signed: negative = damage
-if (health < max_health) {
-    // If has regeneration and threshold not reached: heal counter
-} else {
-    health = max_health;  // clamp
-    FUN_00456bd0(0);      // update shield display to 0
-    FUN_00456900(0xce, 0); // "entity destroyed" notification
-}
-```
+**Damage application** (`FUN_00418c20`, game_logic.c line 10338): the signed
+damage argument is added to `+0x68`, so a negative value is damage. If the
+result reaches the maximum, health is clamped there, the shield display is
+zeroed (`FUN_00456BD0(0)`) and text `0xCE` ("entity destroyed") is queued
+(`FUN_00456900`); otherwise a body with regeneration and an unmet threshold
+advances its heal counter.
 
 Known damage values:
 - `-1`: timed damage (per tick)
@@ -373,7 +365,7 @@ game_logic.c line 17391. The main per-frame vehicle physics update:
 - Mode 1: `FUN_00423ba0` — Air steering (simple)
 - Mode 2: `FUN_00423c80` — Air steering (advanced)
 
-**Thrust** (param_4[0xb] = thrust magnitude):
+**Thrust** (the parameter block's word 11, at `+0x2C`, is the thrust magnitude):
 ```c
 thrust_scaled = (thrust * (dt >> 5)) >> 8;
 vel_x += (matrix_24 * thrust_scaled) >> 32;  // forward X
@@ -381,7 +373,7 @@ vel_y += (matrix_28 * thrust_scaled) >> 32;  // forward Y
 vel_z += (matrix_2c * thrust_scaled) >> 32;  // forward Z
 ```
 
-**Vertical lift** (param_4[0xc] = hover/lift force):
+**Vertical lift** (the parameter block's word 12, at `+0x30`, is the hover/lift force):
 ```c
 vel_y += (dt >> 5) * lift_force >> 8;
 ```
@@ -470,7 +462,7 @@ Moved verbatim to [ENTITY_STATIC_DAMAGE_PROGRAMS.md](ENTITY_STATIC_DAMAGE_PROGRA
 
 ### Wind Forces (CONFIRMED — `FUN_0044ec60`)
 
-game_logic.c line 40847. Global wind vector at `DAT_004f71a8/aa/ac` (3 × int16):
+game_logic.c line 40847. Global wind vector at `0x004F71A8/0x004F71AA/0x004F71AC` (3 × int16):
 ```c
 target_vel = wind * (height_above_ground * 0x20) >> 15;
 delta_vel = target_vel - current_vel;
@@ -594,7 +586,7 @@ wheel_angle += (dt >> 8) * clamp(speed, 10, 20);
 // Pitch output clamped to ±0x600 (±1536)
 ```
 
-### Displacement Table (CONFIRMED — `DAT_004cd4b8`)
+### Displacement Table (CONFIRMED — `0x004CD4B8`)
 
 **Purpose:** Pre-computed pseudo-random 3D scatter vectors for **particle effects** (explosions,
 debris, smoke). NOT used for player movement.
@@ -602,7 +594,7 @@ debris, smoke). NOT used for player movement.
 - **Address:** `0x004CD4B8` in V2000.EXE
 - **Size:** 100 entries × 6 bytes = 600 bytes
 - **Entry format:** `[int16 X, int16 Y, int16 Z]` (packed as int32 + int16)
-- **Frame counter:** `DAT_004de840` incremented per particle emission, indexed via `counter % 100`
+- **Frame counter:** `0x004DE840` incremented per particle emission, indexed via `counter % 100`
 - **Value range:** approximately -1800 to +1950 per component
 
 Used by particle emitters:
@@ -611,7 +603,7 @@ Used by particle emitters:
 - `FUN_00440e80` — Fragment emitter
 - `FUN_00441a50` — Additional emitter
 
-### DAT_004f72cc — Particle Load-Shedding Scale (CONFIRMED)
+### 0x004F72CC — Particle Load-Shedding Scale (CONFIRMED)
 
 - **Address:** `0x004F72CC`; unsigned Q16, capped at `0x10000`.
 - **Purpose:** reduces selected particle allocation counts when recent host
@@ -635,23 +627,23 @@ Used by particle emitters:
   arithmetic-shift by 16, and promote an exact zero to one.
   `FUN_00440E80` uses the same rule on a signed strength and then uses the sign
   to mirror its Y term. In contrast, the E4F0 selector-six and E8A0 response
-  loops use `DAT_004F72CC >> 13` directly and can emit zero children.
+  loops use `0x004F72CC >> 13` directly and can emit zero children.
 - **Port status:** the Intro2/gameplay writer and the recovered meteor/wreck,
   common explosion, ordinary surface, whole-body water-entry, submerged
   downwash, E4F0 water, and E8A0 terrain/water consumers are implemented.
-  `DAT_004CB500 = 5000000 - DAT_004F72CC * 64` is written once per particle
+  `0x004CB500 = 5000000 - 0x004F72CC * 64` is written once per particle
   pass by `40120` and read only by `43F350`, the class38 fireball trail, which
   the port implements; it is a step budget, not a count policy. The actor
-  visit tier below is recovered but not implemented.
+  visit tier below is implemented too.
 
-### Actor visit tier (`FUN_00413500` / `FUN_00412DA0`) — RECOVERED, not ported
+### Actor visit tier (`FUN_00413500` / `FUN_00412DA0`) — CONFIRMED, ported
 
 The same scale also thins actor updates. After computing it, `FUN_0044FFA0`
 chooses a mask and passes it, with its post-increment frame counter
-(`world+0x304`), to `FUN_00413500`. That stores `DAT_004DB09C = mask` and
-`DAT_004DB0A0 = counter & mask`:
+(`world+0x304`), to `FUN_00413500`. That stores `0x004DB09C = mask` and
+`0x004DB0A0 = counter & mask`:
 
-| `DAT_004F72CC` | Average frame | Mask | Each actor skips |
+| `0x004F72CC` | Average frame | Mask | Each actor skips |
 |---|---|---|---|
 | `>= 0xD144` | below 71.4 ms | 0 | never |
 | `0xA2C3..0xD143` | 71.4..83.3 ms | 7 | one frame in eight |
@@ -660,7 +652,7 @@ chooses a mask and passes it, with its post-increment frame counter
 
 `FUN_00412DA0` tests this before anything else: with a nonzero mask and
 state bit `0x02000000` clear, an actor whose handle satisfies
-`((handle >> 16) & 0x3FF & mask) == DAT_004DB0A0` sets `+0x70` to one if it
+`((handle >> 16) & 0x3FF & mask) == 0x004DB0A0` sets `+0x70` to one if it
 was zero and returns. Its callbacks, movement and both scheduler RNG draws
 are skipped, and that frame's time is not carried to its next visit. The
 handle's high word is the actor's resource-cache index (`0x04DB` for an
@@ -680,15 +672,44 @@ the port drew in the tick-129 sky (Meteor33 and its class40 trail at about
 walking-actor offsets in those frame comparisons. At ordinary frame rates the
 mask is zero, and the port's every-frame visits are correct.
 
-The port does not implement the tier. Which actors skip a given frame
-depends on each actor's process-wide resource index, and the port does not
-model those indices except for a few traced Intro2 constants. The history
-starts cold (scale zero, so mask 1 then 3) at process start and after any
-frame longer than 125 ms. Until the indices are modelled, RNG-exact
-comparisons must avoid those frames, and comparisons with slow recordings
-must expect this lag.
+The history starts cold at process start and after any frame longer than
+125 ms, so the run's first four active-world frames shed with masks 1, 3, 3
+and 7 (teams 1, 2, 3, 4), and the five frames after a long one with masks 1,
+1, 3, 3 and 7. Loading another world does not reset it: in the lab, New
+Game's Intro2 sheds its first four frames and the Level 1 that follows sheds
+none.
 
-### Sine Table (CONFIRMED — `g_state_table` / `DAT_004d14d0`)
+Which actors skip depends on each body's entry in retail's one handle table,
+which lives from start-up to exit. The menu's first open births its two
+bodies (`FUN_0042B230`: the flag camera's anchor, then Klaus), which keep
+entries 255 and 254; each birth (`FUN_004104B0`) takes the next free entry of
+the local slot's block before the constructor runs, and each freed body
+(`FUN_004149F0`) returns its entry to the tail of the free list. Fresh
+entries go out from 255 down, then the returned ones in the order they came
+back. A network session moves the live bodies to new entries under the
+session's slot (`FUN_00410BB0`) when hosting, on the client's wait row, and
+when the session closes. The port keeps that table for the whole run
+(`body_slots.rs`): each world's manager records its births and removals in
+order and takes the table over when it is installed; the teardown frees the
+world's bodies in list order, as `FUN_0042E980`'s sweep does; a peer's body
+sits under the handle its owner chose. Network play sends each body under
+that handle (`+5C`), and `FUN_004149F0` sends kind 8 for each freed body
+without state bit `0x80000000` (not a peer's), in the sweep's order. The walk applies the test before any
+owner runs, a peer's body before its bit-31 step.
+
+Lab evidence (20-ms steps): a world 14 save load gives its 48 bodies entries
+253..206 in list order with the same types as retail, frees the same eleven
+on the first frame, and sheds the same bodies on its first four frames
+(207, 209, 211, 213, 217, 223, 239, 241, 243, 245, 249; then 210, 238, 242,
+250; then 207, 211, 223, 239, 243; then 244). Level 1 after Intro2 holds the
+same 38 types in retail's order. New Game's Intro2 and the Level 1 after
+it take retail's 101 handles exactly (Intro2's Type 111 gate helper at 253,
+its records 252..191, Level 1 190..153), and Intro2's first four frames
+shed retail's bodies (none; then 250, 246, 242, 234, 226, 222, 218, 214,
+210, 206, 202, 198, 194; then 251, 247, 243, 239, 235, 231, 227, 219, 211,
+207, 203, 199, 191; then 252, 244, 236, 228, 212, 196).
+
+### Sine Table (CONFIRMED — `g_state_table` / `0x004D14D0`)
 
 - **Address:** `0x004D14D0` in V2000.EXE
 - **Format:** Quarter-period lookup table, 4096 × int16
@@ -723,7 +744,7 @@ Retail narrows `(wave3 >> 6)` and `((wave2 + wave1) >> 5)` independently to
 signed words, adds them with word wrapping, scales by
 `(sea - terrain + 0x200) >> 15`, adds the sea height, and clamps the result to
 terrain. The port now preserves those narrowing and tick-quantization points
-and receives the same integer `DAT_004FED60` snapshot used by water rendering,
+and receives the same integer `0x004FED60` snapshot used by water rendering,
 model callbacks, and world effects—without reconstructing it from elapsed
 floating-point seconds.
 
@@ -892,7 +913,7 @@ bit zero, and selector 2's Level-1 pickup carries 200 finite rounds.
 an immutable descriptor with count 5, reserved byte zero, and five zero-policy,
 zero-offset slots. The currently unlocked count is the controller byte at
 `+0x199`. Fresh-player setup calls `FUN_00443560` with the 99-dword profile
-block at `DAT_004D0B30`; the copied source byte for `+0x199` is executable
+block at `0x004D0B30`; the copied source byte for `+0x199` is executable
 address `0x004D0C55`, whose initial value is exactly 1.
 
 `FUN_00418620` sets/resizes the live attachment-list capacity to
@@ -926,8 +947,8 @@ Retail installs model callback `0x42A520` for those occupied slots. Callback
 index 0 returns the low 16 bits of the 50-Hz clock and index 1 returns
 `(tick / 6) & 3`. Flat `man2` cargo consumes that second channel as its
 four-phase walk/mirror cycle. User-verified retail comparison supersedes the
-former universal-spin inference: structurally planar actors remain upright and
-camera-facing in the cargo HUD, while rigid models retain the common angle and
+former universal-spin inference: sprite people face the camera in the cargo HUD
+(their stream runs `0x0F`, `0x10`), while rigid models retain the common angle and
 simply ignore the animation channels.
 
 Strings: "Your cargo bay is full", "There is only limited space in your cargo hold"
@@ -1022,7 +1043,7 @@ evidence and shared world-loss callback chain are owned by
 - **Flooding/Drowning:** Water level rises, natives drown
 - **Ice melt:** Temperature causes ice to flood
 - **Lava:** Lethal terrain
-- **Wind/Currents:** Global wind vector at `DAT_004f71a8/aa/ac`, applied via `FUN_0044ec60`
+- **Wind/Currents:** Global wind vector at `0x004F71A8/0x004F71AA/0x004F71AC`, applied via `FUN_0044ec60`
 
 ---
 
@@ -1049,7 +1070,7 @@ evidence and shared world-loss callback chain are owned by
 
 ### Ranking System (CONFIRMED — `FUN_00456ef0`)
 
-Score = count of active control slots (bit 0 set, via `FUN_0042ece0`) + base value from `player_state+0x126`. Looked up in string table at `DAT_004fe628 + offsets 0x478..0x4AD`.
+Score = count of active control slots (bit 0 set, via `FUN_0042ece0`) + base value from `player_state+0x126`. Looked up in string table at `0x004FE628 + offsets 0x478..0x4AD`.
 
 ### Per-World Statistics (CONFIRMED)
 
@@ -1057,7 +1078,7 @@ Retail keeps these counters for in-world completion statistics. Hive death
 calls `FUN_004567B0` to stamp session `+0x2BC` and commit campaign completion,
 without changing the active descriptor. `FUN_00452CB0` draws the Section-2
 rows below only when that stamp is greater than 500, using age
-`(DAT_004FED60 - +0x2BC) * 1000 / 50`. The HUD/radar and two-slot hive hints
+`(0x004FED60 - +0x2BC) * 1000 / 50`. The HUD/radar and two-slot hive hints
 remain visible. Authored prefixes carry stagger delay, duration, and Y;
 field 6 supplies `FUN_00452790`'s type-on interval and shared cue.
 
@@ -1080,13 +1101,13 @@ loop, without the dying gate. The virus row uses `FUN_004366F0` and the
 live Section-10 infection count. `0xBD` formats `+0x2BC / 3000` minutes
 and `(+0x2BC / 50) % 60` seconds. `0xBE` uses formatter case `0xE`:
 `FUN_0042EE10` must be set, and the line is empty while
-`DAT_004FED60 / 40` is even. Field 7 selects the formatter before type-on.
+`0x004FED60 / 40` is even. Field 7 selects the formatter before type-on.
 Rank uses the recovered saved-world thresholds; the EXE has no writer of
 `player_state+0x126`, so its new-game base value remains zero.
 
 The progress map is a later owner, entered after the dead-hive exit. Its
 `004D0AA0` descriptor replaces HUD/radar, and `FUN_00454390` draws the
-map plus global string 25 at Section-1 Y=95. `DAT_004D1204` places sprites
+map plus global string 25 at Section-1 Y=95. `0x004D1204` places sprites
 3733..3762; `FUN_00454C70` adds sprite 3765 at each visible `00454FF0`
 world node. `00454460` blinks the destination slot on odd `+0x270 / 100`;
 flag 8/0x20 adds sprite 532 from overlay-3 S1 31/32, and clear flag 4
@@ -1175,6 +1196,19 @@ both random waits, while nonzero byte `+0xB6` forces a continuing delta to one.
 The accepted delta wraps into recent-relation age `+0x68`. RNG is consumed only
 on the reachable retail branches; the early wait also clears `+0xB2`.
 
+Every body on the live list takes this prefix on each visit of `FUN_00413500`'s
+walk, whatever its type: Hives, Power-Ups and bodies without a behavior task
+draw from the shared stream and wait exactly as task owners do. Owners whose
+tick runs the prefix themselves keep it there; the walk runs it for every
+other visit (`walk_scheduler_prefix`), including the Type 54 sea level, the
+Type 60 ring and an owner that drops before its own prefix. A waiting visit
+ends there and carries its time to the next one, so a Hive's component
+callback gets the accumulated time, and its detailed or coarse callback is
+chosen by the published bit `0x02000000`. A retail Level 1 run (59,632 visits
+of 15 body types) replayed through the port's prefix with retail's entry RNG
+word matched every draw, every wait and every word after the visit; the Hive's
+task ran on exactly retail's 538 of 1,529 visits.
+
 ---
 
 ## 9. Save System
@@ -1212,8 +1246,8 @@ The two distance constants are initialized data in the retail executable:
 
 | Address | Raw 8.8 | World units | Use |
 |---------|---------|-------------|-----|
-| `DAT_004D0118` | `0x2000` | 32 | Maximum audible distance |
-| `DAT_004D011C` | `0x1000` | 16 | Camera-right distance that reaches full pan |
+| `0x004D0118` | `0x2000` | 32 | Maximum audible distance |
+| `0x004D011C` | `0x1000` | 16 | Camera-right distance that reaches full pan |
 
 For each axis, retail computes `(int16)(emitter - listener)`, so the shortest
 delta wraps on a 65536-raw / 256-world-unit period. After an axis-aligned
@@ -1247,7 +1281,7 @@ wrappers remain presentation adapters for callers without native ownership.
 alias resolution before physical playback. Inaudible records consume neither
 warble nor alias words; `0044C940` discards their one-shots. Native resolution
 runs even without SDL or with zero master volume. This does not model the
-separate `DAT_004F716C` logical-mixer disable gate or native allocation failure.
+separate `0x004F716C` logical-mixer disable gate or native allocation failure.
 
 #### Constructor-attached entity loops (confirmed)
 
@@ -1293,8 +1327,8 @@ dedicated sound-100 owner until general Type-111 entity materialization exists.
 ### CD Audio (CONFIRMED)
 
 - 10 tracks (track02.ogg through track11.ogg)
-- MCI device ID at `DAT_004fbf98`
-- Initialized flag at `DAT_004fbf94`
+- MCI device ID at `0x004FBF98`
+- Initialized flag at `0x004FBF94`
 
 ### Deduplicated HUD Resource Events (CONFIRMED — `FUN_004568b0`)
 
@@ -1402,7 +1436,7 @@ Every entity type has a record in `g_resource_table` indexed by `entity_type * 4
 | +0x44 | On-acquire/pickup | `FUN_00416700` |
 | +0x48 | On-destroy/deactivate | `FUN_00416750` |
 
-Entity creation (`FUN_00438080`) copies 19 uint32s from the type's vtable into a per-level override buffer (`DAT_004dae90`), then patches `vtable[+0x2C]` to `LAB_004097a0`.
+Entity creation (`FUN_00438080`) copies 19 uint32s from the type's vtable into a per-level override buffer (`0x004DAE90`), then patches `vtable[+0x2C]` to `0x004097A0`.
 
 ### Entity State Flags (`entity[+8]`)
 
@@ -1460,7 +1494,7 @@ logic rather than a decompiler mistake.
 
 An emitter (`FUN_00424650`) queues each shot through `FUN_004147A0` in the
 actor's `+38` list, with a mark at `+2A`: 1, or in a network game
-(`DAT_004F741C`) 2 when the shot's method word is zero or the actor held the
+(`0x004F741C`) 2 when the shot's method word is zero or the actor held the
 broader-detail bit `0x02000000` as it queued. A muzzle stamp
 (`FUN_00424F20`, reached from the actor's type-14 vertex through
 `FUN_0040A9F0`) writes the emitter slot's world point into every queued shot
@@ -1608,7 +1642,7 @@ from the observation alone.
 ### Global type-61/pickup spawner (`FUN_004132D0`)
 
 This is a global spawning policy, not a per-hive creature behavior. When
-`DAT_004F73B8` is nonzero, its one-second timer chooses one of 12 authored
+`0x004F73B8` is nonzero, its one-second timer chooses one of 12 authored
 zones with `(Random_Next() & 0xFFFF) % 12`, rejects zones within squared range
 `0x400000` of a player, and caps type 61 at 32 live allocations. Type 48 uses
 a separate cap of 15; later allocations are immediately killed. Actor
@@ -1672,7 +1706,7 @@ pointers.
 
 `FUN_00418A90` does **not** copy Sub-G or Sub-M into this runtime block. Its
 optional 22-dword source is the current behavior-instance template supplied at
-the `FUN_004381F0` call boundary (`param_2 + 0x44`). Section-12 Sub-M supplies
+the `FUN_004381F0` call boundary (the second argument's `+0x44`). Section-12 Sub-M supplies
 the component-presence gate and variable bindings, while the behavior template
 supplies initial runtime policy.
 
@@ -1726,17 +1760,17 @@ terrain pass; opaque terrain is `FUN_0042F960 -> FUN_0042F980`.
 The bounded world draw is also explicit: `FUN_00433130` passes Section 13
 `+0x88` into `FUN_004330D0`, which derives
 `min(2*floor(depth*4/5), 52)` columns and `min(depth, 30)` rows
-(`DAT_004CAB70`, `DAT_004CAB74`). The real levels author depths from 18 through
+(`0x004CAB70`, `0x004CAB74`). The real levels author depths from 18 through
 30. The port now builds that per-level camera-relative footprint and wraps only
 the Section-10 sample indices, instead of drawing repeated complete 256x256
 meshes. Exact fog fade values remain separate work.
 
 `FUN_00431A60`, the second water-specific pass, loops over those same
-`DAT_004CAB70/74` bounds. It does not create a larger near-water grid, a coarse
+`0x004CAB70/0x004CAB74` bounds. It does not create a larger near-water grid, a coarse
 far ocean, or a damping seam. The port now applies the per-level scan footprint
 to both opaque terrain and wave-displaced shoreline water.
 
-The dynamic terrain-light buffer at `DAT_004FE820` is a signed 32×32 X-major
+The dynamic terrain-light buffer at `0x004FE820` is a signed 32×32 X-major
 window rebuilt for each presented frame. The field-6 chain clears all 0x400
 bytes; the field-4 chain then positions it with
 `FUN_004383F0(camera_x_raw, camera_z_raw + 0x0A00)`, accumulates current

@@ -9,7 +9,7 @@
 //! The controller survives later behavior-style changes, but it does not own
 //! the Sub-N allocation or its alternate-cleanup state.
 
-use v2k_formats::{fixed_math::retail_sine_q15, levels::EntityAnimation, models::AnimVars};
+use v2k_formats::{levels::EntityAnimation, models::AnimVars};
 
 pub use crate::component_update::ComponentUpdateMode;
 use crate::entity_behavior::BehaviorProgram;
@@ -54,14 +54,11 @@ const HIVE_WRECK_INNER_XZ_SQ: i32 = 0x1_0000;
 const HIVE_WRECK_NORMALIZE_XZ_SQ: i32 = 0x4_0000;
 const HIVE_WRECK_Y_TARGET_RAW: i16 = -1_000;
 
-/// Exact `FUN_00425EA0` Sub-K output from the live phase accumulator.
-///
-/// Retail zero-extends the quarter-sine table word, duplicates it into both
-/// 16-bit halves, arithmetic-shifts 19, then adds `0x1000`.
+/// Exact `FUN_00425EA0` Sub-K output from the live phase accumulator: the
+/// duplicated table word, negated as a whole for the second half cycle,
+/// shifted by 19 and biased by `0x1000`.
 pub fn fun_00425ea0_sub_k_word(phase: u32) -> u16 {
-    let table_word = retail_sine_q15(phase) as u16;
-    let duplicated = u32::from(table_word) | (u32::from(table_word) << 16);
-    (duplicated as i32 >> 19).wrapping_add(HIVE_SUB_K_SINE_BIAS) as u16
+    (crate::intro2_meteors::sine_q31(phase as i32) >> 19).wrapping_add(HIVE_SUB_K_SINE_BIAS) as u16
 }
 
 /// Exact `FUN_004260F0` below-cap gate, wrapping add and unsigned `0xD000` cap.
@@ -289,7 +286,7 @@ impl AuthoredRadialEmitterController {
         self.birth_decode_error
     }
 
-    /// Detach after the radial prefix; restore after rows, contact and final
+    /// Detach for the creature rows, each mouth-walk ejection and the final
     /// ejection aging. Native birth may reallocate the manager's live vector.
     pub fn take_birth_runtime(&mut self) -> Option<HiveBirthRuntime> {
         self.birth_runtime.take()
@@ -322,6 +319,12 @@ impl AuthoredRadialEmitterController {
         self.accumulator_us = 0;
     }
 
+    /// Explicit fixture setup: the walk's death branch cleared the word.
+    #[cfg(test)]
+    pub fn enter_dead(&mut self) {
+        self.controller_state = HIVE_CONTROLLER_DEAD;
+    }
+
     /// Publish the Sub-K LFO through the one-based `FUN_0040a950` selector.
     ///
     /// `FUN_00424450` writes `FUN_0040a950(entity, authored[0])` at Sub-K `+0`
@@ -341,25 +344,31 @@ impl AuthoredRadialEmitterController {
     }
 
     /// `FUN_00425790` replaces slot 0 with tick `FUN_004260F0` and sets state 0.
+    /// `FUN_00425F60` installs the dying slot 0 only: the controller word stays
+    /// for the Hive's next `FUN_0041BEB0`, whose death branch clears it.
     pub fn enter_dying_slot0(&mut self) {
         self.dying_slot0 = true;
-        self.controller_state = HIVE_CONTROLLER_DEAD;
-        self.accumulator_us = 0;
     }
 
-    /// Sub-N `+0x4C` was set by `FUN_0041BC20`; death writes word `0x12 = -6_000_000`.
+    /// `FUN_0041D050` on a locked Hive: word 1 becomes 2, nothing else.
+    pub(crate) fn release_lock(&mut self) {
+        self.controller_state = HIVE_CONTROLLER_VULNERABLE;
+    }
+
+    /// Sub-N `+0x4C` was set by `FUN_0041BC20`; the walk's death branch writes
+    /// word `0x12 = -6_000_000` after its burst and radial.
     pub fn arm_wreck_suction(&mut self) {
-        if !self.dying_slot0 {
-            return;
-        }
         self.wreck_contact_enabled = true;
         self.suction_timer_us = HIVE_DEATH_SUCTION_DELAY_US;
     }
 
-    /// `FUN_0041BEB0` advances the dead-state word before the entity contact
-    /// walk, including frames with no eligible player near the wreck.
+    /// `FUN_0041BEB0`'s state-zero branch advances the word before the entity
+    /// contact walk, including frames with no eligible player near the wreck.
     pub fn advance_wreck_timer(&mut self, elapsed_us: u32) {
-        if !self.behavior_enabled || !self.dying_slot0 || !self.wreck_contact_enabled {
+        if !self.behavior_enabled
+            || self.controller_state != HIVE_CONTROLLER_DEAD
+            || !self.wreck_contact_enabled
+        {
             return;
         }
         self.suction_timer_us = self.suction_timer_us.wrapping_add(elapsed_us as i32);
@@ -452,15 +461,19 @@ impl AuthoredRadialEmitterController {
             );
             // 1BEB0 advances infection first, then the live lock/unlock, then
             // decides whether state 1 still permits this callback's class5.
-            if let HiveComponentHealth::Live(live) = health {
-                if let Some(transition) = advance_live_health(
-                    &mut self.controller_state,
-                    live,
-                    objective_hostile_present,
-                    elapsed_us,
-                ) {
-                    notify_health_transition(transition, mode, frame);
+            match health {
+                HiveComponentHealth::Live(live) => {
+                    if let Some(transition) = advance_live_health(
+                        &mut self.controller_state,
+                        live,
+                        objective_hostile_present,
+                        elapsed_us,
+                    ) {
+                        notify_health_transition(transition, mode, frame);
+                    }
                 }
+                HiveComponentHealth::Forced => self.controller_state = HIVE_CONTROLLER_DEAD,
+                HiveComponentHealth::Dying => {}
             }
         }
         self.advance_wreck_timer(elapsed_us);
@@ -710,7 +723,8 @@ mod tests {
         assert_eq!(controller.birth_runtime(), Some(&retained));
         controller.enter_dying_slot0();
         assert_eq!(controller.birth_runtime(), Some(&retained));
-        assert_eq!(controller.controller_state(), 0);
+        // 25F60 leaves the controller word for the walk's death branch.
+        assert_eq!(controller.controller_state(), HIVE_CONTROLLER_VULNERABLE);
     }
 
     #[test]
@@ -900,9 +914,22 @@ mod tests {
 
     #[test]
     fn live_sub_k_word_matches_fun_00425ea0() {
+        use v2k_formats::fixed_math::retail_sine_q15;
+
         assert_eq!(fun_00425ea0_sub_k_word(0), 0x1000);
         let peak = fun_00425ea0_sub_k_word(0x4000);
         assert_eq!(peak, (0x1000 + (0x7fff >> 3)) as u16);
+        // The second half negates the duplicated dword, not the word: a table
+        // word of 8k rounds down one more.
+        let (phase, word) = (0x8000..0x1_0000u32)
+            .step_by(4)
+            .map(|phase| (phase, -retail_sine_q15(phase)))
+            .find(|&(_, word)| word != 0 && word % 8 == 0)
+            .unwrap();
+        assert_eq!(
+            fun_00425ea0_sub_k_word(phase),
+            (0x1000 - word / 8 - 1) as u16
+        );
         let mut controller = controller();
         controller.advance_sub_k(32, ComponentUpdateMode::Detailed);
         assert_eq!(controller.sub_k_output(), fun_00425ea0_sub_k_word(1));
@@ -990,7 +1017,9 @@ mod tests {
         assert!(emissions.is_empty());
 
         controller.enter_dying_slot0();
-        assert_eq!(controller.controller_state(), HIVE_CONTROLLER_DEAD);
+        assert_eq!(controller.controller_state(), HIVE_CONTROLLER_VULNERABLE);
+        // The next walk's death branch.
+        controller.enter_dead();
         controller.advance_radial(
             50_001,
             ComponentUpdateMode::Detailed,
@@ -1006,6 +1035,7 @@ mod tests {
         assert_eq!(fun_0041beb0_q31_delta(20_000, 11, 0x5dc), 28);
         let mut controller = controller();
         controller.enter_dying_slot0();
+        controller.enter_dead();
         controller.arm_wreck_suction();
         assert_eq!(controller.suction_timer_us(), HIVE_DEATH_SUCTION_DELAY_US);
         assert!(!controller.wreck_suction_ready());
@@ -1100,6 +1130,7 @@ mod tests {
     fn wreck_timer_is_independent_of_contacts_and_respects_callback_admission() {
         let mut controller = controller();
         controller.enter_dying_slot0();
+        controller.enter_dead();
         assert!(
             !controller.wreck_suction_ready(),
             "an unmarked wreck is not an exit"
@@ -1128,6 +1159,7 @@ mod tests {
     fn coarse_wreck_callback_advances_timer_without_advancing_sub_k() {
         let mut controller = controller();
         controller.enter_dying_slot0();
+        controller.enter_dead();
         controller.arm_wreck_suction();
         let terrain = infection_terrain();
         let mut terrain = InfectionTerrainSnapshot::from_terrain(&terrain);

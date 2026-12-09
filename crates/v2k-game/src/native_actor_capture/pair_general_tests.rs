@@ -260,6 +260,55 @@ fn the_defender_ball_hits_a_touching_body_and_meets_another_ball_with_an_a300() 
     );
 }
 
+/// A spider walking into the Defender Ball: the ball's 40C800 hits the
+/// spider, the pair's collision damage kills the ball (health 1), and its
+/// 10C10 death is class2 (tasks cleared, removal staged), as F9's ball meets
+/// Level 1's spiders.
+#[v2k_test_support::retail_test]
+fn a_spider_bumping_the_defender_ball_kills_it_through_class2() {
+    for vz in [-12_000i16, 12_000] {
+        let (mut session, mut entities, mut fx) =
+            crate::native_type122::construction_tests::native_fixture_with_player(13);
+        let mut tasks = SpecializedActorTaskScheduler::new();
+        assert!(tasks.adopt_intro2_type17(&entities) > 0);
+        let ball = birth_ball(&session, &mut entities, &mut fx, &mut tasks);
+        let spider = entities
+            .iter_all()
+            .find(|e| e.entity_type == 17)
+            .unwrap()
+            .id;
+        let pair = in_live_order(&entities, ball, spider);
+        overlap(&mut entities, &session, pair);
+        let at = actor(&entities, spider).unwrap().position_raw();
+        entities
+            .entity_mut(spider)
+            .unwrap()
+            .set_motion_raw(at, [0, 0, vz]);
+        let outcome = walk(&mut session, &mut entities, &mut fx, &mut tasks, pair[0]);
+        assert!(
+            matches!(outcome, NativeCaptorPairOutcome::Resolved { .. })
+                && outcome.general_stop_lines().is_empty(),
+            "{outcome:?}"
+        );
+        let ball_body = actor(&entities, ball).unwrap();
+        if ball_body.collision.health_raw != RetailRuntimeValue::Known(0) {
+            continue;
+        }
+        assert_eq!(
+            ball_body
+                .collision
+                .state_flags_at_0x08
+                .masked(DYING_STATE_BIT),
+            RetailRuntimeValue::Known(DYING_STATE_BIT)
+        );
+        assert!(entities
+            .pending_actor_deferred_destroy_ids()
+            .contains(&ball));
+        return;
+    }
+    panic!("no bump killed the ball");
+}
+
 /// 40C800 on a Main Base: its checked {1, 40000} goes through the Main
 /// Base's own 15040 entry, and nothing holds the pair.
 #[v2k_test_support::retail_test]
@@ -513,6 +562,404 @@ fn general_pair(
         Some(NativeCaptorPairStage::Physical { .. })
     ));
     (entities, ids, visit)
+}
+
+/// A dead Type118 holds `407BC0`'s Geyser, whose `+18` contact hook is null:
+/// retail's World 40 pair with a Type94 runs 11AD0 whole. Both bodies take the
+/// collision damage and the fixed geyser stays put.
+#[v2k_test_support::retail_test]
+fn a_geysers_pair_runs_without_a_contact_hook() {
+    let (mut session, mut entities, mut fx) =
+        crate::native_type122::construction_tests::native_fixture_with_player(40);
+    let mut tasks = adopt_authored(&mut entities);
+    let [flyer, geyser] = [94, 118].map(|kind| {
+        entities
+            .iter_all()
+            .find(|e| e.entity_type == kind)
+            .unwrap()
+            .id
+    });
+    assert!(tasks.take_class0_actor_external_mutation(&entities, geyser));
+    let terrain = session.cache.terrain().unwrap().clone();
+    entities
+        .apply_class0_geyser_death(geyser, &terrain)
+        .unwrap();
+    tasks.register_class0_actor(crate::entity::Class0ActorOwner::adopt(&entities, geyser).unwrap());
+    let pair = in_live_order(&entities, flyer, geyser);
+    overlap(&mut entities, &session, pair);
+    let at = actor(&entities, geyser).unwrap().position_raw();
+    let from = actor(&entities, flyer).unwrap().position_raw();
+    let toward =
+        std::array::from_fn::<i32, 3, _>(|axis| i32::from(at[axis]) - i32::from(from[axis]));
+    let length = toward.iter().map(|v| v * v).sum::<i32>().max(1).isqrt();
+    entities
+        .entity_mut(flyer)
+        .unwrap()
+        .set_motion_raw(from, toward.map(|v| (v * 2_000 / length) as i16));
+    let outcome = walk(&mut session, &mut entities, &mut fx, &mut tasks, pair[0]);
+    assert!(
+        outcome.general_stop_lines().is_empty(),
+        "{:?}",
+        outcome.general_stop_lines()
+    );
+    let NativeCaptorPairOutcome::Resolved { visits } = &outcome else {
+        panic!("the pair resolves: {outcome:?}");
+    };
+    let visit = visits
+        .iter()
+        .find(|visit| visit.candidate_id == pair[1])
+        .expect("the touching pair is visited");
+    assert!(
+        matches!(
+            visit.stages.last(),
+            Some(NativeCaptorPairStage::Physical { .. })
+        ),
+        "{visit:?}"
+    );
+    let body = actor(&entities, geyser).unwrap();
+    assert_eq!(body.position_raw(), at);
+    assert_eq!(body.collision.health_raw, RetailRuntimeValue::Known(0));
+    assert_ne!(actor(&entities, flyer).unwrap().position_raw(), from);
+}
+
+/// World 40's lab: a Type94 placed on the Die When Moved plug at 2000 along X.
+/// Both take 3001 of collision damage, which kills the plug into class38, and
+/// 12760 leaves them 460 apart on X, the plug at 1000.
+#[v2k_test_support::retail_test]
+fn a_rammed_plug_moves_and_dies_into_class38() {
+    let (mut session, mut entities, mut fx) =
+        crate::native_type122::construction_tests::native_fixture_with_player(40);
+    let mut tasks = adopt_authored(&mut entities);
+    let [flyer, plug] = [94, 50].map(|kind| {
+        entities
+            .iter_all()
+            .find(|e| e.entity_type == kind)
+            .unwrap()
+            .id
+    });
+    let at = actor(&entities, plug).unwrap().position_raw();
+    entities
+        .entity_mut(flyer)
+        .unwrap()
+        .set_motion_raw(at, [2_000, 0, 0]);
+    let mut hull = player_hull(&session, &entities);
+    let pair = in_live_order(&entities, flyer, plug);
+    let outcome = walk_playing(
+        &mut session,
+        &mut entities,
+        &mut fx,
+        &mut tasks,
+        &mut hull,
+        pair[0],
+    );
+    visit_of(&outcome, pair);
+    let body = actor(&entities, plug).unwrap();
+    assert_eq!(body.collision.health_raw, RetailRuntimeValue::Known(0));
+    assert!(tasks.holds_main_base_type54_sea_level(&entities, plug));
+    assert_eq!(
+        (body.position_raw(), body.velocity_raw()),
+        ([at[0] + 230, at[1], at[2]], [1_000, 0, 0])
+    );
+    let other = actor(&entities, flyer).unwrap();
+    assert_eq!(
+        (other.position_raw(), other.velocity_raw()),
+        ([at[0] - 230, at[1], at[2]], [0; 3])
+    );
+}
+
+/// The craft flown into a class0 body at 2000. Retail's lab (World 14's
+/// weight, World 21's beamer): 447D70 returns null, both take collision
+/// damage, the fixed body stays and the craft bounces.
+#[v2k_test_support::retail_test]
+fn the_craft_bounces_off_fixed_class0_bodies() {
+    for (level, kind) in [(14, 68), (21, 74)] {
+        let (mut session, mut entities, mut fx) =
+            crate::native_type122::construction_tests::native_fixture_with_player(level);
+        let mut tasks = adopt_authored(&mut entities);
+        let craft = entities.player().unwrap().id;
+        let body = entities.iter_all().find(|e| e.entity_type == kind).unwrap();
+        let (body, at) = (body.id, body.position_raw());
+        entities.entity_mut(craft).unwrap().physical_body_basis_q31 = RetailRuntimeValue::Known(
+            crate::common_mover::type9_attitude::Type9BodyBasis::from_angle_words(0, 0, 0),
+        );
+        entities
+            .entity_mut(craft)
+            .unwrap()
+            .set_motion_raw([at[0], at[1].wrapping_sub(40), at[2]], [0, 2_000, 0]);
+        let mut hull = player_hull(&session, &entities);
+        let pair = in_live_order(&entities, craft, body);
+        let outcome = walk_playing(
+            &mut session,
+            &mut entities,
+            &mut fx,
+            &mut tasks,
+            &mut hull,
+            pair[0],
+        );
+        let visit = visit_of(&outcome, pair);
+        assert!(
+            matches!(
+                visit.stages.last(),
+                Some(NativeCaptorPairStage::Physical { capped_damage_raw }) if *capped_damage_raw != 0
+            ),
+            "{visit:?}"
+        );
+        let other = actor(&entities, body).unwrap();
+        assert_eq!((other.position_raw(), other.velocity_raw()), (at, [0; 3]));
+        assert!(actor(&entities, craft).unwrap().velocity_raw()[1] < 2_000);
+    }
+}
+
+/// A craft's ram kills World 40's plug into class38 and its geyser trigger
+/// into class65, through the same 10C10 alternates a shot takes.
+/// The craft driven into `target` (the first body of `kind` without an id), the
+/// craft lent to the walk as play lends it, so the pairs the player adapter
+/// resolves run too.
+fn craft_ram(
+    level: u32,
+    kind: u32,
+    id: Option<u32>,
+    health: Option<i32>,
+) -> (
+    EntityManager,
+    SpecializedActorTaskScheduler,
+    u32,
+    crate::entity_collision_state::RetailStateWord,
+) {
+    let (mut session, mut entities, mut fx) =
+        crate::native_type122::construction_tests::native_fixture_with_player(level);
+    let mut tasks = adopt_authored(&mut entities);
+    let craft = entities.player().unwrap().id;
+    let body = entities
+        .iter_all()
+        .find(|e| e.entity_type == kind && id.is_none_or(|id| e.id == id))
+        .unwrap();
+    let (body, before) = (body.id, body.collision.state_flags_at_0x08);
+    for id in [craft, body] {
+        let e = entities.entity_mut(id).unwrap();
+        if matches!(e.physical_body_basis_q31(), RetailRuntimeValue::Unresolved) {
+            e.physical_body_basis_q31 = RetailRuntimeValue::Known(
+                crate::common_mover::type9_attitude::Type9BodyBasis::from_angle_words(0, 0, 0),
+            );
+        }
+    }
+    if let Some(health) = health {
+        entities.entity_mut(body).unwrap().collision.health_raw = RetailRuntimeValue::Known(health);
+    }
+    let mut hull = player_hull(&session, &entities);
+    let pair = in_live_order(&entities, craft, body);
+    overlap(&mut entities, &session, pair);
+    let from = actor(&entities, craft).unwrap().position_raw();
+    let at = actor(&entities, body).unwrap().position_raw();
+    let toward = std::array::from_fn::<i32, 3, _>(|a| i32::from(at[a]) - i32::from(from[a]));
+    let length = toward.iter().map(|v| v * v).sum::<i32>().max(1).isqrt();
+    entities
+        .entity_mut(craft)
+        .unwrap()
+        .set_motion_raw(from, toward.map(|v| (v * 8_000 / length) as i16));
+    let outcome = resolve_native_captor_active_contacts_with_playing(
+        &mut Intro2ContactFrame {
+            entities: &mut entities,
+            resources: &mut session.cache,
+            world_fx: &mut fx,
+            static_damage: &mut StaticDamageScheduler::new(),
+            notifications: &mut GameplayNotifications::new(),
+            retail_tick: 4794,
+            actor_tasks: &mut tasks,
+        },
+        pair[0],
+        CaptureFeedbackPolicy::Gameplay,
+        Some(PlayingPlayerContact {
+            craft: Some(&crate::player::PlayerCraft::new()),
+            hull: &mut hull,
+            extra_lives: RetailRuntimeValue::Known(3),
+        }),
+    );
+    assert!(
+        matches!(outcome, NativeCaptorPairOutcome::Resolved { .. })
+            && outcome.general_stop_lines().is_empty(),
+        "level {level} type {kind}: {outcome:?}"
+    );
+    (entities, tasks, body, before)
+}
+
+#[v2k_test_support::retail_test]
+fn a_crafts_ram_takes_a_class0_bodys_own_death() {
+    for (level, kind) in [(40, 50), (40, 118), (13, 54), (17, 72)] {
+        let (entities, tasks, body, _) = craft_ram(level, kind, None, Some(1));
+        let dead = actor(&entities, body).unwrap();
+        assert_eq!(
+            dead.collision.health_raw,
+            RetailRuntimeValue::Known(0),
+            "type {kind}"
+        );
+        match kind {
+            50 => assert!(tasks.holds_main_base_type54_sea_level(&entities, body)),
+            118 => assert!(matches!(
+                dead.actor_task_state(ActorTaskSlot::Primary),
+                Some(ActorTaskRuntime::Geyser(_))
+            )),
+            _ => assert_eq!(
+                dead.collision.state_flags_at_0x08.masked(DYING_STATE_BIT),
+                RetailRuntimeValue::Known(DYING_STATE_BIT),
+                "type {kind}"
+            ),
+        }
+    }
+    // Type85's collision multiplier is 0: no ram hurts it.
+    let (entities, _, body, _) = craft_ram(43, 85, None, Some(1));
+    assert_eq!(
+        actor(&entities, body).unwrap().collision.health_raw,
+        RetailRuntimeValue::Known(1)
+    );
+}
+
+/// A hurt open Hive dies to the craft's ram; 425F60 takes the dying model
+/// within state bit 0x2000, so World 25's second Hive, on slot 0, dies too.
+#[v2k_test_support::retail_test]
+fn a_crafts_ram_kills_an_open_hive_of_either_model_slot() {
+    for (level, id, doors) in [(13, None, 0x2000), (25, Some(88), 0)] {
+        let (entities, _, hive, before) = craft_ram(level, 67, id, Some(1000));
+        assert_eq!(
+            before.masked(0x6000),
+            RetailRuntimeValue::Known(doors),
+            "level {level}"
+        );
+        let dead = actor(&entities, hive).unwrap();
+        assert!(matches!(dead.collision.health_raw, RetailRuntimeValue::Known(h) if h <= 0));
+        assert_eq!(
+            dead.collision.state_flags_at_0x08.masked(0x6000),
+            RetailRuntimeValue::Known(doors | DYING_STATE_BIT)
+        );
+    }
+}
+
+/// A radial that kills a Type26 or a class0-allocated 50, 54, 72 or 118 runs
+/// its death.
+#[v2k_test_support::retail_test]
+fn a_lethal_radial_runs_the_class0_and_type26_deaths() {
+    for (level, kind) in [(15, 26), (40, 50), (13, 54), (17, 72), (40, 118)] {
+        let (mut session, mut entities, mut fx) =
+            crate::native_type122::construction_tests::native_fixture_with_player(level);
+        let mut tasks = adopt_authored(&mut entities);
+        let body = entities.iter_all().find(|e| e.entity_type == kind).unwrap();
+        let (body, at) = (body.id, body.position_raw());
+        entities.entity_mut(body).unwrap().collision.health_raw = RetailRuntimeValue::Known(1);
+        let mut hull = player_hull(&session, &entities);
+        let report = crate::hive_death::apply_hive_death_burst_and_radial(
+            crate::hive_death::HiveDeathBlastFrame {
+                entities: &mut entities,
+                cache: &mut session.cache,
+                world_fx: &mut fx,
+                static_damage: &mut StaticDamageScheduler::new(),
+                player_hull: &mut hull,
+                extra_lives: RetailRuntimeValue::Known(3),
+                actor_tasks: &mut tasks,
+                notifications: &mut GameplayNotifications::new(),
+                retail_tick: 4794,
+                active_terminal_calls: Vec::new(),
+            },
+            crate::hive_death::HiveDeathBlast {
+                target_id: u32::MAX,
+                position_raw: at,
+                model_after: 343,
+            },
+        );
+        assert!(
+            report.dynamic.blocked.is_none(),
+            "type {kind}: {:?}",
+            report.dynamic.blocked
+        );
+        assert_eq!(
+            actor(&entities, body).unwrap().collision.health_raw,
+            RetailRuntimeValue::Known(0),
+            "type {kind}"
+        );
+    }
+}
+
+/// 40C800 against a Hive, the turrets, a Power-Up and both boulders, each
+/// driven into the ball: the ball dies to the collision (health 1), a turret
+/// the hit killed takes the same visit's damage, and nothing stops.
+#[v2k_test_support::retail_test]
+fn the_defender_ball_meets_hives_turrets_power_ups_and_boulders() {
+    for (level, kind) in [
+        (13, 67),
+        (14, 104),
+        (15, 115),
+        (18, 113),
+        (13, 61),
+        (27, 27),
+        (31, 3),
+    ] {
+        let (mut session, mut entities, mut fx) =
+            crate::native_type122::construction_tests::native_fixture_with_player(level);
+        let mut tasks = adopt_authored(&mut entities);
+        let ball = birth_ball(&session, &mut entities, &mut fx, &mut tasks);
+        let other = entities
+            .iter_all()
+            .find(|e| e.entity_type == kind)
+            .unwrap()
+            .id;
+        let mut hull = player_hull(&session, &entities);
+        let pair = in_live_order(&entities, ball, other);
+        overlap(&mut entities, &session, pair);
+        let from = actor(&entities, other).unwrap().position_raw();
+        let at = actor(&entities, ball).unwrap().position_raw();
+        let toward = std::array::from_fn::<i32, 3, _>(|a| i32::from(at[a]) - i32::from(from[a]));
+        let length = toward.iter().map(|v| v * v).sum::<i32>().max(1).isqrt();
+        entities
+            .entity_mut(other)
+            .unwrap()
+            .set_motion_raw(from, toward.map(|v| (v * 8_000 / length) as i16));
+        let outcome = walk_playing(
+            &mut session,
+            &mut entities,
+            &mut fx,
+            &mut tasks,
+            &mut hull,
+            pair[0],
+        );
+        assert!(
+            matches!(outcome, NativeCaptorPairOutcome::Resolved { .. })
+                && outcome.general_stop_lines().is_empty(),
+            "type {kind}: {outcome:?}"
+        );
+    }
+}
+
+/// 259F0 reads a capability-0x2000 body's words only, so a Rolling Boulder
+/// takes the Hive's impact (1CE10) like any other body.
+#[v2k_test_support::retail_test]
+fn the_hive_takes_a_rolling_boulders_impact() {
+    for level in [27, 31] {
+        let (mut session, mut entities, mut fx) =
+            crate::native_type122::construction_tests::native_fixture_with_player(level);
+        let mut tasks = adopt_authored(&mut entities);
+        let [hive, boulder] = [67, 27].map(|kind| {
+            entities
+                .iter_all()
+                .find(|e| e.entity_type == kind)
+                .unwrap()
+                .id
+        });
+        let mut hull = player_hull(&session, &entities);
+        let pair = in_live_order(&entities, hive, boulder);
+        overlap(&mut entities, &session, pair);
+        let outcome = walk_playing(
+            &mut session,
+            &mut entities,
+            &mut fx,
+            &mut tasks,
+            &mut hull,
+            pair[0],
+        );
+        assert!(visit_of(&outcome, pair).stages.iter().any(|stage| matches!(
+            stage,
+            NativeCaptorPairStage::Behavior { owner, result: NativeCaptorPairBehaviorResult::Null, .. }
+                if *owner == hive
+        )));
+    }
 }
 
 /// 40CF00, both Mobbing styles' +18, hits only a capability-bit0 body: a
@@ -862,6 +1309,7 @@ fn the_crafts_wreck_pairs_with_a_type7() {
     entities.sync_player_hull_collision_state(&hull);
     entities
         .begin_player_dying(crate::entity::PlayerCheckedDamageFrame {
+            tasks: &mut Default::default(),
             hull: &mut hull,
             resources: &session.cache,
             world_fx: &mut fx,
@@ -896,4 +1344,503 @@ fn the_crafts_wreck_pairs_with_a_type7() {
         "12760 separates the pair"
     );
     assert!(hull.dying);
+}
+
+/// The host's own meteor against the guest's craft: the copy's collision damage
+/// goes to its owner, so a guest takes meteor damage.
+#[v2k_test_support::retail_test]
+fn a_local_meteor_hurts_a_peers_craft_through_its_owner() {
+    use crate::native_entity_weapons::{EntityWeaponConstructionRequest, EntityWeaponKind};
+    let mut fx = WorldFx::new();
+    let (mut session, mut entities) = crate::entity::network_body::tests::client_arena(29, &mut fx);
+    let mut tasks = SpecializedActorTaskScheduler::default();
+    let owner = entities
+        .construct_entity_weapon(
+            EntityWeaponConstructionRequest {
+                kind: EntityWeaponKind::Meteor,
+                source_actor_id: 0,
+                position_raw: [0x5000, 0x600, 0x5000],
+                velocity_raw: [0; 3],
+                rotation_raw: [0; 3],
+            },
+            &session.cache,
+            &mut fx,
+            4794,
+        )
+        .unwrap();
+    let meteor = owner.actor.entity_id;
+    tasks.register_native_weapon(&entities, owner).unwrap();
+    let copy = peer_body(&session, &mut entities, &mut fx, 51);
+    let pair = in_live_order(&entities, meteor, copy);
+    overlap(&mut entities, &session, pair);
+    // A falling meteor: 14D30's damage comes from the closing speed alone.
+    let at = actor(&entities, meteor).unwrap().position_raw();
+    entities
+        .entity_mut(meteor)
+        .unwrap()
+        .set_motion_raw(at, [3000, -3000, 3000]);
+    let mut hull = player_hull(&session, &entities);
+    fx.set_network_sends(true);
+    let outcome = walk_playing(
+        &mut session,
+        &mut entities,
+        &mut fx,
+        &mut tasks,
+        &mut hull,
+        pair[0],
+    );
+    visit_of(&outcome, pair);
+    let sends = fx.take_network_sends();
+    assert!(
+        sends.iter().any(|send| matches!(
+            send,
+            crate::world_fx::NetworkSend::Damage { entity_id, attacker_type: 34, .. }
+                if *entity_id == copy
+        )),
+        "{outcome:?} {sends:?}"
+    );
+}
+
+/// `425AF0` against a peer's craft: the pickup fails `443AF0` there, so the
+/// host's power-up stays, nothing is sent and neither body moves; a peer's
+/// meteor is no player and gets the same.
+#[v2k_test_support::retail_test]
+fn a_peers_body_cannot_take_this_machines_power_up() {
+    for kind in [51, 34] {
+        let mut fx = WorldFx::new();
+        let (mut session, mut entities) =
+            crate::entity::network_body::tests::client_arena(29, &mut fx);
+        let mut tasks = SpecializedActorTaskScheduler::default();
+        let copy = peer_body(&session, &mut entities, &mut fx, kind);
+        let power_up = entities
+            .append_network_power_up(
+                [0x5000, 0x600, 0x5000],
+                0x0C + 100 * 0x100,
+                session.cache.terrain().unwrap(),
+                4794,
+                &mut fx,
+            )
+            .unwrap();
+        let mut hull = player_hull(&session, &entities);
+        let pair = in_live_order(&entities, power_up, copy);
+        overlap(&mut entities, &session, pair);
+        let before = pair.map(|id| actor(&entities, id).unwrap().position_raw());
+        fx.set_network_sends(true);
+        let outcome = walk_playing(
+            &mut session,
+            &mut entities,
+            &mut fx,
+            &mut tasks,
+            &mut hull,
+            pair[0],
+        );
+        assert!(
+            outcome.general_stop_lines().is_empty(),
+            "{kind}: {outcome:?}"
+        );
+        let NativeCaptorPairOutcome::Resolved { visits } = &outcome else {
+            panic!("{kind}: {outcome:?}");
+        };
+        assert!(
+            visits
+                .iter()
+                .any(|visit| visit.candidate_id == pair[1] && visit.physical_suppressed),
+            "{kind}: {outcome:?}"
+        );
+        assert_eq!(
+            pair.map(|id| actor(&entities, id).unwrap().position_raw()),
+            before,
+            "{kind}"
+        );
+        assert!(fx.take_network_sends().is_empty(), "{kind}");
+    }
+}
+
+/// N43: this machine's craft against a peer's Power-Up copy. 11AD0 visits the
+/// pair as a local one (425AF0 has no remote test): the walk pauses for the
+/// pickup, and the resumed pair runs the pickup's A300 (no response) and both
+/// A900s.
+#[v2k_test_support::retail_test]
+fn a_peers_power_up_pair_runs_its_chain_after_the_pickup() {
+    let mut fx = WorldFx::new();
+    let (mut session, mut entities) = crate::entity::network_body::tests::client_arena(29, &mut fx);
+    let mut tasks = SpecializedActorTaskScheduler::default();
+    let player = entities.player().unwrap().id;
+    let copy = peer_body(&session, &mut entities, &mut fx, 61);
+    assert!(actor(&entities, copy).unwrap().is_network_remote());
+    entities.entity_mut(player).unwrap().physical_body_basis_q31 = RetailRuntimeValue::Known(
+        crate::common_mover::type9_attitude::Type9BodyBasis::from_angle_words(0, 0, 0),
+    );
+    let mut hull = player_hull(&session, &entities);
+    let pair = in_live_order(&entities, player, copy);
+    overlap(&mut entities, &session, pair);
+    let before = pair.map(|id| actor(&entities, id).unwrap().position_raw());
+    let player_craft = crate::player::PlayerCraft::new();
+    let mut static_damage = StaticDamageScheduler::new();
+    let mut notifications = GameplayNotifications::new();
+    let mut frame = Intro2ContactFrame {
+        entities: &mut entities,
+        resources: &mut session.cache,
+        world_fx: &mut fx,
+        static_damage: &mut static_damage,
+        notifications: &mut notifications,
+        retail_tick: 4794,
+        actor_tasks: &mut tasks,
+    };
+    let outcome = resolve_native_captor_active_contacts_with_playing(
+        &mut frame,
+        pair[0],
+        CaptureFeedbackPolicy::Gameplay,
+        Some(PlayingPlayerContact {
+            craft: Some(&player_craft),
+            hull: &mut hull,
+            extra_lives: RetailRuntimeValue::Known(3),
+        }),
+    );
+    assert!(
+        matches!(outcome, NativeCaptorPairOutcome::Resolved { .. }),
+        "{outcome:?}"
+    );
+    let pending = frame
+        .actor_tasks
+        .pending_power_up_pickup
+        .take()
+        .expect("the walk stops at the pickup");
+    assert_eq!(pending.power_up, copy);
+    let outcome = resume_after_power_up_pickup(
+        &mut frame,
+        pending,
+        true,
+        CaptureFeedbackPolicy::Gameplay,
+        Some(PlayingPlayerContact {
+            craft: Some(&player_craft),
+            hull: &mut hull,
+            extra_lives: RetailRuntimeValue::Known(3),
+        }),
+    );
+    let NativeCaptorPairOutcome::Resolved { visits } = &outcome else {
+        panic!("{outcome:?}")
+    };
+    let visit = visits.iter().find(|v| v.candidate_id == pair[1]).unwrap();
+    assert!(visit.stages.iter().any(|stage| matches!(
+        stage,
+        NativeCaptorPairStage::Behavior {
+            owner,
+            result: NativeCaptorPairBehaviorResult::PowerUpPickupA300,
+            ..
+        } if *owner == copy
+    )));
+    assert!(visit
+        .stages
+        .contains(&NativeCaptorPairStage::DispatchPowerUpPickup));
+    for owner in pair {
+        for slot in ActorTaskSlot::IN_RETAIL_TICK_ORDER {
+            assert!(
+                visit.stages.iter().any(|stage| matches!(
+                    stage,
+                    NativeCaptorPairStage::Component { owner: o, slot: s, .. } if *o == owner && *s == slot
+                )),
+                "{visit:?}"
+            );
+        }
+    }
+    assert!(
+        visit.physical_suppressed
+            && !visit
+                .stages
+                .iter()
+                .any(|stage| matches!(stage, NativeCaptorPairStage::Physical { .. })),
+        "{visit:?}"
+    );
+    assert_eq!(
+        pair.map(|id| actor(frame.entities, id).unwrap().position_raw()),
+        before
+    );
+}
+
+/// A peer's body of `kind`, built as a client builds it.
+fn peer_body(
+    session: &crate::session::GameSession,
+    entities: &mut EntityManager,
+    fx: &mut WorldFx,
+    kind: u32,
+) -> u32 {
+    use crate::entity::network_body::{PeerBirth, PeerBirthWorld};
+    let birth = entities
+        .append_network_body(
+            kind,
+            Some([0x5000, 0x600, 0x5000]),
+            Some(PeerBirthWorld {
+                terrain: session.cache.terrain().unwrap(),
+                terrain_objects: session.cache.terrain_objects(),
+                model_extent_raw: Some(&|id| session.cache.global_model(id).map(|m| m.radius)),
+                resources: &session.cache,
+                world_fx: fx,
+                retail_tick: 4794,
+            }),
+        )
+        .unwrap();
+    let PeerBirth::Native(id) = birth else {
+        panic!("{birth:?}");
+    };
+    // A live record names the owner's models, not the copy's type's.
+    let body = entities.entity_mut(id).unwrap();
+    if kind == 51 {
+        body.model_slots = [body.model_slots[0], None, None, None];
+    }
+    id
+}
+
+/// Network play: 11AD0 visits this machine's craft against a peer's body
+/// (a peer's craft, type 51, and a copied meteor, type 34): both move, the
+/// craft takes no damage here and the copy's goes to its owner (kind 9).
+#[v2k_test_support::retail_test]
+fn the_craft_pairs_with_a_peers_body() {
+    for kind in [51, 34] {
+        // Arena 5 loads both types, as a client builds it.
+        let mut fx = WorldFx::new();
+        let (mut session, mut entities) =
+            crate::entity::network_body::tests::client_arena(29, &mut fx);
+        let mut tasks = SpecializedActorTaskScheduler::default();
+        let player = entities.player().unwrap().id;
+        let copy = peer_body(&session, &mut entities, &mut fx, kind);
+        entities.entity_mut(player).unwrap().physical_body_basis_q31 = RetailRuntimeValue::Known(
+            crate::common_mover::type9_attitude::Type9BodyBasis::from_angle_words(0, 0, 0),
+        );
+        let mut hull = player_hull(&session, &entities);
+        entities.sync_player_hull_collision_state(&hull);
+        let health = hull.health_raw;
+        let pair = in_live_order(&entities, player, copy);
+        overlap(&mut entities, &session, pair);
+        // A closing speed, so 14D30 has collision damage to hand out.
+        let at = actor(&entities, player).unwrap().position_raw();
+        entities
+            .entity_mut(player)
+            .unwrap()
+            .set_motion_raw(at, [3000, 0, 3000]);
+        let before = pair.map(|id| actor(&entities, id).unwrap().position_raw());
+        fx.set_network_sends(true);
+        let outcome = walk_playing(
+            &mut session,
+            &mut entities,
+            &mut fx,
+            &mut tasks,
+            &mut hull,
+            pair[0],
+        );
+        let visit = visit_of(&outcome, pair);
+        assert!(
+            visit
+                .stages
+                .iter()
+                .any(|stage| matches!(stage, NativeCaptorPairStage::Physical { .. })),
+            "{kind}: {visit:?}"
+        );
+        assert_ne!(
+            pair.map(|id| actor(&entities, id).unwrap().position_raw()),
+            before,
+            "{kind}"
+        );
+        let body = actor(&entities, copy).unwrap();
+        assert_eq!(
+            body.network_body().unwrap().position_raw,
+            body.position_raw(),
+            "{kind}: the push reaches the integrated words"
+        );
+        assert_eq!(hull.health_raw, health, "{kind}");
+        let sends = fx.take_network_sends();
+        assert!(
+            sends.iter().any(|send| matches!(
+                send,
+                crate::world_fx::NetworkSend::Damage { entity_id, attacker_type: 46, .. }
+                    if *entity_id == copy
+            )),
+            "{kind}: {sends:?}"
+        );
+    }
+}
+
+/// The Portable Radar's owner takes its pairs: a person's (world 42) and
+/// the craft's (world 39).
+#[v2k_test_support::retail_test]
+fn the_portable_radar_takes_its_pairs() {
+    let (entities, [radar, _], _) = general_pair(42, [83, 116], 2000);
+    assert!(crate::portable_radar::allocation_authenticates(
+        actor(&entities, radar).unwrap()
+    ));
+
+    let (mut session, mut entities, mut fx) =
+        crate::native_type122::construction_tests::native_fixture_with_player(39);
+    let mut tasks = adopt_authored(&mut entities);
+    let player = entities.player().unwrap().id;
+    let radar = entities
+        .iter_all()
+        .find(|e| e.entity_type == 83)
+        .unwrap()
+        .id;
+    entities.entity_mut(player).unwrap().physical_body_basis_q31 = RetailRuntimeValue::Known(
+        crate::common_mover::type9_attitude::Type9BodyBasis::from_angle_words(0, 0, 0),
+    );
+    let mut hull = player_hull(&session, &entities);
+    entities.sync_player_hull_collision_state(&hull);
+    let pair = in_live_order(&entities, player, radar);
+    overlap(&mut entities, &session, pair);
+    let before = pair.map(|id| actor(&entities, id).unwrap().position_raw());
+    let outcome = walk_playing(
+        &mut session,
+        &mut entities,
+        &mut fx,
+        &mut tasks,
+        &mut hull,
+        pair[0],
+    );
+    visit_of(&outcome, pair);
+    // The radar is collision-fixed: 12760 pushes the craft alone.
+    for (id, from) in pair.into_iter().zip(before) {
+        assert_eq!(
+            actor(&entities, id).unwrap().position_raw() != from,
+            id == player
+        );
+    }
+}
+
+/// A Type73 that died quietly keeps its place with no task until 14990.
+#[v2k_test_support::retail_test]
+fn a_quiet_corpse_takes_the_general_visit() {
+    let (mut session, mut entities, mut fx) =
+        crate::native_type122::construction_tests::native_fixture_with_player(18);
+    let mut tasks = SpecializedActorTaskScheduler::new();
+    tasks.adopt_type31_family(&entities);
+    let ids = entities
+        .iter_all()
+        .filter(|e| e.entity_type == 73)
+        .map(|e| e.id)
+        .collect::<Vec<_>>();
+    let pair = in_live_order(&entities, ids[0], ids[1]);
+    overlap(&mut entities, &session, pair);
+    crate::native_type31::death::begin_quiet_standard_death(
+        &mut entities,
+        pair[1],
+        crate::native_type31::Type31Row::from_entity_type(73).unwrap(),
+    )
+    .unwrap();
+    let outcome = walk(&mut session, &mut entities, &mut fx, &mut tasks, pair[0]);
+    let NativeCaptorPairOutcome::Resolved { visits } = &outcome else {
+        panic!("general visit resolves: {outcome:?}");
+    };
+    let visit = visits
+        .iter()
+        .find(|visit| visit.candidate_id == pair[1])
+        .expect("the touching corpse is visited");
+    assert!(
+        matches!(
+            visit.stages.last(),
+            Some(NativeCaptorPairStage::Physical { .. })
+        ),
+        "{visit:?}"
+    );
+    assert!(outcome.general_stop_lines().is_empty());
+}
+
+/// D21: the walk stops at the craft's pair with a Power-Up, at the pair's
+/// place, and hands the pickup to the player's code; the resumed pair runs
+/// the pickup's A300 (no response), then the A900s, before the subject's
+/// later pairs, the order of the retail lab's world 19 run.
+#[v2k_test_support::retail_test]
+fn the_walk_pauses_at_a_power_up_pair_for_its_pickup() {
+    let (mut session, mut entities, mut fx) =
+        crate::native_type122::construction_tests::native_fixture_with_player(19);
+    let mut tasks = adopt_authored(&mut entities);
+    let craft = entities.player().unwrap().id;
+    let power_up = entities
+        .iter_all()
+        .find(|e| e.entity_type == 61)
+        .unwrap()
+        .id;
+    for id in [craft, power_up] {
+        let e = entities.entity_mut(id).unwrap();
+        if matches!(e.physical_body_basis_q31(), RetailRuntimeValue::Unresolved) {
+            e.physical_body_basis_q31 = RetailRuntimeValue::Known(
+                crate::common_mover::type9_attitude::Type9BodyBasis::from_angle_words(0, 0, 0),
+            );
+        }
+    }
+    let mut hull = player_hull(&session, &entities);
+    let pair = in_live_order(&entities, craft, power_up);
+    overlap(&mut entities, &session, pair);
+    let player_craft = crate::player::PlayerCraft::new();
+    let mut static_damage = StaticDamageScheduler::new();
+    let mut notifications = GameplayNotifications::new();
+    let mut frame = Intro2ContactFrame {
+        entities: &mut entities,
+        resources: &mut session.cache,
+        world_fx: &mut fx,
+        static_damage: &mut static_damage,
+        notifications: &mut notifications,
+        retail_tick: 4794,
+        actor_tasks: &mut tasks,
+    };
+    let outcome = resolve_native_captor_active_contacts_with_playing(
+        &mut frame,
+        pair[0],
+        CaptureFeedbackPolicy::Gameplay,
+        Some(PlayingPlayerContact {
+            craft: Some(&player_craft),
+            hull: &mut hull,
+            extra_lives: RetailRuntimeValue::Known(3),
+        }),
+    );
+    let NativeCaptorPairOutcome::Resolved { visits } = &outcome else {
+        panic!("{outcome:?}")
+    };
+    let pending = frame
+        .actor_tasks
+        .pending_power_up_pickup
+        .take()
+        .expect("the walk stops at the pickup");
+    assert_eq!((pending.subject, pending.power_up), (pair[0], power_up));
+    let paused = visits.last().unwrap();
+    assert_eq!(paused.candidate_id, pair[1]);
+    assert!(
+        !paused.stages.iter().any(|stage| matches!(
+            stage,
+            NativeCaptorPairStage::Component { .. } | NativeCaptorPairStage::DispatchPowerUpPickup
+        )),
+        "{paused:?}"
+    );
+    let outcome = resume_after_power_up_pickup(
+        &mut frame,
+        pending,
+        true,
+        CaptureFeedbackPolicy::Gameplay,
+        Some(PlayingPlayerContact {
+            craft: Some(&player_craft),
+            hull: &mut hull,
+            extra_lives: RetailRuntimeValue::Known(3),
+        }),
+    );
+    let NativeCaptorPairOutcome::Resolved { visits } = &outcome else {
+        panic!("{outcome:?}")
+    };
+    let visit = visits.iter().find(|v| v.candidate_id == pair[1]).unwrap();
+    assert!(visit.stages.iter().any(|stage| matches!(
+        stage,
+        NativeCaptorPairStage::Behavior {
+            owner,
+            result: NativeCaptorPairBehaviorResult::PowerUpPickupA300,
+            ..
+        } if *owner == power_up
+    )));
+    assert!(visit
+        .stages
+        .contains(&NativeCaptorPairStage::DispatchPowerUpPickup));
+    assert!(
+        visit.physical_suppressed
+            && !visit
+                .stages
+                .iter()
+                .any(|stage| matches!(stage, NativeCaptorPairStage::Physical { .. })),
+        "{visit:?}"
+    );
+    assert!(frame.actor_tasks.pending_power_up_pickup.is_none());
 }

@@ -332,6 +332,35 @@ impl OrdinaryType47AimAndFireRuntime {
         self.transient_shots.len()
     }
 
+    /// A possessed gunner's fire (`FUN_00444FA0`) along `fire`'s direction.
+    /// Returns the shots taken and the sound to play for them.
+    pub(crate) fn fire_possessed(
+        &mut self,
+        source_entity_id: u32,
+        fire: crate::intro2_native_ballistic_aim::PossessedFire,
+    ) -> Result<(usize, Option<u16>), OrdinaryType47LiveError> {
+        let row = self
+            .row()
+            .filter(|_| is_exact_runtime_shape(self))
+            .ok_or(OrdinaryType47LiveError::AimAndFireRuntimeContractMismatch)?;
+        let queue = &mut self.transient_shots;
+        let shots = crate::intro2_native_ballistic_aim::direct_fire(
+            &mut self.emitter_runtime,
+            source_entity_id,
+            row.projectile_method(),
+            row.table_speed_raw(),
+            fire,
+            |request| {
+                queue.push(Type47TransientShot {
+                    request,
+                    draw_origin_raw: None,
+                })
+            },
+        );
+        let sound = row.projectile_descriptor().sound_id;
+        Ok((shots, (shots != 0 && sound != 0).then_some(sound)))
+    }
+
     /// The queued shots' append payloads, oldest first.
     pub fn queued_requests(&self) -> impl Iterator<Item = GenericEmitterAppendRequest> + '_ {
         self.transient_shots.iter().map(|shot| shot.request)
@@ -1169,6 +1198,7 @@ fn handle_type47_generic_action(
                     request,
                     draw_origin_raw: None,
                 });
+            entity.shot_appended_4147a0(world_fx);
             Ok(GenericEmitterResume::AppendReturned {
                 phase,
                 result_raw: 0,
@@ -1485,12 +1515,20 @@ fn entity_snapshot(entity: &Entity, allocation_identity: u64) -> GenericEmitterE
 
 fn is_exact_runtime_shape(runtime: &OrdinaryType47AimAndFireRuntime) -> bool {
     runtime.row().is_some_and(|row| {
+        let now = runtime.emitter_runtime;
+        let mut expected = GenericEmitterRuntime {
+            cadence_raw: now.cadence_raw,
+            ..row.emitter_runtime()
+        };
+        // A possessed fire leaves direct mode and its counters for good.
+        if now.direct_mode == 1 {
+            expected.direct_mode = 1;
+            expected.remaining_time_raw = now.remaining_time_raw;
+            expected.manual_step_raw = now.manual_step_raw;
+            expected.remaining_bursts_raw = now.remaining_bursts_raw;
+        }
         runtime.component_topology == FRESH_LEVEL1_ORDINARY_TYPE47_COMPONENT_TOPOLOGY
-            && runtime.emitter_runtime
-                == (GenericEmitterRuntime {
-                    cadence_raw: runtime.emitter_runtime.cadence_raw,
-                    ..row.emitter_runtime()
-                })
+            && now == expected
     })
 }
 

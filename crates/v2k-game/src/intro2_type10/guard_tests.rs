@@ -246,7 +246,8 @@ fn under_attack_reselection_weighs_search_beside_guard() {
     entity.collision.last_hit_presentation_tick_at_0x34 = RetailRuntimeValue::Known(500);
     let mut words = [0x0000, 0x1100, 0x2200].into_iter();
     let publication =
-        native::reselect_acquiring(entity, &metadata, 600, &mut || words.next().unwrap()).unwrap();
+        native::reselect_acquiring(entity, &metadata, 600, false, &mut || words.next().unwrap())
+            .unwrap();
     assert_eq!(publication.selection.program.class_id, 7);
     assert_eq!(words.next(), None, "selector then B6C0's two G words");
     assert_eq!(style(&manager, id), 0x004c_7a50);
@@ -258,7 +259,8 @@ fn under_attack_reselection_weighs_search_beside_guard() {
     // Two hundred and fifty ticks later the same word keeps Guard Location.
     let mut words = [0x0000, 0x1100, 0x2200].into_iter();
     let publication =
-        native::reselect_acquiring(entity, &metadata, 750, &mut || words.next().unwrap()).unwrap();
+        native::reselect_acquiring(entity, &metadata, 750, false, &mut || words.next().unwrap())
+            .unwrap();
     assert_eq!(publication.selection.program.class_id, 32);
     assert!(guard::acquiring_graph_authenticates(
         manager.entity_mut(id).unwrap()
@@ -393,4 +395,45 @@ fn lethal_hits_on_guards_run_tumble_and_class63() {
             }
         }
     }
+}
+
+/// The checked-damage owner a blast or a ram enters runs the same Tumble.
+#[v2k_test_support::retail_test]
+fn a_lethal_blast_on_a_guarding_type55_runs_its_tumble() {
+    let (mut session, mut manager, mut fx) =
+        crate::native_type122::construction_tests::native_fixture_with_player(19);
+    manager.cleanup_pending_actor_deferred_destroys();
+    let ids = ids(&manager, Type10Profile::Type55);
+    activate(&mut manager, &ids);
+    let mut tasks = SpecializedActorTaskScheduler::new();
+    assert_eq!(tasks.adopt_intro2_type10(&manager), ids.len());
+    let id = ids[0];
+    let origin_raw = entity(&manager, id).position_raw();
+    let result = tasks.apply_playing_radial_damage(
+        crate::specialized_actor_task_production::PlayingRadialFrame {
+            extra_lives: RetailRuntimeValue::Known(3),
+            entities: &mut manager,
+            player_hull: &mut PlayerHull::default(),
+            origin_raw,
+            template: crate::radial_damage::RadialDamageTemplate {
+                inner_radius_raw: 8,
+                outer_radius_raw: 16,
+                impulse_raw: 0,
+                packet: DamagePacket {
+                    channels: [2, 0],
+                    amounts_raw: [1_000_000, 0],
+                },
+                trailing_raw: [0, 0],
+            },
+            world_fx: &mut fx,
+            notifications: &mut GameplayNotifications::new(),
+            retail_tick: 600,
+            resources: &mut session.cache,
+            static_damage: &mut StaticDamageScheduler::new(),
+            active_terminal_calls: Vec::new(),
+        },
+    );
+    assert!(result.blocked.is_none(), "{:?}", result.blocked);
+    assert!(result.completed_target_ids.contains(&id));
+    assert_eq!(style(&manager, id), 0x004c_7f60);
 }

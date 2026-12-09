@@ -318,6 +318,7 @@ pub(super) fn initialize_living_change_sea_level(
     active_model_extent_raw: u16,
     terrain: &TerrainGrid,
     world_fx: &mut WorldFx,
+    birth: crate::world_fx::ParticleBirthContext<'_>,
 ) -> Result<(), Class0ActorError> {
     use crate::main_base_type54_abort::{
         change_sea_level_delta_raw, MainBaseType54SeaDeltaSource, MainBaseType54SeaLevelTaskState,
@@ -339,6 +340,8 @@ pub(super) fn initialize_living_change_sea_level(
         active_model_extent_raw,
         Some((terrain.header[0] >> 8) as i16),
         entity.id,
+        entity.entity_type as u8,
+        birth,
     );
     entity.actor_tasks.clear_slot(ActorTaskSlot::Secondary);
     entity.actor_tasks.clear_slot(ActorTaskSlot::Tertiary);

@@ -255,7 +255,17 @@ pub trait MainBaseType61StaticRadialEffects {
         template: RadialDamageTemplate,
     ) -> Option<Self::Prepared>;
 
-    fn commit_static_radial(&mut self, world_fx: &mut WorldFx, prepared: Self::Prepared);
+    fn commit_static_radial(
+        &mut self,
+        world_fx: &mut WorldFx,
+        prepared: Self::Prepared,
+        retail_tick: u32,
+    );
+
+    /// The level the death's particles are born into (440A60).
+    fn particle_environment(&self) -> crate::world_fx::ParticleEnvironment<'_> {
+        crate::world_fx::ParticleEnvironment::Dry
+    }
 
     /// Section-8 header `+08` for a Hive67 dying model, used by `FUN_00440950`.
     fn hive_dying_burst_model_extent_raw(&self, model_id: usize) -> Option<u16> {

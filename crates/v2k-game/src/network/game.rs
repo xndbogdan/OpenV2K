@@ -19,16 +19,23 @@ use super::scoring::{LineTables, Scoring, ScoringEffect};
 use super::slots::{SlotRecord, SlotTable, SLOTS};
 use super::transport::{NetSession, NetSessionError, Received, SessionInfo, SystemMessage};
 use crate::entity::network_body::{
-    basis_rows, NetworkRelationRepair, PeerBirth, PeerBirthWorld, PLAYER_CRAFT_TYPE,
-    REMOTE_CRAFT_TYPE,
+    basis_rows, NetworkRelationRepair, PeerBirth, PeerBirthWorld, CHANGE_PLUME, CHANGE_SMOKE_TRAIL,
+    CHANGE_WAKE_TRAIL, PLAYER_CRAFT_TYPE, REMOTE_CRAFT_TYPE, THROTTLE_STATE_BIT,
 };
 use crate::entity::EntityManager;
 use crate::entity_collision_state::{RetailRuntimeValue, BODY_BASIS_REBUILT_STATE_BIT};
 
-/// `FUN_00469550(..., 0x40, ...)`: the game channel's inbound ring holds 64
-/// messages; one arriving at a full ring is dropped. Each start frees the
+/// `FUN_00469550(..., 0x40, ...)`: the game channel's inbound ring has 64
+/// slots and holds 63 messages; one arriving at a full ring is dropped. Each start frees the
 /// previous ring first (`FUN_004695A0`).
 pub const INBOUND_MESSAGES: usize = 64;
+
+/// `FUN_00469520`: the ring is full when tail + 1 meets head.
+fn push_inbound(ring: &mut VecDeque<Vec<u8>>, message: Vec<u8>) {
+    if ring.len() < INBOUND_MESSAGES - 1 {
+        ring.push_back(message);
+    }
+}
 /// `FUN_0046BED0` re-arms the network timer every second.
 pub const TIMER_US: u32 = 1_000_000;
 
@@ -93,8 +100,9 @@ pub enum NetworkEvent {
     UnknownAttachmentList,
     /// A peer's body the port built without its constructor.
     HollowPeerBody { entity_type: u32, reason: String },
-    /// A part of `FUN_00412DA0`'s bit-31 branch the port does not run.
-    HeldPeerBodyPass(&'static str),
+    /// A peer's mine was built: `FUN_004104B0`'s tail runs the fifteen-mine
+    /// cull for a copy too.
+    PeerMineBuilt,
     /// `FUN_00456750`: a winner was named.
     WinnerFlash,
     /// `FUN_00450CC0`: the session was lost, or this machine became the host
@@ -118,6 +126,8 @@ struct LocalBody {
     full: bool,
     /// `+78`: a peer sees this body in detail (kind 12).
     detail_wait_us: u32,
+    /// `+64` as the last record carried it: a change sends it again.
+    capability: Option<u32>,
 }
 
 /// What a local body publishes in its sync record, gathered by the caller.
@@ -125,6 +135,10 @@ struct LocalBody {
 pub struct LocalBodyState {
     pub model_variables: Vec<u16>,
     pub shield: u32,
+    /// The throttle word `+288` is nonzero.
+    pub throttle: bool,
+    /// The hull is low enough to smoke.
+    pub low_hull: bool,
 }
 
 /// The world a game frame runs on.
@@ -148,6 +162,7 @@ pub struct WorldFrame<'a> {
     /// The level's terrain, which the host's kind 3 describes.
     pub terrain: Option<&'a v2k_formats::terrain::TerrainGrid>,
     pub terrain_objects: Option<&'a v2k_formats::anim_frames::TerrainObjectTable>,
+    pub resources: &'a crate::resource_cache::ResourceCache,
 }
 
 /// `004DC9E0`: where the host's next kind 3 starts. Retail never resets it,
@@ -265,6 +280,27 @@ impl NetworkGame {
         self.session.close();
     }
 
+    /// `FUN_0044FEB0` sweeps the world (`FUN_0042E980`) while the session is
+    /// still open, so each local body's removal goes into the channel's
+    /// message; `FUN_0046BFC0` then leaves without sending what is left of
+    /// it, so only removals that filled a message reach the peers.
+    pub fn close_world(mut self, entities: Option<&mut EntityManager>) {
+        if let Some(entities) = entities {
+            self.sweep_world(entities);
+        }
+        self.close();
+    }
+
+    fn sweep_world(&mut self, entities: &mut EntityManager) {
+        if self.slots.local == 0 {
+            return;
+        }
+        let pending = entities.take_released_body_handles();
+        entities.release_body_slots();
+        let swept = entities.take_released_body_handles();
+        self.send_removals(pending.into_iter().chain(swept));
+    }
+
     /// The receive thread (`FUN_0046C570`): system messages update the slot
     /// table and flags at once, session records apply at once, game
     /// messages wait in the ring for the frame's drain.
@@ -290,9 +326,7 @@ impl NetworkGame {
                         framing::walk_records(&data, 0, 1, |_, record| slots.apply(record));
                     }
                     Some((1, _)) => {
-                        if self.inbound.len() < INBOUND_MESSAGES {
-                            self.inbound.push_back(data);
-                        }
+                        push_inbound(&mut self.inbound, data);
                     }
                     _ => {}
                 },
@@ -326,6 +360,8 @@ impl NetworkGame {
     /// `FUN_00450CC0`, after the gameplay frame.
     pub fn world_frame(&mut self, frame: &mut WorldFrame) {
         self.events.clear();
+        // The gameplay frame's sweep sent its removals before this step.
+        self.assign_handles(frame.entities);
         let world = frame.world;
         if self.slots.changed || self.stamp_world != Some(world) {
             self.slots.changed = false;
@@ -334,7 +370,6 @@ impl NetworkGame {
             self.refresh_stamp(world);
             self.begin_game_message();
         }
-        self.assign_handles(frame.entities);
         if self.record_names(Some(frame.entities), frame.profile) {
             // FUN_00414990: the departed bodies leave at once.
         }
@@ -343,7 +378,13 @@ impl NetworkGame {
         while let Some(message) = self.inbound.pop_front() {
             self.read_message(&message, Some(frame));
         }
-        let lapsed = frame.entities.advance_network_bodies(frame.elapsed_us);
+        let sea_level_raw = frame.terrain.map(|terrain| terrain.sea_level_raw());
+        let lapsed = frame.entities.advance_network_bodies(
+            frame.elapsed_us,
+            frame.fx,
+            sea_level_raw,
+            crate::world_fx::ParticleBirthContext::current_level(frame.resources, frame.ticks),
+        );
         for id in lapsed {
             self.forget_peer_body(frame.entities, id);
         }
@@ -449,44 +490,39 @@ impl NetworkGame {
         departed
     }
 
-    /// `FUN_00410BB0` for bodies born since: every local allocation without a
-    /// handle takes one under the local slot and sends its whole record
-    /// first; one gone sends its removal (`FUN_004149F0`, kind 8).
-    fn assign_handles(&mut self, entities: &EntityManager) {
-        let slot = self.slots.local;
-        if slot == 0 {
-            return;
-        }
-        let live = entities.network_local_ids();
-        let gone: Vec<u32> = self
-            .local
-            .keys()
-            .copied()
-            .filter(|id| !live.contains(id))
-            .collect();
-        for id in gone {
-            let body = self.local.remove(&id).unwrap();
-            self.handles.free(body.handle);
-            self.send(GameRecord::Removed(body.handle));
-        }
-        // A peer's body destroyed here (a power-up picked up) frees its
-        // handle without a send (FUN_004149F0 -> FUN_0043A600).
-        let gone_peers: Vec<u32> = self
-            .peers
-            .keys()
-            .copied()
-            .filter(|id| entities.network_entity(*id).is_none())
-            .collect();
-        for id in gone_peers {
-            if let Some(handle) = self.peers.remove(&id) {
-                self.handles.free(handle);
+    /// Each freed handle leaves the table; a local body's sends its removal
+    /// (kind 8), a peer's nothing.
+    fn send_removals(&mut self, freed: impl IntoIterator<Item = u32>) {
+        for handle in freed {
+            if let Some(id) = self.handles.lookup(handle) {
+                self.local.remove(&id);
+                self.peers.remove(&id);
+            }
+            self.handles.free(handle);
+            if handles::slot_of(handle) == self.slots.local {
+                self.send(GameRecord::Removed(handle));
             }
         }
-        for id in live {
+    }
+
+    /// The run's table names every body (`FUN_004104B0`): each local body
+    /// takes its handle from there, and a new one sends its whole record
+    /// first. Each handle the sweep freed since (`FUN_004149F0`) leaves, in
+    /// the order freed; a local body's sends its removal (kind 8), a peer's
+    /// nothing (a power-up picked up here).
+    fn assign_handles(&mut self, entities: &mut EntityManager) {
+        if self.slots.local == 0 {
+            return;
+        }
+        self.send_removals(entities.take_released_body_handles());
+        for id in entities.network_local_ids() {
+            let Some(handle) = entities.body_handle(id) else {
+                continue;
+            };
             if self.local.contains_key(&id) {
                 continue;
             }
-            if let Some(handle) = self.handles.allocate(slot, id) {
+            if self.handles.register(handle, id) {
                 self.local.insert(
                     id,
                     LocalBody {
@@ -505,6 +541,16 @@ impl NetworkGame {
             .get(&id)
             .map(|body| body.handle)
             .or_else(|| self.peers.get(&id).copied())
+    }
+
+    /// This machine's bodies a peer sees in detail: `FUN_00413500` sets
+    /// their detail bits while `+78` runs.
+    pub fn requested_detail(&self) -> Vec<u32> {
+        self.local
+            .iter()
+            .filter(|(_, body)| body.detail_wait_us != 0)
+            .map(|(id, _)| *id)
+            .collect()
     }
 
     /// A body's local id from its handle.
@@ -588,7 +634,12 @@ impl NetworkGame {
             if let Some(record) = record {
                 if let Some(body) = self.local.get_mut(&id) {
                     body.full = false;
+                    if record.flags & 0x100 != 0 {
+                        body.capability = Some(record.capability);
+                    }
                 }
+                // FUN_00417240 clears the change word it packed.
+                frame.entities.clear_model_effect_bits(id);
                 self.send(GameRecord::Body(record));
             }
         }
@@ -635,14 +686,29 @@ impl NetworkGame {
                 sync.euler = entity.rotation_heading_pitch_roll_raw();
             }
         }
+        // FUN_00417240 sends the capability word when it changed.
+        if body.full || body.capability != Some(entity.capability_flags) {
+            flags |= 0x100;
+            sync.capability = entity.capability_flags;
+        }
         if body.full {
-            flags |= 1 | 0x100;
+            flags |= 1;
             sync.entity_type = if entity.entity_type == PLAYER_CRAFT_TYPE {
                 REMOTE_CRAFT_TYPE
             } else {
                 entity.entity_type
             };
-            sync.capability = entity.capability_flags;
+            // A full record carries the recent-relation handle (`+60`) and
+            // the four models (`+A8`), which a copy's type row alone does
+            // not name: an arena's Hives override theirs.
+            if let RetailRuntimeValue::Known(owner) = entity.collision.recent_relation_id_at_0x60 {
+                sync.extras |= 2;
+                sync.owner = owner.and_then(|id| self.handle_of(id)).unwrap_or(0);
+            }
+            if entity.model_slots.iter().any(Option::is_some) {
+                sync.extras |= 1;
+                sync.words = entity.model_slots.map(|slot| slot.unwrap_or(0) as u16);
+            }
             if let Some(payload) = entity.power_up_payload_packed {
                 if payload != 0 {
                     flags |= 0x400;
@@ -654,7 +720,26 @@ impl NetworkGame {
             flags |= 0x1000;
             sync.parent = parent;
         }
+        // FUN_00419010 sets change bit 4 on each factory update, and
+        // FUN_00417240 sends the loop flags with it; unchanged flags are inert.
+        if let Some(word) = entity.factory_loop_flags() {
+            sync.extras |= 4;
+            sync.sequence = word as u16;
+        }
+        if let Some(words) = entities.weapon_model_words(id) {
+            flags |= 0x80;
+            sync.model_variables = words.to_vec();
+        }
+        // The weapon trails' change bits (`+84`).
+        sync.extras |= entity.model_effect_bits() & (CHANGE_SMOKE_TRAIL | CHANGE_WAKE_TRAIL);
         if let Some(player) = player {
+            // FUN_00420A50 and the low-hull plume (`0x446A38`).
+            if player.throttle {
+                flags |= THROTTLE_STATE_BIT as u16;
+            }
+            if player.low_hull {
+                sync.extras |= CHANGE_PLUME;
+            }
             if !player.model_variables.is_empty() {
                 flags |= 0x80;
                 sync.model_variables = player.model_variables.clone();
@@ -663,6 +748,9 @@ impl NetworkGame {
                 flags |= 0x200;
                 sync.shield = player.shield;
             }
+        }
+        if sync.extras != 0 {
+            flags |= 2;
         }
         sync.flags = flags;
         Some(sync)
@@ -944,6 +1032,7 @@ impl NetworkGame {
                     terrain,
                     terrain_objects: frame.terrain_objects,
                     model_extent_raw: frame.model_extent_raw,
+                    resources: frame.resources,
                     world_fx: &mut *frame.fx,
                     retail_tick: frame.ticks,
                 });
@@ -954,23 +1043,10 @@ impl NetworkGame {
                     return;
                 };
                 let id = birth.id();
-                // FUN_00412DA0's bit-31 branch steps Sub-H (FUN_0041D0A0)
-                // and runs Sub-O's fan loops (FUN_00420920).
-                if let Some(RetailRuntimeValue::Known(parts)) = frame
-                    .entities
-                    .type_runtime_metadata(entity_type)
-                    .map(|metadata| metadata.common_mover_topology)
+                if matches!(birth, PeerBirth::Native(_))
+                    && entity_type == crate::native_entity_weapons::mine::MINE_ENTITY_TYPE
                 {
-                    if parts.sub_h {
-                        self.events.push(NetworkEvent::HeldPeerBodyPass(
-                            "a peer's Sub-H frames (FUN_0041D0A0)",
-                        ));
-                    }
-                    if parts.sub_o {
-                        self.events.push(NetworkEvent::HeldPeerBodyPass(
-                            "a peer craft's fan loops (FUN_00420920)",
-                        ));
-                    }
+                    self.events.push(NetworkEvent::PeerMineBuilt);
                 }
                 if let PeerBirth::Hollow { reason, .. } = birth {
                     self.events.push(NetworkEvent::HollowPeerBody {
@@ -982,20 +1058,14 @@ impl NetworkGame {
                     frame.entities.remove_network_body(id);
                     return;
                 }
+                frame.entities.register_peer_body_handle(id, sync.handle);
                 self.peers.insert(id, sync.handle);
                 id
             }
         };
-        let parent = (sync.flags & 0x1000 != 0)
-            .then(|| self.handles.lookup(sync.parent))
-            .flatten();
-        // FUN_00412DA0 reads +84's bit 8 (plume) and 0x30 (FUN_004061A0).
-        if sync.flags & 2 != 0 && sync.extras & 0x38 != 0 {
-            self.events.push(NetworkEvent::HeldPeerBodyPass(
-                "a peer's change word (FUN_00412DA0's +84 bits 8, 0x10 and 0x20)",
-            ));
-        }
-        match frame.entities.apply_network_sync(id, &sync, parent) {
+        let handles = &self.handles;
+        let lookup = |handle| handles.lookup(handle);
+        match frame.entities.apply_network_sync(id, &sync, &lookup) {
             // The tail's kind 15: the parent, the body, the parent's X and Z.
             Some(NetworkRelationRepair::Dropped { x_raw, z_raw }) => {
                 self.send(GameRecord::Dropped([
@@ -1068,7 +1138,13 @@ impl NetworkGame {
                 } else {
                     0
                 };
-                self.player_damaged(killer, true, random());
+                // FUN_00439C90 draws its line's word only while no one has won.
+                let word = if self.scoring.winner == 0 {
+                    random()
+                } else {
+                    0
+                };
+                self.player_damaged(killer, true, word);
             } else if hit.attacker_type == PLAYER_CRAFT_TYPE {
                 self.player_damaged(slot, false, 0);
             }

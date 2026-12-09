@@ -93,8 +93,9 @@ authored TF8 position changes, producing the apparent colour pulsation.
 ## Production ownership and acceptance
 
 `Entity::presentation_anim_vars(retail_tick)` publishes callback zero for
-all six plasma turret types through `uses_audited_clock_model_callback`,
-covering generic and native actors in intro and ordinary-world presentation.
+every type, as `FUN_00410090` gives every Section-12 row the same pair, so
+all six plasma turret types read the clock, generic and native actors alike,
+in intro and ordinary-world presentation.
 Retained nonzero joint values remain owned by the native gun-turret runtime;
 clock publication does not require that runtime to exist.
 `draw_player_craft` likewise inserts `retail_tick as u16` into `dynamic[0]`

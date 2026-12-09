@@ -10,7 +10,8 @@ use crate::common_mover::type9_tail::{
     COMMON_MASTER_MOTION_REQUIRED_STATE_MASK,
 };
 use crate::entity::{
-    apply_type13_common_environment_raw, commit_common_master_motion, Entity, EntityManager,
+    apply_common_no_wind_drag_raw, commit_common_master_motion, CommonEnvironmentPhysics, Entity,
+    EntityManager,
 };
 use crate::entity_collision_state::{
     RetailRuntimeValue, BODY_BASIS_REBUILT_STATE_BIT, REMOTE_OWNED_STATE_BIT,
@@ -308,7 +309,18 @@ fn run_frame(
         .state_flags_at_0x08
         .overwrite(BODY_BASIS_REBUILT_STATE_BIT, BODY_BASIS_REBUILT_STATE_BIT);
     let mut velocity = entity.velocity_raw();
-    apply_type13_common_environment_raw(&mut velocity, dt, mass, environment.0, environment.1);
+    // Effective 2F: E100's bit 4 skips gravity; bit 8 keeps 44EC60's drag.
+    apply_common_no_wind_drag_raw(
+        &mut velocity,
+        dt,
+        0x2f,
+        CommonEnvironmentPhysics {
+            runtime_wind_mode: environment.0,
+            drag_strength: environment.1,
+            ..CommonEnvironmentPhysics::default()
+        },
+        mass,
+    );
     let mut position = entity.position_raw();
     let mut ground_flags = 0;
     apply_type9_ground_snap_raw(&mut position, &mut velocity, &mut ground_flags, terrain);

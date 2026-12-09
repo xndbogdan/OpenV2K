@@ -160,6 +160,7 @@ fn type85s_death_ripples_launches_and_craters_as_retail() {
             &mut static_damage,
             &mut flash,
             &mut |_, _, _, _, _, _| Err("no radial template"),
+            0,
         );
         assert!(stops.is_empty(), "{stops:?}");
         if let Some((_, expected)) = RETAIL_ROWS.iter().find(|(at, _)| *at == frame) {
@@ -227,6 +228,7 @@ fn a_finished_ripple_runs_its_radial_template() {
                 calls.push((origin, radial));
                 Ok(())
             },
+            0,
         );
         assert!(stops.is_empty(), "{stops:?}");
     }

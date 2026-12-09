@@ -10,6 +10,7 @@
 //! A late failure parks the actual scheduler owner: committed effects cannot
 //! be replayed by another contact visit or overwritten by the next task tick.
 
+use crate::native_model_frame::NativeModelFrame;
 use crate::{
     damage::{DamageDeliveryRecord, DamagePacket},
     entity::{Entity, EntityManager},
@@ -53,6 +54,9 @@ enum NativeSurfaceProfile {
     Type28,
     Type76Family(crate::native_type76::Type76Row),
     RollingBoulder(crate::rolling_boulder::RollingBoulderProfile),
+    /// Type63 on the manager's class0 owner: class50 has null solid and
+    /// water hooks, so its contact is the bare 141D0 pair.
+    DefenderBall,
 }
 
 impl NativeSurfaceProfile {
@@ -69,6 +73,7 @@ impl NativeSurfaceProfile {
             28 => Some(Self::Type28),
             3 | 27 => crate::rolling_boulder::RollingBoulderProfile::for_entity_type(entity_type)
                 .map(Self::RollingBoulder),
+            63 => Some(Self::DefenderBall),
             entity_type => crate::native_type76::Type76Row::from_entity_type(entity_type)
                 .map(Self::Type76Family),
         }
@@ -87,6 +92,7 @@ impl NativeSurfaceProfile {
             Self::Type28 => 28,
             Self::Type76Family(row) => row.entity_type(),
             Self::RollingBoulder(profile) => profile.entity_type(),
+            Self::DefenderBall => 63,
         }
     }
 
@@ -133,6 +139,7 @@ impl NativeSurfaceProfile {
                     manager, id,
                 )
             }
+            Self::DefenderBall => manager.defender_ball_hit_ready(id),
         };
         if !native_allocation {
             return Err(Block::Runtime("native surface allocation"));
@@ -162,6 +169,8 @@ impl NativeSurfaceProfile {
             Self::RollingBoulder(profile) => {
                 crate::rolling_boulder::authenticate_metadata(profile, metadata).is_ok()
             }
+            // `defender_ball_hit_ready` checked the body's own class50 words.
+            Self::DefenderBall => true,
         };
         if !metadata_matches {
             return Err(Block::Runtime("native surface metadata"));
@@ -272,13 +281,18 @@ fn resolve(
         return Ok(NativeActorSurfaceContactOutcome::Ineligible);
     }
     profile.authenticate(frame.entities, id)?;
-    if !frame
-        .actor_tasks
-        .prepare_native_actor_mutation(frame.entities, id)
+    let ball = matches!(profile, NativeSurfaceProfile::DefenderBall);
+    // The ball's owner is the manager's class0 record, not a scheduler task.
+    if !ball
+        && !frame
+            .actor_tasks
+            .prepare_native_actor_mutation(frame.entities, id)
     {
         return Err(Block::Runtime("current completed contact owner"));
     }
-    if let NativeSurfaceProfile::RollingBoulder(_) = profile {
+    if ball {
+        // `authenticate` admitted only the living class50 style.
+    } else if let NativeSurfaceProfile::RollingBoulder(_) = profile {
         // Style0 sets 10000. A completed class1/class18 corpse keeps the bit
         // (both styles are all-zero) with null hooks until the sweep.
         let corpse = crate::class49_death::finished_terminal_hit_authenticates(frame.entities, id)
@@ -322,9 +336,7 @@ fn resolve(
         .collide_terrain_raw_oriented(
             context.terrain,
             entity.position_raw(),
-            basis
-                .orientation_world_from_model()
-                .map(|row| row.map(f64::from)),
+            &NativeModelFrame::contact(basis),
             &entity.presentation_anim_vars(frame.retail_tick),
         )
         .map_err(Block::Collision)?;
@@ -335,12 +347,13 @@ fn resolve(
         let material = nearest_cell_material_code(context.terrain, original[0], original[2]);
         // This pure planner implements the same 141D0 solid mode used by the
         // meteor; it carries no meteor-specific identity or death policy.
+        let normal_q12 = hit.normal.map(|n| (n * 4096.0).round() as i16);
         let response = plan_meteor_terrain_response(
             original,
             entity.velocity_raw(),
             entity.mass_raw,
             TerrainModelContact {
-                normal_q12: hit.normal.map(|n| (n * 4096.0).round() as i16),
+                normal_q12,
                 penetration_raw: hit.penetration_raw as i32,
             },
         );
@@ -354,12 +367,14 @@ fn resolve(
             .overwrite(0x800000, 0x800000);
         entity.set_position_raw(response.position_raw);
         *committed = true;
+        // 141D0's +86 cue follows separation and precedes scatter.
+        frame.world_fx.queue_ground_contact_sound_raw(
+            solid_sound,
+            response.position_raw,
+            normal_q12,
+            entity.velocity_raw(),
+        );
         if response.particle_scale_raw != 0 {
-            // 141D0's optional +86 cue follows separation and precedes scatter.
-            // A nonzero cue requires its inward-speed gain, not a full-gain call.
-            if solid_sound != 0 {
-                return Err(Block::Runtime("native solid gain cue"));
-            }
             let sign = bits(entity, 0x8000_0000)? != 0;
             let selector = context.ground_response_selectors[usize::from(material)];
             let class = *[7, 8, 9, 10, 7, 11, 13, 12, 59, 10, 10, 10, 7]
@@ -381,7 +396,25 @@ fn resolve(
         }
         entity.set_velocity_raw(response.velocity_raw);
         collision_damage_raw = response.collision_damage_raw;
-        if collision_damage_raw != 0 {
+        if collision_damage_raw != 0 && ball {
+            // 414D30's collision packet through the ball's own 415040.
+            frame
+                .entities
+                .apply_defender_ball_checked_damage(
+                    id,
+                    DamageDeliveryRecord {
+                        packet: DamagePacket::collision(collision_damage_raw),
+                        source_entity_type_raw: (-2i32) as u32,
+                        owner_handle: 0,
+                    },
+                    frame.world_fx,
+                    Some(LiveActorDamageFeedback {
+                        notifications: frame.notifications,
+                        retail_tick: frame.retail_tick,
+                    }),
+                )
+                .map_err(Block::Runtime)?;
+        } else if collision_damage_raw != 0 {
             let result = apply_live_actor_checked_damage(
                 frame.entities,
                 frame.world_fx,
@@ -488,6 +521,9 @@ fn resolve(
                                 Intro2CommonDyingBlock::Runtime("Rolling Boulder class1 terminal")
                             })?;
                             None
+                        }
+                        NativeSurfaceProfile::DefenderBall => {
+                            unreachable!("the ball's damage took its own path above")
                         }
                     };
                     Ok(LiveActorDeathResult {

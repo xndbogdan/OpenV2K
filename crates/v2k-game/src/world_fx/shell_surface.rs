@@ -6,7 +6,8 @@ use super::*;
 
 const SHELL_SURFACE_CALLBACK_VA: u32 = 0x0043_E300;
 /// `DAT_004CD788`: the class `FUN_0043E300` bursts, by surface selector.
-const SHELL_SURFACE_RESPONSE_CLASS_BY_SELECTOR: [u8; 8] = [7, 8, 9, 10, 7, 11, 13, 12];
+const SHELL_SURFACE_RESPONSE_CLASS_BY_SELECTOR: [u8; 13] =
+    [7, 8, 9, 10, 7, 11, 13, 12, 59, 10, 71, 70, 72];
 /// `FUN_0043E300`'s `FUN_00440DC0` scale.
 const SHELL_SURFACE_RESPONSE_SCALE: u32 = 10_000;
 /// E300 returns one (the record is freed) while both horizontal velocity
@@ -35,15 +36,18 @@ impl WorldFx {
         let Some(particle) = self.particles.slots[slot] else {
             return false;
         };
+        let birth = ParticleBirthContext {
+            environment: ParticleEnvironment::Terrain(context),
+            retail_tick,
+        };
         if particle.step_start_water_state == 2 && particle.water_state < 2 {
-            if let Some(surface_y) =
-                displaced_water_surface(context, particle.position, retail_tick)
-            {
+            if let Some(surface_y) = particle_water_level(context, &particle, retail_tick) {
                 let material = nearest_material_code(context.terrain, particle.position);
                 if self.apply_shell_surface_response(
                     slot,
                     context.water_response_selectors[usize::from(material)],
                     world_position_to_raw([0.0, surface_y, 0.0])[1],
+                    birth,
                 ) {
                     return true;
                 }
@@ -56,18 +60,11 @@ impl WorldFx {
             return false;
         }
         let material = nearest_material_code(context.terrain, particle.position);
-        // FUN_0043DB60: the bilinear height while +1D bit 0x10 (on screen) is
-        // set, else the cell's own.
-        let position = world_position_to_raw(particle.position);
-        let ground = if particle.on_screen {
-            bilinear_terrain_height_raw(context.terrain, position[0], position[2])
-        } else {
-            coarse_terrain_height_raw(context.terrain, position[0], position[2])
-        };
         self.apply_shell_surface_response(
             slot,
             context.ground_response_selectors[usize::from(material)],
-            ground,
+            particle_ground_response_raw(context.terrain, &particle),
+            birth,
         )
     }
 
@@ -75,11 +72,12 @@ impl WorldFx {
     /// 10000, the null owner), sound 90, then either the rest (returns one)
     /// or the bounce: Y on the surface and the vertical word halved and
     /// reversed.
-    fn apply_shell_surface_response(
+    pub(super) fn apply_shell_surface_response(
         &mut self,
         slot: usize,
         selector: u8,
         surface_raw: i16,
+        birth: ParticleBirthContext<'_>,
     ) -> bool {
         let Some(particle) = self.particles.slots[slot] else {
             return true;
@@ -94,6 +92,7 @@ impl WorldFx {
             SHELL_SURFACE_RESPONSE_SCALE,
             0,
             particle.suppresses_impact_damage,
+            birth,
         );
         self.emit_fun_0044f450_hit_sound(90, particle.position);
         // The burst may have recycled this address: E300 writes whatever

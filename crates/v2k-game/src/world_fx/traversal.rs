@@ -3,9 +3,10 @@
 //! terrain/model references before synchronous callbacks mutate the same world.
 
 use super::combat_projectiles::{
-    integrate_particle_words, CombatProjectileProgram, CombatSurfaceOutcome,
+    apply_bubble_rise_and_drag, integrate_particle_words, CombatProjectileProgram,
+    CombatSurfaceOutcome,
 };
-use super::virus_projectile::{apply_virus_projectile_gravity, uses_virus_projectile_callbacks};
+use super::virus_projectile::{apply_word_gravity, uses_virus_projectile_callbacks};
 use super::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,6 +61,7 @@ pub trait ParticleTraversalHost {
         &mut self,
         _world_fx: &mut WorldFx,
         _mutations: &[ParticleTerrainMutation],
+        _retail_tick: u32,
     ) -> ParticleTerrainPublication {
         ParticleTerrainPublication::Deferred
     }
@@ -221,7 +223,7 @@ where
             ) => Some(ParticleTerrainMutation::ImmediateBurn { cell }),
             ParticleTerrainResponse::StaticDamage(
                 crate::static_damage::StaticDamageOutcome::BurnedKind10Transition { .. },
-            ) => unreachable!("the exact F800 packets cannot reach kind-10's immediate mutation"),
+            ) => panic!("the borrowed terrain-type overlay cannot carry kind-10's attribute write"),
             _ => None,
         }
     }
@@ -275,10 +277,8 @@ impl WorldFx {
             elapsed_micros: timing.elapsed_micros.min(RETAIL_FRAME_DELTA_MAX_US),
             ..timing
         };
-        let elapsed_ticks = self
-            .last_retail_tick
-            .map_or(0, |previous| timing.retail_tick.wrapping_sub(previous));
-        self.last_retail_tick = Some(timing.retail_tick);
+        let elapsed_ticks = timing.retail_tick.wrapping_sub(self.last_retail_tick);
+        self.last_retail_tick = timing.retail_tick;
         // 440120 zeroes DAT_004DE844 before the walk; class 35 counts into it.
         self.reset_weather_falling_count();
         let mut outcome = ParticleUpdateOutcome::default();
@@ -296,7 +296,13 @@ impl WorldFx {
                 host.context(),
                 &mut outcome,
             );
-            publish_terrain_mutations(self, host, &mut outcome, &mut committed_terrain_mutations);
+            publish_terrain_mutations(
+                self,
+                host,
+                &mut outcome,
+                &mut committed_terrain_mutations,
+                timing.retail_tick,
+            );
             match exit {
                 ParticleSlotExit::Done => (),
                 ParticleSlotExit::FreeAfterTerrainWrite => {
@@ -348,7 +354,13 @@ impl WorldFx {
                                             _ => 86,
                                         },
                                     };
-                                    self.emit_attached_static_particle_raw(emission);
+                                    self.emit_attached_static_particle_raw(
+                                        emission,
+                                        ParticleBirthContext {
+                                            environment: host.context().environment,
+                                            retail_tick: timing.retail_tick,
+                                        },
+                                    );
                                 }
                             }
                         }
@@ -405,7 +417,13 @@ impl WorldFx {
                 }
             }
             self.run_freed_tails(host, &mut outcome, timing);
-            publish_terrain_mutations(self, host, &mut outcome, &mut committed_terrain_mutations);
+            publish_terrain_mutations(
+                self,
+                host,
+                &mut outcome,
+                &mut committed_terrain_mutations,
+                timing.retail_tick,
+            );
         }
         self.particles.defer_tails = false;
         self.process_pending_with_birth_context(Some(ParticleBirthContext {
@@ -550,8 +568,6 @@ impl WorldFx {
             .callbacks
             .collision
             .map(|collision| collision.entities);
-        let dt_secs = elapsed_micros as f32 / 1_000_000.0;
-        let dt_micros = elapsed_micros as i32;
         let birth_context = ParticleBirthContext {
             environment: request.environment,
             retail_tick,
@@ -596,19 +612,9 @@ impl WorldFx {
                     .raw_u16(0x04),
                 0
             );
-        } else if combat_program.is_some()
-            || virus_projectile
-            || shell
-            || weather_fall
-            || uses_wind_trail_update_callback(particle.source_class)
-        {
-            integrate_particle_words(&mut particle, elapsed_micros);
         } else {
-            particle.position[0] =
-                v2k_core::world::wrap(particle.position[0] + particle.velocity[0] * dt_secs);
-            particle.position[1] += particle.velocity[1] * dt_secs;
-            particle.position[2] =
-                v2k_core::world::wrap(particle.position[2] + particle.velocity[2] * dt_secs);
+            // 4401E8..44021A: every unattached record moves in words.
+            integrate_particle_words(&mut particle, elapsed_micros);
         }
         particle.water_state = classify_particle_water(
             terrain_context,
@@ -616,6 +622,7 @@ impl WorldFx {
             particle.position,
             radius,
             retail_tick,
+            particle.on_screen,
         );
         // The generic integrator runs before the class callback. Above
         // sea, class 0x10 then applies full gravity with no damping.
@@ -635,7 +642,7 @@ impl WorldFx {
                 birth_context,
             );
         } else if virus_projectile || shell {
-            apply_virus_projectile_gravity(&mut particle, elapsed_micros);
+            apply_word_gravity(&mut particle, elapsed_micros);
         } else if weather_fall {
             self.update_weather_fall(
                 &mut particle,
@@ -648,11 +655,13 @@ impl WorldFx {
         ) {
             let fully_underwater = particle.water_state == 0;
             if fully_underwater {
-                let drag_factor =
-                    (1.0 - PRIMARY_BULLET_UNDERWATER_DRAG_PER_SECOND * dt_secs).max(0.0);
-                for component in &mut particle.velocity {
-                    *component *= drag_factor;
-                }
+                // FUN_0043EF30 takes each velocity word's own truncated share.
+                let share = (elapsed_micros >> 7) as i32;
+                let words = particle.velocity.map(|component| {
+                    let word = world_velocity_component_to_raw(component) as i16;
+                    i32::from(word.wrapping_sub(((i32::from(word) * share) >> 15) as i16))
+                });
+                particle.velocity = raw_velocity_to_world(words);
             }
             if particle.velocity.iter().all(|component| {
                 component.abs() < PRIMARY_BULLET_MIN_SPEED_COMPONENT_WORLD_PER_SECOND
@@ -665,12 +674,7 @@ impl WorldFx {
                 keep = false;
             }
             if keep {
-                let gravity = if fully_underwater {
-                    METEOR_SCATTER_GRAVITY_WORLD_PER_SEC2 * 0.5
-                } else {
-                    METEOR_SCATTER_GRAVITY_WORLD_PER_SEC2
-                };
-                particle.velocity[1] -= gravity * dt_secs;
+                apply_word_gravity(&mut particle, elapsed_micros);
             }
         } else if uses_random_drift_update_callback(particle.source_class) {
             // `FUN_0043F450` advances the process-global MSVC RNG three
@@ -697,30 +701,23 @@ impl WorldFx {
                 keep = false;
             }
             if keep {
-                let rise_raw = dt_micros >> 10;
-                particle.velocity[1] += raw_velocity_to_world([0, rise_raw, 0])[1];
-                let horizontal_drag = 1.0 - (dt_micros >> 2) as f32 / 32768.0;
-                particle.velocity[0] *= horizontal_drag;
-                particle.velocity[2] *= horizontal_drag;
+                apply_bubble_rise_and_drag(&mut particle, elapsed_micros);
             }
         } else if uses_downwash_debris_update_callback(particle.source_class) {
-            // FUN_004423C0 applies ordinary gravity, then keeps colored
-            // downwash debris on the sampled terrain with an exact
-            // one-eighth vertical bounce. FUN_00440120 passes
+            // FUN_004423C0 subtracts the whole DAT_004DCEE0 gravity word,
+            // then keeps colored downwash debris on FUN_0043DB60's ground
+            // (bilinear only while drawn last frame, else the cell's own;
+            // the visit clears its cache bit at 0x440346, so it samples
+            // anew) with an exact one-eighth vertical bounce. FUN_00440120 passes
             // `(water_state == 0)` as callback arg2 and FUN_004423C0
             // returns immediately when that value is nonzero, so this
-            // policy runs only while the record is not fully submerged.
-            // It remains distinct from the descriptor-wide F260 gravity
-            // family.
+            // policy runs only while the record is not fully submerged,
+            // where F260's word is never halved.
             if particle.water_state != 0 {
-                particle.velocity[1] -= METEOR_SCATTER_GRAVITY_WORLD_PER_SEC2 * dt_secs;
+                apply_word_gravity(&mut particle, elapsed_micros);
                 if let Some(context) = terrain_context {
                     let position_raw = world_position_to_raw(particle.position);
-                    let surface_raw = bilinear_terrain_height_raw(
-                        context.terrain,
-                        position_raw[0],
-                        position_raw[2],
-                    );
+                    let surface_raw = particle_ground_response_raw(context.terrain, &particle);
                     if position_raw[1] < surface_raw {
                         particle.position[1] = f32::from(surface_raw) / 256.0;
                         let vertical_raw = world_velocity_component_to_raw(particle.velocity[1]);
@@ -729,18 +726,30 @@ impl WorldFx {
                     }
                 }
             }
+        } else if uses_power_up_debris_update_callback(particle.source_class) {
+            self.particles.slots[slot] = Some(particle);
+            self.update_power_up_debris(slot, &mut particle, elapsed_micros, birth_context);
+        } else if uses_fire_trail_update_callback(particle.source_class) {
+            // Class 93 shares F350 with the fireballs but keeps the ballistic
+            // E4F0 surface tail, so it is not a combat program.
+            self.particles.slots[slot] = Some(particle);
+            self.update_fire_trail(slot, &mut particle, elapsed_micros, birth_context);
+        } else if uses_underwater_ember_update_callback(particle.source_class) {
+            self.particles.slots[slot] = Some(particle);
+            keep = self.update_underwater_embers(&mut particle, elapsed_micros, birth_context);
+        } else if uses_smoke_stream_update_callback(particle.source_class) {
+            self.particles.slots[slot] = Some(particle);
+            self.update_smoke_stream(&particle, elapsed_micros, birth_context);
+        } else if uses_death_scatter_update_callback(particle.source_class) {
+            self.particles.slots[slot] = Some(particle);
+            self.update_death_scatter(slot, &mut particle, elapsed_micros, birth_context);
         } else if uses_gravity_update_callback(particle.source_class) {
             // FUN_0043F260 applies ordinary gravity above water and half
             // gravity while the particle sphere is fully submerged. Its
             // descriptor slot is independent of collision mode: class 5,
             // for example, uses this update with its distinct mode-3
             // FUN_0043E180 collision callback rather than mode-1/E230.
-            let gravity = if particle.water_state == 0 {
-                METEOR_SCATTER_GRAVITY_WORLD_PER_SEC2 * 0.5
-            } else {
-                METEOR_SCATTER_GRAVITY_WORLD_PER_SEC2
-            };
-            particle.velocity[1] -= gravity * dt_secs;
+            apply_word_gravity(&mut particle, elapsed_micros);
         } else if attached_update {
             // Mode0 has no contact tail. End the geometry borrow before B2
             // mutation, follow, inline allocator calls and damage admission.
@@ -760,7 +769,8 @@ impl WorldFx {
                     METEOR_TRAIL_CLASS
                 };
             inline_trail = Some((particle.position, trail_class));
-            particle.velocity[1] -= METEOR_SCATTER_GRAVITY_WORLD_PER_SEC2 * dt_secs;
+            // It ends in 0x43F260(p, submerged, n).
+            apply_word_gravity(&mut particle, elapsed_micros);
         } else if uses_wind_trail_update_callback(particle.source_class) {
             // FUN_0043F290 -> FUN_0044F0C0 (mass 5) after the word
             // integration: the world's wind, or its plain drag.
@@ -1200,7 +1210,9 @@ impl WorldFx {
             }
         }
 
-        if uses_projectile_surface_callback(particle.source_class) {
+        if uses_projectile_surface_callback(particle.source_class)
+            || uses_direct_replacement_surface_callback(particle.source_class)
+        {
             if let Some(context) = terrain_context {
                 if !self.dispatch_projectile_surface_collision(
                     slot,
@@ -1243,7 +1255,21 @@ impl WorldFx {
             }
         }
 
-        if uses_mode_one_surface_callback(particle.source_class) {
+        // Mode 1 with the return-1 contact (0x426F80, the static flame): the
+        // first water entry or ground touch frees the record.
+        if frees_at_first_mode_one_contact(particle.source_class)
+            && ((particle.step_start_water_state == 2 && particle.water_state < 2)
+                || terrain_context.is_some_and(|context| {
+                    super::virus_projectile::mode_three_touches_ground(context.terrain, &particle)
+                }))
+        {
+            self.particles.free(slot);
+            return ParticleSlotExit::Done;
+        }
+
+        if uses_mode_one_surface_callback(particle.source_class)
+            || uses_death_scatter_surface_callback(particle.source_class)
+        {
             if let Some(context) = terrain_context {
                 if !self.dispatch_mode_one_surface_collision(
                     slot,
@@ -1270,9 +1296,10 @@ fn publish_terrain_mutations(
     host: &mut impl ParticleTraversalHost,
     outcome: &mut ParticleUpdateOutcome,
     committed: &mut Vec<ParticleTerrainMutation>,
+    retail_tick: u32,
 ) {
     if !outcome.terrain_type_mutations.is_empty()
-        && host.publish_terrain_mutations(world_fx, &outcome.terrain_type_mutations)
+        && host.publish_terrain_mutations(world_fx, &outcome.terrain_type_mutations, retail_tick)
             == ParticleTerrainPublication::Committed
     {
         committed.append(&mut outcome.terrain_type_mutations);

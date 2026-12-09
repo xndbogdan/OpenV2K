@@ -138,6 +138,7 @@ pub fn apply_intro2_radial_damage(
         world_fx,
         origin_raw,
         template,
+        *retail_tick,
     ) {
         Ok(deliveries) => deliveries,
         Err(error) => return Intro2RadialReport::StaticLookupBlocked(error),
@@ -174,6 +175,7 @@ pub(crate) fn apply_static_radial_damage(
     world_fx: &mut WorldFx,
     origin_raw: [i16; 3],
     template: RadialDamageTemplate,
+    retail_tick: u32,
 ) -> Result<Vec<StaticDamageOutcome>, CurrentStaticDamageLookupError> {
     let mut lookup_error = None;
     let hits = resources.terrain().map_or_else(Vec::new, |terrain| {
@@ -200,8 +202,13 @@ pub(crate) fn apply_static_radial_damage(
                 resources.apply_burned_kind_10_transition(cell);
             }
             StaticDamageOutcome::ImmediateBurn { cell, .. } => {
-                crate::static_terrain_burn::apply_immediate_static_burn(cell, resources, world_fx)
-                    .map_err(CurrentStaticDamageLookupError::BurnCallback)?;
+                crate::static_terrain_burn::apply_immediate_static_burn(
+                    cell,
+                    resources,
+                    world_fx,
+                    retail_tick,
+                )
+                .map_err(CurrentStaticDamageLookupError::BurnCallback)?;
             }
             _ => {}
         }
@@ -280,6 +287,9 @@ impl crate::entity::DynamicRadialLiveCallbacks for Intro2RadialCallbacks<'_> {
         self.resources
             .terrain()
             .and_then(|terrain| terrain.water_enabled().then(|| terrain.sea_level_raw()))
+    }
+    fn hive_dying_burst_environment(&self) -> crate::world_fx::ParticleEnvironment<'_> {
+        crate::world_fx::ParticleEnvironment::current_level(self.resources)
     }
     fn standard_death(
         &mut self,

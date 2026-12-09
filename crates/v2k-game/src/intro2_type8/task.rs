@@ -1,7 +1,7 @@
 //! Native Type8 task visit; wrapper elapsed/retarget survive a blocked mover.
 use super::*;
 use crate::{
-    actor_task_owner::ActorTaskVisit,
+    actor_task_owner::{run_retail_task_pass, ActorTaskVisit},
     common_mover::{actor_abdi::*, target_prelude::CommonMoverTrackedTargetSnapshot},
     entity_collision_state::{ACTOR_OWNER_TRANSITION_SUPPRESSED_STATE_BIT, DYING_STATE_BIT},
     go_to_job_owner::*,
@@ -33,6 +33,21 @@ pub(super) fn run_task(
     frame: &TaskFrame<'_>,
     fx: &mut WorldFx,
 ) -> Result<bool, Intro2Type8Block> {
+    run_retail_task_pass(|from| run_task_from(manager, owner, frame, fx, from))
+}
+
+/// One 0A800 walk from `from` (see [`run_retail_task_pass`]).
+fn run_task_from(
+    manager: &mut EntityManager,
+    owner: &mut Intro2Type8Owner,
+    frame: &TaskFrame<'_>,
+    fx: &mut WorldFx,
+    from: ActorTaskSlot,
+) -> Result<Option<bool>, Intro2Type8Block> {
+    if from != ActorTaskSlot::Primary {
+        // Wander, Go-To-Job, Exploding and carrying None hold only a Primary.
+        return Ok(Some(false));
+    }
     let id = owner.entity_id();
     let target_id = manager.entity_mut(id).and_then(|e| {
         match e.actor_tasks.state_in_slot(ActorTaskSlot::Primary) {
@@ -268,14 +283,18 @@ pub(super) fn run_task(
         let _ = entity.actor_tasks.finish_exact_visit(visit);
     }
     let transition = callback?;
-    if !transition
-        || bits(
-            entity,
-            ACTOR_OWNER_TRANSITION_SUPPRESSED_STATE_BIT,
-            "owner suppression",
-        )? != 0
+    if !transition {
+        return Ok(Some(false));
+    }
+    // After the Primary's transition 0A800 goes on to Secondary, reselected
+    // or not.
+    if bits(
+        entity,
+        ACTOR_OWNER_TRANSITION_SUPPRESSED_STATE_BIT,
+        "owner suppression",
+    )? != 0
     {
-        return Ok(false);
+        return Ok(None);
     }
     if owner.kind == TaskKind::Exploding {
         let context =
@@ -297,10 +316,10 @@ pub(super) fn run_task(
         }
         entity.mark_actor_deferred_destroy_pending();
         manager.queue_actor_deferred_destroy(id);
-        return Ok(true);
+        return Ok(Some(true));
     }
     *owner = birth::reselect(manager, id, fx)?;
-    Ok(false)
+    Ok(None)
 }
 
 fn run_mover(

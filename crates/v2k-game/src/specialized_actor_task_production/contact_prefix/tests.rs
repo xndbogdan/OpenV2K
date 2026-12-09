@@ -102,6 +102,18 @@ fn assert_external_denied(world: &mut World, id: u32) {
 }
 
 fn check_retention(mut world: World, id: u32, dying: bool) {
+    // Every other body in full view: their own 12DA0 prefixes draw nothing,
+    // so the stream shows the parked owner's draws alone.
+    for other in world.entities.retail_live_order_ids().collect::<Vec<_>>() {
+        if other != id {
+            world
+                .entities
+                .entity_mut(other)
+                .unwrap()
+                .collision
+                .zero_scheduler_words_in_view();
+        }
+    }
     if dying {
         world
             .scheduler
@@ -405,6 +417,7 @@ fn corpse_hit(
             &f.session.cache,
             &mut f.fx,
             &mut f.scheduler,
+            &mut Default::default(),
             impact,
             f.tick,
         ) {

@@ -36,6 +36,7 @@ pub use death::{
     tick_intro2_type10_tumble, Intro2Type10TumbleFrame, Intro2Type10TumbleOutcome,
     Intro2Type10TumbleOwner,
 };
+pub(crate) use live::release_possessed;
 pub use live::{
     tick_intro2_type10, Intro2Type10Block, Intro2Type10Frame, Intro2Type10Outcome,
     Intro2Type10Owner, Intro2Type10Tick,
@@ -252,6 +253,32 @@ pub const TYPE29_CHOICES: [BehaviorChoice; 3] = [
     },
 ];
 
+/// Type11 (Hive births only: worlds 17 and 19): model 1028 with Type5's Sub-D
+/// and G words, Type10's K/L, and three Search choices.
+pub const TYPE11_AXIS: CommonAxisDescriptor = CommonAxisDescriptor {
+    strict_axis_limit_raw: 0x1400,
+    raw_word_at_0x04: 3,
+};
+/// Type55's emitter with Type81's tolerance and sound 81.
+pub const TYPE11_EMITTER: ProjectileEmitterDescriptor = ProjectileEmitterDescriptor {
+    target_axis_tolerance_raw: 7680,
+    ..TYPE55_EMITTER
+};
+/// Always x1, UnderAttack x10 and PeopleNearby x5, each Search.
+pub const TYPE11_CHOICES: [BehaviorChoice; 3] = [
+    INITIAL_CHOICES[0],
+    BehaviorChoice {
+        weight_rule_id: 2,
+        weight_multiplier: 10,
+        behavior_class_id: 7,
+    },
+    BehaviorChoice {
+        weight_rule_id: 10,
+        weight_multiplier: 5,
+        behavior_class_id: 7,
+    },
+];
+
 /// Section-12 rows sharing this D/E/G/K/L Search And Attack owner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Type10Profile {
@@ -269,6 +296,8 @@ pub enum Type10Profile {
     Type81,
     /// Ordinary-world Type29 mobbers (no K).
     Type29,
+    /// Hive-born Type11 flyers.
+    Type11,
 }
 
 impl Type10Profile {
@@ -281,6 +310,7 @@ impl Type10Profile {
             55 => Some(Self::Type55),
             81 => Some(Self::Type81),
             29 => Some(Self::Type29),
+            11 => Some(Self::Type11),
             _ => None,
         }
     }
@@ -293,13 +323,14 @@ impl Type10Profile {
             Self::Type55 => 55,
             Self::Type81 => 81,
             Self::Type29 => 29,
+            Self::Type11 => 11,
         }
     }
     pub const fn model(self) -> usize {
         match self {
             Self::Type10 | Self::Type80 | Self::Type126 => MODEL,
             Self::Type5 => TYPE5_MODEL,
-            Self::Type55 | Self::Type81 => TYPE55_MODEL,
+            Self::Type55 | Self::Type81 | Self::Type11 => TYPE55_MODEL,
             Self::Type29 => TYPE29_MODEL,
         }
     }
@@ -311,19 +342,22 @@ impl Type10Profile {
             Self::Type55 => TYPE55_AXIS,
             Self::Type81 => TYPE81_AXIS,
             Self::Type29 => TYPE29_AXIS,
+            Self::Type11 => TYPE11_AXIS,
         }
     }
     pub const fn sub_d(self) -> SubDSteeringDescriptor {
         match self {
             Self::Type10 | Self::Type80 | Self::Type126 => SUB_D,
-            Self::Type5 | Self::Type55 | Self::Type81 => crate::common_mover::sub_d::FLYER_SUB_D,
+            Self::Type5 | Self::Type55 | Self::Type81 | Self::Type11 => {
+                crate::common_mover::sub_d::FLYER_SUB_D
+            }
             Self::Type29 => TYPE29_SUB_D,
         }
     }
     pub const fn sub_g(self) -> &'static [u8; 104] {
         match self {
             Self::Type10 => &SUB_G,
-            Self::Type5 | Self::Type55 | Self::Type81 => &TYPE5_SUB_G,
+            Self::Type5 | Self::Type55 | Self::Type81 | Self::Type11 => &TYPE5_SUB_G,
             Self::Type80 | Self::Type126 => &CARRIER_SUB_G,
             Self::Type29 => &TYPE29_SUB_G,
         }
@@ -337,6 +371,7 @@ impl Type10Profile {
             Self::Type55 => TYPE55_EMITTER,
             Self::Type81 => TYPE81_EMITTER,
             Self::Type29 => TYPE29_EMITTER,
+            Self::Type11 => TYPE11_EMITTER,
         }
     }
     pub const fn damage_thresholds_raw(self) -> [i32; 7] {
@@ -345,12 +380,14 @@ impl Type10Profile {
             Self::Type5 => [0, 2000, 1800, 0, 200, 0, 0],
             Self::Type55 | Self::Type29 => [0, 8000, 2500, 0, 200, 0, 0],
             Self::Type81 => [0, 2000, 200, 2000, 200, 0, 0],
+            Self::Type11 => [0, 2000, 200, 0, 0, 200, 0],
         }
     }
     pub const fn damage_multipliers_q8(self) -> [i32; 7] {
         match self {
             Self::Type55 | Self::Type29 => [0, 256, 256, 512, 128, 0, 0],
             Self::Type81 => [0, 256, 256, 128, 128, 0, 0],
+            Self::Type11 => [0, 256, 256, 750, 0, 64, 0],
             _ => [0, 256, 256, 0, 750, 512, 0],
         }
     }
@@ -373,13 +410,14 @@ impl Type10Profile {
             Self::Type55 => &TYPE55_CHOICES,
             Self::Type81 => &TYPE81_CHOICES,
             Self::Type29 => &TYPE29_CHOICES,
+            Self::Type11 => &TYPE11_CHOICES,
             _ => &INITIAL_CHOICES,
         }
     }
     /// AC60's direct alternate: Tumble for 10/5/55, Auto Pilot for the carriers.
     pub const fn alternate_behavior_class(self) -> u32 {
         match self {
-            Self::Type10 | Self::Type5 | Self::Type55 | Self::Type29 => 11,
+            Self::Type10 | Self::Type5 | Self::Type55 | Self::Type29 | Self::Type11 => 11,
             Self::Type80 | Self::Type126 | Self::Type81 => 63,
         }
     }

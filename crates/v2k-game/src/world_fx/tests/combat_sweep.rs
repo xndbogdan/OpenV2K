@@ -26,6 +26,37 @@ fn plasma_fire_event(selector: u8, origin_y: f32) -> PrimaryFireEvent {
 }
 
 #[test]
+fn seedpods_birth_the_class_50_carrier_instead_of_panicking() {
+    // G43: the firing gate rejected the class-50 hit slot (0x441FA0).
+    let mut inventory = WeaponInventory::new();
+    inventory.acquire_weapon(PowerUpPayload::from_runtime_word(0x6410));
+    let profile = fire_profile_from_descriptor(inventory.selected_descriptor()).unwrap();
+    let event = PrimaryWeapon::new().update_with_profile(
+        Duration::ZERO,
+        PrimaryTriggerInput {
+            source_a: true,
+            source_b: false,
+        },
+        primary_geometry(2.0, [0.0; 3]),
+        profile,
+        PrimaryShotBudget::Limited(1),
+    )[0];
+    let mut fx = WorldFx::new();
+    fx.queue_primary_fire_batch(&[event], None);
+    fx.process_pending();
+    let pods: Vec<_> = fx
+        .test_particles_in_virgin_birth_order()
+        .into_iter()
+        .filter(|particle| particle.source_class == 50)
+        .collect();
+    assert_eq!(pods.len(), 1);
+    assert_eq!(pods[0].owner_id, Some(7)); // The carrier flies through its own update callback without a panic.
+    for tick in 1..=30 {
+        fx.update(ParticleUpdateRequest::dry(20_000, tick));
+    }
+}
+
+#[test]
 fn player_plasma_fire_selects_each_410b0_water_pair_before_first_update() {
     for (selector, airborne, submerged) in [(0x0c, 49, 80), (0x0d, 56, 82), (0x0e, 55, 81)] {
         for (origin_y, water, expected) in [
@@ -245,6 +276,7 @@ fn type97_bolt_static_sweep_retains_49_80_packet_and_birth_provenance() {
                     terrain_objects: Some(&objects),
                     ground_response_selectors: [0; 8],
                     water_response_selectors: [0; 8],
+                    waves_enabled: true,
                 }),
                 retail_tick: 0,
                 terrain_type_mutations: &[],
@@ -398,7 +430,10 @@ fn static_route_orders_damage_before_f610_and_attachment_for_all_three_classes()
                     assert!(impact.damage.is_some(), "suppression must preserve 11180");
                     assert_eq!(
                         fx.particle_count(),
-                        1,
+                        // Class 85's 43F350 update puts one class-41 trail child (unless a
+                        // suppressed birth rejects it)
+                        // in the pool before the hit.
+                        1 + usize::from(class == 85 && !suppressed),
                         "F610 must follow synchronous damage"
                     );
                     let mut target = models[0].clone();
@@ -471,6 +506,7 @@ fn static_route_static_contact_consumes_52_68_and_delivers_f800_for_85() {
                     terrain_objects: Some(&objects),
                     ground_response_selectors: [0; 8],
                     water_response_selectors: [0; 8],
+                    waves_enabled: true,
                 }),
                 retail_tick: 0,
                 terrain_type_mutations: &[],
@@ -511,6 +547,7 @@ fn static_route_static_contact_consumes_52_68_and_delivers_f800_for_85() {
                 terrain_objects: Some(&objects),
                 ground_response_selectors: [0; 8],
                 water_response_selectors: [0; 8],
+                waves_enabled: true,
             }),
             retail_tick: 0,
             terrain_type_mutations: &[],
@@ -559,4 +596,143 @@ fn descriptor_constructor_applies_signed_word_bias_before_classification() {
         32760_i16.wrapping_add(descriptor.spawn_velocity_y_bias_raw())
     );
     assert!(!particle.pending_destruction);
+}
+
+fn spawn_dry(fx: &mut WorldFx, class: u8, position: [i16; 3], velocity: [i16; 3]) {
+    fx.materialize_descriptor_particle_request(
+        DescriptorParticleRequest {
+            source_class: class,
+            position_raw: position,
+            velocity_raw: velocity,
+            owner: Some(ParticleOwnerAtBirth {
+                entity_id: 7,
+                entity_type: 46,
+            }),
+            suppresses_impact_damage: false,
+        },
+        ParticleEnvironment::Dry,
+        0,
+    )
+    .unwrap();
+}
+
+#[test]
+fn vortex_and_death_scatter_hit_actors_with_their_own_packets_in_a_live_update() {
+    for (class, dwords) in [
+        (89, [2, 4, 4500, 2000, 46, 7]),
+        (37, [2, 0, 3000, 0, 46, 7]),
+    ] {
+        let mut fx = WorldFx::new();
+        spawn_dry(&mut fx, class, [0x400, 0x300, 0x500], [0; 3]);
+        let pool = solid_sphere_pool(100);
+        let entities = [collision_entity(9, [4.0, 3.0, 5.0], 80)];
+        let outcome = fx.update(ParticleUpdateRequest::dry(0, 0).with_callbacks(
+            ParticleCallbackContext {
+                owner_motions: &[],
+                collision: Some(ParticleCollisionContext {
+                    entities: &entities,
+                    model_pool: &pool,
+                }),
+            },
+        ));
+        assert_eq!(outcome.entity_impacts.len(), 1, "class {class}");
+        let impact = outcome.entity_impacts[0];
+        assert_eq!(impact.source_particle_class, class);
+        assert_eq!(
+            impact.damage_delivery_record().unwrap().raw_dwords(),
+            dwords
+        );
+    }
+}
+
+#[test]
+fn power_up_debris_and_death_scatter_fall_and_trail_smoke_in_a_live_update() {
+    for (class, puff) in [(94, 31), (95, 31), (37, 36)] {
+        let mut fx = WorldFx::new();
+        spawn_dry(&mut fx, class, [0x400, 0x3000, 0x500], [0, 0, 0]);
+        fx.update(ParticleUpdateRequest::dry(125_000, 1));
+        let falling = fx
+            .particles
+            .slots
+            .iter()
+            .flatten()
+            .find(|p| p.source_class == class)
+            .unwrap();
+        assert!(
+            world_velocity_component_to_raw(falling.velocity[1]) < 0,
+            "class {class} takes gravity"
+        );
+        assert!(
+            fx.particles
+                .slots
+                .iter()
+                .flatten()
+                .any(|p| p.source_class == puff),
+            "class {class} leaves a class-{puff} puff"
+        );
+    }
+}
+
+#[test]
+fn fire_scatter_family_falls_trails_fire_and_hits_with_its_packets_in_a_live_update() {
+    use crate::damage::{CLASS57_DAMAGE_PACKET, CLASS68_STATIC_ROUTE_DAMAGE_PACKET};
+    // G35/G36/G37: 93, 39 and 85 run 43F350 (gravity and a class-41 trail;
+    // only a class 38 trails class 40).
+    for (class, trail) in [(93, 41), (39, 41), (85, 41), (38, 40)] {
+        let mut fx = WorldFx::new();
+        spawn_dry(&mut fx, class, [0x400, 0x3000, 0x500], [0, 0, 0]);
+        let rng = fx.rng_state;
+        fx.update(ParticleUpdateRequest::dry(125_000, 1));
+        let body = fx
+            .particles
+            .slots
+            .iter()
+            .flatten()
+            .find(|p| p.source_class == class)
+            .unwrap();
+        assert!(
+            world_velocity_component_to_raw(body.velocity[1]) < 0,
+            "class {class} takes gravity"
+        );
+        assert!(
+            fx.particles
+                .slots
+                .iter()
+                .flatten()
+                .any(|p| p.source_class == trail),
+            "class {class} trails class {trail}"
+        );
+        assert_ne!(fx.rng_state, rng, "the trail jitter draws random words");
+    }
+    // G36/G37/G38/G39: entity hits with each class's own packet.
+    for (class, packet) in [
+        (39, DRAGON_FIREBALL_DAMAGE_PACKET),
+        (85, DRAGON_FIREBALL_DAMAGE_PACKET),
+        (53, TYPE_47_PROJECTILE_DAMAGE_PACKET),
+        (69, CLASS68_STATIC_ROUTE_DAMAGE_PACKET),
+        (57, CLASS57_DAMAGE_PACKET),
+    ] {
+        let mut fx = WorldFx::new();
+        spawn_dry(&mut fx, class, [0x400, 0x300, 0x500], [0; 3]);
+        let pool = solid_sphere_pool(100);
+        let entities = [collision_entity(9, [4.0, 3.0, 5.0], 80)];
+        let outcome = fx.update(ParticleUpdateRequest::dry(0, 0).with_callbacks(
+            ParticleCallbackContext {
+                owner_motions: &[],
+                collision: Some(ParticleCollisionContext {
+                    entities: &entities,
+                    model_pool: &pool,
+                }),
+            },
+        ));
+        assert_eq!(outcome.entity_impacts.len(), 1, "class {class}");
+        assert_eq!(
+            outcome.entity_impacts[0]
+                .damage_delivery_record()
+                .unwrap()
+                .packet,
+            packet,
+            "class {class}"
+        );
+    }
 }

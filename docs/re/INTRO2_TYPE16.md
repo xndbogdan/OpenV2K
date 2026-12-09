@@ -33,6 +33,9 @@ across later C690 selection and death, rather than forcing a sampled style.
 
 Class4 B9E0 clears Secondary, calls02820 to install the 02850 terrain
 tertiary, then032A0 to install the 2000-ms 02BA0 retarget/mover Primary.
+Each preparation ends in `00406030`'s `00406070` suffix: the Sub-H write,
+one shared word at `00406146` (the type record's `+0xC8` block has its `+8`
+word set), then the Sub-A writes. Type26's B9E0 runs the same two suffixes.
 Type16's terrain task lifetime+A2
 is0, so that tertiary has no timeout. Primary's zero mover result produces
 tag9C01 before the strict `elapsed > 2000` timeout. The generic wrapper

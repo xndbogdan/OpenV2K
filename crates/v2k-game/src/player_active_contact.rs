@@ -60,7 +60,6 @@ use crate::type9_descriptor_contact_live::{
 use crate::wander_near_location::WanderNearPrivateState;
 use crate::world_fx::WorldFx;
 use v2k_formats::models::{AnimVars, CollisionModelPool};
-use v2k_render::orientation_from_ypr;
 
 const PLAYER_ENTITY_TYPE: u32 = 46;
 const MAIN_BASE_ENTITY_TYPE: u32 = 6;
@@ -120,9 +119,12 @@ pub enum PlayerActivePairError {
     },
     /// A lethal player-pair packet reached a native Type17 candidate but its
     /// capture-path death dispatch failed (allocation, custody, or the 15040
-    /// death itself). Lethal packets to any other family keep the previous
-    /// fail-closed `Core(DeathDispatchRequired)` boundary.
+    /// death itself).
     Type17PairDamage {
+        entity_id: u32,
+    },
+    /// Any other candidate's `15040` stopped in the pair walk's owner.
+    CandidateDeath {
         entity_id: u32,
     },
     /// A rolling boulder's pair wake, custody, death or class18 split failed.
@@ -151,7 +153,7 @@ struct RuntimePairSnapshot {
     capability_flags: u32,
     behavior_context: RetailRuntimeValue<Option<BehaviorContextRuntime>>,
     pair_callbacks: EntityPairCallbackRuntimeState,
-    model_to_world: RetailRuntimeValue<[[f32; 3]; 3]>,
+    model_to_world: RetailRuntimeValue<Type9BodyBasis>,
     anim_vars: AnimVars,
     type9_descriptor_contact_owner: Option<Type9DescriptorContactOwner>,
     type17_descriptor_contact_owner: Option<Type17DescriptorContactOwner>,
@@ -162,7 +164,7 @@ struct RuntimePairSnapshot {
 impl RuntimePairSnapshot {
     fn from_entity(
         entity: &Entity,
-        model_to_world: RetailRuntimeValue<[[f32; 3]; 3]>,
+        model_to_world: RetailRuntimeValue<Type9BodyBasis>,
         anim_vars: AnimVars,
         type9_descriptor_contact_owner: Option<Type9DescriptorContactOwner>,
         type17_descriptor_contact_owner: Option<Type17DescriptorContactOwner>,
@@ -918,7 +920,7 @@ fn resolve_player_active_segment(
     let original_subject = subject.clone();
     let mut player_runtime = RuntimePairSnapshot::from_entity(
         player,
-        RetailRuntimeValue::Known(player_craft.model_orientation(player.heading)),
+        RetailRuntimeValue::Known(player_craft.body_basis(player)),
         player_craft.anim_vars(),
         None,
         None,
@@ -961,13 +963,16 @@ fn resolve_player_active_segment(
         });
         let type17_descriptor_contact_owner = metadata
             .and_then(|metadata| Type17DescriptorContactOwner::authenticate(candidate, metadata));
-        // Type9 and Type17 keep their dedicated owners above.
-        let native_descriptor_source = (!matches!(candidate.entity_type, 9 | 17)
+        // Type17 keeps its dedicated owner above, and Type9 its Wander one; a
+        // Type9 in any other style (Attract Attention's tasks) takes the
+        // general per-slot 02DA0 walk, as the native pair lane does.
+        let native_descriptor_source = (candidate.entity_type != 17
+            && !(candidate.entity_type == 9 && descriptor_contact_owner.is_some())
             && !component_callbacks_are_noop(candidate.collision.pair_callbacks))
         .then(|| NativeDescriptorContactSource::capture(entities, scheduler, candidate.id));
         runtime.push(RuntimePairSnapshot::from_entity(
             candidate,
-            entity_pair_to_world(candidate),
+            entity_pair_basis(candidate),
             candidate.presentation_anim_vars(retail_tick),
             descriptor_contact_owner,
             type17_descriptor_contact_owner,
@@ -1227,7 +1232,7 @@ fn player_adapter_admits(entity: &Entity) -> bool {
         || rolling_boulder_player_pair_admitted(entity)
 }
 
-fn uses_dedicated_power_up_transaction(entity: &Entity) -> bool {
+pub(crate) fn uses_dedicated_power_up_transaction(entity: &Entity) -> bool {
     matches!(
         entity.current_behavior_context,
         RetailRuntimeValue::Known(Some(context))
@@ -1237,47 +1242,45 @@ fn uses_dedicated_power_up_transaction(entity: &Entity) -> bool {
 }
 
 fn native_weapon_owns_pair_lane(manager: &EntityManager, entity: &Entity) -> bool {
-    crate::native_entity_weapons::entity_authenticates(entity)
+    !entity.is_network_remote()
+        && crate::native_entity_weapons::entity_authenticates(entity)
         && crate::class49_death::allocation_authenticates(manager, entity.id)
 }
 
-/// Resolve the live entity basis shared by authored pair and projectile/model
-/// probes. Missing pitch/roll policy is not equivalent to a yaw-only basis.
-/// Pair-probe to-world matrix.
-///
-/// Authored pair census owners use [`candidate_pair_orientation`]. Dynamically
-/// spawned type-8 scientists do not have that census policy; they already own
-/// the D720/13F70 Q31 basis, which is the same retail entity matrix the pair
-/// probe reads. Type-17/47 Targetter lock and the selected-entity ring use
-/// this same matrix. Unresolved both ways stays fail-closed.
+/// Pair-probe to-world matrix, shared with the projectile and model probes:
+/// Type-17/47 Targetter lock and the selected-entity ring use it too.
 pub fn entity_pair_to_world(entity: &Entity) -> RetailRuntimeValue<[[f32; 3]; 3]> {
-    match candidate_pair_orientation(entity) {
-        RetailRuntimeValue::Known(orientation) => RetailRuntimeValue::Known(orientation),
-        RetailRuntimeValue::Unresolved => match entity.physical_body_basis_q31() {
-            RetailRuntimeValue::Known(basis) => {
-                RetailRuntimeValue::Known(Type9BodyBasis::orientation_world_from_model(basis))
-            }
-            RetailRuntimeValue::Unresolved => RetailRuntimeValue::Unresolved,
-        },
-    }
-}
-
-pub fn candidate_pair_orientation(entity: &Entity) -> RetailRuntimeValue<[[f32; 3]; 3]> {
-    match entity.collision.pair_callbacks.orientation_policy {
-        RetailRuntimeValue::Known(PairOrientationPolicy::LiveHeadingWithAuthoredPitchRoll {
-            pitch_raw,
-            roll_raw,
-        }) => RetailRuntimeValue::Known(orientation_from_ypr(
-            std::f32::consts::FRAC_PI_2 - entity.heading,
-            angle_word_to_radians(pitch_raw),
-            angle_word_to_radians(roll_raw),
-        )),
+    match entity_pair_basis(entity) {
+        RetailRuntimeValue::Known(basis) => {
+            RetailRuntimeValue::Known(basis.orientation_world_from_model())
+        }
         RetailRuntimeValue::Unresolved => RetailRuntimeValue::Unresolved,
     }
 }
 
-fn angle_word_to_radians(angle: u16) -> f32 {
-    angle as f32 * std::f32::consts::TAU / 65_536.0
+/// The matrix words the pair walk rotates this body's model by:
+/// `FUN_00412530` reads the stored matrix, with any ground tilt and any lag
+/// behind the angle words. The census policy's rebuilt matrix stands in only
+/// where no writer has run; unresolved both ways stays fail-closed.
+pub fn entity_pair_basis(entity: &Entity) -> RetailRuntimeValue<Type9BodyBasis> {
+    match entity.physical_body_basis_q31() {
+        RetailRuntimeValue::Known(basis) => RetailRuntimeValue::Known(basis),
+        RetailRuntimeValue::Unresolved => candidate_pair_orientation(entity),
+    }
+}
+
+pub fn candidate_pair_orientation(entity: &Entity) -> RetailRuntimeValue<Type9BodyBasis> {
+    match entity.collision.pair_callbacks.orientation_policy {
+        RetailRuntimeValue::Known(PairOrientationPolicy::LiveHeadingWithAuthoredPitchRoll {
+            pitch_raw,
+            roll_raw,
+        }) => RetailRuntimeValue::Known(Type9BodyBasis::from_angle_words(
+            entity.rotation_heading_pitch_roll_raw()[0],
+            pitch_raw as i16,
+            roll_raw as i16,
+        )),
+        RetailRuntimeValue::Unresolved => RetailRuntimeValue::Unresolved,
+    }
 }
 
 /// Snapshot the collision-relevant live entity state and selected model used
@@ -1357,9 +1360,9 @@ pub(crate) fn classify_oriented_active_pair_contact<P: CollisionModelPool + ?Siz
     let candidate_body = active_pair_body_from_entity(candidate, model_pool);
     let mut oracle = OrientedPairContactClassifier {
         model_pool,
-        subject_to_world: entity_pair_to_world(subject),
+        subject_to_world: entity_pair_basis(subject),
         subject_anim_vars: subject.presentation_anim_vars(retail_tick),
-        candidate_to_world: entity_pair_to_world(candidate),
+        candidate_to_world: entity_pair_basis(candidate),
         candidate_anim_vars: candidate.presentation_anim_vars(retail_tick),
         contact: None,
     };
@@ -1384,9 +1387,9 @@ pub(crate) fn classify_oriented_active_pair_contact<P: CollisionModelPool + ?Siz
 
 struct OrientedPairContactClassifier<'a, P: CollisionModelPool + ?Sized> {
     model_pool: &'a P,
-    subject_to_world: RetailRuntimeValue<[[f32; 3]; 3]>,
+    subject_to_world: RetailRuntimeValue<Type9BodyBasis>,
     subject_anim_vars: AnimVars,
-    candidate_to_world: RetailRuntimeValue<[[f32; 3]; 3]>,
+    candidate_to_world: RetailRuntimeValue<Type9BodyBasis>,
     candidate_anim_vars: AnimVars,
     contact: Option<ActivePairContact>,
 }
@@ -1506,13 +1509,13 @@ fn rolling_boulder_player_pair_admitted(entity: &Entity) -> bool {
                 None,
                 RetailRuntimeValue::Unresolved,
             )
-        && matches!(entity_pair_to_world(entity), RetailRuntimeValue::Known(_))
+        && matches!(entity_pair_basis(entity), RetailRuntimeValue::Known(_))
 }
 
 fn type17_player_pair_admitted(entity: &Entity) -> bool {
     entity.entity_type == 17
         && entity.intro2_type17_runtime.is_some()
-        && matches!(entity_pair_to_world(entity), RetailRuntimeValue::Known(_))
+        && matches!(entity_pair_basis(entity), RetailRuntimeValue::Known(_))
 }
 
 fn candidate_pair_identity_is_closed(entity: &Entity) -> bool {
@@ -2007,11 +2010,11 @@ mod tests {
                 .expect("test class comes from the weighted behavior catalog"),
             )),
             pair_callbacks: EntityPairCallbackRuntimeState::unresolved(),
-            model_to_world: RetailRuntimeValue::Known([
-                [1.0, 0.0, 0.0],
-                [0.0, 1.0, 0.0],
-                [0.0, 0.0, 1.0],
-            ]),
+            model_to_world: RetailRuntimeValue::Known(Type9BodyBasis {
+                lateral: [i32::MAX, 0, 0],
+                up: [0, i32::MAX, 0],
+                forward: [0, 0, i32::MAX],
+            }),
             anim_vars: AnimVars::default(),
             type9_descriptor_contact_owner: None,
             type17_descriptor_contact_owner: None,
@@ -2029,11 +2032,11 @@ mod tests {
             behavior_context: RetailRuntimeValue::Unresolved,
             pair_callbacks:
                 EntityPairCallbackRuntimeState::unresolved_with_constructor_null_modifier(),
-            model_to_world: RetailRuntimeValue::Known([
-                [1.0, 0.0, 0.0],
-                [0.0, 1.0, 0.0],
-                [0.0, 0.0, 1.0],
-            ]),
+            model_to_world: RetailRuntimeValue::Known(Type9BodyBasis {
+                lateral: [i32::MAX, 0, 0],
+                up: [0, i32::MAX, 0],
+                forward: [0, 0, i32::MAX],
+            }),
             anim_vars: AnimVars::default(),
             type9_descriptor_contact_owner: None,
             type17_descriptor_contact_owner: None,
@@ -2269,5 +2272,86 @@ mod tests {
         assert_eq!(source.sub_a_propulsion_runtime, sub_a_before);
         assert_eq!(hull, hull_before);
         assert_wander_production_custody_intact(&manager, fixture);
+    }
+}
+
+#[cfg(test)]
+mod stored_matrix_tests {
+    use super::*;
+    use crate::native_model_frame::NativeModelFrame;
+
+    fn basis(m: [i32; 9]) -> Type9BodyBasis {
+        Type9BodyBasis {
+            lateral: [m[0], m[1], m[2]],
+            up: [m[3], m[4], m[5]],
+            forward: [m[6], m[7], m[8]],
+        }
+    }
+
+    /// Retail lab: two Type9 walkers 60 units apart, the first pitched by 0x2000
+    /// before its matrix was rebuilt. `FUN_00412530` returned this normal and
+    /// depth; with the same walker upright it returned (-4096, 0, 0) and 104.
+    #[v2k_test_support::retail_test]
+    fn a_tilted_walker_collides_by_its_stored_matrix() {
+        let mut session =
+            crate::session::GameSession::init(&v2k_test_support::retail_dir()).unwrap();
+        session.load_auxiliary_ovl(3, 1).unwrap();
+        session.load_level_by_id(50, 1).unwrap();
+        let slot = crate::entity_collision_state::active_model_slot_from_state_flags(0x01c6_8825);
+        let model_id = session.cache.global_entity_model_table()[9][usize::from(slot)] as usize;
+        let mut manager = EntityManager::from_level(
+            session.cache.level_desc().unwrap(),
+            &session.cache.global_entity_model_table(),
+            session.cache.terrain(),
+        );
+        let id = manager.iter_all().find(|e| e.entity_type == 9).unwrap().id;
+        let tilted = [
+            -1204682752,
+            0,
+            -1777205248,
+            1256587264,
+            1517813760,
+            -851836928,
+            1256194048,
+            -1518469120,
+            -851509248,
+        ];
+        let other = [
+            2006122496, 0, 765132800, 0, 2147352576, 0, -765132800, 0, 2006122496,
+        ];
+        let mut body = |stored| {
+            let entity = manager.entity_mut(id).unwrap();
+            // The census policy a placed walker carries: no authored tilt.
+            entity.collision.pair_callbacks.orientation_policy = RetailRuntimeValue::Known(
+                PairOrientationPolicy::LiveHeadingWithAuthoredPitchRoll {
+                    pitch_raw: 0,
+                    roll_raw: 0,
+                },
+            );
+            entity.physical_body_basis_q31 = RetailRuntimeValue::Known(basis(stored));
+            let RetailRuntimeValue::Known(pair) = entity_pair_basis(entity) else {
+                panic!("pair matrix");
+            };
+            NativeModelFrame::contact(pair)
+        };
+        let model = session.cache.collision_model(model_id).unwrap();
+        let vars = v2k_formats::models::AnimVars::default();
+        let hit = model
+            .collide_model_raw_world(
+                model,
+                [-60.0, 0.0, 0.0],
+                &body(tilted),
+                &body(other),
+                &vars,
+                &vars,
+                &session.cache,
+            )
+            .unwrap()
+            .expect("the walkers touch");
+        assert_eq!(
+            hit.normal.map(|n| (n * 4096.0).round() as i16),
+            [-1267, -2340, -3218]
+        );
+        assert_eq!(hit.penetration_raw as i32, 122);
     }
 }

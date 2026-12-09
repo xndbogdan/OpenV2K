@@ -4,7 +4,7 @@ use v2k_game::gameplay_radar::RadarImage;
 use v2k_game::system_layout::HighSystemLayoutTier;
 
 #[v2k_test_support::retail_test]
-fn frozen_overlay_relayout_preflights_without_advancing_or_replacing_other_commands() {
+fn overlay_relayout_preflights_without_advancing_or_replacing_other_commands() {
     let data = v2k_test_support::retail_dir();
     assert!(data.join("PRELOAD.DAT").is_file(), "retail corpus required");
     let mut session = v2k_game::session::GameSession::init(&data).unwrap();
@@ -34,54 +34,21 @@ fn frozen_overlay_relayout_preflights_without_advancing_or_replacing_other_comma
             width: 96,
             height: 96,
             rgba: vec![73; 96 * 96 * 4],
+            rim: Vec::new(),
         },
         origin: radar_previous.hud_origin,
         virtual_size: radar_previous.virtual_size,
-    };
-    let notification = GameplayNotificationLine {
-        string_id: 0xe6,
-        text: "Factory".into(),
-        x_percent: 20,
-        baseline_percent: 70,
-        width_percent: 60,
-        center_x: false,
     };
     let lights = vec![TerrainExplosionLight {
         x_raw: 17,
         z_raw: 19,
         radius_raw: 400,
     }];
-    let full_frame_sprite = Some(FullFrameSpriteFrame {
-        table_index: 1,
-        global_sprite_id: 0x227,
-    });
-    let shield = v2k_game::player_shield::PlayerShieldFrame {
-        spin_raw: 0x1234,
-        retail_tick: 123,
-        damage_flash_level: 3,
-    };
-    let mut fx = v2k_game::world_fx::WorldFx::new();
-    fx.emit_player_wreck_burst_raw([0; 3], 128, None, 46);
-    let particles = fx.prepare_presentation([640, 480], 0x1800, |_| {
-        v2k_render::ParticleCenterProjection {
-            screen: [50, 50],
-            depth_raw: 0x100,
-            clip: 0,
-        }
-    });
-    assert!(particles.particles().len() > 0);
-    let retained_particles = particles.clone();
     let mut overlay = GameplayOverlayFrame {
         hud: Some(hud.clone()),
         radar: Some(radar.clone()),
-        notifications: vec![notification.clone()],
         explosion_lights: lights.clone(),
         static_explosion_lights: lights.clone(),
-        full_frame_sprite,
-        presentation: Some(GameplayWorldPresentation {
-            shield: Some(shield),
-            particles,
-        }),
     };
     let request = GameplayOverlayRelayout {
         hud: GameplayHudRelayout { previous, next },
@@ -119,18 +86,6 @@ fn frozen_overlay_relayout_preflights_without_advancing_or_replacing_other_comma
         radar_next.hud_origin
     );
     assert_eq!(overlay.radar.as_ref().unwrap().image, radar.image);
-    assert_eq!(
-        overlay.notifications,
-        [notification],
-        "typed prefix and notification cadence remain cached"
-    );
     assert_eq!(overlay.explosion_lights, lights);
     assert_eq!(overlay.static_explosion_lights, lights);
-    assert_eq!(overlay.full_frame_sprite, full_frame_sprite);
-    let retained = overlay.presentation.as_ref().unwrap();
-    assert_eq!(retained.shield, Some(shield));
-    assert_eq!(
-        retained.particles, retained_particles,
-        "relayout preserves the already-admitted world effects"
-    );
 }

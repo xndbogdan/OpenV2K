@@ -30,6 +30,7 @@ impl Renderer for TextureUploads {
         _: Option<&v2k_render::terrain_tiles::TerrainFrames>,
         _: Option<&v2k_render::terrain_light::TerrainLightWindow>,
         _: u32,
+        _: &mut dyn FnMut() -> u16,
     ) {
     }
     fn draw_sprite(&mut self, _: &[u8], _: u32, _: u32, _: i32, _: i32) {}

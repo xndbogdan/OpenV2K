@@ -150,6 +150,8 @@ struct Voice {
     volume: f32,
     /// DirectSound-style normalized pan (-1.0 left, +1.0 right).
     pan: f32,
+    /// Start order: 0x495480 cuts the oldest self-releasing voice.
+    serial: u64,
 }
 
 impl Default for Voice {
@@ -163,6 +165,7 @@ impl Default for Voice {
             looping: false,
             volume: 1.0,
             pan: 0.0,
+            serial: 0,
         }
     }
 }
@@ -171,6 +174,7 @@ impl Default for Voice {
 pub struct SoundMixer {
     sounds: Vec<SoundSample>,
     voices: [Voice; MAX_VOICES],
+    next_serial: u64,
     master_volume: f32,
     channels: usize,
 }
@@ -180,22 +184,25 @@ impl SoundMixer {
         Self {
             sounds,
             voices: std::array::from_fn(|_| Voice::default()),
+            next_serial: 0,
             master_volume: master_volume.clamp(0.0, 1.0),
             channels: usize::from(channels.max(1)),
         }
     }
 
-    /// Find a free voice slot. If all busy, steal first non-looping voice.
+    /// Find a free voice slot. At 24 voices 0x495480 stops the oldest
+    /// self-releasing (one-shot) voice; the caller-owned loops are never cut.
     fn allocate_voice(&mut self) -> Option<usize> {
         // First: find an inactive slot
         if let Some(i) = self.voices.iter().position(|v| !v.active) {
             return Some(i);
         }
-        // Second: steal first non-looping voice
-        if let Some(i) = self.voices.iter().position(|v| !v.looping) {
-            return Some(i);
-        }
-        None
+        self.voices
+            .iter()
+            .enumerate()
+            .filter(|(_, v)| !v.looping)
+            .min_by_key(|(_, v)| v.serial)
+            .map(|(i, _)| i)
     }
 
     /// Play at native rate / full gain (kept for tests and simple callers).
@@ -228,6 +235,7 @@ impl SoundMixer {
             return None;
         }
         let slot = self.allocate_voice()?;
+        self.next_serial += 1;
         let generation = self.voices[slot].generation.wrapping_add(1);
         self.voices[slot] = Voice {
             generation,
@@ -239,6 +247,7 @@ impl SoundMixer {
             looping,
             volume: gain.clamp(0.0, 1.0),
             pan: pan.clamp(-1.0, 1.0),
+            serial: self.next_serial,
         };
         Some(VoiceHandle { slot, generation })
     }
@@ -538,7 +547,7 @@ impl SoundManager {
         };
 
         let device = audio.open_playback(None, &desired, |spec| {
-            SoundMixer::new(sounds, spec.channels, master_volume)
+            SoundMixer::new(sounds, spec.channels, retail_master_gain(master_volume))
         })?;
         device.resume();
 
@@ -714,17 +723,13 @@ impl SoundManager {
         self.sound_count
     }
 
-    /// Set the master volume (0.0–1.0).
-    ///
-    /// The original's Sound slider (0-15) maps to linear buffer gain
-    /// s·17/255 then to DirectSound dB via 10000·ln(lin)/ln(65536), which
-    /// works out to amplitude ≈ lin^1.038 — effectively linear, so a plain
-    /// s/15 master here matches the original curve. Retail sets the master
-    /// with `FUN_00495910`, which rescales every playing voice through
-    /// `FUN_00495830`; the mixer applies the master to every voice instead.
+    /// Set the master volume: the Sound level, 0.0 to 1.0 (the original's
+    /// 0-15 slider as s/15). Retail sets it with `FUN_00495910`, which
+    /// rescales every playing voice through `FUN_00495830`; the mixer applies
+    /// the same curve to every voice instead.
     pub fn set_master_volume(&mut self, vol: f32) {
         let mut mixer = self.device.lock();
-        mixer.master_volume = vol.clamp(0.0, 1.0);
+        mixer.master_volume = retail_master_gain(vol);
     }
 
     /// Get the current master volume.
@@ -732,6 +737,14 @@ impl SoundManager {
         let mixer = self.device.lock();
         mixer.master_volume
     }
+}
+
+/// `FUN_00495830` asks DirectSound for `(ln 65536 - ln v) / ln 65536` of
+/// -100 dB, so a level scales the amplitude by `level^(5 ln 10 / ln 65536)`.
+fn retail_master_gain(level: f32) -> f32 {
+    level
+        .clamp(0.0, 1.0)
+        .powf(5.0 * std::f32::consts::LN_10 / 65536f32.ln())
 }
 
 fn valid_rate_range(min_rate: f32, max_rate: f32) -> Option<(f32, f32)> {
@@ -753,6 +766,20 @@ fn uniform_rate_multiplier(signed_unit: f32, min_rate: f32, max_rate: f32) -> f3
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `FUN_00495830`'s attenuation for the slider's levels (`s * 17 / 255`).
+    #[test]
+    fn the_sound_level_follows_retails_attenuation_curve() {
+        assert_eq!(retail_master_gain(0.0), 0.0);
+        assert_eq!(retail_master_gain(1.0), 1.0);
+        for step in 1..15_u32 {
+            let level = (step * 17) as f64 / 255.0;
+            let ln_max = 65536f64.ln();
+            let hundredths = (ln_max - (level * 65536.0).ln()) / ln_max * -10_000.0;
+            let amplitude = 10f64.powf(hundredths / 2000.0) as f32;
+            assert!((retail_master_gain(step as f32 / 15.0) - amplitude).abs() < 1e-4);
+        }
+    }
 
     #[test]
     fn explicit_one_shot_gain_rejects_nonfinite_and_clamps_to_unit_range() {
@@ -1059,6 +1086,28 @@ mod tests {
         let slot = mixer.play(0, false).unwrap();
         assert_eq!(slot.slot, 0);
         assert_eq!(mixer.voices[0].pos, 0.0); // freshly allocated
+    }
+
+    #[test]
+    fn voice_stealing_cuts_the_oldest_one_shot_not_the_lowest_slot() {
+        let mut mixer = test_mixer(vec![vec![100; 1000]]);
+        for _ in 0..MAX_VOICES {
+            mixer.play(0, false).unwrap();
+        }
+        // Slot 0 is cut and is now the newest; the next cut is slot 1.
+        assert_eq!(mixer.play(0, false).unwrap().slot, 0);
+        assert_eq!(mixer.play(0, false).unwrap().slot, 1);
+    }
+
+    #[test]
+    fn voice_stealing_keeps_a_loop_and_cuts_the_oldest_one_shot() {
+        let mut mixer = test_mixer(vec![vec![100; 1000]]);
+        mixer.play(0, true).unwrap();
+        for _ in 1..MAX_VOICES {
+            mixer.play(0, false).unwrap();
+        }
+        assert_eq!(mixer.play(0, false).unwrap().slot, 1);
+        assert!(mixer.voices[0].looping && mixer.voices[0].active);
     }
 
     #[test]

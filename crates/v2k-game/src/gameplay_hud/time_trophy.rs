@@ -1,6 +1,6 @@
 //! `FUN_004292B0`'s active-countdown trophy and clock, before the cargo row.
 
-use super::{retail_orientation, GameplayHudCargoAnimation, GameplayHudPoint};
+use super::{retail_euler_basis_q31, GameplayHudCargoAnimation, GameplayHudPoint};
 use crate::time_trophy::TimeTrophyRuntime;
 use v2k_formats::models::AnimVars;
 
@@ -53,8 +53,9 @@ impl GameplayHudTimeTrophyFrame {
         2_000
     }
 
-    pub fn orientation(&self) -> [[f32; 3]; 3] {
-        retail_orientation(self.spin_raw, 0, 0)
+    /// The record's basis: `FUN_0042A2E0(2 * cargo_spin, 0, 0)`.
+    pub fn basis_q31(&self) -> [[i32; 3]; 3] {
+        retail_euler_basis_q31(self.spin_raw, 0, 0)
     }
 
     pub fn animation_vars(&self) -> AnimVars {

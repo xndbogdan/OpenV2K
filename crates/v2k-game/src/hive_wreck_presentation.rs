@@ -132,9 +132,20 @@ impl HiveWreckRingSubmission {
         vars
     }
 
-    /// `FUN_00457C30` rotates a Q31 identity around Y. Keep its literal sine
-    /// words and product rounding, then convert once at the GL submission.
+    /// The renderer takes world-from-model rows; the record holds local axes.
     pub fn orientation(self) -> [[f32; 3]; 3] {
+        let basis = self.basis_q31();
+        // Transpose after the signed products so the two sine terms retain
+        // their independent Q31 rounding.
+        std::array::from_fn(|row| {
+            std::array::from_fn(|column| (f64::from(basis[column][row]) / 2_147_483_648.0) as f32)
+        })
+    }
+
+    /// `FUN_00457C30` rotates a Q31 identity around Y: the draw record's
+    /// three consecutive local-axis vectors, with its literal sine words and
+    /// product rounding.
+    pub fn basis_q31(self) -> [[i32; 3]; 3] {
         let sine = |angle| {
             let signed = retail_sine_q15(angle);
             let magnitude = signed.unsigned_abs();
@@ -148,17 +159,11 @@ impl HiveWreckRingSubmission {
         let angle = u32::from(self.yaw_raw);
         let s = sine(angle);
         let c = sine(angle + 0x4000);
-        let basis = [
+        [
             [q31_mul(c, i32::MAX), 0, q31_mul(s, i32::MAX)],
             [0, i32::MAX, 0],
             [q31_mul(-s, i32::MAX), 0, q31_mul(c, i32::MAX)],
-        ];
-        // Native consecutive vectors are local axes; the renderer consumes
-        // world-from-model rows. Transpose after the signed products so the
-        // two sine terms retain their independent Q31 rounding.
-        std::array::from_fn(|row| {
-            std::array::from_fn(|column| (f64::from(basis[column][row]) / 2_147_483_648.0) as f32)
-        })
+        ]
     }
 }
 

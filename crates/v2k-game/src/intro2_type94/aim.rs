@@ -59,6 +59,13 @@ pub fn ensure_intro2_type94_aim_runtime(
 ) -> Result<(), Intro2Type94AimError> {
     shared::ensure_native_aim_runtime::<Type94Profile>(entity, metadata)
 }
+pub(crate) fn fire_possessed_type94(
+    entity: &mut Entity,
+    metadata: Option<&EntityTypeRuntimeMetadata>,
+    fire: shared::PossessedFire,
+) -> Result<(usize, Option<u16>), Intro2Type94AimError> {
+    shared::fire_possessed::<Type94Profile>(entity, metadata, fire)
+}
 pub fn tick_intro2_type94_aim(
     dispatch_mode: CommonMoverDispatchMode,
     manager: &mut EntityManager,

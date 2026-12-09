@@ -206,7 +206,20 @@ pub fn begin_quiet_standard_death(
         .collision
         .state_flags_at_0x08
         .overwrite(DYING_STATE_BIT, DYING_STATE_BIT);
-    // Alternate rule1/class2 is selected directly after dying; no 25680 draw.
+    install_quiet_terminal(manager, id, terminal);
+    Ok(LiveActorDeathResult {
+        returned_nonzero: true,
+        publication: Some(NativeGroundTerminalPublication::Deferred(
+            NativeGroundDeferredDeathReceipt::new(allocation, terminal),
+        )),
+    })
+}
+
+/// `FUN_0040C470` on the already dying body: alternate rule1/class2 is
+/// selected directly (no `FUN_00425680` draw), the slots clear and 14990 is
+/// marked.
+fn install_quiet_terminal(manager: &mut EntityManager, id: u32, terminal: BehaviorContextRuntime) {
+    let entity = manager.entity_mut(id).expect("checked by the caller");
     entity.current_behavior_context = RetailRuntimeValue::Known(Some(terminal));
     for slot in ActorTaskSlot::IN_RETAIL_TICK_ORDER {
         entity.actor_tasks.clear_slot(slot);
@@ -215,15 +228,42 @@ pub fn begin_quiet_standard_death(
     entity
         .native_type31_runtime
         .as_mut()
-        .unwrap()
+        .expect("checked by the caller")
         .quiet_death_context = Some(terminal);
     manager.queue_actor_deferred_destroy(id);
-    Ok(LiveActorDeathResult {
-        returned_nonzero: true,
-        publication: Some(NativeGroundTerminalPublication::Deferred(
-            NativeGroundDeferredDeathReceipt::new(allocation, terminal),
-        )),
-    })
+}
+
+/// `FUN_0040AC60`'s alternate for a quiet-death body that is already dying:
+/// the release of a possessed one (`FUN_00446D70`).
+pub(crate) fn publish_quiet_dying_alternate(
+    manager: &mut EntityManager,
+    id: u32,
+) -> Result<(), Type31DeathBlock> {
+    if !manager_allocation_authenticates(manager, id) {
+        return Err(Type31DeathBlock::Allocation);
+    }
+    let entity = manager
+        .iter_all()
+        .find(|entity| entity.id == id)
+        .ok_or(Type31DeathBlock::Allocation)?;
+    if type31_row(entity).is_none_or(|row| row.alternate_behavior_class() != 2)
+        || entity.collision.state_flags_at_0x08.masked(DYING_STATE_BIT)
+            != RetailRuntimeValue::Known(DYING_STATE_BIT)
+    {
+        return Err(Type31DeathBlock::Runtime("dying alternate entry"));
+    }
+    let RetailRuntimeValue::Known(Some(context)) = entity.current_behavior_context else {
+        return Err(Type31DeathBlock::Graph);
+    };
+    let terminal = context
+        .reselect_audited_type_default(
+            &QUIET_DEATH_BEHAVIOR_PROGRAM,
+            QUIET_DEATH_BEHAVIOR_PROGRAM.initial_style_table_index_raw,
+            QUIET_DEATH_BEHAVIOR_PROGRAM.initial_style,
+        )
+        .ok_or(Type31DeathBlock::Graph)?;
+    install_quiet_terminal(manager, id, terminal);
+    Ok(())
 }
 
 pub struct Type31Class18Frame<'a> {
@@ -252,19 +292,68 @@ pub fn begin_type31_standard_death(
     if manager.type_runtime_metadata(31) != Some(&actual) {
         return Err(B::Metadata);
     }
-    let program = audited_behavior_program(18).ok_or(B::Metadata)?;
-    let terminal = context
-        .reselect_audited_type_default(
-            program,
-            program.initial_style_table_index_raw,
-            program.initial_style,
-        )
-        .ok_or(B::Graph)?;
+    let terminal = split_context(context)?;
     let e = manager.entity_mut(id).unwrap();
     e.collision.health_raw = RetailRuntimeValue::Known(0);
     e.collision
         .state_flags_at_0x08
         .overwrite(DYING_STATE_BIT, DYING_STATE_BIT);
+    install_split_terminal(manager, id, terminal, allocation, frame)
+}
+
+fn split_context(
+    context: BehaviorContextRuntime,
+) -> Result<BehaviorContextRuntime, Type31DeathBlock> {
+    use Type31DeathBlock as B;
+    let program = audited_behavior_program(18).ok_or(B::Metadata)?;
+    context
+        .reselect_audited_type_default(
+            program,
+            program.initial_style_table_index_raw,
+            program.initial_style,
+        )
+        .ok_or(B::Graph)
+}
+
+/// `FUN_0040AC60`'s alternate for a Type31 that is already dying: the release
+/// of a possessed one (`FUN_00446D70`), whose `C080` runs inline.
+pub(crate) fn publish_split_dying_alternate(
+    manager: &mut EntityManager,
+    id: u32,
+    frame: Type31Class18Frame<'_>,
+) -> Result<(), Type31DeathBlock> {
+    use Type31DeathBlock as B;
+    if !manager_allocation_authenticates(manager, id) {
+        return Err(B::Allocation);
+    }
+    let entity = manager
+        .iter_all()
+        .find(|entity| entity.id == id)
+        .ok_or(B::Allocation)?;
+    let runtime = entity.native_type31_runtime.ok_or(B::Allocation)?;
+    if runtime.row != Type31Row::Type31
+        || runtime.split_terminal.is_some()
+        || entity.collision.state_flags_at_0x08.masked(DYING_STATE_BIT)
+            != RetailRuntimeValue::Known(DYING_STATE_BIT)
+    {
+        return Err(B::Runtime("dying alternate entry"));
+    }
+    let RetailRuntimeValue::Known(Some(context)) = entity.current_behavior_context else {
+        return Err(B::Graph);
+    };
+    let terminal = split_context(context)?;
+    install_split_terminal(manager, id, terminal, runtime.allocation, frame).map(drop)
+}
+
+fn install_split_terminal(
+    manager: &mut EntityManager,
+    id: u32,
+    terminal: BehaviorContextRuntime,
+    allocation: MainBaseAbortActorLease,
+    frame: Type31Class18Frame<'_>,
+) -> Result<LiveActorDeathResult<NativeGroundTerminalPublication>, Type31DeathBlock> {
+    use Type31DeathBlock as B;
+    let e = manager.entity_mut(id).ok_or(B::Allocation)?;
     e.current_behavior_context = RetailRuntimeValue::Known(Some(terminal));
     e.native_type31_runtime.as_mut().unwrap().split_terminal = Some(Type31SplitTerminalState {
         context: terminal,
@@ -331,9 +420,8 @@ impl SplitAndExplodeHost for Type31SplitHost<'_, '_> {
             .ok_or(Self::Block::Metadata)?
             .radius;
         // C080's Sub-F/H/N/G test picks class 37: Type31 owns H.
-        self.frame
-            .world_fx
-            .emit_explode_with_ring_burst_raw(ExplodeWithRingBurstRequest {
+        self.frame.world_fx.emit_explode_with_ring_burst_raw(
+            ExplodeWithRingBurstRequest {
                 position_raw: e.position_raw(),
                 source_extent_raw: extent,
                 sea_level_raw: self
@@ -346,7 +434,12 @@ impl SplitAndExplodeHost for Type31SplitHost<'_, '_> {
                 scatter_count: 2,
                 scatter_classes: [37; 2],
                 suppresses_impact_damage: flags & 0x8000_0000 != 0,
-            });
+            },
+            crate::world_fx::ParticleBirthContext::current_level(
+                self.frame.resources,
+                self.frame.retail_tick,
+            ),
+        );
         // The solo network path returns 0; 440950 delivers no radial.
         Ok(0)
     }

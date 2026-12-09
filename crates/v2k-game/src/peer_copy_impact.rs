@@ -2,18 +2,22 @@
 //! `FUN_00410EB0`/`FUN_00411180`/`FUN_00411250`/`FUN_00411320` ->
 //! `FUN_00411030` -> `FUN_00415040` (kind 9).
 //!
-//! This is `intro2_flyer_impact::run_peer_craft`'s wrapper with the type's
-//! hit hook held. A native flyer's copy (types 14, 15, 39, 41, 87 and 108,
-//! whose styles' hit hooks are `FUN_0040C690` or null; 14 and 41 choose no
-//! class 7) takes the hit as a peer's craft does instead. The hook (the type
-//! record's `+0x14` slot) is a per-class behavioral unit, and every other
-//! class's is a separate port, so it is not run here. The shared process
-//! RNG stream therefore skips the hook's draws; that divergence is labeled
-//! at the hold and the hook is surfaced to the caller as a held reason.
+//! This is `intro2_flyer_impact::run_peer_craft`'s wrapper. A native flyer's
+//! copy (types 14, 15, 39, 41, 87 and 108, whose styles' hit hooks are
+//! `FUN_0040C690` or null; 14 and 41 choose no class 7) takes the hit as a
+//! peer's craft does instead. The type's hit hook (the type record's `+0x14`
+//! slot) runs here for the Type10 family (126 among them) and the Type47
+//! gunners (71 among them), whose style slots are `FUN_0040C690` or null;
+//! every other class's is a separate port, so it is held: the shared process
+//! RNG stream skips its draws, and the hook is surfaced as a held reason.
 //! Everything else runs in retail's order: the wrapper's stamp and cue, the
 //! jolt (`FUN_00411030`, whose deltas go to the owner as kind 10), the
 //! checked damage (`FUN_00415040`, whose filtered amount goes to the owner
 //! as kind 9), and `FUN_00410EB0`'s suffix.
+//!
+//! A weapon body's styles and the Power Up's (`4C96C0`) have null
+//! `+20`/`+24`/`+28` hit hooks (`FUN_0040DAC0`), so a hit on such a copy
+//! holds nothing.
 
 use crate::entity_collision_state::{
     active_model_slot_from_state_flags, RetailRuntimeValue, CHECKED_DAMAGE_ENABLED_STATE_BIT,
@@ -68,9 +72,18 @@ pub fn apply_peer_copy_particle_hit(
         return PeerCopyImpactOutcome::NotApplicable;
     };
     let mut committed = false;
-    let mut held = vec![format!(
-        "a hit on a peer's Type{entity_type} copy's hit hook (a separate port per class)"
-    )];
+    let null_hooks = manager.iter_all().any(|entity| {
+        entity.id == id
+            && (entity.native_entity_weapon_runtime.is_some()
+                || matches!(entity.current_behavior_context, RetailRuntimeValue::Known(Some(context))
+                    if context.active_style().style_address() == 0x004c_96c0))
+    });
+    let mut held = Vec::new();
+    if !null_hooks && !hook_is_ported(manager, id) {
+        held.push(format!(
+            "a hit on a peer's Type{entity_type} copy's hit hook (a separate port per class)"
+        ));
+    }
     match run_peer_copy(
         manager,
         entity_type,
@@ -154,9 +167,16 @@ fn run_peer_copy(
             }
         }
     }
-    // The copy's type hit hook (the `+0x14` slot) is a separate port per
-    // class, so it is held: its shared draws are skipped from the process
-    // RNG stream (a labeled divergence from retail's order).
+    // The copy's type hit hook (the `+0x14` slot), before 11030; where its
+    // class is not ported it is held and its shared draws are skipped.
+    if hook_is_ported(manager, id) {
+        if let Err(reason) = run_copy_hook(manager, id, &metadata, world_fx, retail_tick, hit_entry)
+        {
+            held.push(format!(
+                "a hit on a peer's Type{entity_type} copy's hit hook ({reason})"
+            ));
+        }
+    }
     // A no-packet infect or cure skips 11030 and 15040.
     let Some(delivery) = delivery else {
         return Ok(0);
@@ -248,17 +268,70 @@ fn run_peer_copy(
                 .radius;
             let mut position = entity.position_raw();
             position[2] = position[2].wrapping_sub(extent as i16);
-            world_fx.emit_primary_hit_capability_follow_up_raw(PrimaryHitCapabilityEmission {
-                target_handle: id,
-                target_allocation_identity: u64::from(id),
-                selected_model_slot: slot,
-                selected_global_model_id: model as u16,
-                position_raw: position,
-                particle_class: 5,
-                particle_scale_raw: 0x800,
-                owner_sign: flags >> 31,
-            });
+            world_fx.emit_primary_hit_capability_follow_up_raw(
+                PrimaryHitCapabilityEmission {
+                    target_handle: id,
+                    target_allocation_identity: u64::from(id),
+                    selected_model_slot: slot,
+                    selected_global_model_id: model as u16,
+                    position_raw: position,
+                    particle_class: 5,
+                    particle_scale_raw: 0x800,
+                    owner_sign: flags >> 31,
+                },
+                crate::world_fx::ParticleBirthContext::current_level(resources, retail_tick),
+            );
         }
     }
     Ok(filtered_damage_raw)
+}
+
+/// The Type10 family and the Type47 gunners: their hit hooks are ported.
+fn hook_is_ported(manager: &crate::entity::EntityManager, id: u32) -> bool {
+    manager.iter_all().any(|entity| {
+        entity.id == id
+            && (crate::intro2_type10::type10_profile(entity).is_some()
+                || crate::shared_type47::GunnerRow::from_entity_type(entity.entity_type).is_some())
+    })
+}
+
+fn run_copy_hook(
+    manager: &mut crate::entity::EntityManager,
+    id: u32,
+    metadata: &crate::entity_collision_state::EntityTypeRuntimeMetadata,
+    world_fx: &mut crate::world_fx::WorldFx,
+    retail_tick: u32,
+    hit_entry: crate::damage::EntityHitEntry,
+) -> Result<(), String> {
+    if crate::intro2_type10::impact::run_peer_copy_hook(
+        manager,
+        id,
+        metadata,
+        hit_entry,
+        retail_tick,
+        &mut || u32::from(world_fx.next_shared_retail_random_u16()),
+    )? {
+        return Ok(());
+    }
+    use crate::type47_impact_live::{
+        apply_type47_impact_c690_live, Type47ImpactLiveOutcome as Hook, Type47ImpactLiveRequest,
+    };
+    match apply_type47_impact_c690_live(
+        manager,
+        id,
+        world_fx,
+        Type47ImpactLiveRequest {
+            entry: hit_entry,
+            retail_tick,
+        },
+    )
+    .map_err(|reason| format!("C690 on the copy: {reason:?}"))?
+    {
+        // AC60's initializer, dying alternate included; a copy ticks no task.
+        Hook::CallbackAbsent
+        | Hook::GuardPublished { .. }
+        | Hook::WanderPublished { .. }
+        | Hook::Class12Published { .. } => Ok(()),
+        Hook::NotApplicable => Err("native C690 publication".into()),
+    }
 }

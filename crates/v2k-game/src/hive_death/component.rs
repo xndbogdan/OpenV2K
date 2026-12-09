@@ -7,7 +7,7 @@
 //! and dying-model extent. The host must retain that separate ordering.
 
 use super::{
-    hive_death_radial_template, hive_death_surface_burst_program, HiveDeathSurfaceBurstProgram,
+    hive_death_surface_burst_program, hive_walk_death_radial_template, HiveDeathSurfaceBurstProgram,
 };
 use crate::radial_damage::RadialDamageTemplate;
 
@@ -69,7 +69,7 @@ pub fn plan_hive_component_death(
         sound_position_raw: request.entity_position_raw,
         effects_position_raw: request.anchor_position_raw,
         surface_burst: hive_death_surface_burst_program(request.current_model_extent_raw),
-        radial: hive_death_radial_template(request.entity_id),
+        radial: hive_walk_death_radial_template(request.entity_id),
         suction_timer_after_us: request.marker_present.then_some(-6_000_000),
         radial_accumulator_after_us: 0,
     })

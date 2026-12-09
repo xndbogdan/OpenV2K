@@ -1,11 +1,12 @@
 //! Authored text panel layered beside the modal fullscreen terrain map.
 //!
 //! `FUN_00453FE0` reads this presentation geometry from the selected
-//! `?X3XX.OVL` rather than scaling one hard-coded layout.  Keep the recovered
-//! Craft/Trophies subset separate from the terrain-raster implementation: the
-//! later Building/new-ship lines depend on controller state that the port does
-//! not yet own.
+//! `?X3XX.OVL` rather than scaling one hard-coded layout.  Keep the panel
+//! separate from the terrain-raster implementation. It draws seven lines:
+//! Craft and its value, Trophies and its value, then Building, new ship and
+//! the progress towards the next spare craft.
 
+use crate::power_up_contact::TROPHY_EXTRA_LIFE_INTERVAL;
 use crate::resource_cache::ResourceCache;
 use crate::system_layout::SystemLayoutSource;
 
@@ -15,6 +16,10 @@ const GROUP_ADVANCE_LOCAL_INDEX: usize = 11;
 const VALUE_ADVANCE_LOCAL_INDEX: usize = 12;
 const CRAFT_STRING_GLOBAL_ID: usize = 149;
 const TROPHIES_STRING_GLOBAL_ID: usize = 150;
+const BUILDING_STRING_GLOBAL_ID: usize = 151;
+const NEW_SHIP_STRING_GLOBAL_ID: usize = 152;
+/// Percent of the way to the next spare craft per trophy since the last one.
+const PROGRESS_PERCENT_PER_TROPHY: u8 = 100 / TROPHY_EXTRA_LIFE_INTERVAL;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FullscreenMapStatusLine {
@@ -32,6 +37,8 @@ pub struct FullscreenMapStatusResources {
     group_advance: i32,
     craft_label: String,
     trophies_label: String,
+    building_label: String,
+    new_ship_label: String,
 }
 
 impl FullscreenMapStatusResources {
@@ -45,6 +52,8 @@ impl FullscreenMapStatusResources {
             group_advance: 0,
             craft_label: cache.global_string(CRAFT_STRING_GLOBAL_ID)?.to_owned(),
             trophies_label: cache.global_string(TROPHIES_STRING_GLOBAL_ID)?.to_owned(),
+            building_label: cache.global_string(BUILDING_STRING_GLOBAL_ID)?.to_owned(),
+            new_ship_label: cache.global_string(NEW_SHIP_STRING_GLOBAL_ID)?.to_owned(),
         };
         result.refresh_layout(cache)?;
         Some(result)
@@ -66,14 +75,20 @@ impl FullscreenMapStatusResources {
         Some(())
     }
 
-    /// Build the four currently supported lines. Retail formats the lives byte
-    /// as an unsigned value after integer promotion and adds one, so `0xFF`
-    /// is presented as 256 rather than wrapping to zero.
-    pub fn lines(&self, extra_lives: u8, trophy_count: u8) -> [FullscreenMapStatusLine; 4] {
+    /// Build the panel's seven lines. Retail formats the lives byte as an
+    /// unsigned value after integer promotion and adds one, so `0xFF` is
+    /// presented as 256 rather than wrapping to zero. The last line is the
+    /// trophy count's remainder after the spare-craft interval, in percent
+    /// of that interval.
+    pub fn lines(&self, extra_lives: u8, trophy_count: u8) -> [FullscreenMapStatusLine; 7] {
         let [x, y] = self.origin;
         let craft_value_y = y + self.value_advance;
         let trophies_label_y = craft_value_y + self.group_advance;
         let trophies_value_y = trophies_label_y + self.value_advance;
+        let building_y = trophies_value_y + self.group_advance;
+        let new_ship_y = building_y + self.value_advance;
+        let progress_y = new_ship_y + self.value_advance;
+        let progress = (trophy_count % TROPHY_EXTRA_LIFE_INTERVAL) * PROGRESS_PERCENT_PER_TROPHY;
 
         [
             FullscreenMapStatusLine {
@@ -92,6 +107,18 @@ impl FullscreenMapStatusResources {
                 text: trophy_count.to_string(),
                 baseline: [x, trophies_value_y],
             },
+            FullscreenMapStatusLine {
+                text: self.building_label.clone(),
+                baseline: [x, building_y],
+            },
+            FullscreenMapStatusLine {
+                text: self.new_ship_label.clone(),
+                baseline: [x, new_ship_y],
+            },
+            FullscreenMapStatusLine {
+                text: format!("{progress}%"),
+                baseline: [x, progress_y],
+            },
         ]
     }
 }
@@ -108,6 +135,8 @@ mod tests {
             group_advance: 30,
             craft_label: "Craft".to_owned(),
             trophies_label: "Trophies".to_owned(),
+            building_label: "Building".to_owned(),
+            new_ship_label: "new ship".to_owned(),
         };
 
         let lines = resources.lines(u8::MAX, 7);
@@ -118,6 +147,9 @@ mod tests {
                 ("256".to_owned(), [469, 40]),
                 ("Trophies".to_owned(), [469, 70]),
                 ("7".to_owned(), [469, 90]),
+                ("Building".to_owned(), [469, 120]),
+                ("new ship".to_owned(), [469, 140]),
+                ("40%".to_owned(), [469, 160]),
             ]
         );
     }

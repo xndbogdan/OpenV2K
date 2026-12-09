@@ -147,9 +147,7 @@ pub fn resolve_type17_follow_static_contact(
         model_pool: &*resources,
         tick: retail_tick,
         active_model: model,
-        active_model_to_world_basis: basis
-            .orientation_world_from_model()
-            .map(|row| row.map(f64::from)),
+        active_model_basis: basis,
         active_anim_vars: &anim_vars,
         position_raw: entity.position_raw(),
     })
@@ -284,7 +282,10 @@ pub fn resolve_type17_follow_static_contact(
                 }
                 StaticDamageOutcome::ImmediateBurn { cell, .. } => {
                     crate::static_terrain_burn::apply_immediate_static_burn(
-                        cell, resources, world_fx,
+                        cell,
+                        resources,
+                        world_fx,
+                        retail_tick,
                     )
                     .map_err(|error| {
                         Type17StaticContactError::StaticDamageLookup(

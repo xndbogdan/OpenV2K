@@ -20,10 +20,11 @@
 //! The caller owns the one shared retail random stream. Direct collision hits
 //! are submitted before that frame's scheduler pass, as in `FUN_0044FFA0`, so
 //! their initial records execute during that pass and inherit its delta. Hits
-//! produced synchronously by a radial action are appended while that source
-//! node is in flight, but the pass traverses a saved FIFO membership. Their
-//! initial records therefore wait for the next update and never receive
-//! retroactive elapsed time.
+//! produced synchronously by a radial action append to the live list while
+//! that source node is in flight. `FUN_004281A0` reads each node's successor
+//! as it begins the node, so those children run in the same pass with its
+//! delta unless the source was the list's last node; then they wait for the
+//! next update.
 
 use std::collections::VecDeque;
 
@@ -470,7 +471,8 @@ struct ActiveStaticProgram {
 #[derive(Debug, Clone)]
 struct PendingAdvance {
     delta_us: u32,
-    original_program_ids: VecDeque<u64>,
+    /// The node this pass visits next; `None` at the list's end.
+    next_program_id: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -753,11 +755,7 @@ impl StaticDamageScheduler {
         StaticGroundProgramOutcome::Started
     }
 
-    /// Capture the current FIFO membership and begin one retail scheduler pass.
-    ///
-    /// Programs submitted while applying a returned radial batch are appended
-    /// to `active` but are absent from this ID queue, so they cannot inherit
-    /// the current pass's delta.
+    /// Begin one retail scheduler pass at the FIFO's head.
     pub fn begin_advance(&mut self, delta_us: u32) {
         assert!(
             self.pending_advance.is_none() && self.in_flight.is_none(),
@@ -765,7 +763,7 @@ impl StaticDamageScheduler {
         );
         self.pending_advance = Some(PendingAdvance {
             delta_us,
-            original_program_ids: self.active.iter().map(|program| program.id).collect(),
+            next_program_id: self.active.front().map(|program| program.id),
         });
     }
 
@@ -789,7 +787,7 @@ impl StaticDamageScheduler {
                     .pending_advance
                     .as_mut()
                     .expect("begin_advance must precede next_node_batch");
-                let Some(program_id) = pending.original_program_ids.pop_front() else {
+                let Some(program_id) = pending.next_program_id else {
                     self.pending_advance = None;
                     return None;
                 };
@@ -800,8 +798,19 @@ impl StaticDamageScheduler {
                 .iter()
                 .position(|program| program.id == program_id)
             else {
-                continue;
+                // Only the visited node retires during a pass.
+                self.pending_advance = None;
+                return None;
             };
+            // 4281B5 reads the successor as the node begins: children this
+            // node's radial appends are reached unless it is the last node.
+            let successor = self
+                .active
+                .get(original_index + 1)
+                .map(|program| program.id);
+            if let Some(pending) = self.pending_advance.as_mut() {
+                pending.next_program_id = successor;
+            }
             let mut program = self
                 .active
                 .remove(original_index)
@@ -2561,14 +2570,19 @@ mod tests {
         assert_eq!(second_batch.source_cell(), second.cell);
         let (second_token, _) = second_batch.into_parts();
         assert!(scheduler.complete_node_batch(second_token));
-        assert!(scheduler
+        // The restarted first program was appended before the second node
+        // began, so this pass reaches it.
+        let restarted = scheduler
             .next_node_batch(|cell| {
                 [first, second]
                     .into_iter()
                     .find(|target| target.cell == cell)
                     .map(|target| target.state)
             })
-            .is_none());
+            .expect("restarted first program");
+        assert_eq!(restarted.source_cell(), first.cell);
+        let (restarted_token, _) = restarted.into_parts();
+        assert!(scheduler.complete_node_batch(restarted_token));
         assert!(matches!(
             scheduler.submit_hit(second, DamagePacket::collision(5_000), &mut rng),
             StaticDamageOutcome::Started { .. }
@@ -2621,7 +2635,7 @@ mod tests {
     }
 
     #[test]
-    fn original_fifo_membership_excludes_radial_children_from_the_current_pass() {
+    fn the_last_nodes_radial_children_wait_for_the_next_pass() {
         let parent = target([1, 1], 0, 0, 0, 100);
         let child = target([2, 1], 0, 0, 0, 100);
         let mut scheduler = StaticDamageScheduler::new();
@@ -2637,8 +2651,8 @@ mod tests {
         ));
 
         // This submission models the radial callback while the source node is
-        // still registered. The child appends to the live list but was not in
-        // begin_advance's saved FIFO membership.
+        // still registered. The child appends after the list's last node,
+        // whose successor 4281A0 already read.
         assert!(matches!(
             scheduler.submit_hit(parent, DamagePacket::collision(5_000), &mut rng),
             StaticDamageOutcome::Duplicate { .. }
@@ -2661,6 +2675,47 @@ mod tests {
             scheduler.advance(1, |cell| (cell == child.cell).then_some(child.state)),
             second_effect_actions(child.cell, child.state)
         );
+    }
+
+    #[test]
+    fn an_earlier_nodes_radial_children_run_in_the_same_pass() {
+        let parent = target([1, 1], 0, 0, 0, 100);
+        let later = target([3, 1], 0, 0, 0, 100);
+        let child = target([2, 1], 0, 0, 0, 100);
+        let lookup = |cell: [u8; 2]| {
+            [parent, later, child]
+                .into_iter()
+                .find(|t| t.cell == cell)
+                .map(|t| t.state)
+        };
+        let mut scheduler = StaticDamageScheduler::new();
+        let mut rng = || panic!("deterministic severity must not draw RNG");
+        scheduler.submit_hit(parent, DamagePacket::collision(5_000), &mut rng);
+        scheduler.submit_hit(later, DamagePacket::collision(5_000), &mut rng);
+        scheduler.begin_advance(600_000);
+        let parent_batch = scheduler
+            .next_node_batch(lookup)
+            .expect("parent radial batch");
+        assert_eq!(parent_batch.source_cell(), parent.cell);
+        assert!(matches!(
+            scheduler.submit_hit(child, DamagePacket::collision(5_000), &mut rng),
+            StaticDamageOutcome::Started { .. }
+        ));
+        let (token, _) = parent_batch.into_parts();
+        assert!(scheduler.complete_node_batch(token));
+
+        let later_batch = scheduler.next_node_batch(lookup).expect("later node");
+        assert_eq!(later_batch.source_cell(), later.cell);
+        let (token, _) = later_batch.into_parts();
+        assert!(scheduler.complete_node_batch(token));
+        // The child follows the later node and takes this pass's delta.
+        let child_batch = scheduler
+            .next_node_batch(lookup)
+            .expect("child in the same pass");
+        assert_eq!(child_batch.source_cell(), child.cell);
+        let (token, actions) = child_batch.into_parts();
+        assert!(actions.starts_with(&time_zero_actions(child)));
+        assert!(scheduler.complete_node_batch(token));
     }
 
     #[test]

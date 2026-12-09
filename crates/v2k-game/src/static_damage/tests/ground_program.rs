@@ -87,7 +87,7 @@ fn fireball_ground_program_shares_dedup_with_hit_crater_and_in_flight_nodes() {
 }
 
 #[test]
-fn fireball_ground_program_appended_during_static_pass_waits_and_keeps_fifo_order() {
+fn fireball_ground_program_appended_during_static_pass_runs_after_the_queued_nodes() {
     let mut scheduler = StaticDamageScheduler::new();
     let cells = [[255, 0], [0, 255], [255, 255]];
     for cell in &cells[..2] {
@@ -107,13 +107,16 @@ fn fireball_ground_program_appended_during_static_pass_waits_and_keeps_fifo_orde
     let second = scheduler.next_node_batch(|_| None).unwrap();
     assert_eq!(second.source_cell(), cells[1]);
     assert!(scheduler.complete_node_batch(second.into_parts().0));
-    assert!(scheduler.next_node_batch(|_| None).is_none());
-    assert_eq!(scheduler.active_program_count(), 1);
+    // 4281A0 read the second node's successor after the append.
+    let third = scheduler.next_node_batch(|_| None).unwrap();
     assert_eq!(
-        scheduler.advance(0, |_| None),
+        third.actions(),
         [StaticDamageAction::LowerTerrainLight {
             cell: cells[2],
             amount: 1
         }]
     );
+    assert!(scheduler.complete_node_batch(third.into_parts().0));
+    assert!(scheduler.next_node_batch(|_| None).is_none());
+    assert_eq!(scheduler.active_program_count(), 0);
 }

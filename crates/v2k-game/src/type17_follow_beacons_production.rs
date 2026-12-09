@@ -38,7 +38,6 @@ use crate::follow_beacons::{
 };
 use crate::resource_cache::ResourceCache;
 use crate::static_damage::StaticDamageScheduler;
-use crate::sub_h_external_frame::commit_sub_h_geometry;
 use crate::type17_follow_beacons_live::{
     FollowBeaconLiveEntitySnapshot, Type17FollowBeaconsAcquiringOwner,
     Type17FollowBeaconsAcquisitionOutcome, Type17FollowBeaconsFollowingOwner,
@@ -58,7 +57,6 @@ use crate::type17_static_contact_live::{
 use crate::world_fx::WorldFx;
 use crate::wrapped_axis_range::{within_wrapped_axis_range, WrappedAxisRange};
 use v2k_formats::collision::CommonAxisDescriptor;
-use v2k_formats::terrain::TerrainGrid;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Type17FollowBeaconsSchedulerOwner {
@@ -297,37 +295,6 @@ fn commit_type17_follow_pose(
         entity.sub_a_propulsion_runtime = RetailRuntimeValue::Known(Some(sub_a));
     }
     commit_known_common_master_motion(entity, elapsed_micros);
-}
-
-fn commit_type17_follow_geometry(
-    entity: &mut Entity,
-    metadata: &EntityTypeRuntimeMetadata,
-    terrain: Option<&TerrainGrid>,
-    model_records: Option<&[[i16; 4]]>,
-) {
-    let Some(model_records) = model_records else {
-        return;
-    };
-    let RetailRuntimeValue::Known(Some(descriptor)) = &metadata.sub_h_external_frame_descriptor
-    else {
-        return;
-    };
-    let axes = match entity.physical_body_basis_q31() {
-        RetailRuntimeValue::Known(basis) => Some([basis.lateral, basis.up, basis.forward]),
-        RetailRuntimeValue::Unresolved => None,
-    };
-    let origin_raw = entity.position_raw();
-    let RetailRuntimeValue::Known(Some(runtime)) = &mut entity.sub_h_external_frame_runtime else {
-        return;
-    };
-    let _ = commit_sub_h_geometry(
-        runtime,
-        descriptor,
-        model_records,
-        origin_raw,
-        axes,
-        |x, z| terrain.map_or(0, |grid| grid.bilinear_height_raw(x, z)),
-    );
 }
 
 fn tick_following(
@@ -570,23 +537,6 @@ fn tick_following(
                     retail_tick,
                 },
             ));
-            // Re-resolve after collision damage: death may have replaced the
-            // task and disabled Sub-H. The geometry writer consumes that live
-            // post-contact pose/component state, never the pre-contact copy.
-            if static_contact.as_ref().is_some_and(Result::is_ok) {
-                if let Some(entity) = manager.type17_follow_beacons_entity_mut(owner.entity_id()) {
-                    let model_records = entity
-                        .model_index
-                        .and_then(|id| resources.global_model(id))
-                        .map(|model| model.records.as_slice());
-                    commit_type17_follow_geometry(
-                        entity,
-                        metadata,
-                        resources.level_terrain(),
-                        model_records,
-                    );
-                }
-            }
         }
     }
     let result = match evaluated {

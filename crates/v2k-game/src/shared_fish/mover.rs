@@ -150,7 +150,11 @@ pub(super) fn run(
                         Type9SubDStep::Applied { yaw_step_raw } => yaw_step_raw,
                         reason => return Err(Block::SubD(reason)),
                     };
+                    // 20360 turns roll with heading when Sub-D's +0C couples them.
                     snapshot.heading_raw = snapshot.heading_raw.wrapping_sub(yaw as u16);
+                    if d.couple_yaw_into_roll_raw != 0 {
+                        snapshot.roll_raw = snapshot.roll_raw.wrapping_sub(yaw as u16);
+                    }
                     commit_snapshot(entity, snapshot);
                     CommonMoverFrameResume::SubDReturned {
                         result_raw: yaw,

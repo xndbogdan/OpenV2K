@@ -192,9 +192,30 @@ position integration. Four model slots all remain560.
 
 The native owner separates the synchronous effects prefix, authenticated radial
 receipt, and exactly-once finalizer. The terrain adapter does not claim the
-following129B0 water callback, static-model scan, or active-pair scan. Their
-broader Intro2 walker remains an explicit integration boundary. The accepted
-tracked impact is above sea: rawY95 versus sea-1129.
+following129B0 water callback or static-model scan. Their broader Intro2 walker
+remains an explicit integration boundary. The accepted tracked impact is above
+sea: rawY95 versus sea-1129.
+
+### Active pairs
+
+In the late `11AD0` walk the meteor is an ordinary body of the
+[general visit](../../crates/v2k-game/src/native_actor_capture/pair.rs): class19's
+`+18` is null, and `A900` finds Boulder Rolling's and Trailing Fire's null
+contact hooks. Its class19 owner holds the body, so `11AD0`'s mass-weighted
+bounce and `12760` move it, and `14D30`'s damage reaches it through `15040`
+(threshold2000, multiplier256). A lethal hit runs the death above inside the
+hit: class1's `BAF0` effects and sound62, the radial, then `BAC0`'s deferred
+destroy, before the walk goes on.
+
+A retail scenario-lab run wrote spawn33's meteor onto a peasant at Intro2
+tick30. In
+the peasant's visit both `A900` calls returned without effect, `11AD0` bounced
+the peasant from `[-168,0,11]` to `[1414,-463,-2698]` and the meteor (mass100)
+from `[1480,-510,-2964]` to `[590,-208,-1211]`, `12760` took normal
+`[-202,4096,0]` and penetration285, and `14D30(1,3785)` returned the cap3001.
+Each body took1001. The meteor died inside its hit, and its radial gave the
+peasant a further10000. The [Intro2 contact test](../../crates/v2k-game/src/intro2_contacts/tests.rs)
+replays these bodies.
 
 ## Dynamic meteors
 

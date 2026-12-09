@@ -19,6 +19,8 @@ pub struct TerrainLightWindow {
     revision: u64,
     /// Session `+293` (`FUN_00456740`), consumed by the next presented frame.
     uniform_flash_pending: bool,
+    /// `PortFixes::explosion_ground_light` off: explosions write nothing.
+    explosions_hidden: bool,
 }
 
 impl Default for TerrainLightWindow {
@@ -29,6 +31,7 @@ impl Default for TerrainLightWindow {
             values: [0; LIGHT_WINDOW_LEN],
             revision: 0,
             uniform_flash_pending: false,
+            explosions_hidden: false,
         }
     }
 }
@@ -43,7 +46,15 @@ impl TerrainLightWindow {
             values,
             revision: 0,
             uniform_flash_pending: false,
+            explosions_hidden: false,
         }
+    }
+
+    /// Show no explosion light, as retail does: its only writer,
+    /// `FUN_00441420`, runs in the world tick, and `FUN_004383D0` clears the
+    /// window before the frame is drawn.
+    pub fn hide_explosions(&mut self, hidden: bool) {
+        self.explosions_hidden = hidden;
     }
 
     pub fn revision(&self) -> u64 {
@@ -68,14 +79,20 @@ impl TerrainLightWindow {
     /// signed world seam.
     pub fn begin_world_frame(&mut self, camera_x_raw: i32, camera_z_raw: i32) {
         self.clear();
-        self.scroll_to_center(
-            retail_fixed_cell(camera_x_raw),
-            retail_fixed_cell(camera_z_raw.wrapping_add(0x0a00)),
-        );
+        self.anchor_on_camera(camera_x_raw, camera_z_raw);
         // FUN_00453410 then consumes session +293 through FUN_0040FCB0.
         if std::mem::take(&mut self.uniform_flash_pending) {
             self.add_flash();
         }
+    }
+
+    /// `FUN_00453570`'s `FUN_004383F0(camera_x_raw, camera_z_raw + 0x0A00)`:
+    /// centre the window on the eye, keeping what it holds.
+    pub fn anchor_on_camera(&mut self, camera_x_raw: i32, camera_z_raw: i32) {
+        self.scroll_to_center(
+            retail_fixed_cell(camera_x_raw),
+            retail_fixed_cell(camera_z_raw.wrapping_add(0x0a00)),
+        );
     }
 
     /// `FUN_00456740`: set session `+293` for the next presented frame.
@@ -203,7 +220,7 @@ impl TerrainLightWindow {
     /// softer +2 contribution to the point writer (`FUN_00441610`).
     pub fn add_explosion(&mut self, x_8_8: i32, z_8_8: i32, radius_8_8: i32) {
         let radius = (radius_8_8 + ((radius_8_8 >> 31) & 0xff)) >> 8;
-        if radius <= 0 {
+        if radius <= 0 || self.explosions_hidden {
             return;
         }
         let mut x_offset = 0;
@@ -352,6 +369,19 @@ mod uniform_flash_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn hidden_explosions_stay_hidden_across_frames() {
+        let mut lights = super::TerrainLightWindow::default();
+        lights.hide_explosions(true);
+        lights.begin_world_frame(0x1000, 0x1000);
+        let revision = lights.revision();
+        lights.add_explosion(0x1000, 0x1000, 0x800);
+        assert_eq!(lights.revision(), revision);
+        lights.hide_explosions(false);
+        lights.add_explosion(0x1000, 0x1000, 0x800);
+        assert_ne!(lights.revision(), revision);
+    }
+
     use super::*;
 
     #[test]

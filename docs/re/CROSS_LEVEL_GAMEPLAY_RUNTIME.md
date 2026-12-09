@@ -64,8 +64,10 @@ actual task's private state without replacing its graph or borrowing a captured
 identity. Player-as-candidate Type17 pairs now enter the player adapter, and
 player-as-subject `02DA0` Apply writes the authenticated no-Sub-I descriptor
 plan; unauthenticated Type17 component contact fails closed as
-`Type17DescriptorContact`. Every other native actor's `02DA0` slots join the
-same pass: the adapter reads each current A900 slot under the late walk's
+`Type17DescriptorContact`. Every other native actor's `02DA0` slots, and a
+Type9's out of Wander (Attract Attention's, Go to Job's, Run Away's), join the
+same pass, and such a Type9's body writes take its completed owner's custody,
+as the late walk's do: the adapter reads each current A900 slot under the late walk's
 allocation and completed-owner custody before the pass, plans each slot at its
 component callback, where `01A20` draws the shared RNG and a later slot reads
 the heading, roll and Sub-A runtime the earlier one wrote, and commits after
@@ -552,7 +554,7 @@ cohorts. Source order and unresolved-input admission belong to
 Native production uses `WorldFx::construct_entity_sub_d -> construct_native_sub_d`
 with the same process-owned counter and its named empty-cache policy; the generic
 residue API remains a separate evidence/test entry. Retail
-`203D0` copies process-global `DAT_004DB0B0` into successful allocation`+0x3A`,
+`203D0` copies process-global `0x004DB0B0` into successful allocation`+0x3A`,
 then increments with byte wrapping; failed allocations do not consume a seed.
 The counter is shared across descriptors and persists across world-tick resets.
 

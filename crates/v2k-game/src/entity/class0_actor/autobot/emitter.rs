@@ -190,6 +190,9 @@ impl EntityManager {
             }
             GenericEmitterAction::AppendTransient { request, .. } => {
                 self.autobot_components_mut(id)?.shots.push(request);
+                if let Some(entity) = self.entity_mut(id) {
+                    entity.shot_appended_4147a0(world_fx);
+                }
                 GenericEmitterResume::AppendReturned {
                     phase,
                     result_raw: 0,

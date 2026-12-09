@@ -36,8 +36,8 @@ pub struct ResourceCache {
     level_abort_terrain_transformed: bool,
     /// Persistent 4AFB0/4AB20 terrain raster; its refreshes share world RNG.
     level_terrain_radar: Option<crate::gameplay_radar::TerrainRadar>,
-    /// A live material/light write requires the next terrain submission to
-    /// rebuild its cached mesh, including after a later radar refresh block.
+    /// A live material/light write happened. Both renderers now read the
+    /// terrain every frame, so only the mutation tests consume this.
     level_terrain_presentation_dirty: bool,
     /// `FUN_00438F60`'s subscriptions in network play; `None` outside it and
     /// while a peer's terrain is applied (`004DC9B4`).
@@ -610,6 +610,22 @@ impl ResourceCache {
     section_accessor!(fixup_data, fixup_data, FixupTable);
     section_accessor!(fixup_code, fixup_code, FixupTable);
     section_accessor!(sprites, sprites, SpriteAtlas);
+
+    /// Retail's shared texel pool (`DAT_004FC2FC`) for the loaded layers:
+    /// every Section 3 of the current tier's size in load order, zero
+    /// elsewhere.
+    // shortcut: rectangles left by worlds loaded earlier, and retail's 16-bit
+    // conversion of the two raw sprites, are not carried; carry them if a
+    // comparison ever shows a texel from either.
+    pub fn software_texel_pool(&self) -> std::sync::Arc<[u8]> {
+        let atlases = || self.layers.iter().filter_map(|l| l.state.sprites.as_ref());
+        let size = atlases().map(|a| a.atlas.len()).max().unwrap_or(0);
+        let mut pool = vec![0u8; size];
+        for atlas in atlases().filter(|a| a.atlas.len() == size) {
+            atlas.place_into(&mut pool);
+        }
+        pool.into()
+    }
     section_accessor!(params, params, ParamTable);
     section_accessor!(display_modes, display_modes, Vec<DisplayMode>);
     section_accessor!(fog_gradient, fog_gradient, Vec<FogGradientEntry>);
@@ -739,7 +755,7 @@ impl ResourceCache {
         self.level_terrain_presentation_dirty = true;
     }
 
-    /// Consume the terrain rebuild request made by a live program write.
+    /// Consume the record of a live terrain write.
     pub fn take_level_terrain_presentation_dirty(&mut self) -> bool {
         std::mem::take(&mut self.level_terrain_presentation_dirty)
     }
@@ -917,93 +933,17 @@ impl ResourceCache {
         true
     }
 
-    /// Apply `FUN_00433E30`'s one-shot Main Base abort transform to the live
-    /// Section-10 allocation.
-    ///
-    /// The high three bits of each terrain-type byte are an authored light
-    /// value. Retail subtracts five with a zero floor while preserving the low
-    /// five material bits. `FUN_00456960` reaches this path once after Main
-    /// Base terminal destruction; keeping the latch beside the mutable level
-    /// allocation prevents a repeated host event from darkening twice.
-    /// Before darkening each cell, retail resolves its nonzero Section-10
-    /// attribute through the active Section-9 descriptor table. Every object
-    /// kind except 8 receives `FUN_004337E0(..., 1)`, which sets terrain-type
-    /// bit 0x08. Kind 10 additionally consumes one shared `Random_Next` sample
-    /// and repeats that idempotent call `sample % 6` times. The callback/count
-    /// side effects inside `FUN_004337E0` happen only when the bit changes.
-    /// This method owns the authoritative terrain bit and exact RNG cadence,
-    /// and journals each change for network play; retail's global active
-    /// count and its other subscribers remain outside this bridge.
-    ///
-    /// Returns an outcome only for the first application to a loaded terrain.
-    /// `None` means either no level terrain is resident or the transform was
-    /// already applied.
-    pub fn apply_main_base_abort_terrain_transform(
-        &mut self,
-        mut next_random_u16: impl FnMut() -> u16,
-    ) -> Option<MainBaseAbortTerrainOutcome> {
-        if self.level_abort_terrain_transformed {
-            return None;
+    /// Claim `FUN_00433E30`'s one-shot pass over this loaded world: `false`
+    /// when no level terrain is resident or the pass already ran. The pass
+    /// itself is [`crate::static_terrain_burn::apply_abort_terrain_transform`];
+    /// the latch beside the level allocation keeps a repeated host event from
+    /// darkening twice.
+    pub(crate) fn claim_main_base_abort_terrain_transform(&mut self) -> bool {
+        if self.level_abort_terrain_transformed || self.level_terrain().is_none() {
+            return false;
         }
-        let level_layer_index = self
-            .layers
-            .iter()
-            .rposition(|layer| layer.kind == LayerKind::Level)?;
-        let descriptor_kinds = self.layers[level_layer_index]
-            .state
-            .anim_frames
-            .as_ref()
-            .map(|table| {
-                table
-                    .records
-                    .iter()
-                    .map(|descriptor| descriptor.kind_index)
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        let terrain = self.layers[level_layer_index].state.terrain.as_mut()?;
-
-        let mut outcome = MainBaseAbortTerrainOutcome {
-            darkened_light_cells: 0,
-            newly_activated_object_cells: 0,
-            object_activation_calls: 0,
-            kind_10_rng_draws: 0,
-        };
-        let mut notes = Vec::new();
-        for (index, cell) in terrain.cells.iter_mut().enumerate() {
-            if cell.attribute != 0 {
-                if let Some(&kind_index) = descriptor_kinds.get(usize::from(cell.attribute)) {
-                    if kind_index != 8 {
-                        outcome.object_activation_calls += 1;
-                        let previous = cell.terrain_type;
-                        cell.terrain_type |= 0x08;
-                        outcome.newly_activated_object_cells +=
-                            usize::from(cell.terrain_type != previous);
-                        if cell.terrain_type != previous {
-                            notes.push(NetworkCellChange {
-                                list: 1,
-                                cell: [(index >> 8) as u8, index as u8],
-                                value: 1,
-                                flags: cell.terrain_type,
-                                attribute: cell.attribute,
-                            });
-                        }
-                        if kind_index == 10 {
-                            outcome.kind_10_rng_draws += 1;
-                            outcome.object_activation_calls += usize::from(next_random_u16() % 6);
-                        }
-                    }
-                }
-            }
-            let old = cell.terrain_type;
-            let light = old >> 5;
-            let darkened = light.saturating_sub(5);
-            cell.terrain_type = (darkened << 5) | (old & 0x1f);
-            outcome.darkened_light_cells += usize::from(cell.terrain_type != old);
-        }
-        self.note_cell_changes(notes);
         self.level_abort_terrain_transformed = true;
-        Some(outcome)
+        true
     }
     section_accessor!(anim_sound, anim_sound, AnimSoundTable);
     section_accessor!(collision, collision, CollisionModel);
@@ -1134,6 +1074,29 @@ impl ResourceCache {
             }
         }
         None
+    }
+
+    /// `DAT_004FE63C` by global id, as `FUN_004291E0` (the HUD's and the
+    /// frontend props' colour lookup) reads it. A non-resident pack's span,
+    /// which retail never reads, stays black.
+    pub fn global_palette_pool(&self) -> Vec<PaletteEntry> {
+        let end = GLOBAL_PALETTE_LAYERS
+            .iter()
+            .filter_map(|&(level, base)| Some(base + self.system_color_palette(level)?.len()))
+            .max()
+            .unwrap_or(0);
+        (0..end)
+            .map(|id| {
+                self.global_palette_entry(id)
+                    .cloned()
+                    .unwrap_or(PaletteEntry {
+                        rgb555: 0,
+                        r: 0,
+                        g: 0,
+                        b: 0,
+                    })
+            })
+            .collect()
     }
 
     /// Convert one system OVL's local Section-7 index into its current global
@@ -1819,9 +1782,7 @@ mod tests {
                 transaction.take_level_terrain_object_attribute(cell),
                 Some(original.attribute)
             );
-            assert!(transaction
-                .apply_main_base_abort_terrain_transform(|| 0)
-                .is_some());
+            assert!(transaction.claim_main_base_abort_terrain_transform());
             panic!("exercise Main Base resource rollback guard");
         }));
         assert!(unwind.is_err());
@@ -1835,9 +1796,7 @@ mod tests {
         assert_eq!(restored.attribute, original.attribute);
         assert_eq!(restored.terrain_type, original.terrain_type);
         assert!(
-            cache
-                .apply_main_base_abort_terrain_transform(|| 0)
-                .is_some(),
+            cache.claim_main_base_abort_terrain_transform(),
             "unwind must also restore the one-shot transform latch"
         );
     }
@@ -2304,6 +2263,21 @@ mod tests {
         assert!(!cache.take_level_terrain_presentation_dirty());
     }
 
+    fn abort_terrain(
+        cache: &mut ResourceCache,
+        fx: &mut crate::world_fx::WorldFx,
+    ) -> Option<MainBaseAbortTerrainOutcome> {
+        let level = v2k_formats::levels::parse_level(&[0; 0xd0]).unwrap();
+        crate::static_terrain_burn::apply_abort_terrain_transform(
+            cache,
+            &mut crate::entity::EntityManager::from_level(&level, &[], None),
+            fx,
+            &mut crate::static_damage::StaticDamageScheduler::new(),
+            0,
+        )
+        .unwrap()
+    }
+
     #[test]
     fn main_base_abort_transform_darkens_only_live_light_bits_once() {
         let cell = [4, 7];
@@ -2330,12 +2304,14 @@ mod tests {
 
         let mut cache = ResourceCache::new(vec![preload]);
         cache.load_level(level);
-
-        let outcome = cache
-            .apply_main_base_abort_terrain_transform(|| {
-                panic!("no kind-10 descriptor should consume RNG")
-            })
-            .unwrap();
+        let mut fx = crate::world_fx::WorldFx::new();
+        let state = fx.shared_retail_random_state();
+        let outcome = abort_terrain(&mut cache, &mut fx).unwrap();
+        assert_eq!(
+            fx.shared_retail_random_state(),
+            state,
+            "no kind-10 descriptor and no raster: no draw"
+        );
         assert_eq!(outcome.darkened_light_cells, 7);
         assert_eq!(outcome.newly_activated_object_cells, 0);
         assert_eq!(outcome.object_activation_calls, 0);
@@ -2353,7 +2329,7 @@ mod tests {
             "high lights [0..7] become [0,0,0,0,0,0,1,2] and preserve low bits"
         );
         assert_eq!(
-            cache.apply_main_base_abort_terrain_transform(|| 0),
+            abort_terrain(&mut cache, &mut fx),
             None,
             "the loaded-world latch prevents cumulative darkening"
         );
@@ -2378,8 +2354,7 @@ mod tests {
             },
         ));
         assert_eq!(
-            cache
-                .apply_main_base_abort_terrain_transform(|| 0)
+            abort_terrain(&mut cache, &mut fx)
                 .unwrap()
                 .darkened_light_cells,
             1,
@@ -2399,26 +2374,22 @@ mod tests {
         );
     }
 
+    /// 433E30 reads the active biome's object table (an auxiliary pack here),
+    /// skips kind 8, and burns kind 10 once plus `word % 6` silent repeats.
     #[test]
-    fn main_base_abort_transform_activates_attributes_and_preserves_rng_cadence() {
-        let regular_cell = [0_u8, 0];
+    fn main_base_abort_transform_burns_active_biome_objects_with_rng_cadence() {
         let skipped_cell = [0_u8, 1];
         let repeated_cell = [0_u8, 2];
         let already_active_cell = [0_u8, 3];
         let mut level = level_state_with_cell(
-            regular_cell,
+            skipped_cell,
             TerrainCell {
                 height: 0,
-                attribute: 1,
-                terrain_type: 0x60,
+                attribute: 2,
+                terrain_type: 0x40,
             },
         );
         let terrain = level.terrain.as_mut().unwrap();
-        terrain.cells[1] = TerrainCell {
-            height: 0,
-            attribute: 2,
-            terrain_type: 0x40,
-        };
         terrain.cells[2] = TerrainCell {
             height: 0,
             attribute: 3,
@@ -2429,110 +2400,43 @@ mod tests {
             attribute: 3,
             terrain_type: 0x08,
         };
-        level.anim_frames = Some(terrain_object_table(&[(1, 7), (2, 8), (3, 10)]));
+        let mut biome = empty_system_state(6);
+        biome.anim_frames = Some(terrain_object_table(&[(2, 8), (3, 10)]));
 
         let mut cache = ResourceCache::new(Vec::new());
+        cache.add_auxiliary(biome);
         cache.load_level(level);
-        let mut draws = [11_u16, 4_u16].into_iter();
-        let outcome = cache
-            .apply_main_base_abort_terrain_transform(|| draws.next().unwrap())
-            .unwrap();
+        let mut fx = crate::world_fx::WorldFx::new();
+        let mut oracle = crate::world_fx::WorldFx::new();
+        let expected_calls = 2
+            + usize::from(oracle.next_shared_retail_random_u16() % 6)
+            + usize::from(oracle.next_shared_retail_random_u16() % 6);
+        let outcome = abort_terrain(&mut cache, &mut fx).unwrap();
 
         assert_eq!(
             outcome,
             MainBaseAbortTerrainOutcome {
-                darkened_light_cells: 3,
-                newly_activated_object_cells: 2,
-                object_activation_calls: 12,
+                darkened_light_cells: 2,
+                newly_activated_object_cells: 1,
+                object_activation_calls: expected_calls,
                 kind_10_rng_draws: 2,
             }
         );
-        assert!(
-            draws.next().is_none(),
-            "one draw is consumed per kind-10 cell"
+        assert_eq!(
+            fx.shared_retail_random_state(),
+            oracle.shared_retail_random_state(),
+            "one draw per kind-10 cell"
         );
         let terrain = cache.level().unwrap().terrain.as_ref().unwrap();
-        assert_eq!(
+        let terrain_type = |cell: [u8; 2]| {
             terrain
-                .cell(usize::from(regular_cell[0]), usize::from(regular_cell[1]))
-                .unwrap()
-                .terrain_type,
-            0x08,
-            "ordinary non-kind-8 attributes set bit 0x08 before darkening"
-        );
-        assert_eq!(
-            terrain
-                .cell(usize::from(skipped_cell[0]), usize::from(skipped_cell[1]))
-                .unwrap()
-                .terrain_type,
-            0,
-            "kind 8 skips the attribute continuation"
-        );
-        assert_eq!(
-            terrain
-                .cell(usize::from(repeated_cell[0]), usize::from(repeated_cell[1]))
-                .unwrap()
-                .terrain_type,
-            0x08,
-            "kind 10 repeats are visually idempotent"
-        );
-        assert_eq!(
-            terrain
-                .cell(
-                    usize::from(already_active_cell[0]),
-                    usize::from(already_active_cell[1])
-                )
-                .unwrap()
-                .terrain_type,
-            0x08,
-            "an existing active bit still consumes kind-10 RNG and calls"
-        );
-    }
-
-    #[test]
-    fn main_base_abort_transform_never_borrows_descriptors_from_another_layer() {
-        let cell = [9_u8, 12];
-        let mut preload = level_state_with_cell(
-            cell,
-            TerrainCell {
-                height: 0,
-                attribute: 3,
-                terrain_type: 0,
-            },
-        );
-        preload.anim_frames = Some(terrain_object_table(&[(3, 10)]));
-        let level = level_state_with_cell(
-            cell,
-            TerrainCell {
-                height: 0,
-                attribute: 3,
-                terrain_type: 0,
-            },
-        );
-        let mut cache = ResourceCache::new(vec![preload]);
-        cache.load_level(level);
-
-        let outcome = cache
-            .apply_main_base_abort_terrain_transform(|| {
-                panic!("a descriptor from PRELOAD must not drive live level state")
-            })
-            .unwrap();
-
-        assert_eq!(outcome.newly_activated_object_cells, 0);
-        assert_eq!(outcome.object_activation_calls, 0);
-        assert_eq!(outcome.kind_10_rng_draws, 0);
-        assert_eq!(
-            cache
-                .level()
-                .unwrap()
-                .terrain
-                .as_ref()
-                .unwrap()
                 .cell(usize::from(cell[0]), usize::from(cell[1]))
                 .unwrap()
-                .terrain_type,
-            0
-        );
+                .terrain_type
+        };
+        assert_eq!(terrain_type(skipped_cell), 0, "kind 8 is not burned");
+        assert_eq!(terrain_type(repeated_cell), 0x08);
+        assert_eq!(terrain_type(already_active_cell), 0x08);
     }
 
     #[test]
@@ -2637,6 +2541,17 @@ mod tests {
                 .global_palette_entry_with_source(135)
                 .map(|(level, local, entry)| (level, local, entry.rgb555)),
             Some((7, 0, 0x0700))
+        );
+        let pool = cache.global_palette_pool();
+        assert_eq!(pool.len(), 137);
+        assert_eq!(
+            [
+                pool[0].rgb555,
+                pool[2].rgb555,
+                pool[86].rgb555,
+                pool[136].rgb555
+            ],
+            [0x0200, 0, 0x0400, 0x0701]
         );
     }
 }

@@ -93,7 +93,8 @@ callbacks as ordinary Type8 workers. `16700` sets state1000 and parent `+80`,
 then type-vtable `+44=DBF0` reaches class6/54 style `+08=CD50`. `CD70` accepts
 capability1404 through maskC00, attaches the existing silent Sub-I through
 20760, clears8000 and invokes C6B0/ADB0. The latter retires slots2/1 and replaces
-Primary with the real None task. Carrying styles `4C7A08/4C87D0` have effective
+Primary with the real None task, built by 403230 through 06070 (one shared word
+and the Sub-A direction/speed writes). Carrying styles `4C7A08/4C87D0` have effective
 flags `(2F|80)&!2=AD`; this is a graph replacement, not suspended Wander.
 
 The attached worker still receives12DA0: scheduler waits/carry, relation age,
@@ -296,6 +297,19 @@ Native cargo, capture, descriptor contact, Playing radial death and Main Base
 abort select these profiles and authenticate their issuing allocation and
 current task graph. The shared Sub-I contact adds heading0x2000 and propagates
 the task's private direction without advancing animation, Sub-D or RNG.
+
+Late static contact (`11AD0 -> 12CF0`) runs for Intro2's Type8 and the level
+workers: `A8B0` visits Wander (`02E20`), Go To Job (`03650`) and the
+exploding person's `032A0`, each with `02CA0` (heading `+0x2000`, X/Z
+retargeted with two shared words); the carried None keeps `05FF0`'s null
+hook. Every worker style leaves `D920` on `11760`. Intro2's Type9 peasants
+take the ordinary Type9 owner.
+The Type7/78/86/95 people take the same chain in the same order (`412CF0`:
+sound, `27E20`, then each slot's `02CA0`, then `D920`): their Shared Retarget,
+Wander, Go To Job, Run Away and attract-attention route carry `02CA0`; None,
+Target Acquisition and the attract-attention candidate (`01F80`) and cue
+(`02A10`) carry none. Their styles' `+1C` is null and `+34` sets at most
+`0x80`, so `D920` goes straight to `11760`.
 Attachment audio uses the parent's capabilities, not the worker's1404:
 Type79's cue72 is audible with a capability-bit3 carrier. Player/materialiser
 carriers without that bit stay quiet.

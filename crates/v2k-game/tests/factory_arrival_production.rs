@@ -182,10 +182,6 @@ fn factory_arrival_idles_until_an_explicit_scientist_is_queued() {
         factory_id,
         main_base_id,
     );
-    scheduler
-        .queue_explicit_level_one_factory_arrival(factory_id, scientist_id)
-        .expect("factory owner is in custody");
-
     let mut owner = idle.retained_owner.expect("idle retains the factory");
     owner.queue_explicit_scientist(scientist_id);
     let applied = tick_level_one_factory_arrival_owner(

@@ -21,7 +21,7 @@ DirectInput poll `0x004AC6D0` (GetDeviceState `0x004AC869`) → 256-byte DIK buf
 walks the table and writes channel values/hold-times into the control struct `S` →
 reader **`FUN_004445E0`** (all modes) collapses channels into the motion vector at
 `S+0x280` → per-frame update **`FUN_00446640`** (`:35658`) applies it via the
-mode-selected integrator (`DAT_004CD8D0[style]`).
+mode-selected integrator (`0x004CD8D0[style]`).
 
 **Binding table @ `0x004C2B38`** (29 × 20-byte records). `FUN_00471DE0`
 interprets bytes `+4..+7` as keys that must be down and bytes `+0x0C..+0x0F`
@@ -177,7 +177,7 @@ secondary-fire.
 
 **Fullscreen map is bound separately:** gameplay also registers UI descriptor
 `0x004C2AD8`, whose keyboard row at `0x004C26D0` binds DIK **M** (`0x32`) to
-`FUN_00456610`. A press with `session+0x296 > 4` and `DAT_004F741C == 0`
+`FUN_00456610`. A press with `session+0x296 > 4` and `0x004F741C == 0`
 switches to map descriptor `0x004D0A68`. The map's own table at `0x004C4610`
 binds M (along with its cancel/action aliases) to `FUN_00456650`, returning to
 gameplay descriptor `0x004D0950`. No arrow, keypad plus/minus, pan, or zoom
@@ -214,9 +214,15 @@ the background (the game never sets a cooperative level). Binding table
 | Button 1 (left) | both SPACE descriptors (`0x4CD838` throttle, `0x4CD848` positive-thrust gate) | thrust | ascent and powered-pitch gate |
 | Button 2 (right) | fire descriptor `0x4CD850`, shared with Enter | fire | fire |
 
-The analog binding scales each axis by -400 and Q31 one half. The reader adds
-`previous - current` of X and `current - previous` of Y as signed words, so
-one fast frame can wrap: 164 mickeys exceed `0x7FFF`. The wheel consumer holds
+The analog binding scales each axis by -400 and Q31 one half. The mouse
+thread (`FUN_004AC430`) adds every DirectInput sample's movement to a running
+total (`004FC628`) and calls the callback, which scales the *total* and stores
+it in the axis' value record. The reader adds `previous - current` of X and
+`current - previous` of Y as signed words, so one fast frame can wrap: 164
+mickeys exceed `0x7FFF`. Because the total is scaled, a fraction of a
+device-scaled mickey carries into the next frame (at Sensitivity 10, one
+mickey a frame for three frames reads 1 + 1 + 2, not 1 + 1 + 1); the port
+scales each motion event the same way (`MouseReader`). The wheel consumer holds
 the negated `lZ` total. The reader steps forward when it rose and backward
 when it fell, never more than once per call.
 
@@ -286,11 +292,26 @@ screen edge.
   joysticks use their first two axes and their own button order. The port
   reads the first attached device every frame instead of on WinMM's 20 ms
   timer.
-- Not reproduced: the reader turns the change in each mouse consumer's running
-  total into motion. Retail can therefore apply movement made during a pause
-  in the first frame afterwards, and a new craft controller's first comparison
-  depends on stored values whose initialization was not traced. The port drops
-  motion outside play and starts each frame's deltas at zero.
+- The mouse thread's total runs in every game state, and the craft's value
+  records follow it only while the craft's binding set is the active one
+  (retail lab, packets written to `FUN_004AC430`: a pause or the map leaves
+  the record where it was, and the next sample in play applies all the
+  movement made meanwhile; 10 mickeys during a pause, then 1 mickey, read as
+  `0x0BB8` at Sensitivity 10). A new local controller (`FUN_00442ED0`: a
+  world that is not a campaign warp) starts the record and the reader's
+  last-seen value at zero while the total carries on, so its first sample
+  applies the whole scaled total (100 mickeys before the world, then 1,
+  read as `0x6BD0`, which is 138 device mickeys); with no sample the reader
+  reads nothing. The port keeps one `MouseReader` for the run, totals every
+  motion event in any state, delivers it in play and resets the records at
+  each such world. SDL reports motion only while the pointer is captured, so
+  motion with the window in the background or the pointer free in a menu
+  reaches the total only with `fixes.ignore_background_mouse` off, on
+  Windows: a raw-input reader (an input sink on a window of its own, as
+  DirectInput's background mouse) gives the unaccelerated device counts, and
+  listens only while SDL has no capture, because the process has one raw
+  mouse registration and SDL's relative mode takes it. Elsewhere the option
+  has no effect.
 - The Hover barrel moves by `-(pitch / 2)` once per callback, as in retail,
   instead of scaling by the 50 Hz tick. Keyboard aim speed follows the frame
   rate as it does in retail, and mouse aim is the same at any frame rate.
@@ -325,13 +346,25 @@ flag on the console, one with a callback on the PC.
 | Attract demo (`0x004BEC70`, `FUN_00426320`) | ENTER applies, ESCAPE leaves, LEFT/RIGHT step a 16.16 value by one, LALT+ENTER | Cross, Triangle, Left/Right |
 | In play (`0x004C2AD8`, beside the craft set) | SPACE or ENTER continue, and while session state `+0x296` is 4 or less skip the level opening; ESCAPE (no SHIFT) or P pause, also skipping the opening; SHIFT+ESCAPE abort the mission (`+0x28D`); M map (state above 4); T (LSHIFT up) toggles the Targetter (settings `+0x34`); LSHIFT+C/E/R/A/T/H/S/O/Q type cheat digits 1–9 (`FUN_00455BD0` compares eight digits with the table at `0x4D1330`); F8, F9, F11, F12 and LSHIFT+D run the [cheats](CHEATS.md)' actions, each gated by a bit of the session's cheat word `+0x1C4`; LALT+ENTER | Cross, Square, Circle or Triangle continue; Start pauses; Select opens the map; Start+Select aborts; R1 with Left, Right, Triangle, Circle, Cross, Square, R2, L1 or L2 types digits 1–9; Cross+R1 is the debug spawn; the right stick moves the camera (below) |
 | Briefing (`0x004C2580`; "Press S to Save, Space to Continue") | S save; SPACE, ENTER, ESCAPE or N continue; SHIFT+ESCAPE abort | Triangle saves; Start or Cross continues; Start+Select aborts |
-| Results (`0x004C45B0`) | arrows; ENTER confirm; ESCAPE back; P pause; SHIFT+ESCAPE abort | D-pad; Cross; Triangle; Start; Start+Select |
+| In-game menus (`0x004C45B0`: the pause and save menus, and a suspended game's) | arrows; ENTER confirm; ESCAPE back; P pause; SHIFT+ESCAPE abort | D-pad; Cross; Triangle; Start; Start+Select |
 | Full-screen map (`0x004C4730`) | M, ESCAPE, SPACE, ENTER, A or `/` close | Cross or Select closes |
 | Craft (`0x004C4120`) | the keymap above; mouse and joystick in slots 1, 2, 13 and 14 | configuration 0 below |
 
-The screen text names only keyboard keys: the menu help line
-`<Enter> select, <Escape> back`, the briefing's
-`Press S to Save, Space to Continue`, and `Press Fire`.
+The screen text names only keyboard keys: `Press S to Save, Space to
+Continue` (global string 25, under the progress map) and `Press Fire`. The
+string table also has `<Enter> select, <Escape> back` (id 19), but no PC menu
+row names it and no code reads its slot. After a pad press the port names the
+pad's buttons in string 25 (`fixes.pad_prompts`, on by default; not under the
+PC original layout, where the pad does nothing there): `Press Y to Save, A to
+Continue`, or `Press Triangle to Save, Cross to Continue` on a PlayStation
+pad.
+
+The briefing set's four continue records (ESCAPE with both Shifts up, SPACE,
+N, and ENTER with Left Alt up) share `FUN_00455CC0`'s descriptor, which acts
+when its count of satisfied records leaves zero, so a second continue key over
+a held one does nothing. Each key continues the same way (labs `g149-n`,
+`g149-return`, `g149-escape` and `g149-space`: the cue at pass 2000, the next
+world built at 2054); the port runs all four.
 
 ### In-play callbacks
 
@@ -342,7 +375,7 @@ press. The cheat actions test bits of the session's cheat word `+1C4`
 | Routine | Does |
 | --- | --- |
 | `FUN_00455AB0`, `FUN_00455AD0`, `FUN_00455AF0`, `FUN_00455B10`, `FUN_00455B30`, `FUN_00455B50`, `FUN_00455B70`, `FUN_00455B90`, `FUN_00455BB0` | type cheat digits 1 to 9 (`FUN_00455BD0`) |
-| `FUN_00455C90` | unless the game is suspended (`004FE60C`), plays menu cue 3 and sets the abort flag `+28D` |
+| `FUN_00455C90` | unless the game is suspended (`004FE60C`), plays menu cue 3 and sets the abort flag `+28D`, which ends the mission in that pass ([the frontend after an abort](MENU_SYSTEM.md)); the port runs it in play, on the progress map and in the pause and save menus. FGDK's records split Escape on either Shift: SHIFT+ESCAPE aborts, ESCAPE with both Shifts up pauses or goes back |
 | `FUN_004564B0` | unless suspended, plays cue 3 and pops a screen (`FUN_0043A9A0`) |
 | `FUN_004565E0` | toggles the Targetter (settings `+34`); the port binds it |
 | `FUN_00456420`, `FUN_00456440`, `FUN_00456460`, `FUN_00456480` | move the menu cursor up, down, left and right (`FUN_0043C4A0`, `FUN_0043C1E0`, `FUN_0043C6C0`, `FUN_0043C720`) |
@@ -433,9 +466,30 @@ shows it is not traced.
 The port opens every device SDL announces, at start-up and when one is
 plugged in, as an SDL game controller when SDL has a mapping and as a plain
 joystick otherwise, and drops it when it is removed. Each frame it reads the
-device used last, or the first attached one until any is used. A button, a
-trigger or a stick pushed past half deflection makes a device the active one,
-and the buttons still held on the previous pad are released.
+device used last, or the first attached one until any is used. A button, or a
+trigger or axis freshly pushed (a stick past half deflection), makes a device
+the active one, and the buttons still held on the previous pad are released.
+A lever or pedal resting at an end does not count, however it jitters: an
+axis counts again only after coming back below three eighths, and its first
+reading only records where it rests. SDL looks for
+devices on its own thread (`SDL_JOYSTICK_THREAD`), so a scan on Windows does
+not hold up a frame.
+
+Plugging a controller in or out after start-up, and a change of the pad in
+use (Xbox or PlayStation by SDL's pad type), reach the game as events. Session
+replays record them, and `--input-replay` scripts them (`Pad Xbox`, `Pad
+PlayStation`, `Pad:<control>`).
+
+Unplugging the controller in use during play opens the pause menu
+(`fixes.pad_removal_pause`, on by default), unless a key or mouse button was
+pressed since its last button. Not in the level opening, the maps, a menu, a closing or attract
+scene or a network game. Under the PC original layout the retail menus ignore
+joysticks, so a replugged pad cannot continue; the keyboard does.
+
+Plugging a controller in or out also shows one line at the top of the screen
+for 2.5 s (`fixes.pad_notice`, on by default): the device's name where the
+menu font can write it, else "Controller connected". It shows in play, the
+menus and the maps, not over the movie, cinematics or loading cards.
 
 ### Console vibration
 
@@ -587,7 +641,7 @@ active. When the screen changes, a record already satisfied by held buttons
 starts active without acting, so a button held through a screen change does
 not act on the new screen, while held flight controls carry over. Actions
 the port has no owner for yet act on nothing: the console's continue after
-the opening, abort, the special weapon, next target and the debug spawn.
+the opening, the special weapon, next target and the debug spawn.
 The cheat digits type as the keyboard's do. During the Intro2 opening the camera keeps zero parameters;
 whether the console pad moves it there is not traced.
 
@@ -612,8 +666,9 @@ whether the console pad moves it there is not traced.
   `fuel < 1`, plays positional sound `0x31`, submits once-per-level resource
   event `0x0B` (table-selected Section-2 string `0xEC`,
   `You cannot fly without any fuel`), and requests Hover again. The port
-  collapses the short-lived mode round trip into an explicit refused outcome while
-  preserving that feedback. Keyboard down-edge filtering suppresses repeats.
+  runs the same one-visit round trip. Keyboard down-edge filtering suppresses
+  repeats. A pad's mode toggle is the same `FUN_004442B0` request, so during a
+  possession it releases the body as TAB does.
   Direct string `0xDE` is a generic lethal-entity notification, not this fuel
   path; throttled low fuel remains direct string `0xE0`.
 - **Initial/refill lifecycle (user-verified 2026-07-16):** the player begins
@@ -665,7 +720,7 @@ is set, and zero-wind first-world play uses Section-13 strength 3 and player mas
 | LEFT/RIGHT = steer/turn | ✅ |
 | ENTER = fire | ✅ foreground retail capture confirms Enter and right mouse |
 | UP/DOWN = gun-elevation | ✅ in hover (barrel joint `weapon_state+8`); in fly the same channel = body tilt. *(2026-07-02: earlier ❌ verdict retracted — it read only the fly integrator)* |
-| TAB = fuel-gated mode toggle | ✅ (user-verified 2026-07-03): empty tank REFUSES Hover→VTOL; VTOL→Hover always allowed; VTOL also drains fuel. Earlier "doesn't gate press" verdict retracted — code location of the gate still open |
+| TAB = fuel-gated mode toggle | ✅ (user-verified 2026-07-03): empty tank leaves the craft in Hover; VTOL→Hover always allowed; VTOL also drains fuel. There is no gate on the press: the craft flies one empty-tank visit and `FUN_00445310` sends it back (above) |
 | guns locked in heli | ✅ for **aim** (fly integrator forces barrel → 0 every frame); ❌ only for the trigger — fire works in both modes |
 
 ## Port status (updated 2026-10-09)

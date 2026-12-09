@@ -157,6 +157,11 @@ impl TimeTrophyRuntime {
         matches!(self.state, TimeTrophyState::Active) && !self.hidden_pickup_stops_countdown
     }
 
+    /// Retail clock: the hidden trophy does not stop it (`FUN_0042E570`).
+    pub fn restore_retail_hidden_trophy_clock(&mut self) {
+        self.hidden_pickup_stops_countdown = false;
+    }
+
     /// Stop and hide the clock after a successful amount-zero trophy pickup.
     /// Do not manufacture the independent timed award or replay acquisition.
     pub fn stop_countdown_for_hidden_pickup(&mut self) {
@@ -297,6 +302,20 @@ mod tests {
         assert!(outcome.reward.is_none());
         assert_eq!(restored.control_slot_time_trophy_claimed(1), Some(false));
         assert_eq!(restored.trophy_count(), 1);
+    }
+
+    #[test]
+    fn retail_clock_keeps_running_after_the_hidden_trophy_was_taken() {
+        let mut bits = [0; crate::power_up_contact::RETAIL_CONTROL_SLOT_COUNT];
+        bits[1] = RETAIL_CONTROL_HIDDEN_TROPHY_BIT;
+        let mut restored = PlayerCampaignProgress::from_native_snapshot(1, bits, 0, 1);
+        let (mut runtime, _) =
+            TimeTrophyRuntime::from_loaded_world(270, false, &mut restored).unwrap();
+        assert!(!runtime.countdown_active());
+        runtime.restore_retail_hidden_trophy_clock();
+        assert!(runtime.countdown_active());
+        assert_eq!(runtime.advance(1_000_000), None);
+        assert_eq!(runtime.remaining_millis_raw(), 269_500);
     }
 
     #[test]

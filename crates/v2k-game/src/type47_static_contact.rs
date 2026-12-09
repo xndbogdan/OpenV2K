@@ -4,10 +4,9 @@
 //! level-1 fences) and, in Intro2, through live structures like the hive
 //! approach: no Type47 static-contact owner exists and the pair lanes only
 //! cover Type17-involved pairs. This owner mirrors
-//! [`crate::ordinary_type9_static_contact`] without the task-specific 02CA0
-//! retarget, which stays open pending the Type47 style-hook matrix: the
-//! physical response alone restores containment. Damage runs only on a
-//! nonzero impact, so gentle brushes stay silent as in retail.
+//! [`crate::ordinary_type9_static_contact`]: the Primary's 02CA0 hook, then
+//! the physical response. Damage runs only on a nonzero impact, so gentle
+//! brushes stay silent as in retail.
 
 use crate::{
     damage::{velocity_delta_impact_raw, DamageDeliveryRecord, DamagePacket},
@@ -16,10 +15,14 @@ use crate::{
         active_model_slot_from_state_flags, EntityTypeRuntimeMetadata, RetailRuntimeValue,
         ACTIVE_MODEL_SLOT_HIGH_STATE_BIT, ACTIVE_MODEL_SLOT_LOW_STATE_BIT, REMOTE_OWNED_STATE_BIT,
     },
+    follow_beacons::static_contact::{
+        plan_wander_private_static_contact, FollowBeaconsStaticContactTopology,
+        WanderPrivateStaticContactRequest,
+    },
     intro2_common_dying::{
         publish_intro2_common_standard_death, Intro2CommonDyingBlock, Intro2CommonDyingOwner,
     },
-    intro2_type47_live::authenticate_intro2_type47,
+    intro2_type47_live::intro2_type47_cohort_runtime_authenticates,
     live_actor_checked_damage::{
         apply_live_actor_checked_damage, LiveActorDamageEntry, LiveActorDamageError,
         LiveActorDamageOutcome, LiveActorDamageRequest, LiveActorDeathResult,
@@ -164,7 +167,12 @@ fn run(
     };
     let authenticated = match death {
         Type47StaticDeathKind::Ordinary => type47_manager_allocation_authenticates(manager, id),
-        Type47StaticDeathKind::Intro2 => authenticate_intro2_type47(entity, metadata).is_ok(),
+        // The live cohort check, as the world tick uses: an ant that has left
+        // its authored spawn point still scans statics.
+        Type47StaticDeathKind::Intro2 => {
+            intro2_type47_cohort_runtime_authenticates(entity)
+                && type47_manager_allocation_authenticates(manager, id)
+        }
     };
     if !authenticated {
         return Ok(Type47StaticContactOutcome::Ineligible);
@@ -206,9 +214,7 @@ fn run(
         model_pool: &*frame.resources,
         tick: frame.retail_tick,
         active_model: model,
-        active_model_to_world_basis: basis
-            .orientation_world_from_model()
-            .map(|row| row.map(f64::from)),
+        active_model_basis: basis,
         active_anim_vars: &entity.presentation_anim_vars(frame.retail_tick),
         position_raw: entity.position_raw(),
     })
@@ -238,8 +244,87 @@ fn run(
     {
         return Ok(Type47StaticContactOutcome::Ineligible);
     }
+    apply_task_static_hooks(manager, id, metadata, frame.world_fx, committed)?;
+    // 02CA0 rewrote the Primary's private record; the owner's completed graph takes it.
+    if *committed
+        && death == Type47StaticDeathKind::Intro2
+        && !frame
+            .scheduler
+            .finish_native_type47_external_mutation(manager, id)
+    {
+        frame.scheduler.park_native_type47_external_prefix(id);
+        return Err(Block::Runtime("completed Type47 static hook"));
+    }
     apply_contact(manager, id, frame, death, row, contact, committed)
         .map(Type47StaticContactOutcome::Applied)
+}
+
+/// 12CF0's A8B0 visits the current tasks in slot order. Wander (02E20, hook
+/// at 402E7B) and Chase (03360, 4033C3) store 02CA0 at the Primary's +20;
+/// Guard's acquisition and Aim (402220) keep 05FF0's null hook. Type47 has
+/// Sub-A without Sub-I, so 02CA0 reverses the direction through 019C0 and
+/// retargets X/Z with two shared words.
+fn apply_task_static_hooks(
+    manager: &mut EntityManager,
+    id: u32,
+    metadata: &EntityTypeRuntimeMetadata,
+    world_fx: &mut WorldFx,
+    committed: &mut bool,
+) -> Result<(), Type47StaticContactBlock> {
+    use crate::{actor_task_dispatcher::ActorTaskRuntime, actor_task_owner::ActorTaskSlot};
+    use Type47StaticContactBlock as Block;
+    let entity = manager.entity_mut(id).ok_or(Block::Runtime("allocation"))?;
+    for slot in ActorTaskSlot::IN_RETAIL_TICK_ORDER {
+        let Some(task_id) = entity.actor_tasks.task_in_slot(slot) else {
+            continue;
+        };
+        let task = entity
+            .actor_tasks
+            .task_state(task_id)
+            .ok_or(Block::Runtime("static task"))?;
+        match task {
+            ActorTaskRuntime::OrdinaryType9Wander(_) | ActorTaskRuntime::ChaseTarget(_) => {}
+            ActorTaskRuntime::GuardLocationAcquisition(_) | ActorTaskRuntime::AimAndFire(_) => {
+                continue
+            }
+            _ => return Err(Block::Runtime("static task hook")),
+        }
+        let topology = match metadata.common_mover_topology {
+            RetailRuntimeValue::Known(topology)
+                if topology.sub_a && !topology.sub_i && !topology.sub_f && !topology.sub_g =>
+            {
+                topology
+            }
+            _ => return Err(Block::Runtime("static hook topology")),
+        };
+        let RetailRuntimeValue::Known(Some(sub_a)) = entity.sub_a_propulsion_runtime else {
+            return Err(Block::Runtime("Sub-A runtime"));
+        };
+        let plan = plan_wander_private_static_contact(
+            WanderPrivateStaticContactRequest {
+                private_state: crate::native_actor_descriptor_contact::private_state(task)
+                    .expect("Wander and Chase share the 02CA0 private record"),
+                controlled_position_raw: entity.position_raw(),
+                heading_raw: entity.heading_raw(),
+                topology: RetailRuntimeValue::Known(FollowBeaconsStaticContactTopology {
+                    sub_i: topology.sub_i,
+                    sub_a: Some(sub_a),
+                    sub_f: false,
+                    sub_g: false,
+                }),
+            },
+            || u32::from(world_fx.next_shared_retail_random_u16()),
+        )
+        .expect("known Type47 topology");
+        *committed = true;
+        crate::native_actor_descriptor_contact::commit_private(
+            entity.actor_tasks.task_state_mut(task_id).unwrap(),
+            plan.private_state_after,
+        );
+        entity.sub_a_propulsion_runtime = RetailRuntimeValue::Known(plan.sub_a_runtime);
+        entity.set_heading_raw(plan.heading_raw);
+    }
+    Ok(())
 }
 
 fn apply_contact(
@@ -313,6 +398,7 @@ fn apply_contact(
                         cell,
                         frame.resources,
                         frame.world_fx,
+                        frame.retail_tick,
                     )
                     .map_err(|error| {
                         Block::StaticLookup(

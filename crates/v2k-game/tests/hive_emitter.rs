@@ -378,8 +378,8 @@ fn level_1_hive_uses_its_slower_authored_gameplay_cadence() {
     assert_eq!(sub_n_runtime.cleanup_timer_us(), 0);
     assert_eq!(
         sub_n_runtime.anchor_raw(),
-        RetailRuntimeValue::Known([-17_536, 0, -32_384]),
-        "FUN_0041BC20 runs before later terrain-Y normalization"
+        RetailRuntimeValue::Known([-17_536, -256, -32_384]),
+        "FUN_0040D4A0 places the body before its +B8 FUN_004381F0 runs FUN_0041BC20"
     );
     let terrain_geometry = snapshot_main_base_abort_terrain_geometry(&session.cache)
         .expect("complete current-level Section 10 geometry");
@@ -621,15 +621,15 @@ fn level_1_dead_hive_stops_spit_and_arms_sub_n_suction() {
             }
             _ => panic!("Level-1 hive must retain Sub-N"),
         }
+        // 10C10's health write, then 25F60's dying slot 0: the controller
+        // word waits for the Hive's next walk.
+        hive.collision.health_raw = RetailRuntimeValue::Known(0);
         let emitter = hive
             .authored_radial_emitter
             .as_mut()
             .expect("retained hive component");
         emitter.enter_dying_slot0();
-        emitter.arm_wreck_suction();
-        assert_eq!(emitter.controller_state(), HIVE_CONTROLLER_DEAD);
-        assert_eq!(emitter.suction_timer_us(), HIVE_DEATH_SUCTION_DELAY_US);
-        assert!(!emitter.wreck_suction_ready());
+        assert_ne!(emitter.controller_state(), HIVE_CONTROLLER_DEAD);
     }
 
     let mut effects = RecordingEffects::default();
@@ -650,13 +650,24 @@ fn level_1_dead_hive_stops_spit_and_arms_sub_n_suction() {
         .expect("Level-1 objective state and terrain resolve");
     assert!(
         effects.emissions.is_empty(),
-        "dead controller state 0 must stop class-5 spit"
+        "the death branch's controller state 0 must stop class-5 spit"
     );
+    {
+        // The branch's tail arms the suction after its burst and radial.
+        let emitter = manager
+            .entity_mut(hive_id)
+            .and_then(|hive| hive.authored_radial_emitter.as_mut())
+            .expect("retained hive component");
+        assert_eq!(emitter.controller_state(), HIVE_CONTROLLER_DEAD);
+        emitter.arm_wreck_suction();
+        assert_eq!(emitter.suction_timer_us(), HIVE_DEATH_SUCTION_DELAY_US);
+        assert!(!emitter.wreck_suction_ready());
+    }
 
     manager
         .advance_authored_hive_components(
             AuthoredHiveComponentFrame {
-                elapsed_us: 6_000_000,
+                elapsed_us: 6_000_001,
                 terrain: session.cache.terrain(),
                 retail_tick: 0,
                 notification_phase: GameplayNotificationPhase::NonGameplay,
@@ -677,7 +688,7 @@ fn level_1_dead_hive_stops_spit_and_arms_sub_n_suction() {
         .as_ref()
         .expect("retained hive component");
     let expected = fun_004260f0_sub_k_word(0, 80_001);
-    let expected = fun_004260f0_sub_k_word(expected, 6_000_000);
+    let expected = fun_004260f0_sub_k_word(expected, 6_000_001);
     assert_eq!(emitter.sub_k_output(), expected);
     assert_eq!(
         hive.presentation_anim_vars(0).dynamic[1],

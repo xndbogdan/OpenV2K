@@ -120,7 +120,7 @@ fn native_type30_constructor_owns_real_lease_and_three_or_four_rng_words() {
                 entity: manager.entity_mut(id).unwrap(),
                 allocation,
                 metadata: &metadata[30],
-                spawn: &spawn,
+                record: crate::entity::NativeCreationRecord::authored(&spawn),
                 preceding: std::slice::from_ref(&candidate),
                 resources: EntityConstructionResources::new(
                     session.cache.terrain(),
@@ -216,7 +216,7 @@ pub(crate) fn native_actor_fixture() -> (
             entity: manager.entity_mut(id).unwrap(),
             allocation,
             metadata: &metadata[30],
-            spawn: &spawn,
+            record: crate::entity::NativeCreationRecord::authored(&spawn),
             preceding: &[],
             resources: EntityConstructionResources::new(
                 session.cache.terrain(),

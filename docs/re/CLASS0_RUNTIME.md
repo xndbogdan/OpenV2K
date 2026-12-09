@@ -98,16 +98,15 @@ then copies+90. The selected model extent is a required live cache resource.
 The main load boundary adopts their class0 owners before the first cinematic
 scheduler pass. Flags retain their disabled callback and invisible800 gates;
 their timer is not artificially advanced. Camera commands and beacon consumers
-read the grounded live positions directly. Intro2 presentation submits those
-anchors through `intro2_uses_live_actor_pose`; they remain invisible
-(`intro_actor_visible` is false) and are not `intro_actor_pose` subjects. `tests/intro2_class0.rs` covers both
+read the grounded live positions directly. Those anchors stay invisible
+(`intro_actor_visible` is false). `tests/intro2_class0.rs` covers both
 entry policies, manager/task custody, first actor visits, the initial camera
 anchor and missing-header failure before its selector with the reached RNG
 prefix retained. Whole-scene retail comparison remains a separate requirement.
 
 ## Authored wave policy
 
-`DAT_004FECE4` is independent from water-plane visibility. `42EA30` copies the
+`0x004FECE4` is independent from water-plane visibility. `42EA30` copies the
 0xA8-byte default block at4CAAA0 into the world controller; its final dword
 4CAB44 is zero. `42EA74..42EA7E` sets controller+A4 to1 when the current
 Section13 descriptor+84 is nonzero. `433BD0` copies42 dwords into4FEC40, so
@@ -225,6 +224,9 @@ retail run (the lab's direct `00414E90` call of 2000 damage on Level 1's grock,
 handle `04B30001`, at pass 1300) reads state `0x0042C005` and health 0 after
 the hit, and the sea word `0xFFFCB100` falls to `0xFFFA2000` (delta `-168192`)
 in 690 paced updates, through pass 1989. The port matches each of these.
+A shot on the body while the sea moves still runs `10EB0`: class38's style
+`4C7348` has null `+20/+24/+28`, so it stamps `+34`, jolts a detailed body
+and stops in `15040` at the dying bit; the sea task is untouched.
 
 **Type85's death.** `FUN_0040BDC0` gives Type85 (`0x55`) its own branch in
 place of `FUN_00440950`'s burst. It queues template `004C89E8` through
@@ -320,6 +322,11 @@ callbacks or policy words, so unlike class0 its effective `0x20027` lacks
 Retail's world-40 Type118s read `(25856, -3296, 23552)` and
 `(10752, -2848, 30208)` with `0x08468805` at their first visit.
 
+The geyser's task template zeroes its `+18` contact hook, so A900 skips it and
+11AD0 runs a pair with the dead body whole. The lab killed World 40's second
+one and put a Type94 on it: both bodies took the collision damage (`0x004124AB`
+and `0x004124EC`), and the geyser, a fixed body, stayed put at health zero.
+
 **Type36, Generate Flares.** Class16 runs from birth: `FUN_0040B8B0` clears T
 then S and `FUN_00406300` publishes a Primary with no timeout or private data.
 Its style `0x004C77C8` has no policy words, so coarse visits run E870's walk
@@ -383,7 +390,9 @@ both Primaries (`25CD0`, `090C0`) have null pair hooks, so only 12760 runs
 and the fixed Base pushes the Type93 out (`main_base_conversion_live`, after
 the conversions of the same pass). Each push is a movement for `091B0`, which
 keeps resetting the settle timer, so the person stays held longer than at a
-drop on open ground.
+drop on open ground. A destroyed Base is a class0 wreck (`4C7468`) whose null
+`+18` writes nothing either, so it still pushes; the port used to stop that
+contact (`Behavior`).
 
 A tampered retail run of world 21 (Skip to World, then the person
 `04870001` written onto the beamer `048F0001` for ten passes) beams it at
@@ -411,6 +420,36 @@ class16 for Type36 and class67 for Type110. Regression coverage is in
 `queen/tests.rs`,
 `die_when_moved.rs`, `geyser.rs`, `generate_flares.rs` and
 `flare_damage.rs`.
+
+## Pairs
+
+11AD0 treats these bodies like any other: their styles' pair callbacks are null
+(class59's `FUN_0040CAF0` reads only a person), their task templates zero the
+`+18` contact hook, 12760 moves the ones it does not hold fixed, and 15040 on
+the collision damage takes the row's own `10C10` alternate.
+
+- The lab put a Type94 on World 40's plug at 2000 along X: both took 3001, the
+  plug died into class38 with velocity 1000 and the two ended 230 either side
+  of the contact, which the port matches to the unit.
+- The craft put on World 14's weight and World 21's beamer: `FUN_00447D70`
+  returned null, both sides took the damage, the fixed body stayed and the
+  craft bounced.
+
+The port used to stop these pairs (`NoBodyOwner`), and the beamer's against a
+non-person as an unported behavior. A harness that overlapped one body of every
+authored type in every world with moving bodies and the craft, and again after
+a death, found no other `NoBodyOwner` or `NoTaskOwner`. Types 36, 52, 89, 106
+and 111 have no solid to touch. A second sweep covered bodies born during
+play (Hive births, the Power-Ups and split children deaths leave, split
+boulders, factory products, the hold's Defender Ball and Autobot): the only
+ones it could not run were the Hive births of Types 28, 31 and 30 (Worlds 16
+and 38). The port makes those since [their births](HIVE_WRECK.md) were
+ported, from the same constructors as the placed bodies the first sweep
+covered.
+
+A craft's ram or a radial that kills a class0 50, 54, 72 or 118 runs its
+death, and a radial that kills a Type26 runs that one's. Type85's collision
+multiplier is 0, so no ram hurts it.
 
 ## Quiet death and remaining boundaries
 

@@ -36,7 +36,8 @@ use crate::{
         GenericDamageEntryObservation, GenericDamageEntryTarget, GenericHealthObservation,
         GenericHitCallbackObservation, GenericHitSoundObservation, GenericTargetStateSample,
         OriginalTargetAfterDeathObservation, SurvivorNetworkTailObservation,
-        PLAYER_KILL_FEEDBACK_SELECTOR,
+        PLAYER_KILL_FEEDBACK_SELECTOR, ZERO_DAMAGE_FEEDBACK_SELECTOR,
+        ZERO_DAMAGE_FEEDBACK_SOUND_ID,
     },
     common_dying_live::{
         FRESH_LEVEL1_TYPE17_COMMON_DYING_SPAWN_INDICES, TYPE17_COMMON_DYING_ENTITY_TYPE,
@@ -207,6 +208,7 @@ pub fn apply_level_one_type17_projectile_primary_hit(
     world_fx: &mut WorldFx,
     notifications: &mut GameplayNotifications,
     request: LevelOneType17ProjectilePrimaryHitRequest,
+    birth: crate::world_fx::ParticleBirthContext<'_>,
 ) -> LevelOneType17PrimaryHitOutcome {
     let preflight = match preflight_type17_primary_hit(manager, models, request.target_entity_id) {
         Ok(Some(preflight)) => preflight,
@@ -502,7 +504,7 @@ pub fn apply_level_one_type17_projectile_primary_hit(
                         acknowledge_parent(&mut parent, issued, &mut journal, key);
                     }
                     PrimaryHitAction::EmitCapabilityFollowUp { emission, .. } => {
-                        world_fx.emit_primary_hit_capability_follow_up_raw(emission);
+                        world_fx.emit_primary_hit_capability_follow_up_raw(emission, birth);
                         acknowledge_parent(&mut parent, issued, &mut journal, key);
                     }
                     _ => unreachable!("checked child already consumed the prefix"),
@@ -1118,6 +1120,21 @@ fn drive_checked_action(
         {
             notifications.queue_player_kill(retail_tick as i32);
             *player_kill_feedback_queued = true;
+            CheckedDamageResume::Acknowledged { phase }
+        }
+        // 415040's filtered-zero pair: hint 0x17, then direct text 0xDB (no sound).
+        CheckedDamageAction::SelectFeedback { selector, .. }
+            if phase == CheckedDamagePhase::SelectZeroDamageFeedback
+                && *selector == ZERO_DAMAGE_FEEDBACK_SELECTOR =>
+        {
+            notifications.queue_filtered_zero_hint(retail_tick as i32);
+            CheckedDamageResume::Acknowledged { phase }
+        }
+        CheckedDamageAction::PlayNonPositionalSound { sound_id, .. }
+            if phase == CheckedDamagePhase::PlayZeroDamageFeedback
+                && *sound_id == ZERO_DAMAGE_FEEDBACK_SOUND_ID =>
+        {
+            notifications.queue_filtered_zero_text(retail_tick as i32);
             CheckedDamageResume::Acknowledged { phase }
         }
         CheckedDamageAction::SampleDeathNetworkTail { .. } => {
@@ -1755,6 +1772,7 @@ mod tests {
             &mut world_fx,
             &mut notifications,
             request(target_id),
+            crate::world_fx::ParticleBirthContext::DRY,
         );
 
         assert_eq!(
@@ -1859,6 +1877,7 @@ mod tests {
             &mut world_fx,
             &mut notifications,
             request(target_id),
+            crate::world_fx::ParticleBirthContext::DRY,
         );
         let LevelOneType17PrimaryHitOutcome::Complete(completion) = outcome else {
             panic!("expected completed nonlethal transaction: {outcome:?}")
@@ -1916,6 +1935,7 @@ mod tests {
             &mut world_fx,
             &mut notifications,
             request(target_id),
+            crate::world_fx::ParticleBirthContext::DRY,
         );
         let LevelOneType17PrimaryHitOutcome::Complete(completion) = outcome else {
             panic!("Capture People publication blocked the parent hit: {outcome:?}")
@@ -1998,6 +2018,7 @@ mod tests {
             &mut world_fx,
             &mut notifications,
             request(target_id),
+            crate::world_fx::ParticleBirthContext::DRY,
         );
         let LevelOneType17PrimaryHitOutcome::Complete(completion) = outcome else {
             panic!("expected completed lethal transaction: {outcome:?}")
@@ -2306,6 +2327,7 @@ mod tests {
             &mut world_fx,
             &mut notifications,
             request(target_id),
+            crate::world_fx::ParticleBirthContext::DRY,
         );
         let LevelOneType17PrimaryHitOutcome::Complete(completion) = outcome else {
             panic!("expected completed lethal transaction: {outcome:?}")
@@ -2492,6 +2514,7 @@ mod tests {
             &mut world_fx,
             &mut notifications,
             request(target_id),
+            crate::world_fx::ParticleBirthContext::DRY,
         );
         let LevelOneType17PrimaryHitOutcome::Complete(completion) = outcome else {
             panic!("expected completed lethal transaction: {outcome:?}")
@@ -2562,6 +2585,7 @@ mod tests {
             &mut world_fx,
             &mut notifications,
             request(target_id),
+            crate::world_fx::ParticleBirthContext::DRY,
         );
         let LevelOneType17PrimaryHitOutcome::Complete(completion) = outcome else {
             panic!("expected completed lethal transaction: {outcome:?}")
@@ -2652,6 +2676,7 @@ mod tests {
                 &mut world_fx,
                 &mut notifications,
                 request(target_id),
+                crate::world_fx::ParticleBirthContext::DRY,
             );
             let LevelOneType17PrimaryHitOutcome::Complete(completion) = outcome else {
                 panic!("expected completed lethal transaction: {outcome:?}")
@@ -2913,6 +2938,7 @@ mod tests {
             &mut world_fx,
             &mut notifications,
             request(target_id),
+            crate::world_fx::ParticleBirthContext::DRY,
         );
         let LevelOneType17PrimaryHitOutcome::Complete(completion) = outcome else {
             panic!("expected completed lethal transaction: {outcome:?}")
@@ -2997,6 +3023,7 @@ mod tests {
             &mut world_fx,
             &mut notifications,
             request(target_id),
+            crate::world_fx::ParticleBirthContext::DRY,
         );
         let LevelOneType17PrimaryHitOutcome::Complete(completion) = outcome else {
             panic!("expected completed lethal transaction: {outcome:?}")
@@ -3154,6 +3181,7 @@ mod tests {
             &mut world_fx,
             &mut notifications,
             request(target_id),
+            crate::world_fx::ParticleBirthContext::DRY,
         );
         let LevelOneType17PrimaryHitOutcome::Complete(completion) = outcome else {
             panic!("expected completed lethal transaction: {outcome:?}")
@@ -3570,6 +3598,7 @@ mod tests {
             &mut world_fx,
             &mut notifications,
             request(target_id),
+            crate::world_fx::ParticleBirthContext::DRY,
         );
 
         assert!(matches!(
@@ -3617,19 +3646,17 @@ mod tests {
             &mut world_fx,
             &mut notifications,
             zero_damage,
+            crate::world_fx::ParticleBirthContext::DRY,
         );
 
-        assert_eq!(
-            outcome,
-            LevelOneType17PrimaryHitOutcome::CommittedPrefixBlocked {
-                phase: LevelOneType17PrimaryHitPhase::CheckedDamage(
-                    CheckedDamagePhase::SelectZeroDamageFeedback,
-                ),
-                reason: LevelOneType17PrimaryHitBlockReason::UnsupportedCheckedAction(
-                    "feedback selector",
-                ),
-            }
+        // 415040 posts hint 0x17 then direct text 0xDB; the hit completes.
+        assert!(
+            matches!(outcome, LevelOneType17PrimaryHitOutcome::Complete(_)),
+            "{outcome:?}"
         );
+        let mut expected = GameplayNotifications::new();
+        expected.queue_filtered_zero_feedback(300);
+        assert_eq!(notifications, expected);
         let target = manager
             .iter_all()
             .find(|entity| entity.id == target_id)

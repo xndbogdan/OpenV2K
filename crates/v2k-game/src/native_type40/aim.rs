@@ -47,6 +47,13 @@ impl NativeBallisticProfile for Type40BallisticProfile {
         &mut entity.native_type40_aim_runtime
     }
 }
+pub(crate) fn fire_possessed_type40(
+    entity: &mut Entity,
+    metadata: Option<&EntityTypeRuntimeMetadata>,
+    fire: ballistic::PossessedFire,
+) -> Result<(usize, Option<u16>), Type40AimError> {
+    ballistic::fire_possessed::<Type40BallisticProfile>(entity, metadata, fire)
+}
 pub fn tick_type40_aim(
     mode: CommonMoverDispatchMode,
     manager: &mut EntityManager,

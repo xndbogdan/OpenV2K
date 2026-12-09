@@ -138,6 +138,22 @@ fn flower_idle_coarse_callback_skips_clock_then_detailed_callback_advances_it() 
         matches!(entity.actor_task_state(ActorTaskSlot::Primary), Some(ActorTaskRuntime::Class0Timer(timer)) if timer.elapsed_ms() == 125)
     );
     assert_eq!(entity.position_raw(), [-16384, 128, 2816]);
+    // FUN_0040A800 goes on to the later slots after the idle Primary's
+    // reselect: the turret task it puts in Tertiary runs in that same visit
+    // (lab row10-rngpair-21967: 4256CF's word, then 408C10 and 408D92).
+    for _ in 0..400 {
+        let tick = step(&mut manager, owner, &mut session.cache, &mut fx, 125_000);
+        owner = tick.retained_owner.unwrap();
+        if let Some(ActorTaskRuntime::Intro2GunTurret(task)) = manager
+            .entity_mut(id)
+            .unwrap()
+            .actor_task_state(ActorTaskSlot::Tertiary)
+        {
+            assert_eq!(task.elapsed_ms(), 125);
+            return;
+        }
+    }
+    panic!("the idle wait never gave way to the turret task");
 }
 
 #[v2k_test_support::retail_test]
@@ -199,4 +215,56 @@ fn native_type102_failed_tail_retains_prefix_without_repeating_task_or_random_st
         fx.next_shared_retail_random_u16(),
         expected.next_shared_retail_random_u16()
     );
+}
+
+/// 12DA0 still runs a carried turret: on a peer's craft it takes the craft's
+/// position, then its callback grounds it there (DF70); its task idles.
+#[v2k_test_support::retail_test]
+fn a_turret_carried_by_a_peers_craft_follows_it_and_is_grounded() {
+    let Some((mut session, metadata)) = fixture() else {
+        return;
+    };
+    let mut manager = generic(&session, &metadata);
+    let id = publish(&mut manager, &session, &metadata, 53);
+    let parent = publish(&mut manager, &session, &metadata, 54);
+    let craft = manager.entity_mut(parent).unwrap();
+    let [x, y, z] = craft.position_raw();
+    craft.set_position_raw([x, y + 500, z]);
+    let parent_position = craft.position_raw();
+    manager
+        .entity_mut(parent)
+        .unwrap()
+        .collision
+        .state_flags_at_0x08
+        .overwrite(REMOTE_OWNED_STATE_BIT, REMOTE_OWNED_STATE_BIT);
+    enabled(&mut manager, id, true);
+    let entity = manager.entity_mut(id).unwrap();
+    entity.attached_to = Some(parent);
+    entity
+        .collision
+        .state_flags_at_0x08
+        .overwrite(0x1000, 0x1000);
+    let owner = Intro2GunTurretOwner::adopt(&manager, id).unwrap();
+    let tick = step(
+        &mut manager,
+        owner,
+        &mut session.cache,
+        &mut WorldFx::new(),
+        125_000,
+    );
+    assert!(
+        matches!(tick.outcome, Intro2GunTurretOutcome::Advanced { .. }),
+        "{:?}",
+        tick.outcome
+    );
+    let mut expected = parent_position;
+    let mut velocity = [0; 3];
+    apply_type9_ground_snap_raw(
+        &mut expected,
+        &mut velocity,
+        &mut 0,
+        session.cache.level_terrain().unwrap(),
+    );
+    assert_ne!(expected, parent_position, "the snap must move it");
+    assert_eq!(manager.entity_mut(id).unwrap().position_raw(), expected);
 }

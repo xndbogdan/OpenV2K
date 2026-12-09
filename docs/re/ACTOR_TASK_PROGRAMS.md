@@ -58,7 +58,7 @@ detached initializer deliberately does not claim that live owner.
 forward event `0x10` and the callback's current millisecond timestamp
 `(50-Hz tick * 1000) / 50` to the canonical resource slot only in gameplay
 phase 5. The exact matched callee sets mask bit
-16 once, maps the event through `DAT_004CAD80[16]` to global Section-2 resource
+16 once, maps the event through `0x004CAD80[16]` to global Section-2 resource
 `0xF0`, and never refreshes a duplicate's slot or timestamp. Fresh production
 now retains each already-committed request independently of actor lifetime and,
 after selected Run Away/Go-To-Job/Wander adoption but before manager publication,
@@ -152,7 +152,7 @@ same traversal's ground tail, replacement callback `FUN_0043E3D0` converts
 selectors 0--6/8/10 to class 73, makes one class-43/75 child attempt before
 deleting on selectors 7/9, and deletes directly on selectors 11, 12, or above.
 For the selector-7/9 request it copies parent particle `+0x1D` bit zero, but
-loads the owner handle from current `DAT_004DCA00` rather than particle
+loads the owner handle from current `0x004DCA00` rather than particle
 `+0x18`; `FUN_00440A60` resolves the corresponding birth-time entity type.
 Rust exposes the supported class-87 allocator-request slice and now consumes
 its live collision outcomes at the common physical-scan F590 seam without
@@ -614,9 +614,19 @@ mask zero before `FUN_00422CD0`. The selector's `0x004BE8C0` no-target tag is
 consumed and returns zero without invoking the behavior callback. A successful
 selection with no behavior callback also returns zero. If the callback exists,
 its zero return maps to singleton `0x004BE1B0` (generic-owner tag `0x9C02`);
-every nonzero result propagates unchanged. Retail's unbounded
-success-without-output edge retains stale stack storage, so portable code fails
-closed instead of inventing a handle. The behavior handoff is synchronous and
+every nonzero result propagates unchanged. On the unbounded
+success-without-output edge the callback receives the output slot's old word,
+the task's own address: a nonzero word `FUN_0043A580` never resolves. The
+class-7 handoff (C7D0, C6B0 variant 1, ADE0's Aim and Chase constructors) takes
+it like a target; the same-pass Aim (`FUN_00402300`) misses it and returns tag
+`0x9C00`, and `FUN_00425680`'s weighted pick puts the owner back in variant 0.
+The retail lab sees this on attract row 10 (logical world 24), whose craft
+searches with radius 0 and mask 8 every tick once no such body is left: 169 of
+its 185 searches, each 9 random words from the search to the end of the
+reselection (406070 twice, the pick, 406070 twice). The port hands
+`UNWRITTEN_TARGET_ID`, an id it never allocates, to the class-7 handoff; the
+Run Away and capture-pursuit acquisitions still stop on this edge, which no
+retail run has shown them reach. The behavior handoff is synchronous and
 may replace slot 1 and publish slot 2 while the callback is unwinding; stale
 output from the retired wrapper is discarded and the newly published later
 slot is still visited in the same owner pass.
@@ -1198,7 +1208,7 @@ resolves strict 5,000-ms expiry after unwind. A new ADE0 Aim visit receives the
 same enclosing mode as the preceding slots.
 
 Tasks use the adjusted callback delta; Sub-D's yaw integration separately uses
-global `DAT_004D04E4`, and Sub-G's terrain/wave probes retain the retail tick.
+global `0x004D04E4`, and Sub-G's terrain/wave probes retain the retail tick.
 A suspended C690 pass retains both deltas, retail tick, mode, model
 extent, mass, and committed source state. Resumption never reruns the prefix
 or mass calculation, replaces the frozen timing with a later frame, or
@@ -1258,7 +1268,10 @@ A Hive child (world 42's Hive gives birth to Type13s from tick 153) runs the
 same birth from the zeroed record: no authored index, zero angles and D4A0's
 placement, then G's word before the process Sub-D allocation, as the other
 Hive families do ([HIVE_WRECK.md](HIVE_WRECK.md)). Its receipt carries the
-lease and no spawn index.
+lease and no spawn index. `1BEB0` then writes the Hive's handle to `+60`; that
+is not the `+80` attachment, and with `0x1000` clear `12DA0`'s flight suffix
+never reads it, so a receipt-held Type13 accepts any `+60` (as the native
+flyers do). Before, every visit of the child stopped (`UnsupportedRelation`).
 
 Effective flags 8 keep drag bit 8, and E100 (`FUN_0040E100`) passes the callback
 delta to EC60 (`FUN_0044EC60`) unchanged. Wind mode 0 takes the plain drag
@@ -1488,7 +1501,7 @@ the class-26 Trash Furniture module (`trash_furniture.rs`) is the template
 | 67 Queen | `FUN_00421E00` | aims a joint at her target, leading it by its velocity over the time to reach it, steers it (and a second joint at half) through `FUN_00421C60`, and fires the joint's weapon once its period has passed with the target between 0x40 and 5,000 units and both bearing errors under 0x400 |
 | 67 Queen | `FUN_00421C60` | drives one joint: adds frame-scaled demands to its two angular rates (doubled against the current rate), then clamps the rates and the angles to the joint's limits |
 | 67 Queen | `FUN_00422B40` | keeps a joint inside its limits: at a limit it drops the rate pushing outward and drives back with ±0x6000 through `FUN_00421C60` |
-| 67 Queen | `FUN_00421D40` | emits seven class-51 particles at growing spacing along a joint's direction (`+4C..+54`) from its point (`+18`); `FUN_00421E00` calls it only while `DAT_004DB0B8` is set, and nothing writes that |
+| 67 Queen | `FUN_00421D40` | emits seven class-51 particles at growing spacing along a joint's direction (`+4C..+54`) from its point (`+18`); `FUN_00421E00` calls it only while `0x004DB0B8` is set, and nothing writes that |
 | 67 Queen | `FUN_004225C0` | keeps the body she holds: when it is missing, spawns a zero-record Type68 that loses state `0x68800`, takes model 286 and capability 8; it sits on the first gun's muzzle (`+2C`) with state `0x40000000` while that gun is drawn |
 | 67 Queen | `FUN_00422840` | dying visit: 30 s, then `FUN_00456F20`; each visit `FUN_00410C10` on every other living capability-8 body, sounds 75 and 99, the joints settle then sag, word 7 swings, the body flattens from 15 s, and class-5 sparks leave the first gun's muzzle |
 | 67 Queen | `FUN_00421990` | hit callback (style `+28`): zeroes the velocity; with the first gun drawn, a hit within 256 units of its muzzle (`+2C`) whose direction to it lines up with its up row (`+54..+5C`) sets the weak-spot flag `+DC` |

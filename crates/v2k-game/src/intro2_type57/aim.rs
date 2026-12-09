@@ -52,6 +52,15 @@ impl NativeBallisticProfile for Type57Profile {
     }
 }
 
+/// [`shared::fire_possessed`] through the body's own row.
+pub(crate) fn fire_possessed_type57(
+    entity: &mut Entity,
+    metadata: Option<&EntityTypeRuntimeMetadata>,
+    fire: shared::PossessedFire,
+) -> Result<(usize, Option<u16>), Intro2Type57AimError> {
+    shared::fire_possessed::<Type57Profile>(entity, metadata, fire)
+}
+
 pub fn tick_intro2_type57_aim(
     dispatch_mode: CommonMoverDispatchMode,
     manager: &mut EntityManager,

@@ -168,11 +168,10 @@ fn actual_marker_contact(session: &GameSession, subtype: u8) -> StaticModelConta
                     model_pool: &session.cache,
                     tick: 100,
                     active_model: player_model,
-                    active_model_to_world_basis: [
-                        [1.0, 0.0, 0.0],
-                        [0.0, 1.0, 0.0],
-                        [0.0, 0.0, 1.0],
-                    ],
+                    active_model_basis:
+                        v2k_game::common_mover::type9_attitude::Type9BodyBasis::from_angle_words(
+                            0, 0, 0,
+                        ),
                     active_anim_vars: &anim,
                     position_raw,
                 })

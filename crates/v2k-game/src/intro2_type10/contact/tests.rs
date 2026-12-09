@@ -252,9 +252,7 @@ fn native_type10_static_scan_runs_without_terrain_bit_and_explodes_before_respon
                 model_pool: &f.session.cache,
                 tick: 1774,
                 active_model: f.session.cache.global_model(351).unwrap(),
-                active_model_to_world_basis: Type9BodyBasis::from_angle_words(0, 0, 0)
-                    .orientation_world_from_model()
-                    .map(|row| row.map(f64::from)),
+                active_model_basis: Type9BodyBasis::from_angle_words(0, 0, 0),
                 active_anim_vars: &entity.presentation_anim_vars(1774),
                 position_raw: position,
             })

@@ -38,6 +38,10 @@ fn graph_authenticates<P: NativeGroundActorProfile>(entity: &Entity) -> bool {
                 && t.is_none()
         }
         0x4c7a98 => shared::search::pursuing_graph_authenticates::<P>(entity),
+        // The turrets' carrying style: ADB0's None alone (cargo beam).
+        super::cargo::CARRYING_STYLE if P::LIVING_CLASSES.contains(&29) => {
+            matches!(p, Some(Task::None)) && s.is_none() && t.is_none()
+        }
         // The mobile turrets' class29: D190's turret task alone.
         0x4c8230 if P::LIVING_CLASSES.contains(&29) => {
             crate::intro2_gun_turret::task::turret_graph_authenticates::<super::turret::Type107Turret>(

@@ -55,6 +55,8 @@ pub struct RetailViewDetailContext {
     camera_true_up_z_q31: i32,
     tight_half_columns: i32,
     tight_rows: i32,
+    /// `FUN_00413500` in a network game: a peer's live list named the body.
+    requested: bool,
 }
 
 impl RetailViewDetailContext {
@@ -74,6 +76,24 @@ impl RetailViewDetailContext {
             (f64::from(camera_true_up_z) * RETAIL_Q31_SCALE).round() as i32
         };
         Self::from_raw(camera_position_raw, camera_true_up_z_q31, scan_dimensions)
+    }
+
+    /// The presented camera's context. FUN_0040F350 stores the spring eye and
+    /// the up axis's Q31 Z as F3A0 built them; rounding the floating-point
+    /// pose loses the axis's low bits, so it is only the fallback.
+    pub fn for_camera(
+        viewport: Option<crate::native_model_frame::NativeWorldViewport>,
+        camera: &v2k_render::Camera,
+        scan_dimensions: (u32, u32),
+    ) -> Self {
+        match viewport.filter(|viewport| !viewport.identity) {
+            Some(viewport) => Self::from_raw(
+                viewport.origin_raw,
+                viewport.axes_q31[1][2],
+                scan_dimensions,
+            ),
+            None => Self::from_world(camera.position, camera.view_matrix()[9], scan_dimensions),
+        }
     }
 
     /// Build an exact raw context; the extents are FUN_00433110's (half the scan
@@ -99,6 +119,7 @@ impl RetailViewDetailContext {
             camera_true_up_z_q31,
             tight_half_columns: (scan_columns / 2) as i32,
             tight_rows: scan_rows as i32,
+            requested: false,
         }
     }
 
@@ -137,6 +158,11 @@ impl RetailViewDetailContext {
 
     /// Apply the masked retail state write when the classification gate is
     /// known set. A known-clear or unresolved gate leaves all state untouched.
+    /// This context for one body, in full detail when a peer asked for it.
+    pub fn requesting(self, requested: bool) -> Self {
+        Self { requested, ..self }
+    }
+
     pub fn publish(
         self,
         entity_position_raw: [i16; 3],
@@ -145,7 +171,11 @@ impl RetailViewDetailContext {
         match state.masked(VIEW_DETAIL_CLASSIFICATION_ENABLED_STATE_BIT) {
             RetailRuntimeValue::Known(0) => RetailRuntimeValue::Known(None),
             RetailRuntimeValue::Known(_) => {
-                let detail = self.classify(entity_position_raw);
+                let detail = if self.requested {
+                    RetailViewDetail::Full
+                } else {
+                    self.classify(entity_position_raw)
+                };
                 state.overwrite(VIEW_DETAIL_STATE_MASK, detail.state_bits());
                 RetailRuntimeValue::Known(Some(detail))
             }
@@ -221,6 +251,28 @@ mod tests {
         assert_eq!(
             context.classify([eye_words[0], eye_words[1], eye_words[2].wrapping_sub(0x301),]),
             RetailViewDetail::Coarse
+        );
+    }
+
+    #[test]
+    fn presented_camera_uses_the_spring_words_when_they_exist() {
+        let viewport = crate::chase_camera::native_viewport_from_spring_points(
+            [1_000, 900, 2_000],
+            [1_300, 700, 2_900],
+        );
+        // A float pose far from the springs, so a fallback would show.
+        let camera = v2k_render::Camera::new(4.0 / 3.0);
+        assert_eq!(
+            RetailViewDetailContext::for_camera(Some(viewport), &camera, (52, 30)),
+            RetailViewDetailContext::from_raw(
+                viewport.origin_raw,
+                viewport.axes_q31[1][2],
+                (52, 30)
+            )
+        );
+        assert_eq!(
+            RetailViewDetailContext::for_camera(None, &camera, (52, 30)),
+            RetailViewDetailContext::from_world(camera.position, camera.view_matrix()[9], (52, 30))
         );
     }
 

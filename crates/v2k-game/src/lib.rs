@@ -16,6 +16,7 @@ pub mod attract_attention;
 pub mod attract_demo;
 pub mod base_factory_progression;
 pub mod behavior;
+pub mod body_slots;
 pub mod campaign_failure;
 pub mod campaign_map;
 pub mod campaign_transition;
@@ -53,7 +54,6 @@ pub mod entity_view_detail;
 pub mod factory_activation_live;
 pub mod factory_arrival_production;
 pub mod factory_delivery;
-pub mod factory_pair_live;
 pub mod factory_pair_suffix;
 pub mod factory_product_lift;
 pub mod factory_production;
@@ -63,7 +63,6 @@ pub mod factory_status_runtime;
 pub mod flare_damage;
 pub mod flying_surface_contact;
 pub mod follow_beacons;
-pub mod frozen_world_presentation;
 pub mod full_frame_sprite_sequence;
 pub mod fullscreen_map_status;
 pub mod game_state;
@@ -127,14 +126,6 @@ pub mod launcher_preferences;
 pub mod level;
 pub mod level_weather;
 pub mod live_actor_checked_damage;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "capture-backed lifecycle executor staged before live callback ownership is complete"
-    )
-)]
-mod live_list_pass;
 pub mod loader;
 pub mod main_base_abort;
 pub mod main_base_abort_production;
@@ -242,6 +233,7 @@ pub mod player_active_contact;
 pub mod player_contact_style;
 pub mod player_fan_audio;
 pub mod player_hull;
+pub mod player_respawn;
 pub mod player_shield;
 pub mod player_surface_contact;
 pub mod playing_particle_host;
@@ -281,6 +273,8 @@ pub mod split_and_explode;
 pub mod static_contact;
 pub mod static_damage;
 pub mod static_damage_live;
+#[cfg(test)]
+mod static_graze_replay_tests;
 pub mod static_kind_catalog;
 pub mod static_objects;
 pub mod static_terrain_burn;
@@ -325,7 +319,6 @@ pub mod type8_go_to_job_production;
 pub mod type9_descriptor_contact_live;
 pub mod vtol;
 pub mod wander_near_location;
-pub mod water;
 pub mod weapon_inventory;
 mod whole_body_surface;
 pub mod world_complete_results;

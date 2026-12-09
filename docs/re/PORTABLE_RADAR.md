@@ -139,7 +139,7 @@ word. Destruction of a partly deployed task only resets the word.
 game_logic.c. Coverage is the packed byte array at
 `004EF130`; the 256x256 terrain raster is at `004DF118`.
 
-`0044A8D0` reads the common scalar pointers at `DAT_004FE620 + 2C` (footprint
+`0044A8D0` reads the common scalar pointers at `0x004FE620 + 2C` (footprint
 radius), `+28` (maximum contribution), and `+20` (raster color argument).
 For the authored positive-radius domain, the operation is:
 

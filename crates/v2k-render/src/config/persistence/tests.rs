@@ -384,7 +384,10 @@ fn port_fixes_are_on_by_default_and_saved_beside_the_native_words() {
     for beam_commands in [false, true] {
         let dir = Directory::new();
         let mut config = GameConfig {
-            fixes: PortFixes { beam_commands },
+            fixes: PortFixes {
+                beam_commands,
+                ..PortFixes::default()
+            },
             ..GameConfig::default()
         };
         let mut written = None;
@@ -410,9 +413,45 @@ fn port_fixes_are_on_by_default_and_saved_beside_the_native_words() {
     )
     .unwrap();
     assert!(load_from_sources(&dir.0, None, None).fixes.beam_commands);
+    // Ignoring the background mouse is the port's way, and the default.
+    assert!(
+        load_from_sources(&dir.0, None, None)
+            .fixes
+            .ignore_background_mouse
+    );
     let empty: PortPreferences =
         serde_json::from_str(r#"{"renderer":"auto","width":800,"height":600,"fixes":{}}"#).unwrap();
     assert!(empty.fixes.beam_commands);
+    // Turned off, the 16-bit OpenGL choice stays off.
+    assert!(empty.fixes.full_colour);
+    assert!(empty.fixes.solid_blend && empty.fixes.solid_fog);
+    let off: PortPreferences = serde_json::from_str(
+        r#"{"renderer":"auto","width":800,"height":600,"fixes":{"full_colour":false,"ignore_background_mouse":false}}"#,
+    )
+    .unwrap();
+    assert!(!off.fixes.full_colour);
+    assert!(!off.fixes.ignore_background_mouse);
+    assert!(off.fixes.pad_removal_pause && off.fixes.pad_notice && off.fixes.pad_prompts);
+}
+
+#[test]
+fn the_depth_buffer_extra_is_on_by_default_and_saved() {
+    let dir = Directory::new();
+    assert!(load_from_sources(&dir.0, None, None).extras.depth_buffer);
+    let mut config = GameConfig::default();
+    config.extras.depth_buffer = false;
+    let mut written = None;
+    save_with_registry(&mut config, &dir.0, |native| {
+        written = Some(native.clone());
+        Ok(())
+    })
+    .unwrap();
+    // A port choice: it never reaches the native table.
+    assert_eq!(
+        written.clone().unwrap(),
+        native_to_save(&GameConfig::default())
+    );
+    assert!(!load_from_sources(&dir.0, written, None).extras.depth_buffer);
 }
 
 #[test]

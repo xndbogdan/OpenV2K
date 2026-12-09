@@ -486,7 +486,7 @@ tag `0x9C01`, timeout, or task-unwind ownership from the heterogeneous
 dispatcher, and it does not authorize live type-9 attachment.
 
 Sub-D's 0x3c-byte allocation also owns process-order-sensitive state. Its
-constructor copies process-global byte `DAT_004DB0B0` into runtime `+0x3A` and
+constructor copies process-global byte `0x004DB0B0` into runtime `+0x3A` and
 wrapping-increments the global once for every successful Sub-D allocation;
 each frame then increments the per-allocation copy before staggered row
 invalidation. A missing Sub-D consumes neither increment, while an unresolved

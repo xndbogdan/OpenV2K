@@ -258,7 +258,7 @@ are controlled completed H outputs; these controls do not claim a captured
 live D360 return or matched actor/camera timestamps.
 
 World setup `42EA30 -> 433BD0` copies the descriptor +84 dword into
-`DAT_004FECE4`. `WorldSurfaceProjection` carries that authored wave policy
+`0x004FECE4`. `WorldSurfaceProjection` carries that authored wave policy
 from the active cache descriptor, independently of water-plane visibility.
 Both the Sub-H sampler and tf13's `445920` branch use it: disabled waves
 return sea, then tf13 takes `max(sea, bilinear terrain)`. Enabled waves use

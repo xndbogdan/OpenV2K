@@ -20,9 +20,10 @@ use crate::{
 #[cfg(test)]
 mod animation_tests;
 #[cfg(test)]
-mod authored_tests;
+pub(crate) mod authored_tests;
 mod birth;
 pub(crate) mod cargo;
+pub mod contact;
 #[cfg(test)]
 mod dynamic_tests;
 pub mod impact;
@@ -59,6 +60,7 @@ pub struct Intro2Type8Runtime {
 }
 
 impl Intro2Type8Runtime {
+    #[cfg(test)]
     pub(crate) const fn is_native_construction(self) -> bool {
         matches!(self.origin, Type8ConstructionOrigin::Native)
     }

@@ -109,52 +109,6 @@ pub(super) fn draw_menu_text_toned(
     }
 }
 
-/// Draw the original spinner-bar glyph run while retaining a one-virtual-pixel
-/// cell break. The source 0x1B..0x1E glyphs are five pixels wide and the port's
-/// scaled blits otherwise meet edge-to-edge, visually collapsing the bar into
-/// one continuous strip instead of the discrete cells seen in the game.
-pub(super) fn draw_menu_bar(
-    renderer: &mut dyn v2k_render::Renderer,
-    font: &v2k_game::menu_text::MenuFont,
-    text: &str,
-    x: f32,
-    baseline: f32,
-    max_chars: usize,
-    mapping: UiMapping,
-    tone: MenuTextTone,
-) {
-    let UiMapping {
-        scale: s,
-        offset_x: ox,
-        offset_y: oy,
-    } = mapping;
-    let total = text.chars().count();
-    let mut pen = x;
-    for (n, c) in text.chars().enumerate() {
-        if n >= max_chars {
-            break;
-        }
-        let Some(g) = font.glyph(c) else { continue };
-        if g.width > 0 && g.height > 0 {
-            let visual_w = if n + 1 < total {
-                g.width.saturating_sub(1).max(1)
-            } else {
-                g.width
-            };
-            let x0 = ox + ((pen + g.xoff) * s) as i32;
-            let x1 = ox + ((pen + g.xoff + visual_w as f32) * s) as i32;
-            let y0 = oy + ((baseline + g.yoff - g.height as f32 + 1.0) * s) as i32;
-            let y1 = oy + ((baseline + g.yoff + 1.0) * s) as i32;
-            let w = (x1 - x0).max(1) as u32;
-            let h = (y1 - y0).max(1) as u32;
-            let mut scaled = scale_rgba(&g.rgba, g.width, g.height, w, h);
-            apply_menu_text_tone(&mut scaled, tone);
-            renderer.draw_sprite(&scaled, w, h, x0, y0);
-        }
-        pen += g.advance + g.kern;
-    }
-}
-
 /// Typewriter reveal in characters after the caller selects either the
 /// staggered DCEC4 elapsed time or the entering-row DCEC8 elapsed time.
 pub(super) fn typewriter_chars_from_elapsed(elapsed_ms: f32, len: usize) -> usize {
@@ -162,23 +116,16 @@ pub(super) fn typewriter_chars_from_elapsed(elapsed_ms: f32, len: usize) -> usiz
     ((len + 1) as f32 * reveal / 32768.0) as usize
 }
 
-pub(super) fn menu_list_clip_y(
-    mapping: UiMapping,
-    start_y: f32,
-    step_y: f32,
-    rows: f32,
-    ascent: f32,
-    descent: f32,
-) -> (i32, i32) {
+/// `FUN_0043AA40` (43AC2F-43AC95) clips a list group from one row step above
+/// its first row to five steps below it, whatever its row count.
+pub(super) fn menu_list_clip_y(mapping: UiMapping, start_y: f32, step_y: f32) -> (i32, i32) {
     let UiMapping {
         scale,
         offset_y: y_offset,
         ..
     } = mapping;
-    let top = y_offset + ((start_y + 1.0 - ascent) * scale).floor() as i32;
-    let last_baseline = start_y + 1.0 + (rows - 1.0).max(0.0) * step_y;
-    let bottom = y_offset + ((last_baseline + descent) * scale).ceil() as i32;
-    (top, bottom)
+    let at = |authored: f32| y_offset + (authored * scale) as i32;
+    (at(start_y - step_y), at(start_y + 5.0 * step_y))
 }
 
 #[cfg(test)]

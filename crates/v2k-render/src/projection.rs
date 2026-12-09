@@ -74,10 +74,42 @@ pub struct NativeViewportWords {
 /// these integer values by rounding a GL projection matrix.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NativeScreenProjection {
+    fit: ScreenFit,
     focal_pixels: [i32; 2],
     centre_pixels: [i32; 2],
     viewport_pixels: [i32; 2],
     pub effect: ProjectionEffect,
+}
+
+/// How the screen a queue is built for differs from retail's: the producers
+/// scale their pixel constants and widen their ground scan by it. Retail's
+/// own screens are [`ScreenFit::RETAIL`], where every word is retail's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScreenFit {
+    /// Screen pixels per authored pixel, Q16.
+    pub pixel_q16: i32,
+    /// The view's width over a 4:3 view of the same height, Q16.
+    pub width_q16: i32,
+    /// `PortFixes::far_ribbons`, for the edge quads the queue builds.
+    pub drop_wrapped_ribbons: bool,
+}
+
+impl ScreenFit {
+    pub const RETAIL: Self = Self {
+        pixel_q16: 0x1_0000,
+        width_q16: 0x1_0000,
+        drop_wrapped_ribbons: false,
+    };
+
+    /// A pixel count of retail's screen on this one.
+    pub fn pixels(self, retail: i32) -> i32 {
+        ((i64::from(retail) * i64::from(self.pixel_q16)) >> 16) as i32
+    }
+
+    /// The ground's rows, which run left to right, over this view's width.
+    pub fn rows(self, retail: u32) -> u32 {
+        (u64::from(retail) * self.width_q16.max(0x1_0000) as u64).div_ceil(0x1_0000) as u32
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,7 +135,47 @@ impl NativeScreenProjection {
             centre_pixels,
             viewport_pixels,
             effect,
+            fit: ScreenFit::RETAIL,
         })
+    }
+
+    /// The same lens over a screen that is not retail's own.
+    pub fn with_fit(self, fit: ScreenFit) -> Self {
+        Self { fit, ..self }
+    }
+
+    /// The same view on a `screen` of other pixels: each axis scales by its
+    /// `(new, old)` pair, and columns the scaled view lacks or has over are
+    /// split evenly between the sides.
+    pub fn on_screen(self, screen: [i32; 2], scale: [(i32, i32); 2]) -> Self {
+        let times = |value: i32, (new, old): (i32, i32)| {
+            let (value, old) = (i64::from(value), i64::from(old.max(1)));
+            (value * i64::from(new) + (old / 2)).div_euclid(old) as i32
+        };
+        let [x, y] = scale;
+        let [width, _] = self.viewport_pixels;
+        let scaled_width = times(width, x).max(1);
+        Self {
+            focal_pixels: [
+                times(self.focal_pixels[0], x),
+                times(self.focal_pixels[1], y),
+            ],
+            centre_pixels: [
+                screen[0] / 2 + times(self.centre_pixels[0] - width / 2, x),
+                times(self.centre_pixels[1], y),
+            ],
+            viewport_pixels: screen,
+            fit: ScreenFit {
+                pixel_q16: times(self.fit.pixel_q16, y),
+                width_q16: times(self.fit.width_q16, (screen[0], scaled_width)),
+                ..self.fit
+            },
+            ..self
+        }
+    }
+
+    pub fn fit(self) -> ScreenFit {
+        self.fit
     }
 
     pub fn viewport_pixels(self) -> [i32; 2] {
@@ -118,6 +190,7 @@ impl NativeScreenProjection {
         self.centre_pixels
     }
 
+    /// `FUN_0046CD90`: a point nearer than raw depth 0x40 gets clip 0x40.
     /// Source signed DIV truncates the perspective quotient before adding
     /// centre X or subtracting from centre Y. The extreme-input branch divides
     /// first, then multiplies; ordinary multiplication wraps as x86 IMUL does.
@@ -150,23 +223,6 @@ impl NativeScreenProjection {
                 self.viewport_pixels.map(|value| value as u32),
             ),
         }
-    }
-
-    /// Exact 4594C0 width helper; the unsigned-looking decompile retains
-    /// signed SAR/comparisons and does not use abs for this width cap.
-    pub(crate) fn half_width(self, value: i32, depth_raw: i32) -> (i16, i16) {
-        if depth_raw < 0x40 {
-            return (0, 0);
-        }
-        let mut x = native_perspective_quotient(value, self.focal_pixels[0], depth_raw);
-        let mut y = native_perspective_quotient(value, self.focal_pixels[1], depth_raw);
-        let mut control = x | y;
-        while control > 0x1fff {
-            control >>= 1;
-            x >>= 1;
-            y >>= 1;
-        }
-        (x as i16, y as i16)
     }
 }
 
@@ -209,7 +265,9 @@ pub struct ParticleCenterProjection {
 }
 
 /// Project one camera-relative world point through the port camera for the
-/// policy-exact `FUN_0043D410` particle gate.
+/// policy-exact `FUN_0043D410` particle gate, when the view has no retail
+/// words (a free camera); with them the gate takes
+/// [`crate::software::particle::project_native_particle_center`].
 ///
 /// The gate and clip-byte policy are retail-exact. The view transform remains
 /// the port's floating-point camera, so this is intentionally not advertised
@@ -322,16 +380,6 @@ fn viewport_clip(x: i32, y: i32, viewport: [u32; 2]) -> u8 {
     x_clip | y_clip
 }
 
-/// Build the 64-entry displacement table used by the GL vertex stage for one
-/// retail tick. The phase includes `2 * (screen_x + screen_y)`, so only the
-/// sum modulo 64 remains after the wrapping 16-bit angle conversion.
-pub(crate) fn retail_underwater_offset_table(tick: i32) -> [[f32; 2]; 64] {
-    std::array::from_fn(|sum| {
-        let (x, y) = retail_underwater_offset(tick, sum as i32);
-        [x as f32, y as f32]
-    })
-}
-
 fn stabilize_projected_point(mut x: i32, mut y: i32) -> (i32, i32) {
     let abs_x = if x < 0 { x.wrapping_neg() } else { x };
     let abs_y = if y < 0 { y.wrapping_neg() } else { y };
@@ -361,9 +409,9 @@ fn repeated_sine_shift(angle: u32) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::{
-        project_particle_center, retail_underwater_offset, retail_underwater_offset_table,
-        retail_underwater_projected_point, retail_underwater_projection, stabilize_projected_point,
-        ParticleCenterProjection, ProjectedPoint, UnderwaterProjection,
+        project_particle_center, retail_underwater_offset, retail_underwater_projected_point,
+        retail_underwater_projection, stabilize_projected_point, ParticleCenterProjection,
+        ProjectedPoint, UnderwaterProjection,
     };
     use crate::camera::Camera;
 
@@ -411,16 +459,6 @@ mod tests {
             retail_underwater_offset(i32::MAX, 23),
             retail_underwater_offset(i32::MIN + 127, 23)
         );
-    }
-
-    #[test]
-    fn all_table_offsets_stay_inside_the_recovered_four_value_domain() {
-        for tick in [-17, 0, 1, 63, 127, i32::MAX] {
-            for [x, y] in retail_underwater_offset_table(tick) {
-                assert!(matches!(x as i32, -2..=1));
-                assert!(matches!(y as i32, -2..=1));
-            }
-        }
     }
 
     #[test]
@@ -553,8 +591,6 @@ mod native_screen_tests {
         assert_eq!(native_perspective_quotient(0x50000, 512, 64), 0x280000);
         assert_eq!(native_perspective_quotient(-0x50000, 512, 64), -0x280000);
         assert_eq!(projection().project([0x50001, 0, 64]).screen, [5120, 0]);
-        assert_eq!(projection().half_width(4, 1280), (1, 1));
-        assert_eq!(projection().half_width(-4, 1280), (-1, -1));
     }
     #[test]
     fn native_effect_uses_the_integer_point_once_and_invalid_lens_is_unowned() {

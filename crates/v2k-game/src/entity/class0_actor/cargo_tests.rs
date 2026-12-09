@@ -841,7 +841,8 @@ fn a_peers_kinds_13_and_15_carry_and_set_down_the_person() {
             .masked(0x1000 | 0x2000_0000 | 0x800),
         RetailRuntimeValue::Known(0x1000 | 0x2000_0000)
     );
-    assert_rng_words(&mut fx, &mut expected_rng, 0);
+    // ADB0's None (03230) reaches 06070, which draws Sub-A's word.
+    assert_rng_words(&mut fx, &mut expected_rng, 1);
     person_tick(
         &mut session,
         &mut manager,
@@ -903,13 +904,14 @@ fn a_peers_kinds_13_and_15_carry_and_set_down_the_person() {
     )
     .unwrap()
     .expect("a Type93");
-    // The drop draws five words: the Type93's birth selector in
+    // The drop draws seven words: the Type93's birth selector in
     // `construct_type93_materialiser`, then the carried release's CE90/AC60
     // reselection and branch-constructor words through `commit_release`'s
     // world_fx closure — the same words a local player's own drop of the
     // person draws. The release's share is branch/RNG-state dependent, so the
-    // count is pinned for this deterministic person and RNG state.
-    assert_rng_words(&mut fx, &mut expected_rng, 5);
+    // count is pinned for this deterministic person and RNG state (after the
+    // attach's 06070 word).
+    assert_rng_words(&mut fx, &mut expected_rng, 7);
     let target_y = session.cache.terrain().unwrap().bilinear_height_raw(x, z);
     let person_entity = manager.entity_mut(person).unwrap();
     assert_eq!(person_entity.attached_to, Some(proxy));

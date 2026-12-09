@@ -455,6 +455,7 @@ fn class49_nonzero_header_death_cue_precedes_scatter_sound_without_rng() {
         vec![
             PositionalSoundEvent::fixed(62, [100.0 / 256.0, 10_000.0 / 256.0, 65_236.0 / 256.0]),
             PositionalSoundEvent {
+                volume_q16: 0x1_0000,
                 sound_id: 62,
                 position: [100.0 / 256.0, 10_000.0 / 256.0, 65_236.0 / 256.0],
                 frequency_q16: expected_rate,
@@ -558,24 +559,28 @@ fn native_type102_baf0_uses_resolved_owner_and_dangling_relation_fallback() {
     let Some((session, metadata)) = fixture() else {
         return;
     };
-    for dangling in [false, true] {
+    // 416F90 follows +60 only under capability bit 0x40; without it the
+    // body owns its death even with a live relation.
+    for (relation_bit, dangling) in [(true, false), (true, true), (false, false)] {
         let mut manager = generic(&session, &metadata);
         let id = publish(&mut manager, &session, &metadata, 53);
         prepare(&mut manager, id);
         let other = manager.iter_all().find(|e| e.entity_type == 9).unwrap().id;
-        manager
-            .entity_mut(id)
-            .unwrap()
-            .collision
-            .recent_relation_id_at_0x60 =
+        let entity = manager.entity_mut(id).unwrap();
+        entity.collision.recent_relation_id_at_0x60 =
             RetailRuntimeValue::Known(Some(if dangling { u32::MAX } else { other }));
+        if relation_bit {
+            entity.capability_flags |= 0x40;
+        } else {
+            entity.capability_flags &= !0x40;
+        }
         let mut fx = full_rate_fx();
         let receipt = begin_class49_standard_death(&mut manager, id, &session.cache, &mut fx, 1)
             .unwrap()
             .unwrap();
         assert_eq!(
             receipt.radial_damage.trailing_raw,
-            if dangling {
+            if dangling || !relation_bit {
                 [102, id as i32]
             } else {
                 [9, other as i32]
@@ -832,4 +837,28 @@ fn baf0_scatter_branch_reads_sub_f_h_n_g_and_capability_0x40() {
     }
     // The cleansing vehicle (A, B, C, D; capability 0x1204).
     assert_eq!(scatter(49), (30, [6, 6]));
+}
+
+#[v2k_test_support::retail_test]
+fn death_epilogue_raises_the_campaign_loss_flag_only_for_capability_0x20() {
+    // G33: 10C10's tail (0x410CDE) reaches FUN_00456DB0 only for bit 0x20.
+    for (capability_bit, expected) in [(0, false), (0x20, true)] {
+        let Some((session, metadata)) = fixture() else {
+            return;
+        };
+        let mut manager = generic(&session, &metadata);
+        let id = publish(&mut manager, &session, &metadata, 61);
+        prepare(&mut manager, id);
+        manager.entity_mut(id).unwrap().capability_flags |= capability_bit;
+        let mut fx = full_rate_fx();
+        let receipt = begin_class49_standard_death(&mut manager, id, &session.cache, &mut fx, 1)
+            .unwrap()
+            .unwrap();
+        assert_eq!(receipt.entity_id, id);
+        assert_eq!(manager.take_campaign_loss_request(), expected);
+        assert!(
+            !manager.take_campaign_loss_request(),
+            "the flag is consumed once"
+        );
+    }
 }

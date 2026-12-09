@@ -18,8 +18,10 @@ That includes the retail frontend (intro, menu ring, New Game / Load /
 settings, the attract demo), native save loading, campaign checkpoints and the
 cheats. Every map-placed actor in the 36 campaign worlds runs its recovered
 retail behavior. Pieces that are not proven yet stop with a logged message
-instead of guessing; the largest are the Possession Ray's takeover and its
-MindBall. Network play, retail's deathmatch for up to eight players, runs
+instead of guessing. The largest known difference is frame order: retail
+updates the player's craft among the other actors, the port after them, so
+shared random numbers are drawn in a different order. Network play, retail's
+deathmatch for up to eight players, runs
 between port machines over the port's own transport; its held parts are in
 [`docs/re/MULTIPLAYER.md`](docs/re/MULTIPLAYER.md#the-port).
 [`docs/re/PORT_FIDELITY_GAPS.md`](docs/re/PORT_FIDELITY_GAPS.md) and
@@ -34,7 +36,7 @@ covers ([645 omitted](docs/progress/README.md#omitted)),
 **1,758 (100.0%)** by its code or RE notes.
 [How this is measured](docs/progress/README.md).
 
-[![Map of the retail functions by RE note and state](docs/progress/treemap.svg)](docs/progress/README.md#map)
+[![Map of the retail functions, one square each](docs/progress/map.svg)](docs/progress/README.md#map)
 <!-- progress:end -->
 
 ## Playing
@@ -95,6 +97,41 @@ original behavior:
 - **The C and D beam commands work at high frame rates:** on a fast PC the original ignores C
   (collect) and D (drop). Pass `--beam-commands false` for one run, or set
   `fixes.beam_commands` in `port-config.json`.
+- **Very long sprite ribbons don't wrap across the screen (OpenGL):** the original draws a ribbon
+  too long for its 16-bit arithmetic wrapped across the screen. Set `fixes.far_ribbons` in
+  `port-config.json`. The software renderer draws it as the original does.
+- **OpenGL draws in full colour:** the original's Hardware renderer draws into a 16-bit buffer,
+  which bands gradients and fog. Set `fixes.full_colour` to false in `port-config.json` for that.
+- **OpenGL plain faces never glow after a glow:** the original's Hardware renderer draws an
+  untextured face with the last textured draw's blend, so one drawn after a glow glows too. Set
+  `fixes.solid_blend` to false for that.
+- **OpenGL fogs distant plain faces once:** the original's Hardware renderer often fogs them a
+  second time, in the colour of the last fogged texture. Set `fixes.solid_fog` to false for that.
+- **Explosions light the ground:** the original works out that light and clears it again before
+  drawing, so it never shows. Set `fixes.explosion_ground_light` to false for that.
+- **Pterodactyls stay near the ground:** in the original, one that touches the ground is thrown
+  high into the sky. Set `fixes.ptero_ground_contact` to false for that.
+- **Mouse movement in the background is ignored:** the original reads the mouse even while its
+  window is behind another, or the pointer is free in a menu, and the craft turns by that movement
+  with its next mouse sample in play. Set `fixes.ignore_background_mouse` to false for that. It
+  needs Windows, where the game reads the mouse's raw counts as the original did; elsewhere the
+  option has no effect.
+
+**Controllers.** On by default, in the launcher's Controls options:
+
+- **Pause on unplug:** unplugging the controller you are playing with opens the pause menu
+  (`fixes.pad_removal_pause`). The original never pauses.
+- **Connection message:** a short line says when a controller is plugged in or out
+  (`fixes.pad_notice`).
+- **Button names:** after a pad press, the save/continue prompt under the progress map names
+  pad buttons instead of keys (`fixes.pad_prompts`).
+
+**Cheats and extras** go beyond the original; turning one off in the launcher's Options restores
+the original:
+
+- **Depth buffer (OpenGL):** the original has no depth buffer and paints the world back to front,
+  so a far shape can show through a near one. This tests the world against depth, and is on by
+  default (`extras.depth_buffer`).
 
 ## Reverse-engineering notes
 
@@ -185,7 +222,7 @@ git config core.hooksPath .githooks
 ```
 
 The pre-commit hook runs `scripts/progress.ps1`, which regenerates the
-reverse-engineering progress numbers and the map in `docs/progress/treemap.svg`,
+reverse-engineering progress numbers and the map in `docs/progress/map.svg`,
 and adds them to the commit. `scripts/check.ps1` fails if they are stale.
 
 Retail tests use `#[v2k_test_support::retail_test]` and

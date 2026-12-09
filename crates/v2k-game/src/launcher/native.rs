@@ -89,6 +89,22 @@ const ID_SKIP: usize = 210;
 const ID_CONTROLLER: usize = 211;
 const ID_FIX_BEAM: usize = 212;
 const ID_CRASH_REPORTS: usize = 213;
+const ID_FIX_TROPHY: usize = 214;
+const ID_FIX_RIBBONS: usize = 215;
+const ID_FIX_COLOUR: usize = 216;
+const ID_PAD_PAUSE: usize = 217;
+const ID_PAD_NOTICE: usize = 218;
+const ID_PAD_PROMPTS: usize = 219;
+const ID_EXTRA_DEPTH: usize = 220;
+const ID_FIX_SOLID_BLEND: usize = 221;
+const ID_FIX_SOLID_FOG: usize = 222;
+const ID_FIX_MUSIC_LOOP: usize = 223;
+const ID_FIX_MAP_COLOUR: usize = 224;
+const ID_FIX_WINDOW_MONITOR: usize = 225;
+const ID_FIX_NET_MESSAGES: usize = 226;
+const ID_FIX_EXPLOSION_LIGHT: usize = 227;
+const ID_FIX_PTERO: usize = 228;
+const ID_FIX_BACKGROUND_MOUSE: usize = 229;
 const WORKER_TIMER: usize = 1;
 const HEADER_TIMER: usize = 2;
 
@@ -122,6 +138,22 @@ struct OptionControls {
     effects_volume: Handle,
     controller: Handle,
     fix_beam: Handle,
+    fix_trophy: Handle,
+    fix_ribbons: Handle,
+    fix_colour: Handle,
+    fix_solid_blend: Handle,
+    fix_solid_fog: Handle,
+    fix_music_loop: Handle,
+    fix_map_colour: Handle,
+    fix_window_monitor: Handle,
+    fix_net_messages: Handle,
+    fix_explosion_light: Handle,
+    fix_ptero: Handle,
+    fix_background_mouse: Handle,
+    pad_pause: Handle,
+    pad_notice: Handle,
+    pad_prompts: Handle,
+    depth_buffer: Handle,
     skip: Handle,
     crash_reports: Handle,
     save: Handle,
@@ -1373,8 +1405,8 @@ impl WindowState {
         let window = match create_top_window(
             OPTIONS_CLASS,
             "V2K Options",
-            560,
-            758,
+            1108,
+            772,
             self.window,
             self.host,
             self.scale,
@@ -1477,7 +1509,7 @@ impl WindowState {
             168,
         );
         let music_availability = self.label(window, "", 234, 244, 294, 28);
-        self.group(window, " Controls ", 12, 316, 536, 80);
+        self.group(window, " Controls ", 12, 316, 536, 156);
         self.label(window, "&Controller layout:", 24, 340, 106, 20);
         let controller = self.combo(
             window,
@@ -1496,30 +1528,183 @@ impl WindowState {
             512,
             20,
         );
+        let pad_pause = self.checkbox(
+            window,
+            "&Pause when the controller you're playing with is unplugged",
+            ID_PAD_PAUSE,
+            24,
+            394,
+            512,
+            config.fixes.pad_removal_pause,
+        );
+        let pad_notice = self.checkbox(
+            window,
+            "Show a message when a controller is plugged in or &out",
+            ID_PAD_NOTICE,
+            24,
+            418,
+            512,
+            config.fixes.pad_notice,
+        );
+        let pad_prompts = self.checkbox(
+            window,
+            "Show co&ntroller buttons in on-screen prompts while you use one",
+            ID_PAD_PROMPTS,
+            24,
+            442,
+            512,
+            config.fixes.pad_prompts,
+        );
         // Fixes for retail bugs: on by default; off restores retail.
         self.group(
             window,
             " Fixes for retail bugs (off restores retail) ",
+            560,
             12,
-            404,
             536,
-            54,
+            342,
         );
         let fix_beam = self.checkbox(
             window,
             "The C and D &beam commands work at high frame rates",
             ID_FIX_BEAM,
-            24,
-            428,
+            572,
+            36,
             512,
             config.fixes.beam_commands,
+        );
+        let fix_trophy = self.checkbox(
+            window,
+            "The hidden &trophy stops the time-trophy clock",
+            ID_FIX_TROPHY,
+            572,
+            60,
+            512,
+            config.fixes.hidden_trophy_stops_clock,
+        );
+        let fix_ribbons = self.checkbox(
+            window,
+            "Very long sprite &ribbons don't wrap across the screen (OpenGL)",
+            ID_FIX_RIBBONS,
+            572,
+            84,
+            512,
+            config.fixes.far_ribbons,
+        );
+        let fix_colour = self.checkbox(
+            window,
+            "OpenGL draws in &full colour (retail: banded 16-bit)",
+            ID_FIX_COLOUR,
+            572,
+            108,
+            512,
+            config.fixes.full_colour,
+        );
+        let fix_solid_blend = self.checkbox(
+            window,
+            "OpenGL plain faces never g&low after a glow (retail: some do)",
+            ID_FIX_SOLID_BLEND,
+            572,
+            132,
+            512,
+            config.fixes.solid_blend,
+        );
+        let fix_solid_fog = self.checkbox(
+            window,
+            "OpenGL fogs distant plain faces once (retail: often t&wice)",
+            ID_FIX_SOLID_FOG,
+            572,
+            156,
+            512,
+            config.fixes.solid_fog,
+        );
+        let fix_music_loop = self.checkbox(
+            window,
+            "CD music loops without a brea&k",
+            ID_FIX_MUSIC_LOOP,
+            572,
+            180,
+            512,
+            config.fixes.seamless_music_loop,
+        );
+        let fix_map_colour = self.checkbox(
+            window,
+            "Full-screen &map blends in full colour (retail: coarser)",
+            ID_FIX_MAP_COLOUR,
+            572,
+            204,
+            512,
+            config.fixes.smooth_map_colour,
+        );
+        let fix_window_monitor = self.checkbox(
+            window,
+            "A &window stays on its own monitor (retail: the main one)",
+            ID_FIX_WINDOW_MONITOR,
+            572,
+            228,
+            512,
+            config.fixes.window_keeps_monitor,
+        );
+        let fix_net_messages = self.checkbox(
+            window,
+            "A wrapped network messa&ge pushes later ones down",
+            ID_FIX_NET_MESSAGES,
+            572,
+            252,
+            512,
+            config.fixes.network_messages_push_down,
+        );
+        let fix_explosion_light = self.checkbox(
+            window,
+            "Ex&plosions light the ground (retail: never shows)",
+            ID_FIX_EXPLOSION_LIGHT,
+            572,
+            276,
+            512,
+            config.fixes.explosion_ground_light,
+        );
+        let fix_ptero = self.checkbox(
+            window,
+            "A pterodact&yl touching the ground isn't thrown into the sky",
+            ID_FIX_PTERO,
+            572,
+            300,
+            512,
+            config.fixes.ptero_ground_contact,
+        );
+        let fix_background_mouse = self.checkbox(
+            window,
+            "Mouse movement in the b&ackground is ignored (retail: it counts)",
+            ID_FIX_BACKGROUND_MOUSE,
+            572,
+            324,
+            512,
+            config.fixes.ignore_background_mouse,
+        );
+        // Beyond retail: off by default.
+        self.group(
+            window,
+            " Cheats and extras (off is retail) ",
+            560,
+            366,
+            536,
+            54,
+        );
+        let depth_buffer = self.checkbox(
+            window,
+            "Depth b&uffer (OpenGL)",
+            ID_EXTRA_DEPTH,
+            572,
+            390,
+            512,
+            config.extras.depth_buffer,
         );
         let skip = self.checkbox(
             window,
             "S&kip the launcher when this installation is ready",
             ID_SKIP,
             16,
-            470,
+            484,
             528,
             self.request.preferences.skip_launcher,
         );
@@ -1527,7 +1712,7 @@ impl WindowState {
             window,
             "Start with --launcher to open it again. Missing game files still open it.",
             34,
-            496,
+            510,
             510,
             20,
         );
@@ -1537,7 +1722,7 @@ impl WindowState {
             CRASH_REPORTS_LABEL,
             ID_CRASH_REPORTS,
             16,
-            522,
+            536,
             528,
             reporting && self.request.preferences.send_crash_reports,
         );
@@ -1547,27 +1732,27 @@ impl WindowState {
             EnableWindow(crash_reports, 0);
             let row = Rect {
                 left: self.pixel(16),
-                top: self.pixel(522),
+                top: self.pixel(536),
                 right: self.pixel(16 + 528),
-                bottom: self.pixel(522 + 23),
+                bottom: self.pixel(536 + 23),
             };
             self.tooltip(window, 0, row, CRASH_REPORTS_UNAVAILABLE);
         }
-        self.group(window, " Installation tools ", 12, 556, 536, 132);
-        let verify = self.button(window, "&Verify files", ID_VERIFY, 24, 580, 248, 30);
-        let extract = self.button(window, "E&xtract music...", ID_EXTRACT, 284, 580, 252, 30);
+        self.group(window, " Installation tools ", 12, 570, 536, 132);
+        let verify = self.button(window, "&Verify files", ID_VERIFY, 24, 594, 248, 30);
+        let extract = self.button(window, "E&xtract music...", ID_EXTRACT, 284, 594, 252, 30);
         let install = self.button(
             window,
             "&Install from disc image...",
             ID_INSTALL,
             24,
-            622,
+            636,
             512,
             30,
         );
-        let progress = self.label(window, "", 24, 661, 512, 22);
-        let save = self.button(window, "&Save", ID_SAVE, 308, 708, 112, 32);
-        self.button(window, "Cancel", ID_CANCEL, 436, 708, 112, 32);
+        let progress = self.label(window, "", 24, 675, 512, 22);
+        let save = self.button(window, "&Save", ID_SAVE, 856, 722, 112, 32);
+        self.button(window, "Cancel", ID_CANCEL, 984, 722, 112, 32);
         self.option_controls = OptionControls {
             resolution,
             renderer,
@@ -1580,6 +1765,22 @@ impl WindowState {
             effects_volume,
             controller,
             fix_beam,
+            fix_trophy,
+            fix_ribbons,
+            fix_colour,
+            fix_solid_blend,
+            fix_solid_fog,
+            fix_music_loop,
+            fix_map_colour,
+            fix_window_monitor,
+            fix_net_messages,
+            fix_explosion_light,
+            fix_ptero,
+            fix_background_mouse,
+            pad_pause,
+            pad_notice,
+            pad_prompts,
+            depth_buffer,
             skip,
             crash_reports,
             save,
@@ -1669,6 +1870,22 @@ impl WindowState {
         config.controller_layout =
             ControllerLayout::from_index(combo_selection(controls.controller) as u32);
         config.fixes.beam_commands = checked(controls.fix_beam);
+        config.fixes.hidden_trophy_stops_clock = checked(controls.fix_trophy);
+        config.fixes.far_ribbons = checked(controls.fix_ribbons);
+        config.fixes.full_colour = checked(controls.fix_colour);
+        config.fixes.solid_blend = checked(controls.fix_solid_blend);
+        config.fixes.solid_fog = checked(controls.fix_solid_fog);
+        config.fixes.seamless_music_loop = checked(controls.fix_music_loop);
+        config.fixes.smooth_map_colour = checked(controls.fix_map_colour);
+        config.fixes.window_keeps_monitor = checked(controls.fix_window_monitor);
+        config.fixes.network_messages_push_down = checked(controls.fix_net_messages);
+        config.fixes.explosion_ground_light = checked(controls.fix_explosion_light);
+        config.fixes.ptero_ground_contact = checked(controls.fix_ptero);
+        config.fixes.ignore_background_mouse = checked(controls.fix_background_mouse);
+        config.fixes.pad_removal_pause = checked(controls.pad_pause);
+        config.fixes.pad_notice = checked(controls.pad_notice);
+        config.fixes.pad_prompts = checked(controls.pad_prompts);
+        config.extras.depth_buffer = checked(controls.depth_buffer);
         let skip = checked(controls.skip);
         let crash_reports = checked(controls.crash_reports);
         if let Err(error) = config.try_save(&self.root) {

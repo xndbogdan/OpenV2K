@@ -30,6 +30,8 @@ pub enum NativeFlyingSurfaceDeathBlock {
     Type57(Intro2Type57DeathBlock),
     Type10Water(crate::intro2_type10::contact::Intro2Type10ContactBlock),
     Type57Water(crate::intro2_type57::contact::Intro2Type57ContactBlock),
+    /// Phase 4's craft dies the player's death (`FUN_00447280`).
+    AttractCraft(crate::entity::PlayerCheckedDamageBlock),
     Runtime(&'static str),
 }
 
@@ -59,7 +61,7 @@ pub(crate) fn publish_native_flying_standard_death(
         .ok_or(NativeFlyingSurfaceDeathBlock::Runtime("death allocation"))?
         .entity_type;
     let publication = match entity_type {
-        10 | 5 | 55 | 29 => {
+        10 | 5 | 55 | 29 | 11 => {
             crate::intro2_type10::death::publish_intro2_type10_standard_death(manager, id, world_fx)
                 .map(|owner| owner.map(NativeFlyingSurfaceDeathPublication::Type10))
                 .map_err(NativeFlyingSurfaceDeathBlock::Type10)?
@@ -67,7 +69,7 @@ pub(crate) fn publish_native_flying_standard_death(
         57 => crate::intro2_type57::publish_intro2_type57_standard_death(manager, id, world_fx)
             .map(|owner| owner.map(NativeFlyingSurfaceDeathPublication::Type57))
             .map_err(NativeFlyingSurfaceDeathBlock::Type57)?,
-        15 | 87 | 108 => publish_native_flyer_quiet_death(manager, id, world_fx)?
+        15 | 87 | 108 => publish_native_flyer_quiet_death(manager, id, world_fx, false)?
             .map(NativeFlyingSurfaceDeathPublication::QuietDeath),
         // Type41's alternate class12 keeps the flyer owner ticking its fall.
         41 => crate::intro2_flyers_live::publish_type41_standard_death(manager, id, world_fx)
@@ -94,6 +96,43 @@ pub(crate) fn run_native_flying_standard_death(
     id: u32,
 ) -> Result<LiveActorDeathResult<NativeFlyingSurfaceDeathPublication>, NativeFlyingSurfaceDeathBlock>
 {
+    if frame
+        .entities
+        .iter_all()
+        .any(|entity| entity.id == id && entity.is_attract_craft())
+    {
+        let crate::class49_terminal::Class49WorldContext::Playing {
+            scheduler,
+            player_hull,
+            extra_lives: RetailRuntimeValue::Known(extra_lives),
+            ..
+        } = frame.world
+        else {
+            return Err(NativeFlyingSurfaceDeathBlock::Runtime(
+                "attract craft death outside Playing",
+            ));
+        };
+        // 410C10 returns 1: the hook leaves the dying bit set.
+        return frame
+            .entities
+            .kill_attract_craft(
+                id,
+                crate::entity::PlayerCheckedDamageFrame {
+                    tasks: scheduler,
+                    hull: player_hull,
+                    resources: frame.resources,
+                    world_fx: frame.world_fx,
+                    retail_tick: frame.retail_tick,
+                    notifications: frame.notifications,
+                    extra_lives,
+                },
+            )
+            .map(|()| LiveActorDeathResult {
+                returned_nonzero: true,
+                publication: None,
+            })
+            .map_err(NativeFlyingSurfaceDeathBlock::AttractCraft);
+    }
     let auto_pilot = frame.entities.iter_all().any(|entity| {
         entity.id == id && crate::intro2_type10::type10_auto_pilot_profile(entity).is_some()
     });
@@ -101,7 +140,7 @@ pub(crate) fn run_native_flying_standard_death(
         || frame
             .entities
             .iter_all()
-            .any(|entity| entity.id == id && matches!(entity.entity_type, 13 | 14))
+            .any(|entity| entity.id == id && matches!(entity.entity_type, 13 | 14 | 39))
     {
         crate::class49_terminal::run_class49_standard_death(frame, id)
             .map(|result| LiveActorDeathResult {
@@ -142,10 +181,13 @@ pub(crate) fn register_native_flying_death(
 
 /// Native15/87 authors alternate 2, not a falling corpse task. 10C10 stops
 /// sound11 before DB80/AC60 enters the zero-policy C470 terminal initializer.
-fn publish_native_flyer_quiet_death(
+/// `released`: a possessed body's `FUN_00446D70` reinstall, whose `10C10`
+/// prefix already ran under Player Control, so only `AC60`'s alternate is left.
+pub(crate) fn publish_native_flyer_quiet_death(
     manager: &mut crate::entity::EntityManager,
     id: u32,
     world_fx: &mut crate::world_fx::WorldFx,
+    released: bool,
 ) -> Result<Option<crate::main_base_abort::MainBaseAbortActorLease>, NativeFlyingSurfaceDeathBlock>
 {
     use NativeFlyingSurfaceDeathBlock as Block;
@@ -156,15 +198,18 @@ fn publish_native_flyer_quiet_death(
     if !crate::intro2_flyers_live::flyer_manager_identity_authenticates(manager, id) {
         return Err(Block::Runtime("quiet death native flyer allocation"));
     }
-    let flags = match entity.collision.state_flags_at_0x08.masked(0x8000_4000) {
+    let blocked = if released { 0x8000_0000 } else { 0x8000_4000 };
+    let flags = match entity.collision.state_flags_at_0x08.masked(blocked) {
         RetailRuntimeValue::Known(flags) => flags,
         _ => return Err(Block::Runtime("quiet death state")),
     };
     if flags != 0 {
         return Ok(None);
     }
-    crate::intro2_flyers_live::Intro2FlyerSchedulerOwner::adopt_published(entity)
-        .map_err(|_| Block::Runtime("quiet death native graph"))?;
+    if !released {
+        crate::intro2_flyers_live::Intro2FlyerSchedulerOwner::adopt_published(entity)
+            .map_err(|_| Block::Runtime("quiet death native graph"))?;
+    }
     let metadata = manager
         .type_runtime_metadata(entity.entity_type)
         .ok_or(Block::Runtime("quiet death metadata"))?;
@@ -180,7 +225,7 @@ fn publish_native_flyer_quiet_death(
         || metadata.model_slots.map(usize::from).map(Some) != entity.model_slots
         || metadata.constructor_sound_attachment_id != RetailRuntimeValue::Known(Some(11))
         || entity.collision.constructor_sound_attachment_id_at_0x8c
-            != RetailRuntimeValue::Known(Some(11))
+            != RetailRuntimeValue::Known((!released).then_some(11))
     {
         return Err(Block::Runtime("quiet death authored profile"));
     }
@@ -190,8 +235,9 @@ fn publish_native_flyer_quiet_death(
     let RetailRuntimeValue::Known(Some(context)) = entity.current_behavior_context else {
         return Err(Block::Runtime("quiet death context"));
     };
-    if context.active_style().death_callback_policy()
-        != crate::entity_behavior::DeathCallbackPolicy::None
+    if !released
+        && context.active_style().death_callback_policy()
+            != crate::entity_behavior::DeathCallbackPolicy::None
     {
         return Err(Block::Runtime("quiet death hook"));
     }
@@ -212,7 +258,7 @@ fn publish_native_flyer_quiet_death(
         .collision
         .state_flags_at_0x08
         .overwrite(0x4000, 0x4000);
-    if let Some(sound) = death_sound {
+    if let Some(sound) = death_sound.filter(|_| !released) {
         world_fx.queue_networked_positional_sound_raw(sound, entity.position_raw());
     }
     entity.collision.constructor_sound_attachment_id_at_0x8c = RetailRuntimeValue::Known(None);
@@ -296,7 +342,7 @@ fn resolve(
     if !entity.active
         || !matches!(
             entity.entity_type,
-            13 | 10 | 5 | 80 | 126 | 55 | 81 | 29 | 57
+            13 | 10 | 5 | 80 | 126 | 55 | 81 | 29 | 11 | 57
         )
     {
         return Ok(FlyingSurfaceContactOutcome::Ineligible);
@@ -362,7 +408,7 @@ fn resolve(
         .type_runtime_metadata(entity_type)
         .ok_or(Block::Runtime("metadata"))?;
     let (allocation, pending, completed) = match entity_type {
-        10 | 5 | 80 | 126 | 55 | 81 | 29 => {
+        10 | 5 | 80 | 126 | 55 | 81 | 29 | 11 => {
             let profile = crate::intro2_type10::Type10Profile::from_entity_type(entity_type)
                 .expect("matched Type10-family row");
             crate::intro2_type10::authenticate_metadata(profile, metadata)
@@ -436,7 +482,7 @@ fn resolve(
             }
             let mut playing = playing;
             match entity_type {
-                10 | 5 | 80 | 126 | 55 | 81 | 29 => {
+                10 | 5 | 80 | 126 | 55 | 81 | 29 | 11 => {
                     let owner = Intro2Type10TumbleOwner::adopt(frame.entities, id)
                         .map_err(NativeFlyingSurfaceDeathBlock::Type10)?;
                     crate::intro2_type10::contact::terminal_callback(
@@ -450,10 +496,6 @@ fn resolve(
                     )
                     .map_err(NativeFlyingSurfaceDeathBlock::Type10Water)
                 }
-                // Intro2-only Type57's C750 radial owns only its cinematic walk.
-                57 if playing.is_some() => Err(NativeFlyingSurfaceDeathBlock::Runtime(
-                    "Playing Type57 Tumble water radial",
-                )),
                 57 => {
                     let owner = Intro2Type57TumbleOwner::adopt(frame.entities, id)
                         .map_err(NativeFlyingSurfaceDeathBlock::Type57)?;
@@ -463,6 +505,7 @@ fn resolve(
                         owner,
                         Intro2Type57TumbleContact::Water,
                         &mut Default::default(),
+                        &mut playing,
                         committed,
                     )
                     .map_err(NativeFlyingSurfaceDeathBlock::Type57Water)
@@ -470,7 +513,7 @@ fn resolve(
                 _ => Ok(()),
             }
         },
-        |frame, id, committed| {
+        |frame, id, _, _, committed| {
             let style = frame
                 .entities
                 .iter_all()
@@ -496,15 +539,14 @@ fn dive_returns_to_approach(
     id: u32,
     committed: &mut bool,
 ) -> Result<(), NativeFlyingSurfaceDeathBlock> {
-    let entity = frame
-        .entities
-        .entity_mut(id)
-        .ok_or(NativeFlyingSurfaceDeathBlock::Runtime(
-            "Mobbing dive allocation",
-        ))?;
     *committed = true;
-    crate::intro2_type10::mobbing::dive_contact_returns_to_approach(entity, frame.world_fx)
-        .map_err(|_| NativeFlyingSurfaceDeathBlock::Runtime("Mobbing dive C750"))
+    crate::intro2_type10::mobbing::dive_contact_returns_to_approach(
+        frame.entities,
+        frame.actor_tasks,
+        id,
+        frame.world_fx,
+    )
+    .map_err(|_| NativeFlyingSurfaceDeathBlock::Runtime("Mobbing dive C750"))
 }
 
 #[cfg(test)]

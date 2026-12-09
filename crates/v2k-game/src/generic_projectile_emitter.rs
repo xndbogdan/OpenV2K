@@ -105,6 +105,21 @@ pub struct GenericEmitterRuntime {
 }
 
 impl GenericEmitterRuntime {
+    /// A possessed fire leaves direct mode and its counters on the body's
+    /// Sub-E for good (only `FUN_00424F10` clears the mode, on the craft), so
+    /// an owner's shape check takes them from `live`.
+    pub(crate) fn keeping_direct_fire_of(mut self, live: Self) -> Self {
+        if live.direct_mode == 1 {
+            self.direct_mode = 1;
+            self.remaining_time_raw = live.remaining_time_raw;
+            self.manual_step_raw = live.manual_step_raw;
+            self.remaining_bursts_raw = live.remaining_bursts_raw;
+        }
+        self
+    }
+}
+
+impl GenericEmitterRuntime {
     const fn target_mode(self) -> bool {
         self.direct_mode == 0
     }

@@ -33,6 +33,8 @@ pub struct PlayerCheckedDamageRequest {
 
 /// Actual local hull and synchronous native death/effect custody.
 pub struct PlayerCheckedDamageFrame<'a> {
+    /// The cargo custody the death's drop of the hold runs through.
+    pub tasks: &'a mut crate::specialized_actor_task_production::SpecializedActorTaskScheduler,
     pub hull: &'a mut PlayerHull,
     pub resources: &'a crate::resource_cache::ResourceCache,
     pub world_fx: &'a mut WorldFx,
@@ -68,6 +70,7 @@ impl PlayerDyingContactRuntime {
         &mut self,
         fx: &mut WorldFx,
         request: PlayerDyingContactBurstRequest,
+        environment: crate::world_fx::ParticleEnvironment<'_>,
     ) -> bool {
         let tick = request.retail_tick as i32;
         if self.next_burst_retail_tick >= tick {
@@ -78,6 +81,11 @@ impl PlayerDyingContactRuntime {
             request.source_extent_raw,
             request.sea_level_raw,
             self.player_id,
+            46,
+            crate::world_fx::ParticleBirthContext {
+                environment,
+                retail_tick: request.retail_tick,
+            },
         );
         self.next_burst_retail_tick =
             tick.wrapping_add(i32::from(fx.next_shared_retail_random_u16() >> 11));
@@ -217,7 +225,7 @@ pub(super) struct PlayerDyingPlan {
     sea_level_raw: Option<i16>,
 }
 
-fn known<T>(
+pub(super) fn known<T>(
     value: RetailRuntimeValue<T>,
     name: &'static str,
 ) -> Result<T, PlayerCheckedDamageBlock> {
@@ -241,6 +249,22 @@ fn player_control_style(entity: &Entity) -> bool {
 impl EntityManager {
     pub fn player_dying_contact_runtime(&self) -> Option<PlayerDyingContactRuntime> {
         self.player_dying_contact_runtime
+    }
+
+    /// The current craft's dying constructor (`FUN_00447280`) has run.
+    pub fn player_dying_published(&self) -> bool {
+        // Without the controller the constructor leaves no burst record;
+        // the dying bit is what it published.
+        if self.player_has_no_controller() {
+            return self.player().is_some_and(|player| {
+                player.collision.state_flags_at_0x08.masked(DYING_STATE_BIT)
+                    == RetailRuntimeValue::Known(DYING_STATE_BIT)
+            });
+        }
+        self.player_id.is_some_and(|id| {
+            self.player_dying_contact_runtime
+                .is_some_and(|runtime| runtime.player_id == id)
+        })
     }
 
     pub fn commit_player_dying_contact_runtime(
@@ -338,11 +362,12 @@ impl EntityManager {
     fn commit_player_dying(
         &mut self,
         plan: PlayerDyingPlan,
+        tasks: &mut crate::specialized_actor_task_production::SpecializedActorTaskScheduler,
         fx: &mut WorldFx,
         retail_tick: u32,
         notifications: &mut crate::gameplay_notifications::GameplayNotifications,
         extra_lives: u8,
-        terrain: Option<&v2k_formats::terrain::TerrainGrid>,
+        resources: &crate::resource_cache::ResourceCache,
     ) {
         let entity = &mut self.entities[plan.index];
         // Physical hull death and checked damage converge on the same 10C10
@@ -358,13 +383,39 @@ impl EntityManager {
             .expect("preflight resolved dying model");
         let id = entity.id;
         let position = entity.position_raw();
-        // 447280 in network play first leaves the player's power-ups.
-        if let (Some(_), Some(terrain)) = (self.network_player_hits.as_ref(), terrain) {
-            self.leave_network_power_ups(position, terrain, fx, retail_tick);
+        // 447280 after a failed 443AF0 (0x4C20C0) skips the hold, the burst,
+        // the sound and the controller+208 seed: only the task words follow.
+        if self.player_has_no_controller() {
+            let entity = &mut self.entities[plan.index];
+            entity.actor_tasks.clear_slot(ActorTaskSlot::Tertiary);
+            entity.actor_tasks.clear_slot(ActorTaskSlot::Secondary);
+            entity.actor_tasks.clear_slot(ActorTaskSlot::Primary);
+            return;
         }
-        // 447280: empty cargo release, synchronous 475F0, then controller208
-        // seed. The seed consumes its RNG word even without a later contact.
-        fx.emit_player_wreck_burst_raw(position, plan.source_extent_raw, plan.sea_level_raw, id);
+        let terrain = resources.terrain();
+        // 447280 in network play first leaves the player's power-ups.
+        if self.network_player_hits.is_some() {
+            self.network_death_selection_clear = true;
+            if let Some(terrain) = terrain {
+                self.leave_network_power_ups(position, terrain, fx, retail_tick);
+            }
+        }
+        // 447280: 447590 drops the hold, then the synchronous 475F0, then the
+        // controller208 seed, whose RNG word is drawn even without a later
+        // contact. A craft whose controller drives a possessed body fails
+        // 443AF0 first and drops nothing.
+        if tasks.possession.is_none() {
+            self.drop_player_hold_at_death(tasks, fx, notifications, retail_tick, terrain);
+        }
+        let (extent, sea) = (plan.source_extent_raw, plan.sea_level_raw);
+        fx.emit_player_wreck_burst_raw(
+            position,
+            extent,
+            sea,
+            id,
+            46,
+            crate::world_fx::ParticleBirthContext::current_level(resources, retail_tick),
+        );
         // 447468..447484: after the burst and the authenticated null +6C,
         // submit CA/D9 before the controller+208 RNG seed.
         notifications.queue_player_destroyed(extra_lives, retail_tick as i32);
@@ -390,10 +441,7 @@ impl EntityManager {
         let id = self
             .player_id
             .ok_or(PlayerCheckedDamageBlock::Runtime("player allocation"))?;
-        if self
-            .player_dying_contact_runtime
-            .is_some_and(|runtime| runtime.player_id == id)
-        {
+        if self.player_dying_published() {
             return Ok(false);
         }
         let index = self
@@ -443,11 +491,12 @@ impl EntityManager {
         }
         self.commit_player_dying(
             plan,
+            frame.tasks,
             frame.world_fx,
             frame.retail_tick,
             frame.notifications,
             frame.extra_lives,
-            frame.resources.terrain(),
+            frame.resources,
         );
         Ok(true)
     }
@@ -510,6 +559,9 @@ impl EntityManager {
         let modifier = known(modifier, "damage modifier")?;
         let hold_ball = match modifier {
             None => None,
+            // 4484A0's own 443AF0 fails for a craft the controller left:
+            // no feedback and no walk of the hold, only its hull cue.
+            Some(0x0044_84A0) if self.player_has_no_controller() => None,
             Some(0x0044_84A0) => self
                 .plan_player_hold_walk()?
                 .map(|walk| (walk, request.delivery)),
@@ -625,12 +677,13 @@ impl EntityManager {
     pub(super) fn commit_player_checked_damage(
         &mut self,
         plan: PlayerDamagePlan,
+        tasks: &mut crate::specialized_actor_task_production::SpecializedActorTaskScheduler,
         hull: &mut PlayerHull,
         fx: &mut WorldFx,
         retail_tick: u32,
         notifications: &mut crate::gameplay_notifications::GameplayNotifications,
         extra_lives: u8,
-        terrain: Option<&v2k_formats::terrain::TerrainGrid>,
+        resources: &crate::resource_cache::ResourceCache,
     ) -> PlayerCheckedDamageOutcome {
         match plan {
             PlayerDamagePlan::NotPlayer => PlayerCheckedDamageOutcome::NotPlayer,
@@ -645,7 +698,9 @@ impl EntityManager {
                 modifier_damage,
             } => {
                 // 4484A0's feedback precedes 14E90's dying test.
-                crate::pad_vibration::submit_player_damage(filtered_damage_raw);
+                if !self.player_has_no_controller() {
+                    crate::pad_vibration::submit_player_damage(filtered_damage_raw);
+                }
                 self.hit_hold_ball(hold_ball, fx, notifications, retail_tick);
                 self.damage_modifier_hull_cue(index, modifier_damage, fx, retail_tick);
                 self.entities[index].collision.pre_health_damage_buffer_raw =
@@ -673,10 +728,13 @@ impl EntityManager {
                 source_entity_type_raw,
                 attacker_slot,
             } => {
-                crate::pad_vibration::submit_player_damage(filtered_damage_raw);
+                if !self.player_has_no_controller() {
+                    crate::pad_vibration::submit_player_damage(filtered_damage_raw);
+                }
                 self.hit_hold_ball(hold_ball, fx, notifications, retail_tick);
                 self.damage_modifier_hull_cue(index, modifier_damage, fx, retail_tick);
                 let dying = transition.stage == GenericEntityDamageStage::DeathDispatchRequired;
+                let controller_less = self.player_has_no_controller();
                 let entity = &mut self.entities[index];
                 let health = if dying {
                     0
@@ -704,17 +762,22 @@ impl EntityManager {
                 if let Some(plan) = death {
                     self.commit_player_dying(
                         plan,
+                        tasks,
                         fx,
                         retail_tick,
                         notifications,
                         extra_lives,
-                        terrain,
+                        resources,
                     );
                 }
                 if player_kill_hint {
                     notifications.queue_player_kill(retail_tick as i32);
                 }
-                if let Some(hits) = self.network_player_hits.as_mut() {
+                if let Some(hits) = self
+                    .network_player_hits
+                    .as_mut()
+                    .filter(|_| !controller_less)
+                {
                     hits.push(super::network_body::PlayerHitReport {
                         lethal: dying,
                         attacker_type: source_entity_type_raw,
@@ -847,15 +910,29 @@ impl EntityManager {
         request: PlayerCheckedDamageRequest,
         frame: PlayerCheckedDamageFrame<'_>,
     ) -> PlayerCheckedDamageOutcome {
+        if let Some((controller_craft, mut own)) =
+            self.lend_controller_less_craft(request.target_id, frame.hull)
+        {
+            let outcome = self.apply_player_checked_damage(
+                request,
+                PlayerCheckedDamageFrame {
+                    hull: &mut own,
+                    ..frame
+                },
+            );
+            self.player_id = controller_craft;
+            return outcome;
+        }
         match self.prepare_player_checked_damage(request, frame.hull, None, frame.resources) {
             Ok(plan) => self.commit_player_checked_damage(
                 plan,
+                frame.tasks,
                 frame.hull,
                 frame.world_fx,
                 frame.retail_tick,
                 frame.notifications,
                 frame.extra_lives,
-                frame.resources.terrain(),
+                frame.resources,
             ),
             Err(block) => PlayerCheckedDamageOutcome::Blocked(block),
         }
@@ -868,7 +945,21 @@ impl EntityManager {
         impact: ParticleEntityImpact,
         frame: PlayerCheckedDamageFrame<'_>,
     ) -> PlayerModelSwitchHitOutcome {
+        if let Some((controller_craft, mut own)) =
+            self.lend_controller_less_craft(impact.target_entity_id, frame.hull)
+        {
+            let outcome = self.apply_player_model_switch_particle_hit(
+                impact,
+                PlayerCheckedDamageFrame {
+                    hull: &mut own,
+                    ..frame
+                },
+            );
+            self.player_id = controller_craft;
+            return outcome;
+        }
         let PlayerCheckedDamageFrame {
+            tasks,
             hull,
             resources,
             world_fx: fx,
@@ -1004,12 +1095,13 @@ impl EntityManager {
         }
         let checked = self.commit_player_checked_damage(
             plan,
+            tasks,
             hull,
             fx,
             retail_tick,
             notifications,
             extra_lives,
-            resources.terrain(),
+            resources,
         );
         PlayerModelSwitchHitOutcome::Applied {
             entry,
@@ -1031,6 +1123,7 @@ impl EntityManager {
         frame: PlayerCheckedDamageFrame<'_>,
     ) -> PlayerStaticRouteHitOutcome {
         let PlayerCheckedDamageFrame {
+            tasks,
             hull,
             resources,
             world_fx: fx,
@@ -1137,12 +1230,13 @@ impl EntityManager {
         PlayerStaticRouteHitOutcome::Applied {
             checked: self.commit_player_checked_damage(
                 plan,
+                tasks,
                 hull,
                 fx,
                 retail_tick,
                 notifications,
                 extra_lives,
-                resources.terrain(),
+                resources,
             ),
         }
     }

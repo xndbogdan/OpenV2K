@@ -151,22 +151,67 @@ pub fn begin_type40_standard_death(
     if !matches!((p.class_id, s.variant), (7 | 9, 0 | 1)) || s.death_callback_address.is_some() {
         return Err(B::Graph);
     }
-    let program = audited_behavior_program(18).ok_or(B::Metadata)?;
-    let terminal = c
-        .reselect_audited_type_default(
-            program,
-            program.initial_style_table_index_raw,
-            program.initial_style,
-        )
-        .ok_or(B::Graph)?;
+    let terminal = split_context(c)?;
     let allocation = e.native_type40_runtime.unwrap().allocation;
     let e = manager.entity_mut(id).unwrap();
     e.collision.health_raw = RetailRuntimeValue::Known(0);
     e.collision
         .state_flags_at_0x08
         .overwrite(DYING_STATE_BIT, DYING_STATE_BIT);
-    // Type40 header+90 and+8C are null. AC60 chooses rule1/class18 directly
-    // once dying, so this alternate publication consumes no 425680 RNG word.
+    install_split_terminal(manager, id, terminal, allocation, frame)
+}
+
+fn split_context(c: BehaviorContextRuntime) -> Result<BehaviorContextRuntime, Type40DeathBlock> {
+    use Type40DeathBlock as B;
+    let program = audited_behavior_program(18).ok_or(B::Metadata)?;
+    c.reselect_audited_type_default(
+        program,
+        program.initial_style_table_index_raw,
+        program.initial_style,
+    )
+    .ok_or(B::Graph)
+}
+
+/// `FUN_0040AC60`'s alternate for a Type40 that is already dying: the release
+/// of a possessed one (`FUN_00446D70`), whose `C080` runs inline.
+pub(crate) fn publish_split_dying_alternate(
+    manager: &mut EntityManager,
+    id: u32,
+    frame: Type40Class18Frame<'_>,
+) -> Result<(), Type40DeathBlock> {
+    use Type40DeathBlock as B;
+    if !manager_allocation_authenticates(manager, id) {
+        return Err(B::Allocation);
+    }
+    let entity = manager
+        .iter_all()
+        .find(|entity| entity.id == id)
+        .ok_or(B::Allocation)?;
+    let runtime = entity.native_type40_runtime.ok_or(B::Allocation)?;
+    if runtime.split_terminal.is_some()
+        || entity.collision.state_flags_at_0x08.masked(DYING_STATE_BIT)
+            != RetailRuntimeValue::Known(DYING_STATE_BIT)
+    {
+        return Err(B::Runtime("dying alternate entry"));
+    }
+    let RetailRuntimeValue::Known(Some(context)) = entity.current_behavior_context else {
+        return Err(B::Graph);
+    };
+    let terminal = split_context(context)?;
+    install_split_terminal(manager, id, terminal, runtime.allocation, frame).map(drop)
+}
+
+/// AC60 chooses rule1/class18 directly once dying, so this publication
+/// consumes no 425680 word.
+fn install_split_terminal(
+    manager: &mut EntityManager,
+    id: u32,
+    terminal: BehaviorContextRuntime,
+    allocation: MainBaseAbortActorLease,
+    frame: Type40Class18Frame<'_>,
+) -> Result<LiveActorDeathResult<NativeGroundTerminalPublication>, Type40DeathBlock> {
+    use Type40DeathBlock as B;
+    let e = manager.entity_mut(id).ok_or(B::Allocation)?;
     e.current_behavior_context = RetailRuntimeValue::Known(Some(terminal));
     e.native_type40_runtime.as_mut().unwrap().split_terminal = Some(Type40SplitTerminalState {
         context: terminal,
@@ -231,9 +276,8 @@ impl SplitAndExplodeHost for Type40SplitHost<'_, '_> {
             .radius;
         // C080 Sub-F/H/N/G test chooses 37 because this real type owns H;
         // source WORDburstcount2 and both class bytes37 are distinct from 49.
-        self.frame
-            .world_fx
-            .emit_explode_with_ring_burst_raw(ExplodeWithRingBurstRequest {
+        self.frame.world_fx.emit_explode_with_ring_burst_raw(
+            ExplodeWithRingBurstRequest {
                 position_raw: e.position_raw(),
                 source_extent_raw: extent,
                 sea_level_raw: self
@@ -246,7 +290,12 @@ impl SplitAndExplodeHost for Type40SplitHost<'_, '_> {
                 scatter_count: 2,
                 scatter_classes: [37; 2],
                 suppresses_impact_damage: flags & 0x80000000 != 0,
-            });
+            },
+            crate::world_fx::ParticleBirthContext::current_level(
+                self.frame.resources,
+                self.frame.retail_tick,
+            ),
+        );
         // The source solo network path returns 0. No radial delivery occurs in 440950.
         Ok(0)
     }

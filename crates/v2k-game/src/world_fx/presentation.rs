@@ -7,8 +7,18 @@ const STREAK_DRAW_CALLBACK_VA: u32 = 0x0043_D300;
 const STREAK_SAMPLE_COUNT: usize = 10;
 const BACKWARD_STREAK_DRAW_CALLBACK_VA: u32 = 0x0044_2240;
 const BACKWARD_STREAK_SAMPLE_COUNT: usize = 7;
-/// Attached classes 83/84/86: never D410, only the owner's model.
+/// Attached classes 83/84/86: never D410, only a model on the owner.
 const ATTACHED_MODEL_DRAW_CALLBACK_VA: u32 = 0x0044_2CB0;
+
+/// One `FUN_00442CB0` model: drawn at the particle in its owner's basis, when
+/// the owner is in the detailed set, with dynamic value 1 fading by age.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AttachedParticleModel {
+    pub model_id: usize,
+    pub owner_id: u32,
+    pub position: [f32; 3],
+    pub fade_raw: u16,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DrawRecord {
@@ -20,23 +30,17 @@ enum DrawRecord {
 impl WorldFx {
     /// `FUN_00442CB0`'s first branch, before the draw walk: an attached record
     /// whose owner no longer resolves sets `+0x1D` bit `0x80` for the next
-    /// traversal. Returns whether any record still has a live owner, whose
-    /// model a detailed owner shows (`FUN_00465840`); that model is not
-    /// presented yet.
-    pub fn mark_orphaned_attached_particles(&mut self, owner_live: impl Fn(u32) -> bool) -> bool {
-        let mut attached = false;
+    /// traversal.
+    pub fn mark_orphaned_attached_particles(&mut self, owner_live: impl Fn(u32) -> bool) {
         for particle in self.particles.slots.iter_mut().flatten() {
             if particle_descriptor(particle.source_class).is_some_and(|descriptor| {
                 descriptor.raw_u32(0x30) == ATTACHED_MODEL_DRAW_CALLBACK_VA
             }) {
-                if particle.attached_owner_handle.is_some_and(&owner_live) {
-                    attached = true;
-                } else {
+                if !particle.attached_owner_handle.is_some_and(&owner_live) {
                     particle.pending_destruction = true;
                 }
             }
         }
-        attached
     }
 
     /// Run the retail draw callbacks once and retain their ordered D410
@@ -73,6 +77,7 @@ impl WorldFx {
             .map(|presented| (presented.slot, *presented.particle))
             .collect();
         let mut particles = Vec::with_capacity(candidates.len());
+        let mut attached = Vec::new();
         for (slot, particle) in candidates {
             // DCD0 clears +1D bit 0x10 on every record before its callback;
             // the sprite pass sets it again (`mark_particles_on_screen`).
@@ -84,6 +89,24 @@ impl WorldFx {
                 continue;
             };
             if descriptor.raw_u32(0x30) == ATTACHED_MODEL_DRAW_CALLBACK_VA {
+                // 442CB0 queues its model here, between the sprites around it.
+                if let Some(owner_id) = particle
+                    .attached_owner_handle
+                    .filter(|_| !particle.pending_destruction)
+                {
+                    attached.push((
+                        particles.len(),
+                        AttachedParticleModel {
+                            // The descriptor's +4 word indexes DAT_004FE640.
+                            model_id: usize::from(descriptor.raw_u16(4)),
+                            owner_id,
+                            position: particle.position,
+                            fade_raw: (0xffff
+                                - ((u32::from(particle.retail_age_byte()) * 0xffff) >> 8))
+                                as u16,
+                        },
+                    ));
+                }
                 continue;
             }
             let record = match descriptor.raw_u32(0x30) {
@@ -95,14 +118,13 @@ impl WorldFx {
             // null-frame D410 sets 80 before projection; D300's equivalent
             // write affects only its stack copy, never the live allocation.
             if descriptor.frame_list_va() == 0 {
-                if record == DrawRecord::Live
-                    && particle.source_class != PLAYER_SURFACE_PROBE_PARTICLE_CLASS
+                // 43D43C (and 44230B's first D410 call on the real record)
+                // sets 80; 40120 frees the record at its next visit. Copied
+                // calls set only 80 in their own stack record.
+                if (record == DrawRecord::Live
+                    && particle.source_class != PLAYER_SURFACE_PROBE_PARTICLE_CLASS)
+                    || record == DrawRecord::LiveThenBackwardStackStreak
                 {
-                    self.particles.free(slot);
-                } else if record == DrawRecord::LiveThenBackwardStackStreak {
-                    // 44230B first calls D410 on the real record. D410 sets 80;
-                    // 40120 owns later removal, while copied calls set only 80
-                    //in their own stack record.
                     if let Some(live) = self.particles.slots[slot].as_mut() {
                         live.pending_destruction = true;
                     }
@@ -177,9 +199,7 @@ impl WorldFx {
                         draw_record_address,
                     }),
                     ParticlePreCull::RetainHidden => {}
-                    ParticlePreCull::Delete if record == DrawRecord::Live => {
-                        self.particles.free(slot);
-                    }
+                    // 43D4DC sets 80; 40120 frees the record at its next visit.
                     ParticlePreCull::Delete if live_record => {
                         if let Some(live) = self.particles.slots[slot].as_mut() {
                             live.pending_destruction = true;
@@ -196,6 +216,7 @@ impl WorldFx {
         }
         ParticlePresentationFrame {
             particles,
+            attached,
             viewport,
             far_depth_raw,
         }

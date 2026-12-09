@@ -32,12 +32,15 @@ fn lethal_cure_commits_the_native_constructor_effects_before_returning() {
             resources.global_model(67).unwrap().radius >> 1,
             None,
             7,
+            46,
+            crate::world_fx::ParticleBirthContext::DRY,
         );
         expected_notifications.queue_player_destroyed(extra_lives, 100);
         let next_burst = 100 + i32::from(expected_fx.next_shared_retail_random_u16() >> 13);
         let result = manager.apply_player_model_switch_particle_hit(
             impact(EntityHitEntry::Cured),
             PlayerCheckedDamageFrame {
+                tasks: &mut Default::default(),
                 hull: &mut hull,
                 resources: &resources,
                 world_fx: &mut fx,
@@ -84,6 +87,7 @@ fn lethal_cure_commits_the_native_constructor_effects_before_returning() {
         );
         assert!(!manager
             .begin_player_dying(PlayerCheckedDamageFrame {
+                tasks: &mut Default::default(),
                 hull: &mut hull,
                 resources: &resources,
                 world_fx: &mut fx,
@@ -115,16 +119,24 @@ fn contact_burst_uses_strict_signed_latch_and_reseeds_after_the_shared_burst() {
         sea_level_raw: None,
         retail_tick: 100,
     };
-    assert!(!runtime.emit_if_due(&mut fx, request));
+    assert!(!runtime.emit_if_due(&mut fx, request, crate::world_fx::ParticleEnvironment::Dry));
     assert_eq!(fx.particle_count(), 0);
     assert!(runtime.emit_if_due(
         &mut fx,
         PlayerDyingContactBurstRequest {
             retail_tick: 101,
             ..request
-        }
+        },
+        crate::world_fx::ParticleEnvironment::Dry
     ));
-    expected.emit_player_wreck_burst_raw(request.position_raw, request.source_extent_raw, None, 7);
+    expected.emit_player_wreck_burst_raw(
+        request.position_raw,
+        request.source_extent_raw,
+        None,
+        7,
+        46,
+        crate::world_fx::ParticleBirthContext::DRY,
+    );
     let next = 101 + i32::from(expected.next_shared_retail_random_u16() >> 11);
     assert_eq!(runtime.next_burst_tick(), next);
     assert_eq!(
@@ -140,7 +152,8 @@ fn contact_burst_uses_strict_signed_latch_and_reseeds_after_the_shared_burst() {
         PlayerDyingContactBurstRequest {
             retail_tick: next as u32,
             ..request
-        }
+        },
+        crate::world_fx::ParticleEnvironment::Dry
     ));
     assert_eq!(
         fx.next_shared_retail_random_u16(),
@@ -156,7 +169,8 @@ fn contact_burst_uses_strict_signed_latch_and_reseeds_after_the_shared_burst() {
         PlayerDyingContactBurstRequest {
             retail_tick: 0,
             ..request
-        }
+        },
+        crate::world_fx::ParticleEnvironment::Dry
     ));
 }
 
@@ -177,6 +191,7 @@ fn pending_replacement_or_unowned_death_allocation_blocks_before_the_prefix() {
         let result = manager.apply_player_model_switch_particle_hit(
             impact(EntityHitEntry::Cured),
             PlayerCheckedDamageFrame {
+                tasks: &mut Default::default(),
                 hull: &mut hull,
                 resources: &resources,
                 world_fx: &mut fx,
@@ -207,6 +222,7 @@ fn pending_replacement_or_unowned_death_allocation_blocks_before_the_prefix() {
     let result = manager.apply_player_model_switch_particle_hit(
         impact(EntityHitEntry::Cured),
         PlayerCheckedDamageFrame {
+            tasks: &mut Default::default(),
             hull: &mut hull,
             resources: &crate::resource_cache::ResourceCache::new(Vec::new()),
             world_fx: &mut fx,
@@ -247,6 +263,7 @@ fn direct_lethal_feedback_uses_the_delivered_source_word_after_native_death() {
             manager.apply_player_checked_damage(
                 request,
                 PlayerCheckedDamageFrame {
+                    tasks: &mut Default::default(),
                     hull: &mut hull,
                     resources: &resources,
                     world_fx: &mut fx,
@@ -287,6 +304,7 @@ fn unchecked_radial_entry_filters_without_the_checked_admission_or_zero_feedback
         manager.apply_player_checked_damage(
             request,
             PlayerCheckedDamageFrame {
+                tasks: &mut Default::default(),
                 hull: &mut hull,
                 resources: &resources,
                 world_fx: &mut fx,
@@ -314,6 +332,7 @@ fn unchecked_radial_entry_filters_without_the_checked_admission_or_zero_feedback
                 ..request
             },
             PlayerCheckedDamageFrame {
+                tasks: &mut Default::default(),
                 hull: &mut hull,
                 resources: &resources,
                 world_fx: &mut fx,
@@ -332,11 +351,13 @@ fn physical_begin_publishes_dying_state_and_its_death_cue_once() {
     let (mut manager, mut hull, mut fx, resources) =
         fixture(40_000, 200, ACTIVE_MODEL_SLOT_HIGH_STATE_BIT);
     manager.player_mut().unwrap().collision.death_sound_id = RetailRuntimeValue::Known(Some(101));
+    manager.set_network_player_hits(true);
     hull.health_raw = 0;
     hull.dying = true;
     let mut notifications = GameplayNotifications::new();
     assert!(manager
         .begin_player_dying(PlayerCheckedDamageFrame {
+            tasks: &mut Default::default(),
             hull: &mut hull,
             resources: &resources,
             world_fx: &mut fx,
@@ -364,6 +385,7 @@ fn physical_begin_publishes_dying_state_and_its_death_cue_once() {
     );
     assert!(!manager
         .begin_player_dying(PlayerCheckedDamageFrame {
+            tasks: &mut Default::default(),
             hull: &mut hull,
             resources: &resources,
             world_fx: &mut fx,
@@ -373,6 +395,9 @@ fn physical_begin_publishes_dying_state_and_its_death_cue_once() {
         })
         .unwrap());
     assert!(fx.take_positional_sounds().is_empty());
+    // A death with no peer hit still clears the weapon selection, once.
+    assert!(manager.take_network_death_selection_clear());
+    assert!(!manager.take_network_death_selection_clear());
     manager.remove_live_entity_ids(&[7]);
     assert_eq!(manager.player_dying_contact_runtime(), None);
 }
@@ -523,7 +548,7 @@ fn local_controlled_constructor_publishes_class24_for_native_and_fresh_entries()
         metadata[46] = authored.clone();
         let mut manager =
             EntityManager::from_entities_with_type_metadata_for_test(Vec::new(), metadata, fresh);
-        manager.append_persistent_player(Some(&authored), [0.0; 3], 0.0, None);
+        manager.append_persistent_player(Some(&authored), [0.0; 3], 0.0, None, None);
         let player = manager.player().expect("controlled allocation");
         let RetailRuntimeValue::Known(Some(context)) = player.current_behavior_context else {
             panic!("successful local controller must publish its selected context");
@@ -558,7 +583,7 @@ fn local_controlled_constructor_does_not_publish_from_missing_or_foreign_metadat
             vec![EntityTypeRuntimeMetadata::default(); 47],
             false,
         );
-        manager.append_persistent_player(Some(&metadata), [0.0; 3], 0.0, None);
+        manager.append_persistent_player(Some(&metadata), [0.0; 3], 0.0, None, None);
         assert!(
             !matches!(manager.player().unwrap().current_behavior_context,
             RetailRuntimeValue::Known(Some(context))
@@ -597,6 +622,7 @@ fn infection_then_cure_switches_the_live_model_impulse_hull_and_shared_rng() {
         let outcome = manager.apply_player_model_switch_particle_hit(
             hit,
             PlayerCheckedDamageFrame {
+                tasks: &mut Default::default(),
                 hull: &mut hull,
                 resources: &resources,
                 world_fx: &mut fx,
@@ -644,6 +670,7 @@ fn dying_cure_plays_its_cue_and_consumes_shield_without_restarting_health() {
     let cure = manager.apply_player_model_switch_particle_hit(
         impact(EntityHitEntry::Cured),
         PlayerCheckedDamageFrame {
+            tasks: &mut Default::default(),
             hull: &mut hull,
             resources: &resources,
             world_fx: &mut fx,
@@ -673,6 +700,7 @@ fn dying_cure_plays_its_cue_and_consumes_shield_without_restarting_health() {
     let infection = manager.apply_player_model_switch_particle_hit(
         impact(EntityHitEntry::Infected),
         PlayerCheckedDamageFrame {
+            tasks: &mut Default::default(),
             hull: &mut hull,
             resources: &resources,
             world_fx: &mut fx,
@@ -703,6 +731,7 @@ fn ineligible_checked_tail_still_runs_cure_prefix_without_stamping() {
     let outcome = manager.apply_player_model_switch_particle_hit(
         impact(EntityHitEntry::Cured),
         PlayerCheckedDamageFrame {
+            tasks: &mut Default::default(),
             hull: &mut hull,
             resources: &resources,
             world_fx: &mut fx,
@@ -740,6 +769,7 @@ fn filtered_zero_keeps_model_prefix_and_impulse_without_primary_presentation() {
     let outcome = manager.apply_player_model_switch_particle_hit(
         impact(EntityHitEntry::Cured),
         PlayerCheckedDamageFrame {
+            tasks: &mut Default::default(),
             hull: &mut hull,
             resources: &resources,
             world_fx: &mut fx,
@@ -788,6 +818,7 @@ fn unresolved_style_or_controller_links_block_before_prefix_sound_and_rng() {
         let outcome = manager.apply_player_model_switch_particle_hit(
             impact(EntityHitEntry::Cured),
             PlayerCheckedDamageFrame {
+                tasks: &mut Default::default(),
                 hull: &mut hull,
                 resources: &resources,
                 world_fx: &mut fx,
@@ -831,6 +862,7 @@ fn lethal_preflight_authenticates_the_prospective_dying_slot() {
         let outcome = manager.apply_player_model_switch_particle_hit(
             impact(entry),
             PlayerCheckedDamageFrame {
+                tasks: &mut Default::default(),
                 hull: &mut hull,
                 resources: &resources,
                 world_fx: &mut fx,
@@ -869,6 +901,7 @@ fn lethal_model_switch_keeps_the_post_prefix_infection_selector() {
         let outcome = manager.apply_player_model_switch_particle_hit(
             impact(entry),
             PlayerCheckedDamageFrame {
+                tasks: &mut Default::default(),
                 hull: &mut hull,
                 resources: &resources,
                 world_fx: &mut fx,
@@ -912,6 +945,7 @@ fn direct_scaled_checked_entry_retains_provenance_ratio_and_stamp() {
             ratio_denominator: 4,
         },
         PlayerCheckedDamageFrame {
+            tasks: &mut Default::default(),
             hull: &mut hull,
             resources: &resources,
             world_fx: &mut fx,
@@ -953,6 +987,7 @@ fn direct_checked_zero_feedback_remains_a_named_boundary() {
         manager.apply_player_checked_damage(
             request,
             PlayerCheckedDamageFrame {
+                tasks: &mut Default::default(),
                 hull: &mut hull,
                 resources: &resources,
                 world_fx: &mut fx,
@@ -970,6 +1005,7 @@ fn direct_checked_zero_feedback_remains_a_named_boundary() {
                 ..request
             },
             PlayerCheckedDamageFrame {
+                tasks: &mut Default::default(),
                 hull: &mut hull,
                 resources: &resources,
                 world_fx: &mut fx,
@@ -998,6 +1034,7 @@ fn suppression_and_foreign_targets_never_run_the_player_prefix() {
                 ..hit
             },
             PlayerCheckedDamageFrame {
+                tasks: &mut Default::default(),
                 hull: &mut hull,
                 resources: &resources,
                 world_fx: &mut fx,
@@ -1015,6 +1052,7 @@ fn suppression_and_foreign_targets_never_run_the_player_prefix() {
                 ..hit
             },
             PlayerCheckedDamageFrame {
+                tasks: &mut Default::default(),
                 hull: &mut hull,
                 resources: &resources,
                 world_fx: &mut fx,
@@ -1061,7 +1099,11 @@ fn authored_class6_traversal_reaches_the_playing_player_cure_bridge() {
         center_world: [0.0; 3],
         radius_raw: session.cache.global_model(41).unwrap().collision_radius_raw,
         model_id: 41,
-        orientation_world_from_model: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        body_basis: crate::common_mover::type9_attitude::Type9BodyBasis {
+            lateral: [i32::MAX, 0, 0],
+            up: [0, i32::MAX, 0],
+            forward: [0, 0, i32::MAX],
+        },
         anim_vars: crate::player::PlayerCraft::new().anim_vars(),
         state_flags_at_0x08: Some(
             CHECKED_DAMAGE_ENABLED_STATE_BIT | ACTIVE_MODEL_SLOT_HIGH_STATE_BIT,
@@ -1088,6 +1130,7 @@ fn authored_class6_traversal_reaches_the_playing_player_cure_bridge() {
     let mut static_damage = crate::static_damage::StaticDamageScheduler::new();
     let mut applied = Vec::new();
     let mut host = PlayingParticleHost {
+        retail_tick: 0,
         cache: &mut session.cache,
         static_damage: &mut static_damage,
         owner_motions: Vec::new(),
@@ -1108,6 +1151,7 @@ fn authored_class6_traversal_reaches_the_playing_player_cure_bridge() {
             applied.push(manager.apply_player_model_switch_particle_hit(
                 impact,
                 PlayerCheckedDamageFrame {
+                    tasks: &mut Default::default(),
                     hull: &mut hull,
                     resources: cache,
                     world_fx: fx,
@@ -1215,6 +1259,7 @@ fn static_route_hit_cues_strikes_eightfold_and_damages_the_player() {
     let outcome = manager.apply_player_static_route_particle_hit(
         hit,
         PlayerCheckedDamageFrame {
+            tasks: &mut Default::default(),
             hull: &mut hull,
             resources: &resources,
             world_fx: &mut fx,
@@ -1271,6 +1316,7 @@ fn damage_modifier_closes_with_the_low_hull_cue() {
                 ratio_denominator: 0,
             },
             PlayerCheckedDamageFrame {
+                tasks: &mut Default::default(),
                 hull: &mut hull,
                 resources: &resources,
                 world_fx: &mut fx,
@@ -1283,8 +1329,11 @@ fn damage_modifier_closes_with_the_low_hull_cue() {
             outcome,
             PlayerCheckedDamageOutcome::Applied { dying: false, .. }
         ));
+        let cues = fx.take_centered_sounds();
         assert_eq!(
-            fx.take_centered_sounds(),
+            cues.iter()
+                .map(|&(_, id, gain)| (id, gain))
+                .collect::<Vec<_>>(),
             if cued {
                 vec![(
                     crate::world_fx::HULL_LOW_SOUND_ID,
@@ -1308,6 +1357,7 @@ fn a_no_packet_infect_switches_the_model_without_damage() {
     let result = manager.apply_player_model_switch_particle_hit(
         ParticleEntityImpact::no_packet_hit(7, true, [0; 3], velocity),
         PlayerCheckedDamageFrame {
+            tasks: &mut Default::default(),
             hull: &mut hull,
             resources: &resources,
             world_fx: &mut fx,

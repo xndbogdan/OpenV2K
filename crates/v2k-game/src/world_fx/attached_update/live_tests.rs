@@ -152,12 +152,15 @@ impl ParticleTraversalHost for LiveHost<'_> {
 
 fn parent(fx: &mut WorldFx, id: u32, class: u8, age: u8) -> usize {
     let slot = fx
-        .emit_attached_static_particle_raw(AttachedStaticEmission {
-            target_handle: id,
-            position_world: [0.0, 20.0, 0.0],
-            offset_raw: [0; 3],
-            particle_class: class,
-        })
+        .emit_attached_static_particle_raw(
+            AttachedStaticEmission {
+                target_handle: id,
+                position_world: [0.0, 20.0, 0.0],
+                offset_raw: [0; 3],
+                particle_class: class,
+            },
+            crate::world_fx::ParticleBirthContext::DRY,
+        )
         .unwrap()
         .slot;
     fx.particles.slots[slot].as_mut().unwrap().age_ticks = f32::from(age);

@@ -24,7 +24,7 @@ use crate::{
         HostType60Allocator, Type60Allocator, Type60ConstructionOutcome, Type60ConstructionRequest,
     },
     type60_exploding_ring_production::Type60ExplodingRingProductionOwner,
-    world_fx::{ExplodeWithRingBurstRequest, WorldFx},
+    world_fx::{ExplodeWithRingBurstRequest, ParticleBirthContext, WorldFx},
 };
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -560,8 +560,13 @@ fn state_bits(entity: &Entity, mask: u32) -> Result<u32, Class49DeathBlock> {
     }
 }
 
-/// 416F90 resolves +60, falling back to the source for a null/dangling handle.
+/// 416F90 resolves +60 only for a body whose capability word +64 has bit
+/// 0x40, falling back to the source for a null/dangling handle; any other
+/// body owns its own death (its scatter then spares it under owner grace).
 fn logical_owner(manager: &EntityManager, entity: &Entity) -> Result<(u32, u8), Class49DeathBlock> {
+    if entity.capability_flags & 0x40 == 0 {
+        return Ok((entity.id, entity.entity_type as u8));
+    }
     let owner = match entity.collision.recent_relation_id_at_0x60 {
         RetailRuntimeValue::Unresolved => {
             return Err(Class49DeathBlock::Runtime("logical owner relation"));
@@ -590,6 +595,10 @@ enum Entry {
     /// AC60's dying 25660 -> C6B0 after that prefix: D040's C690, then
     /// DB80's reread +BC. The second follows the first's finished 10B70.
     Reinstall,
+    /// A possessed body's death: its 10C10 already wrote, and the craft's
+    /// release installs the alternate under no style cleanup (the Player
+    /// Control style's +2C is null).
+    Possessed,
 }
 
 /// Everything the commits need, closed before the first write.
@@ -694,11 +703,16 @@ fn prepare(
             }
             Some(_) => return Err(Block::TerminalReceipt),
         }
+    } else if entry == Entry::Possessed {
+        if state != DYING_STATE_BIT || terminal_is_pending(entity) {
+            return Err(Block::Runtime("possessed death outside 10C10"));
+        }
     } else if terminal_is_pending(entity) || state != 0 {
         return Ok(None);
     }
     let profile = source_profile(entity).ok_or(Block::Metadata)?;
-    if entry != Entry::Direct && !matches!(profile, NativeExplosionSourceProfile::Type16Carrier(_))
+    if matches!(entry, Entry::CarryingPrefix | Entry::Reinstall)
+        && !matches!(profile, NativeExplosionSourceProfile::Type16Carrier(_))
     {
         return Err(Block::Runtime("carrying class63 profile"));
     }
@@ -732,8 +746,8 @@ fn prepare(
             .ok_or(Block::Metadata)?,
         metadata.capability_flags,
     );
-    // 10C10 stopped +8C before a reinstall.
-    let sound_attachment = if entry == Entry::Reinstall {
+    // 10C10 stopped +8C before a reinstall or a possessed body's release.
+    let sound_attachment = if matches!(entry, Entry::Reinstall | Entry::Possessed) {
         RetailRuntimeValue::Known(None)
     } else {
         metadata.constructor_sound_attachment_id
@@ -753,7 +767,8 @@ fn prepare(
         }
         _ => {}
     }
-    if profile == NativeExplosionSourceProfile::Intro2Type13 {
+    // A released possessed body holds Player Control's tasks, not its own.
+    if profile == NativeExplosionSourceProfile::Intro2Type13 && !matches!(entry, Entry::Possessed) {
         crate::intro2_type13_live::Intro2Type13SchedulerOwner::adopt_published(entity)
             .map_err(|_| Block::Graph)?;
         if ActorTaskSlot::IN_RETAIL_TICK_ORDER
@@ -918,18 +933,21 @@ fn install(
     let (scatter_count, scatter_classes) = prepared.scatter;
     // 440950's solo network step is a no-op; its independent surface/sound
     // suffix follows the type's BAF0 scatter branch.
-    fx.emit_explode_with_ring_burst_raw(ExplodeWithRingBurstRequest {
-        position_raw: receipt.position_raw,
-        source_extent_raw: prepared.extent,
-        sea_level_raw: resources
-            .level_terrain()
-            .map(|terrain| terrain.sea_level_raw()),
-        logical_owner_entity_id: prepared.owner_id,
-        logical_owner_entity_type: prepared.owner_type,
-        scatter_count,
-        scatter_classes,
-        suppresses_impact_damage: prepared.flags & 0x8000_0000 != 0,
-    });
+    fx.emit_explode_with_ring_burst_raw(
+        ExplodeWithRingBurstRequest {
+            position_raw: receipt.position_raw,
+            source_extent_raw: prepared.extent,
+            sea_level_raw: resources
+                .level_terrain()
+                .map(|terrain| terrain.sea_level_raw()),
+            logical_owner_entity_id: prepared.owner_id,
+            logical_owner_entity_type: prepared.owner_type,
+            scatter_count,
+            scatter_classes,
+            suppresses_impact_damage: prepared.flags & 0x8000_0000 != 0,
+        },
+        ParticleBirthContext::current_level(resources, retail_tick),
+    );
     receipt
 }
 
@@ -948,14 +966,36 @@ pub fn begin_class49_standard_death(
         return Ok(None);
     };
     commit_prefix(manager, id, &prepared, fx);
-    Ok(Some(install(
-        manager,
-        id,
-        prepared,
-        resources,
-        fx,
-        retail_tick,
-    )))
+    let receipt = install(manager, id, prepared, resources, fx, retail_tick);
+    campaign_loss_epilogue(manager, id);
+    Ok(Some(receipt))
+}
+
+/// A possessed body's alternate install, after its own 10C10 writes.
+pub(crate) fn begin_possessed_class49_death(
+    manager: &mut EntityManager,
+    id: u32,
+    resources: &ResourceCache,
+    fx: &mut WorldFx,
+    retail_tick: u32,
+) -> Result<Class49TerminalReceipt, Class49DeathBlock> {
+    let prepared = prepare(manager, id, resources, Entry::Possessed)?
+        .ok_or(Class49DeathBlock::Runtime("possessed death"))?;
+    let receipt = install(manager, id, prepared, resources, fx, retail_tick);
+    campaign_loss_epilogue(manager, id);
+    Ok(receipt)
+}
+
+fn campaign_loss_epilogue(manager: &mut EntityManager, id: u32) {
+    // 10C10's epilogue (0x410CDE): a dying body with capability bit 0x20
+    // reaches FUN_00456DB0, which only raises the campaign loss flag.
+    if manager
+        .iter_all()
+        .find(|entity| entity.id == id)
+        .is_some_and(|entity| entity.capability_flags & 0x20 != 0)
+    {
+        manager.request_campaign_loss();
+    }
 }
 
 /// 10C10's prefix for a class63 carrier holding a carrying style. Every

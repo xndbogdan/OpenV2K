@@ -407,7 +407,11 @@ fn run_frame(
         if state & 0x1000 != 0 && manager.native_gate_self_relation(id) != Some(id) {
             return Err(Class0ActorError::Runtime("gate self relation"));
         }
-    } else if state & 0x1000 != 0 && !resolve_relation_prefix(manager, id)? {
+    } else if state & 0x1000 != 0
+        && !manager
+            .resolve_carried_relation(id)
+            .map_err(Class0ActorError::Runtime)?
+    {
         // FUN_004180F0 at the body's own X and Z. The callback gate was read
         // at entry; a carried body's is off.
         if callback_enabled {
@@ -515,6 +519,7 @@ fn die_when_moved_death(
         extent,
         MainBaseType54NetworkSession::SoloNetworkingDisabled,
         frame.world_fx,
+        crate::world_fx::ParticleBirthContext::current_level(frame.resources, frame.retail_tick),
     );
     manager.set_native_class0_pending_prefix(id, true);
     let advance = advance.map_err(|_| Class0ActorError::Runtime("Die When Moved death"))?;
@@ -599,34 +604,6 @@ fn megablast_visit(
             Ok(true)
         }
     }
-}
-
-/// 12DA0's relation prelude; `Ok(false)` when the parent is gone, which
-/// retail answers with `FUN_004180F0`.
-fn resolve_relation_prefix(manager: &mut EntityManager, id: u32) -> Result<bool, Class0ActorError> {
-    let entity = manager
-        .iter_all()
-        .find(|entity| entity.id == id)
-        .ok_or(Class0ActorError::Allocation)?;
-    let parent_id = entity
-        .attached_to
-        .ok_or(Class0ActorError::Runtime("missing relation handle"))?;
-    let Some(parent) = manager.iter_all().find(|entity| entity.id == parent_id) else {
-        return Ok(false);
-    };
-    if bits(parent, REMOTE_OWNED_STATE_BIT)? != 0 {
-        let position = parent.position_raw();
-        let entity = manager.entity_mut(id).ok_or(Class0ActorError::Allocation)?;
-        entity.set_position_raw(position);
-        entity.collision.state_flags_at_0x08.overwrite(0x20, 0x20);
-        return Ok(true);
-    }
-    if !matches!(&parent.sub_j_attachment_runtime, RetailRuntimeValue::Known(Some(sub_j))
-        if sub_j.ordered_entity_ids().contains(&id))
-    {
-        return Err(Class0ActorError::Runtime("missing-member relation release"));
-    }
-    Ok(true)
 }
 
 fn run_callback(
@@ -885,8 +862,7 @@ fn run_callback(
             // 06390 ignores the coarse argument: every callback draws twice.
             // FUN_00448720 copies the player's position through the controller.
             let player = manager
-                .player()
-                .map(|player| player.position_raw())
+                .controller_body_position_raw()
                 .ok_or(Class0ActorError::Runtime("flare origin player"))?;
             let terrain = frame
                 .resources

@@ -33,6 +33,10 @@ pub(crate) fn effective_flags<P: NativeGroundActorProfile>(
     if context.active_style().style_address() == 0x4c8230 {
         return Ok(P::DEFAULT_FLAGS | 0x4027);
     }
+    // Search's carrying 4C7AE0 sets 80 and clears 2.
+    if context.active_style().style_address() == 0x4c7ae0 {
+        return Ok((P::DEFAULT_FLAGS | 0x80) & !2);
+    }
     if !carrying
         && !matches!(
             context.active_style().style_address(),

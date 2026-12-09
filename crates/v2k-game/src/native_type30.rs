@@ -161,7 +161,8 @@ impl Type30Row {
 pub struct Type30Runtime {
     pub(crate) row: Type30Row,
     pub(crate) allocation: MainBaseAbortActorLease,
-    pub(crate) spawn_index: usize,
+    /// None for a zeroed (Hive) birth record.
+    pub(crate) spawn_index: Option<usize>,
     pub(crate) anchor_raw: [i16; 3],
     pub(crate) sub_d_runtime: Type9SubDRuntime,
     pub(crate) sub_d_owner: Type9SubDFrameOwner,
@@ -176,7 +177,7 @@ impl Type30Runtime {
     pub const fn allocation(&self) -> MainBaseAbortActorLease {
         self.allocation
     }
-    pub const fn spawn_index(&self) -> usize {
+    pub const fn spawn_index(&self) -> Option<usize> {
         self.spawn_index
     }
     pub const fn anchor_raw(&self) -> [i16; 3] {
@@ -332,7 +333,7 @@ pub(crate) fn allocation_authenticates(entity: &Entity) -> bool {
             entity.active
                 && entity.entity_type == runtime.row.entity_type()
                 && entity.id == runtime.allocation.entity_id
-                && entity.authored_spawn_index == Some(runtime.spawn_index)
+                && entity.authored_spawn_index == runtime.spawn_index
                 && entity.model_slots == [Some(runtime.row.model()); 4]
                 && entity.capability_flags == 8
         })

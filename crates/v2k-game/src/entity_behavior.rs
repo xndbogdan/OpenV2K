@@ -402,6 +402,33 @@ impl BehaviorContextRuntime {
         })
     }
 
+    /// `FUN_00447970` -> `FUN_0040C6B0`: Player Control's second style (flight,
+    /// `0x4CD988`) on the same context.
+    pub fn player_control_flying(self) -> Option<Self> {
+        Self::named_audited(
+            behavior_program(24)?,
+            1,
+            self.choice_list_source,
+            self.target_handle_at_0x08,
+            self.auxiliary_word_at_0x0c,
+            *audited_behavior_style(24, 1)?,
+        )
+    }
+
+    /// `FUN_004479F0`: the flight style's way back to the Hovering style, on
+    /// the same context.
+    pub fn player_control_hovering(self) -> Option<Self> {
+        let program = behavior_program(24)?;
+        Self::named_audited(
+            program,
+            program.initial_style_table_index_raw,
+            self.choice_list_source,
+            self.target_handle_at_0x08,
+            self.auxiliary_word_at_0x0c,
+            program.initial_style,
+        )
+    }
+
     /// `FUN_0040ABE0` with a request's list: as
     /// [`Self::from_fresh_weighted_selection`], with that list as the source.
     pub(crate) fn from_fresh_weighted_selection_from(
@@ -1315,6 +1342,16 @@ pub static AUDITED_NON_INITIAL_BEHAVIOR_STYLES: &[BehaviorStyle] = &[
         release_callback_address: None,
         pair_contact_callback_address: Some(0x0040_CF00),
         impact_callback_address: Some(0x0040_C690),
+        death_callback_address: None,
+    },
+    // Player Control's flight style: the same pair hook, no callbacks.
+    BehaviorStyle {
+        class_id: 24,
+        variant: 1,
+        frame_address: 0x004C_D988,
+        release_callback_address: None,
+        pair_contact_callback_address: Some(0x0044_7D70),
+        impact_callback_address: None,
         death_callback_address: None,
     },
     BehaviorStyle {

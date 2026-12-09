@@ -131,7 +131,9 @@ fn both_flyers_acquire_fire_and_drain_their_authored_projectiles() {
         let mut total_shots = 0;
         let mut emitter_sounds = 0;
         let mut same_pass_aim_seen = false;
-        for tick_index in 0..300 {
+        // A shot needs the 1-in-30 cadence word on a pass whose post-chase aim
+        // error is inside the threshold; 06070's Sub-G words put spawn 44's first at 342.
+        for tick_index in 0..600 {
             let source = manager.entity_mut(source_id).unwrap();
             let position = source.position_raw();
             let RetailRuntimeValue::Known(basis) = source.physical_body_basis_q31() else {

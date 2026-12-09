@@ -24,6 +24,8 @@ pub(super) struct MoverFrame<'a> {
     pub elapsed_micros: u32,
     pub global_elapsed_micros: u32,
     pub retail_tick: u32,
+    /// `DAT_004FECE4`, the world descriptor's `+84` wave flag.
+    pub waves_enabled: bool,
 }
 
 pub(super) fn run(
@@ -72,6 +74,7 @@ pub(super) fn run(
             self_mass_raw: entity.mass_raw,
             attached_cargo_mass: 0,
             capability_flags: frame.metadata.capability_flags,
+            waves_enabled: frame.waves_enabled,
             retail_tick: frame.retail_tick,
             elapsed_micros: frame.elapsed_micros,
             global_elapsed_micros: frame.global_elapsed_micros,

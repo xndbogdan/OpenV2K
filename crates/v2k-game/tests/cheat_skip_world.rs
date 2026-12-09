@@ -134,16 +134,17 @@ fn skip_to_world_keeps_the_players_pose_into_the_chosen_world() {
         .iter()
         .position(|(state, level)| state == "playing" && *level == 14)
         .unwrap();
-    // The skip leaves after one more tick; the exit leg and the map hold the
-    // world, so the destination's first frame has the pose the source left
-    // with.
-    assert_eq!(pose(players[arrival - 1]), pose(players[arrival]));
     // One tick ran between the pause menu closing and the map.
     let resumed = states
         .iter()
         .rposition(|(state, level)| state == "paused" && *level == 13)
         .unwrap()
         + 1;
+    // That tick moves the source craft, but its frame draws no HUD, so the
+    // controller's copy (FUN_004292B0's FUN_00443440) keeps the pose drawn
+    // before the pause: the destination's first frame has that one.
+    assert_eq!(pose(players[resumed - 1]), pose(players[arrival]));
+    assert_ne!(pose(players[arrival - 1]), pose(players[arrival]));
     let ticks: Vec<u64> = lines
         .iter()
         .filter(|line| line["ev"] == "frame")

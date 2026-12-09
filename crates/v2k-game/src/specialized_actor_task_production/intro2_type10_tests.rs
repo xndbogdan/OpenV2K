@@ -379,6 +379,7 @@ fn native_type10_late_radial_buffer_failure_parks_impulse_for_scheduler_hit_and_
             &session.cache,
             &mut fx,
             &mut scheduler,
+            &mut Default::default(),
             ParticleEntityImpact {
                 no_packet: false,
                 source_particle_class: 16,

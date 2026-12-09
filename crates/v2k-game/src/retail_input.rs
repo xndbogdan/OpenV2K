@@ -45,25 +45,98 @@ fn device_axis(biased: i32, sensitivity: u8) -> i32 {
         as i32
 }
 
-/// Turn or pitch words per device-scaled mickey. The slot-1 binding scales
-/// each mouse axis by `-400` and Q31 one half; the reader adds `previous -
-/// current` of X to the turn channel and `current - previous` of Y to the
-/// pitch channel.
-pub const MOUSE_AXIS_GAIN: i32 = 200;
+/// The slot-1 binding's scale for the mouse X and Y axes (`0x004C2DE0`):
+/// `-400` at a Q31 gain of one half, so each axis row holds `-200` words per
+/// device-scaled mickey of its running total.
+const MOUSE_BINDING_SCALE: i32 = -400;
 
-/// Turn-channel term for one reader call's mouse X motion in mickeys. The
-/// reader works on 16-bit words, so very fast motion wraps instead of
-/// saturating.
-// shortcut: retail scales each DirectInput sample, the port the frame's total; per-sample rounding differs by a step at most.
-pub fn mouse_turn_raw(dx_mickeys: i32, sensitivity: u8) -> i16 {
-    device_axis(dx_mickeys, sensitivity).wrapping_mul(MOUSE_AXIS_GAIN) as i16
+/// One mouse axis as retail keeps it. `FUN_004AC430` adds every DirectInput
+/// sample's movement to a running total (`004FC628`, never reset) and calls
+/// the device callback. While the craft's binding set is the active one the
+/// callback scales the whole total (`FUN_004721F0`: device axis, then the
+/// binding row) and stores the result in the controller's value record; in a
+/// pause, the map or a menu it leaves the record alone. The reader takes the
+/// change of that record since its previous call, as a 16-bit word. Scaling
+/// the total, not each frame's movement, carries a fractional mickey from one
+/// frame to the next, and movement made while the craft's set was inactive
+/// arrives with the next sample after it. A controller's record and the
+/// reader's last-seen value both start at zero (`FUN_00442ED0` zeroes the
+/// controller, `FUN_00471540` its records), whatever the total is by then.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct MouseAxis {
+    total: i32,
+    value: i32,
+    seen: i32,
 }
 
-/// Pitch-channel term for one reader call's mouse Y motion in mickeys
-/// (positive towards the player). Pulling the mouse back elevates the Hover
-/// gun and lifts the VTOL nose; pushing it forward does the opposite.
-pub fn mouse_pitch_raw(dy_mickeys: i32, sensitivity: u8) -> i16 {
-    device_axis(dy_mickeys, sensitivity).wrapping_mul(-MOUSE_AXIS_GAIN) as i16
+impl MouseAxis {
+    fn accumulate(&mut self, movement: i32) {
+        self.total = self.total.wrapping_add(movement);
+    }
+
+    fn deliver(&mut self, sensitivity: u8) {
+        self.value = device_axis(self.total, sensitivity).wrapping_mul(MOUSE_BINDING_SCALE) >> 1;
+    }
+
+    /// The record's change since the previous read, as a word.
+    fn change(&mut self) -> i16 {
+        let change = self.value.wrapping_sub(self.seen) as i16;
+        self.seen = self.value;
+        change
+    }
+}
+
+/// The mouse as the craft reader (`FUN_004445E0`) sees it: feed it every
+/// motion event as it arrives, in any game state, tell it when the craft's
+/// binding set receives them, and read once per reader call.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MouseReader {
+    x: MouseAxis,
+    y: MouseAxis,
+}
+
+impl MouseReader {
+    /// One DirectInput sample's movement in mickeys (positive right and
+    /// towards the player), added to the running totals whatever the game is
+    /// doing (`FUN_004AC430`).
+    pub fn accumulate(&mut self, dx_mickeys: i32, dy_mickeys: i32) {
+        self.x.accumulate(dx_mickeys);
+        self.y.accumulate(dy_mickeys);
+    }
+
+    /// The callback of the craft's binding set (`FUN_00472180`): scale the
+    /// totals with the Sensitivity in force now into the controller's value
+    /// records. Call it for samples that arrive while the craft's set is the
+    /// active one, after their movement is accumulated.
+    pub fn deliver(&mut self, sensitivity: u8) {
+        self.x.deliver(sensitivity);
+        self.y.deliver(sensitivity);
+    }
+
+    /// A sample arriving while the craft's set is active: `accumulate`, then
+    /// `deliver`.
+    pub fn sample(&mut self, dx_mickeys: i32, dy_mickeys: i32, sensitivity: u8) {
+        self.accumulate(dx_mickeys, dy_mickeys);
+        self.deliver(sensitivity);
+    }
+
+    /// A new local controller (`FUN_00442ED0`): its value records and the
+    /// reader's last-seen values start at zero while the totals carry on.
+    pub fn new_controller(&mut self) {
+        for axis in [&mut self.x, &mut self.y] {
+            axis.value = 0;
+            axis.seen = 0;
+        }
+    }
+
+    /// The turn and pitch terms for one reader call. The reader adds
+    /// `previous - current` of X to the turn channel and `current - previous`
+    /// of Y to the pitch channel, on 16-bit words, so very fast motion wraps
+    /// instead of saturating. Pulling the mouse back elevates the Hover gun
+    /// and lifts the VTOL nose; pushing it forward does the opposite.
+    pub fn read(&mut self) -> (i16, i16) {
+        (self.x.change().wrapping_neg(), self.y.change())
+    }
 }
 
 /// The reader's single weapon step for the wheel motion since its last call.
@@ -324,18 +397,89 @@ pub fn absolute_steering(
 mod tests {
     use super::*;
 
+    /// One reader call after the given movement, from a fresh mouse.
+    fn one_read(dx: i32, dy: i32, sensitivity: u8) -> (i16, i16) {
+        let mut mouse = MouseReader::default();
+        mouse.sample(dx, dy, sensitivity);
+        mouse.read()
+    }
+
     #[test]
     fn mouse_terms_follow_the_reader_signs_and_wrap_as_words() {
         // Sensitivity 10 (gain 0x57FFFFFF, about 1.375) floors each value.
-        assert_eq!(mouse_turn_raw(1, 10), 200);
-        assert_eq!(mouse_turn_raw(-3, 10), -1000);
-        assert_eq!(mouse_pitch_raw(1, 10), -200);
-        assert_eq!(mouse_pitch_raw(-2, 10), 600);
+        assert_eq!(one_read(1, 0, 10).0, 200);
+        assert_eq!(one_read(-3, 0, 10).0, -1000);
+        assert_eq!(one_read(0, 1, 10).1, -200);
+        assert_eq!(one_read(0, -2, 10).1, 600);
         // Sensitivity 0 ("Off", gain 0x07FFFFFF) loses a single mickey.
-        assert_eq!(mouse_turn_raw(1, 0), 0);
-        assert_eq!(mouse_turn_raw(-3, 15), -1200);
+        assert_eq!(one_read(1, 0, 0).0, 0);
+        assert_eq!(one_read(-3, 0, 15).0, -1200);
         // 164 mickeys in one reader call exceed a signed word: retail wraps.
-        assert_eq!(mouse_turn_raw(164, 10), 45_000_i32 as i16);
+        assert_eq!(one_read(164, 0, 10).0, 45_000_i32 as i16);
+    }
+
+    #[test]
+    fn mouse_scales_the_running_total_so_fractions_carry_between_frames() {
+        // Sensitivity 10 turns 1, 2, 3 mickeys into 1, 2, 4: one mickey a
+        // frame for three frames is 1 + 1 + 2 device mickeys in retail, where
+        // scaling each frame's movement alone gives 1 + 1 + 1.
+        let mut mouse = MouseReader::default();
+        let mut turns = Vec::new();
+        for _ in 0..3 {
+            mouse.sample(1, 0, 10);
+            turns.push(mouse.read().0);
+        }
+        assert_eq!(turns, [200, 200, 400]);
+        assert_eq!(turns.iter().map(|t| i32::from(*t)).sum::<i32>(), 800);
+        assert_eq!(one_read(1, 0, 10).0 * 3, 600);
+
+        // Several samples inside one frame add up to the same read, and a
+        // sample in a frame that does not read still counts in the next.
+        let mut mouse = MouseReader::default();
+        for _ in 0..3 {
+            mouse.sample(1, 0, 10);
+        }
+        assert_eq!(mouse.read().0, 800);
+        assert_eq!(mouse.read().0, 0);
+    }
+
+    // The sensitivity-10 figures below are the retail lab's: packets written
+    // to `FUN_004AC430` in Level 1, the reader's turn word read back
+    // (`.tmp` runs of 2026-12-06; the word for 1 mickey is 0x00C8).
+    #[test]
+    fn movement_made_while_the_craft_set_is_inactive_arrives_with_the_next_sample() {
+        let mut mouse = MouseReader::default();
+        mouse.sample(1, 0, 10);
+        assert_eq!(mouse.read().0, 0x00C8);
+        // A pause or the map: the total runs, the value record stays.
+        mouse.accumulate(10, 0);
+        assert_eq!(mouse.read(), (0, 0));
+        // The first sample afterwards scales the whole total, 12: 16 device
+        // mickeys against the 1 already read, 15 * 200 (lab 0x0BB8).
+        mouse.sample(1, 0, 10);
+        assert_eq!(mouse.read().0, 0x0BB8);
+    }
+
+    #[test]
+    fn a_new_controller_starts_from_zero_whatever_the_total_is() {
+        let mut mouse = MouseReader::default();
+        // Movement before the controller exists, and a sample that was read.
+        mouse.sample(100, 0, 10);
+        mouse.read();
+        mouse.new_controller();
+        // Nothing is read until a sample arrives...
+        assert_eq!(mouse.read(), (0, 0));
+        mouse.accumulate(0, 0);
+        assert_eq!(mouse.read(), (0, 0));
+        // ...and the first one applies the whole scaled total, 101 mickeys
+        // as 138 device mickeys (lab 0x6BD0), not the sample's own 1.
+        mouse.sample(1, 0, 10);
+        assert_eq!(mouse.read().0, 0x6BD0);
+        // A controller made before any movement reads the sample itself.
+        let mut fresh = MouseReader::default();
+        fresh.new_controller();
+        fresh.sample(5, 0, 10);
+        assert_eq!(fresh.read().0, 0x04B0);
     }
 
     #[test]

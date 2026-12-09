@@ -40,7 +40,7 @@ impl WorldFx {
     }
 
     /// `FUN_00442E10`, after the traversal's ordinary integration. A fully
-    /// submerged flake, one below the ground first sampled under it, or one
+    /// submerged flake, one below the ground under it, or one
     /// the last draw did not put on screen is marked for removal (it still
     /// draws this frame); the rest fall by the frame's gravity word and count.
     pub(super) fn update_weather_fall(
@@ -54,12 +54,10 @@ impl WorldFx {
             return;
         }
         let position = world_position_to_raw(particle.position);
-        // 43DB60 fills the +18 cache once (flag 0x20); the first sample comes
-        // here, while the allocation's flag 0x10 still selects bilinear.
-        let ground = *particle.ground_sample_raw.get_or_insert_with(|| {
-            terrain.map_or(0, |terrain| {
-                bilinear_terrain_height_raw(terrain, position[0], position[2])
-            })
+        // Every visit clears 43DB60's cache bit (0x440346), so this samples
+        // anew, while the allocation's flag 0x10 still selects bilinear.
+        let ground = terrain.map_or(0, |terrain| {
+            bilinear_terrain_height_raw(terrain, position[0], position[2])
         });
         if ground > position[1] || !particle.on_screen {
             particle.pending_destruction = true;
@@ -76,7 +74,11 @@ impl WorldFx {
     /// scale `>> 10` survive, a quarter of the shortfall is attempted around
     /// the camera's signed 8.8 position, six shared random words each, until
     /// one is refused.
-    pub fn emit_weather_particles(&mut self, camera_raw: [i16; 3]) {
+    pub fn emit_weather_particles(
+        &mut self,
+        camera_raw: [i16; 3],
+        birth: ParticleBirthContext<'_>,
+    ) {
         let shortfall =
             (self.frame_pacing.count_scale_q16 >> 10) as i32 - self.weather.falling_live;
         if shortfall <= 4 {
@@ -102,7 +104,7 @@ impl WorldFx {
                 .materialize_particle_spawn_with_birth_context(
                     raw_position_to_world(position),
                     spawn,
-                    None,
+                    Some(birth),
                 )
                 .is_none()
             {
@@ -191,12 +193,11 @@ mod tests {
     }
 
     #[test]
-    fn a_flake_on_screen_above_its_first_ground_falls_and_counts() {
+    fn a_flake_on_screen_above_the_ground_under_it_falls_and_counts() {
         let mut fx = WorldFx::new();
         let mut particle = flake(0, -0x100);
         fx.update_weather_fall(&mut particle, Some(&flat_terrain(-10)), 20_000);
         assert!(!particle.pending_destruction);
-        assert_eq!(particle.ground_sample_raw, Some(-10 * 0x20));
         // DAT_004DCEE0 at 20 ms: (20000 * 0x300000) >> 31 = 29.
         assert_eq!(
             world_velocity_component_to_raw(particle.velocity[1]),
@@ -204,10 +205,10 @@ mod tests {
         );
         assert_eq!(fx.weather.falling_live, 1);
 
-        // The cached ground stays, even over higher terrain.
+        // Higher ground under the next visit ends it.
         fx.update_weather_fall(&mut particle, Some(&flat_terrain(100)), 20_000);
-        assert!(!particle.pending_destruction);
-        assert_eq!(fx.weather.falling_live, 2);
+        assert!(particle.pending_destruction);
+        assert_eq!(fx.weather.falling_live, 1);
     }
 
     #[test]
@@ -227,10 +228,6 @@ mod tests {
         submerged.water_state = 0;
         fx.update_weather_fall(&mut submerged, Some(&terrain), 20_000);
         assert!(submerged.pending_destruction);
-        assert_eq!(
-            submerged.ground_sample_raw, None,
-            "no ground sample under water"
-        );
         assert_eq!(fx.weather.falling_live, 0);
     }
 
@@ -256,7 +253,10 @@ mod tests {
             ((words[4] >> 10) & 0x3f) - 0x100,
             ((words[5] >> 9) & 0x7f) - 0x100,
         ];
-        fx.emit_weather_particles([0x2000, -0x100, 0x3000]);
+        fx.emit_weather_particles(
+            [0x2000, -0x100, 0x3000],
+            crate::world_fx::ParticleBirthContext::DRY,
+        );
         // (64 - 20) >> 2 = 11 births of six words each.
         assert_eq!(fx.particle_count(), 11);
         assert_eq!(fx.rng_state, expected_state);
@@ -281,7 +281,7 @@ mod tests {
         fx.frame_pacing.count_scale_q16 = 0x1_0000;
         fx.weather.falling_live = 60;
         let state = fx.rng_state;
-        fx.emit_weather_particles([0; 3]);
+        fx.emit_weather_particles([0; 3], crate::world_fx::ParticleBirthContext::DRY);
         assert_eq!(fx.particle_count(), 0);
         assert_eq!(fx.rng_state, state);
     }

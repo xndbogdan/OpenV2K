@@ -34,7 +34,6 @@ pub struct TerrainTile {
     pub slots: [u8; 4],
 }
 
-use crate::renderer::TextureId;
 use v2k_formats::fixed_math::retail_sine_q15;
 
 fn scaled_retail_sine(angle: u32, amplitude: i32) -> i8 {
@@ -80,18 +79,6 @@ impl InfectionMotionFrame {
     pub(crate) fn selectors(&self) -> &[u8; 256] {
         &self.selectors
     }
-
-    /// Apply `FUN_00430140`'s obfuscated 16x16 selector lookup. Its expression
-    /// reduces to low-nibble X in bits 0..3 and low-nibble Z in bits 4..7.
-    pub(crate) fn vertex_offset_raw(&self, world_x_cell: i32, world_z_cell: i32) -> [i8; 2] {
-        let selector =
-            (world_x_cell.rem_euclid(16) as u8) | ((world_z_cell.rem_euclid(16) as u8) << 4);
-        let choices = self.selectors[usize::from(selector)];
-        [
-            self.offsets[usize::from(choices & 0x0f)],
-            self.offsets[usize::from(choices >> 4)],
-        ]
-    }
 }
 
 /// Process-lifetime infection-motion globals owned by `FUN_00433530`.
@@ -99,7 +86,8 @@ impl InfectionMotionFrame {
 /// Retail advances these only when its terrain draw callback executes, using
 /// that callback's elapsed-microsecond word. Keeping the state in the renderer
 /// therefore preserves it across level loads while naturally freezing it in
-/// menus, pauses, and other frames that do not draw terrain.
+/// menus and other frames that do not draw terrain. The pause draws the world
+/// each pass, so the motion keeps moving under it.
 #[derive(Debug, Clone)]
 pub(crate) struct InfectionTerrainAnimation {
     phase_a: u32,
@@ -108,9 +96,6 @@ pub(crate) struct InfectionTerrainAnimation {
     direction: i8,
     offsets: [i8; 16],
     selectors: [u8; 256],
-    selector_rng_state: u32,
-    #[cfg(test)]
-    selector_refreshes: u32,
 }
 
 impl Default for InfectionTerrainAnimation {
@@ -124,15 +109,14 @@ impl Default for InfectionTerrainAnimation {
             direction: -1,
             offsets: [0; 16],
             selectors: [0; 256],
-            selector_rng_state: 0,
-            #[cfg(test)]
-            selector_refreshes: 0,
         }
     }
 }
 
 impl InfectionTerrainAnimation {
-    pub(crate) fn advance(&mut self, elapsed_micros: u32) {
+    /// `random_u16` is the process-global retail stream; a selector refill
+    /// takes 0x80 words from it.
+    pub(crate) fn advance(&mut self, elapsed_micros: u32, random_u16: &mut dyn FnMut() -> u16) {
         let amplitude_step = (elapsed_micros >> 6).min(i32::MAX as u32) as i32;
         self.phase_a = self.phase_a.wrapping_add(elapsed_micros >> 6);
         self.phase_b = self.phase_b.wrapping_add(elapsed_micros / 0x12);
@@ -142,7 +126,7 @@ impl InfectionTerrainAnimation {
             if self.amplitude < 0 {
                 self.amplitude = 0;
                 self.direction = 1;
-                self.refresh_selectors();
+                self.refresh_selectors(random_u16);
             }
         } else {
             self.amplitude = self.amplitude.wrapping_add(amplitude_step);
@@ -163,22 +147,11 @@ impl InfectionTerrainAnimation {
         }
     }
 
-    fn refresh_selectors(&mut self) {
-        // Retail consumes 0x80 consecutive 16-bit Random_Next samples into
-        // this little-endian byte table. This subsystem-local stream preserves
-        // the exact recurrence and sequence between refreshes; its initial
-        // state remains a deterministic stand-in until all port systems share
-        // the recovered process-global call order.
+    fn refresh_selectors(&mut self, random_u16: &mut dyn FnMut() -> u16) {
+        // Retail stores 0x80 consecutive 16-bit Random_Next samples into this
+        // little-endian byte table.
         for pair in self.selectors.chunks_exact_mut(2) {
-            self.selector_rng_state = self
-                .selector_rng_state
-                .wrapping_mul(214_013)
-                .wrapping_add(2_531_011);
-            pair.copy_from_slice(&((self.selector_rng_state >> 16) as u16).to_le_bytes());
-        }
-        #[cfg(test)]
-        {
-            self.selector_refreshes = self.selector_refreshes.wrapping_add(1);
+            pair.copy_from_slice(&random_u16().to_le_bytes());
         }
     }
 }
@@ -188,23 +161,7 @@ impl InfectionTerrainAnimation {
 /// orientation for each four-corner material combination.
 #[derive(Debug)]
 pub struct TerrainFrames {
-    /// Brightest-shade RGBA atlas used by the fixed-function fallback.
-    pub texture: TextureId,
-    /// Raw palette-index atlas (index stored in the red channel).
-    pub index_texture: TextureId,
-    /// 16 × (120*32) palette lookup texture: frame-major, then shade row.
-    pub palette_texture: TextureId,
-    /// Fixed-shade-row-28 RGBA infection shapes at terrain base +120..124.
-    /// Frames 0..3 are zero-keyed; frame 4 is the authored opaque full tile.
-    pub infection_texture: TextureId,
-    pub infection_frame_uvs: [[f32; 4]; INFECTION_FRAME_COUNT],
-    pub frame_uvs: Vec<[f32; 4]>,
     pub lookup: Vec<TerrainTile>,
-    /// Per-frame scalar approximation retained for the fixed-function fallback.
-    pub shade_scales: Vec<[f32; 8]>,
-    /// Section-6 primary table: terrain/water shade input 0..7 maps to these
-    /// actual 0..31 rows in each Section-3 shade palette.
-    pub shade_rows: [u8; 8],
     /// Per-level opaque terrain footprint recovered from Section 13 +0x88.
     pub scan_columns: u32,
     pub scan_rows: u32,
@@ -248,35 +205,6 @@ mod scan_tests {
     }
 }
 
-impl TerrainFrames {
-    pub fn tile(&self, corners: [u8; 4]) -> Option<(TerrainTile, [f32; 4])> {
-        let tile = *self.lookup.get(corner_index(corners)?)?;
-        let uv = *self.frame_uvs.get(tile.frame as usize)?;
-        Some((tile, uv))
-    }
-
-    pub fn shade_scale(&self, frame: u8, shade: u8) -> f32 {
-        self.shade_scales
-            .get(frame as usize)
-            .and_then(|scales| scales.get(shade.min(7) as usize))
-            .copied()
-            .unwrap_or(1.0)
-    }
-
-    pub fn palette_shade(&self, shade: u8) -> u8 {
-        self.shade_rows[shade.min(7) as usize]
-    }
-
-    pub fn textures(&self) -> [TextureId; 4] {
-        [
-            self.texture,
-            self.index_texture,
-            self.palette_texture,
-            self.infection_texture,
-        ]
-    }
-}
-
 /// Exact 0..=8 depth-darkness step from `FUN_004336E0`. The input and Section
 /// 10 fields are all in the engine's 8.8 world-Y domain.
 pub fn underwater_darkness(height_world: i16, darkness_start: i16, darkness_range: i16) -> u8 {
@@ -308,7 +236,9 @@ pub fn vertex_shade(
     shade.clamp(0, 7) as u8
 }
 
-// The eight square symmetries in the exact order evaluated by FUN_00433180.
+// The eight square symmetries. FUN_00433180 evaluates them in another order
+// (abcd, adcb, dabc, dcba, cdab, cbad, bcda, badc); TRANSFORM_ROTATION below is
+// indexed by this order and makes up the difference.
 // Input/output corner words are little-to-big base-5 digits [a,b,c,d].
 const TRANSFORMS: [[usize; 4]; 8] = [
     [0, 1, 2, 3], // [a,b,c,d]
@@ -470,66 +400,59 @@ mod tests {
 
     #[test]
     fn infection_motion_reproduces_retail_triangle_envelope() {
+        let draws = std::cell::Cell::new(0u16);
+        let mut random = || {
+            draws.set(draws.get() + 1);
+            draws.get()
+        };
         let mut animation = InfectionTerrainAnimation::default();
-        animation.advance(20_000);
+        animation.advance(20_000, &mut random);
         assert_eq!(animation.amplitude, 0);
         assert_eq!(animation.direction, 1);
-        assert_eq!(animation.selector_refreshes, 1);
+        assert_eq!(draws.get(), 0x80);
+        // Each word lands little-endian in the selector bytes.
+        assert_eq!(animation.selectors[..4], [1, 0, 2, 0]);
 
         for _ in 0..210 {
-            animation.advance(20_000);
+            animation.advance(20_000, &mut random);
         }
         assert_eq!(animation.amplitude, 65_520);
-        animation.advance(20_000);
+        animation.advance(20_000, &mut random);
         assert_eq!(animation.amplitude, 0xffff);
         assert_eq!(animation.direction, -1);
 
         for _ in 0..210 {
-            animation.advance(20_000);
+            animation.advance(20_000, &mut random);
         }
         assert_eq!(animation.amplitude, 15);
-        animation.advance(20_000);
+        animation.advance(20_000, &mut random);
         assert_eq!(animation.amplitude, 0);
         assert_eq!(animation.direction, 1);
-        assert_eq!(animation.selector_refreshes, 2);
-    }
-
-    #[test]
-    fn infection_motion_is_bounded_and_repeats_its_spatial_selector() {
-        let mut animation = InfectionTerrainAnimation::default();
-        for _ in 0..150 {
-            animation.advance(20_000);
-        }
-        let frame = animation.frame();
-        let first = frame.vertex_offset_raw(3, 5);
-        assert_eq!(first, frame.vertex_offset_raw(19, 21));
-        assert_ne!(first, frame.vertex_offset_raw(4, 5));
-        for x in 0..16 {
-            for z in 0..16 {
-                let [dx, dz] = frame.vertex_offset_raw(x, z);
-                assert!(i16::from(dx).abs() <= 32);
-                assert!(i16::from(dz).abs() <= 32);
-            }
-        }
+        assert_eq!(draws.get(), 0x100);
     }
 
     #[test]
     fn infection_animation_freezes_without_a_terrain_draw() {
+        let draws = std::cell::Cell::new(0u16);
+        let mut random = || {
+            draws.set(draws.get() + 1);
+            draws.get()
+        };
         let mut animation = InfectionTerrainAnimation::default();
-        animation.advance(20_000);
+        animation.advance(20_000, &mut random);
         for _ in 0..40 {
-            animation.advance(20_000);
+            animation.advance(20_000, &mut random);
         }
         let before = animation.frame();
 
-        // A menu, pause, or synchronous load does not call `advance`, however
+        // A menu or synchronous load does not call `advance`, however
         // long its unrelated process clock runs.
         let after_gap = animation.frame();
         assert_eq!(before.offsets, after_gap.offsets);
         assert_eq!(before.selectors, after_gap.selectors);
-        assert_eq!(animation.selector_refreshes, 1);
+        assert_eq!(draws.get(), 0x80);
 
-        animation.advance(20_000);
+        animation.advance(20_000, &mut random);
         assert_ne!(before.offsets, animation.frame().offsets);
     }
 }

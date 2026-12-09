@@ -150,8 +150,17 @@ fn options_save_writes_the_chosen_rows() {
     );
     click(
         &mut harness,
+        "The hidden trophy stops the time-trophy clock",
+    );
+    click(
+        &mut harness,
+        "Mouse movement in the background is ignored (retail: it counts; Windows only, no effect here)",
+    );
+    click(
+        &mut harness,
         "Skip the launcher when this installation is ready",
     );
+    click(&mut harness, "Depth buffer (OpenGL)");
     click(&mut harness, "Save");
     assert!(harness.state().options.is_none());
     assert_eq!(harness.state().progress, "Options saved.");
@@ -159,5 +168,8 @@ fn options_save_writes_the_chosen_rows() {
     assert_eq!(saved.renderer, RendererChoice::Software);
     assert_eq!(saved.detail, GraphicsDetail::Low);
     assert!(!saved.fixes.beam_commands);
+    assert!(!saved.fixes.hidden_trophy_stops_clock);
+    assert!(!saved.fixes.ignore_background_mouse);
+    assert!(!saved.extras.depth_buffer);
     assert!(LauncherPreferences::load(&dir.join("launcher.json")).skip_launcher);
 }

@@ -352,7 +352,7 @@ fn possess(f: &mut Fixture) -> u32 {
         _ => panic!("a context"),
     };
     let context = f.manager.player_control_context(f.target).expect("context");
-    assert!(f.scheduler.release_type17_for_possession(f.target));
+    assert!(f.scheduler.release_body_for_possession(f.target));
     f.manager.possess_body_tasks(f.target, context);
     f.scheduler.possession = Some(crate::possession::PossessionCustody {
         state: crate::possession::Possession::take_over(craft, f.target),

@@ -138,7 +138,7 @@ pub struct Intro2Type16Runtime {
     spawn_index: usize,
     pub(crate) row: Type16Row,
     pub(crate) sub_d_runtime: Type9SubDRuntime,
-    sub_d_owner: Type9SubDFrameOwner,
+    pub(crate) sub_d_owner: Type9SubDFrameOwner,
     sub_e_runtime: crate::generic_projectile_emitter::GenericEmitterRuntime,
     /// Ordinary-world 104B0 receipt; Intro2 spawns5/42 carry none and own
     /// their recorded first-query Sub-D seeds instead.

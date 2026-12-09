@@ -137,15 +137,15 @@ The same capture closes three audio/state boundaries without turning the
 cinematic into a second time script:
 
 - `FUN_00452790`'s type-on cue is global Section-11 slot **0**, not `0x2D`.
-  The executable passes `(int *)*DAT_004FE64C` to `FUN_004958C0`; `0x2D` is a
-  text-layout value stored in `local_e0`. Intro2's authored layout records put
+  The executable passes `(int *)*0x004FE64C` to `FUN_004958C0`; `0x2D` is a
+  text-layout value stored in the caller's stack record. Intro2's authored layout records put
   `30` in the character-interval field, and the caller supplies integer
   `(tick * 1000) / 50` milliseconds. Runtime confirms both paths: every Intro2
   caption produces the 2,444-byte `sec11_2XX_000` PCM at native rate, half
   gain, and centred pan on the strict `> 2`-tick cadence (ticks
   `100,103,106,...` for the first caption) until its 30-ms prefix is complete.
   Inclusive adjacent windows both execute at ticks 1100, 1500, and 1750; the
-  complete older record clears `DAT_004F72E8` before the new record cues in the
+  complete older record clears `0x004F72E8` before the new record cues in the
   same table-order pass. The final two raw records are local to the `#` page:
   its traced 80,000-ms origin composes them to 80,000..83,000 and
   83,500..86,000 ms.

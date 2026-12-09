@@ -70,6 +70,8 @@ fn transaction(
         possession: None,
         possession_released: None,
         possession_pair_pass_ended: false,
+        pending_power_up_pickup: None,
+        requested_detail: Vec::new(),
         owners: scheduler
             .owners
             .iter()

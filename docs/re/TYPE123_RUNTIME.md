@@ -78,8 +78,14 @@ Exploding (1000ms SharedRetarget). Anything else fails closed.
 ## Live tasks
 
 The scheduler owner ticks the Primary first, then Secondary, then Tertiary in
-retail slot order, stopping after any graph change so a newborn task is never
-visited in its publication frame:
+retail slot order. Every type record's `+7C` table (`004C8A30`, set by the
+section-12 loader `FUN_00410090`) sends `12DA0` to `DCA0`/`E870`, the only
+callers of `0A800`, which reads each slot afresh: when the Primary ends and
+AC60 reselects (or the owner suppresses the transition), the new graph's
+Secondary and Tertiary tick in that same visit, while a newborn Primary waits
+for the next. A Tertiary cue's expiry ends the pass; a Secondary handoff
+leaves nothing in Tertiary. The walk is shared with Type86 and the workers
+(`run_retail_task_pass`):
 
 - Local-wander runs the ABDI mover under `AttractAttentionForcedStop`
   (BA40's forced-stop byte is set); target-route and Wander run under Neutral.

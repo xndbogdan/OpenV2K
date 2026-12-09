@@ -152,7 +152,6 @@ fn native_type111_ticks_both_relation_variants_and_follows_sound_across_callback
                     old_position[2],
                 ];
                 entity.set_position_raw(moved);
-                entity.collision.constructor_sound_follow_published = false;
                 entity.collision.animation_offset_at_0xb2 = RetailRuntimeValue::Known(5);
                 entity.collision.state_flags_at_0x08.overwrite(
                     COMMON_SCHEDULER_CALLBACK_ENABLED_STATE_BIT
@@ -194,7 +193,6 @@ fn native_type111_ticks_both_relation_variants_and_follows_sound_across_callback
                     entity.collision.constructor_sound_follow_position_raw,
                     RetailRuntimeValue::Known(moved)
                 );
-                assert!(entity.collision.constructor_sound_follow_published);
                 assert_eq!(
                     entity.collision.animation_offset_at_0xb2,
                     RetailRuntimeValue::Known(0)

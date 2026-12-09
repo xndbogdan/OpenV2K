@@ -51,6 +51,18 @@ fn hosted() -> (NetSession, SessionInfo) {
 }
 
 #[test]
+fn an_older_releases_packet_is_not_read() {
+    let mut bytes = Packet::Query {
+        application: [0; 16],
+        nonce: 1,
+    }
+    .encode();
+    assert!(Packet::decode(&bytes).is_some());
+    bytes[4] = 1; // v0.9.0
+    assert!(Packet::decode(&bytes).is_none());
+}
+
+#[test]
 fn every_packet_round_trips() {
     let roster = Roster {
         host: 7,

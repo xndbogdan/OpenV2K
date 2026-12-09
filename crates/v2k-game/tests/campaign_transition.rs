@@ -80,6 +80,7 @@ fn destination_entities(
         position_raw,
         heading_raw,
         session.cache.terrain(),
+        None,
     );
     entities
 }

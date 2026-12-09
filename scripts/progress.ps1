@@ -9,7 +9,9 @@ param(
 # Regenerates RE-progress numbers from function citations in the port and notes.
 # Inputs: docs/progress/retail-functions.csv (complete retail function census)
 # and docs/progress/status.csv (manual per-function status overrides).
-# Outputs: docs/progress/README.md, docs/progress/treemap.svg and the README.md
+# docs/progress/validated.csv lists the functions an audit against retail
+# compared (exported from the private audit; addresses only).
+# Outputs: docs/progress/README.md, docs/progress/map.svg and the README.md
 # block between the progress markers. Output is deterministic: no timestamps.
 
 $ErrorActionPreference = 'Stop'
@@ -23,13 +25,11 @@ function Read-Text([string]$Path) { [IO.File]::ReadAllText($Path, $utf8).Replace
 
 # ── Retail function census ─────────────────────────────────────────────────
 $functions = @{}
-$sizes = @{}
 foreach ($line in [IO.File]::ReadAllLines((Join-Path $root 'docs/progress/retail-functions.csv'), $utf8)) {
     if ($line -match '^\s*#' -or $line -match '^address,' -or -not $line.Trim()) { continue }
     $parts = $line.Split(',')
     $address = [Convert]::ToUInt32($parts[0].Substring(2), 16)
     $functions[$address] = $parts[2]
-    $sizes[$address] = [int]$parts[1]
 }
 $game = @($functions.Keys | Where-Object { $functions[$_] -eq 'game' })
 
@@ -49,6 +49,14 @@ foreach ($line in [IO.File]::ReadAllLines($statusPath, $utf8)) {
     $statusNotes[$address] = if ($parts.Count -gt 2) { $parts[2].Trim() } else { '' }
 }
 
+$validated = New-Object 'Collections.Generic.HashSet[uint32]'
+foreach ($line in [IO.File]::ReadAllLines((Join-Path $root 'docs/progress/validated.csv'), $utf8)) {
+    if ($line -match '^\s*#' -or -not $line.Trim()) { continue }
+    $address = [Convert]::ToUInt32($line.Trim().Substring(2), 16)
+    if (-not $functions.ContainsKey($address)) { throw "validated.csv: $($line.Trim()) is not a retail function start" }
+    [void]$validated.Add($address)
+}
+
 # ── Citations ──────────────────────────────────────────────────────────────
 # FUN_0042D030, 0x0042D030 or a bare 0042D030; DAT_/LAB_ and longer hex are not
 # function citations.
@@ -56,7 +64,7 @@ $citation = [regex]'(?<![0-9A-Za-z_])(FUN_|0x)?00(4[0-9A-Fa-f]{5})(?![0-9A-Fa-f]
 function Get-Citations([string[]]$Files) {
     $found = New-Object 'Collections.Generic.HashSet[uint32]'
     $unresolved = New-Object 'Collections.Generic.SortedSet[string]'
-    # address -> file name -> occurrences, for the treemap's owners
+    # address -> file name -> occurrences, for the map's groups
     $byAddress = @{}
     foreach ($file in $Files) {
         $name = [IO.Path]::GetFileNameWithoutExtension($file)
@@ -95,11 +103,10 @@ function Format-Percent([int]$Part, [int]$Whole) {
 $codePct = Format-Percent $codeCount $scope.Count
 $anyPct = Format-Percent $anyCount $scope.Count
 
-# ── Treemap ────────────────────────────────────────────────────────────────
+# ── Map ────────────────────────────────────────────────────────────────────
 # Each game function belongs to the RE note that cites it most often (ties:
 # the note citing fewer functions, then the name); catalog notes own nothing,
 # and a function only they cite takes its nearest owned neighbour's note.
-# Within a note's rectangle, the functions' bytes split by state.
 $catalogs = @('SMALL_FUNCTIONS', 'INFESTATION_CROSS_REFERENCE', 'PORT_FIDELITY_GAPS')
 $noteTotals = @{}
 foreach ($entry in $docs.ByAddress.Values) {
@@ -129,14 +136,12 @@ function Get-State([uint32]$Address) {
     elseif ($docs.Found.Contains($Address)) { 'notes' }
     else { 'none' }
 }
-$states = [ordered]@{ code = '#2da44e'; notes = '#d4a72c'; none = '#cf222e'; omitted = '#8c959f' }
 $groups = @{}
 foreach ($address in $sortedGame) {
     $name = $owner[$address]
-    if (-not $groups.ContainsKey($name)) { $groups[$name] = @{ Bytes = @{}; Functions = @{}; Adopted = 0 } }
+    if (-not $groups.ContainsKey($name)) { $groups[$name] = @{ Functions = @{}; Adopted = 0 } }
     $state = Get-State $address
     if ($adopted.Contains($address) -and ($state -eq 'notes' -or $state -eq 'none')) { $groups[$name].Adopted++ }
-    $groups[$name].Bytes[$state] = $sizes[$address] + [int]$groups[$name].Bytes[$state]
     $groups[$name].Functions[$state] = 1 + [int]$groups[$name].Functions[$state]
 }
 function Format-Group([string]$Note) {
@@ -144,80 +149,73 @@ function Format-Group([string]$Note) {
     $text.Substring(0, 1).ToUpperInvariant() + $text.Substring(1)
 }
 
-# Squarified layout (Bruls, Huizing and van Wijk): rows along the short side
-# while they keep the cells nearest square. Items carry Value, largest first.
-function Get-Worst($Row, [double]$Sum, [double]$Side) {
-    $max = ($Row | Measure-Object Area -Maximum).Maximum
-    $min = ($Row | Measure-Object Area -Minimum).Minimum
-    [Math]::Max($Side * $Side * $max / ($Sum * $Sum), $Sum * $Sum / ($Side * $Side * $min))
+# Tile map: one square per game function, a group per owning RE note, address
+# order inside it, in the style of AnyPS5's progress.svg.
+$tile = 8; $pitch = 10; $mapWidth = 1200; $groupGap = 14; $labelHeight = 12
+$colors = [ordered]@{ validated = '#388bfd'; ported = '#2ea043'; none = '#30363d'; skipped = '#8e3b46' }
+$legend = [ordered]@{ validated = 'validated against retail'; ported = 'ported (referenced by port code)'; none = 'not looked into'; skipped = 'skipped (status.csv not-needed)' }
+$tileCounts = @{ validated = 0; ported = 0; none = 0; skipped = 0 }
+$groupTiles = @{}
+foreach ($address in $sortedGame) {
+    $state = if ($status[$address] -eq 'not-needed') { 'skipped' }
+    elseif ($validated.Contains($address)) { 'validated' }
+    elseif ($code.Found.Contains($address)) { 'ported' }
+    else { 'none' }
+    $tileCounts[$state]++
+    $name = $owner[$address]
+    if (-not $groupTiles.ContainsKey($name)) { $groupTiles[$name] = New-Object 'Collections.Generic.List[string]' }
+    $groupTiles[$name].Add($state)
 }
-function Get-Squarified([object[]]$Items, [double]$X, [double]$Y, [double]$W, [double]$H) {
-    $total = ($Items | Measure-Object Value -Sum).Sum
-    if ($total -le 0 -or $W -le 0 -or $H -le 0) { return @() }
-    $cells = @($Items | ForEach-Object { [pscustomobject]@{ Item = $_; Area = $_.Value * $W * $H / $total } })
-    $rects = New-Object 'Collections.Generic.List[object]'
-    $i = 0
-    while ($i -lt $cells.Count) {
-        $side = [Math]::Min($W, $H)
-        $row = @($cells[$i]); $sum = $cells[$i].Area
-        $worst = Get-Worst $row $sum $side
-        $j = $i + 1
-        while ($j -lt $cells.Count) {
-            $wider = Get-Worst ($row + $cells[$j]) ($sum + $cells[$j].Area) $side
-            if ($wider -gt $worst) { break }
-            $row += $cells[$j]; $sum += $cells[$j].Area; $worst = $wider; $j++
-        }
-        $thickness = $sum / $side
-        $offset = 0.0
-        foreach ($cell in $row) {
-            $length = $cell.Area / $thickness
-            if ($W -ge $H) { $rects.Add([pscustomobject]@{ Item = $cell.Item; X = $X; Y = $Y + $offset; W = $thickness; H = $length }) }
-            else { $rects.Add([pscustomobject]@{ Item = $cell.Item; X = $X + $offset; Y = $Y; W = $length; H = $thickness }) }
-            $offset += $length
-        }
-        if ($W -ge $H) { $X += $thickness; $W -= $thickness } else { $Y += $thickness; $H -= $thickness }
-        $i = $j
-    }
-    return $rects.ToArray()
-}
-function Format-Number([double]$Value) { [Math]::Round($Value, 1).ToString('0.#', $inv) }
+$notesOnly = @($scope | Where-Object { -not $code.Found.Contains($_) -and -not $validated.Contains($_) -and $docs.Found.Contains($_) }).Count
 function Format-Xml([string]$Text) { [Security.SecurityElement]::Escape($Text) }
 
-$mapWidth = 1200; $mapHeight = 720; $mapTop = 30
-$groupItems = @($groups.Keys | ForEach-Object {
-        [pscustomobject]@{ Name = $_; Value = ($groups[$_].Bytes.Values | Measure-Object -Sum).Sum }
-    } | Sort-Object @{ Expression = { $_.Value }; Descending = $true }, Name)
+# Shelf packing: biggest groups first, left to right, a new shelf when the row is full.
+$blocks = @($groupTiles.Keys | ForEach-Object {
+        $count = $groupTiles[$_].Count
+        $cols = [Math]::Max(1, [int][Math]::Ceiling([Math]::Sqrt($count * 1.5)))
+        $label = Format-Group $_
+        [pscustomobject]@{ Name = $_; Count = $count; Cols = $cols; Rows = [int][Math]::Ceiling($count / $cols)
+            Width = [Math]::Max($cols * $pitch, [Math]::Min(14, $label.Length) * 5.5) }
+    } | Sort-Object @{ Expression = { $_.Count }; Descending = $true }, Name)
+$headerHeight = 62
+$x = 0.0; $y = [double]$headerHeight; $shelf = 0.0
+$body = New-Object Text.StringBuilder
+foreach ($block in $blocks) {
+    if ($x -gt 0 -and $x + $block.Width -gt $mapWidth - 16) { $x = 0.0; $y += $shelf + $groupGap; $shelf = 0.0 }
+    $name = $block.Name
+    $nValidated = @($groupTiles[$name] | Where-Object { $_ -eq 'validated' }).Count
+    $nInScope = @($groupTiles[$name] | Where-Object { $_ -ne 'skipped' }).Count
+    $title = Format-Xml ("$(Format-Group $name): $nValidated/$nInScope validated")
+    $gx = 8 + $x
+    [void]$body.Append("<g><title>$title</title>`n")
+    $label = Format-Group $name
+    if ($label.Length -gt 14) { $label = $label.Substring(0, 13) + [char]0x2026 }
+    [void]$body.Append("<text x=`"$gx`" y=`"$($y + 9)`" fill=`"#8b949e`" font-size=`"9`">$(Format-Xml $label)</text>`n")
+    for ($i = 0; $i -lt $block.Count; $i++) {
+        $tx = $gx + ($i % $block.Cols) * $pitch
+        $ty = $y + $labelHeight + [Math]::Floor($i / $block.Cols) * $pitch
+        [void]$body.Append("<rect x=`"$tx`" y=`"$ty`" width=`"$tile`" height=`"$tile`" fill=`"$($colors[$groupTiles[$name][$i]])`"/>`n")
+    }
+    [void]$body.Append("</g>`n")
+    $shelf = [Math]::Max($shelf, $labelHeight + $block.Rows * $pitch)
+    $x += $block.Width + $groupGap
+}
+$mapHeight = [int]($y + $shelf + 12)
 $svg = New-Object Text.StringBuilder
-[void]$svg.Append("<svg xmlns=`"http://www.w3.org/2000/svg`" width=`"$mapWidth`" height=`"$mapHeight`" viewBox=`"0 0 $mapWidth $mapHeight`" font-family=`"Segoe UI, Helvetica, Arial, sans-serif`" font-size=`"11`">`n")
-[void]$svg.Append("<rect width=`"$mapWidth`" height=`"$mapHeight`" fill=`"#ffffff`"/>`n")
-$legend = [ordered]@{ code = 'referenced by port code'; notes = 'by RE notes only'; none = 'not referenced'; omitted = 'omitted (status.csv not-needed)' }
-$legendX = 4
-foreach ($state in $legend.Keys) {
-    [void]$svg.Append("<rect x=`"$legendX`" y=`"8`" width=`"14`" height=`"14`" fill=`"$($states[$state])`"/>")
-    [void]$svg.Append("<text x=`"$($legendX + 19)`" y=`"19`" fill=`"#1f2328`">$($legend[$state])</text>`n")
+[void]$svg.Append("<svg xmlns=`"http://www.w3.org/2000/svg`" width=`"$mapWidth`" height=`"$mapHeight`" viewBox=`"0 0 $mapWidth $mapHeight`" font-family=`"Segoe UI, Helvetica, Arial, sans-serif`" font-size=`"12`">`n")
+[void]$svg.Append("<rect width=`"$mapWidth`" height=`"$mapHeight`" fill=`"#0d1117`"/>`n")
+[void]$svg.Append("<text x=`"8`" y=`"18`" fill=`"#e6edf3`" font-size=`"13`">V2000: $(Format-Count $game.Count) retail functions, one square each, grouped by owning RE note</text>`n")
+# A state no square has drops out of the counts and the legend.
+$shown = @($legend.Keys | Where-Object { $tileCounts[$_] -gt 0 })
+$short = @{ validated = 'validated'; ported = 'ported'; none = 'not looked into'; skipped = 'skipped' }
+[void]$svg.Append("<text x=`"8`" y=`"36`" fill=`"#8b949e`">$(($shown | ForEach-Object { "$(Format-Count $tileCounts[$_]) $($short[$_])" }) -join ', ')</text>`n")
+$legendX = 8
+foreach ($state in $shown) {
+    [void]$svg.Append("<rect x=`"$legendX`" y=`"44`" width=`"$tile`" height=`"$tile`" fill=`"$($colors[$state])`"/>")
+    [void]$svg.Append("<text x=`"$($legendX + 14)`" y=`"52`" fill=`"#8b949e`" font-size=`"11`">$(Format-Xml $legend[$state])</text>`n")
     $legendX += 40 + 6 * $legend[$state].Length
 }
-[void]$svg.Append("<text x=`"$($mapWidth - 4)`" y=`"19`" fill=`"#59636e`" text-anchor=`"end`">tiles sized by function bytes, grouped by owning RE note</text>`n")
-foreach ($group in (Get-Squarified $groupItems 0 $mapTop $mapWidth ($mapHeight - $mapTop))) {
-    $name = $group.Item.Name
-    $data = $groups[$name]
-    $inScope = (@('code', 'notes', 'none') | ForEach-Object { [int]$data.Functions[$_] } | Measure-Object -Sum).Sum
-    $share = if ($inScope -gt 0) { Format-Percent ([int]$data.Functions['code']) $inScope } else { 'omitted' }
-    $title = Format-Xml ("$(Format-Group $name) ($name.md): " + (($states.Keys | Where-Object { $data.Functions[$_] } |
-                ForEach-Object { "$($data.Functions[$_]) $_" }) -join ', '))
-    [void]$svg.Append("<g><title>$title</title>`n")
-    $parts = @($states.Keys | Where-Object { $data.Bytes[$_] } | ForEach-Object { [pscustomobject]@{ Name = $_; Value = $data.Bytes[$_] } })
-    foreach ($part in (Get-Squarified $parts ($group.X + 1) ($group.Y + 1) ($group.W - 2) ($group.H - 2))) {
-        [void]$svg.Append("<rect x=`"$(Format-Number $part.X)`" y=`"$(Format-Number $part.Y)`" width=`"$(Format-Number $part.W)`" height=`"$(Format-Number $part.H)`" fill=`"$($states[$part.Item.Name])`"/>`n")
-    }
-    $chars = [Math]::Floor(($group.W - 6) / 6.2)
-    if ($group.H -ge 15 -and $chars -ge 4) {
-        $label = "$(Format-Group $name) $share"
-        if ($label.Length -gt $chars) { $label = $label.Substring(0, $chars - 1) + [char]0x2026 }
-        [void]$svg.Append("<text x=`"$(Format-Number ($group.X + 3))`" y=`"$(Format-Number ($group.Y + 13))`" fill=`"#1f2328`">$(Format-Xml $label)</text>`n")
-    }
-    [void]$svg.Append("</g>`n")
-}
+[void]$svg.Append($body.ToString())
 [void]$svg.Append("</svg>`n")
 
 # The groups with the most functions the code doesn't reference yet.
@@ -248,7 +246,7 @@ covers ([$(Format-Count $notNeeded.Count) omitted](docs/progress/README.md#omitt
 **$(Format-Count $anyCount) ($anyPct)** by its code or RE notes.
 [How this is measured](docs/progress/README.md).
 
-[![Map of the retail functions by RE note and state](docs/progress/treemap.svg)](docs/progress/README.md#map)
+[![Map of the retail functions, one square each](docs/progress/map.svg)](docs/progress/README.md#map)
 <!-- progress:end -->
 "@
 
@@ -257,15 +255,21 @@ $report = @"
 
 > Generated by ``scripts/progress.ps1``. Do not edit by hand.
 
-OpenV2K is a reimplementation, not a matching decompilation. Nothing is
-recompiled into the original binary, so there's no byte-exact "percent
-decompiled". Instead, this report counts which retail functions the port's code
-and RE notes cite by address (for example ``FUN_0042D030``).
+OpenV2K is a reimplementation in Rust: none of it is recompiled into the
+original binary. A separate, unpublished matching decompilation does that: it
+rebuilds ``V2000.EXE`` from C with Frontier's compiler (Visual C++ 5.0). As of
+2026-12-05, 1,742 game functions compile byte-identical to retail and 549 more
+are close but not exact; the other 112 still run from retail's bytes. Relinking
+retail with the exact matches swapped in gives a byte-identical executable. The
+port is checked against it, but it isn't counted below. This report counts which
+retail functions the port's code and RE notes cite by address (for example
+``FUN_0042D030``), as OpenInfestation's report does for Infestation.
 
 | Measure | Functions | Share |
 |---|---:|---:|
 | Game functions in retail ``V2000.EXE`` | $(Format-Count $game.Count) | |
 | Marked not needed (excluded below) | $(Format-Count $notNeeded.Count) | |
+| Validated against retail (not skipped) | $(Format-Count $tileCounts['validated']) | |
 | **Referenced by port code** | **$(Format-Count $codeCount)** | **$codePct** |
 | Referenced by code or RE notes | $(Format-Count $anyCount) | $anyPct |
 | Library functions (CRT, DirectX stubs; not counted) | $(Format-Count ($functions.Count - $game.Count)) | |
@@ -284,11 +288,13 @@ start. Run ``scripts/progress.ps1 -ListUnresolved`` to list them.
 
 ## Map
 
-![Treemap of retail V2000.EXE's game functions by owning RE note and state](treemap.svg)
+![Map of retail V2000.EXE's game functions, one square each](map.svg)
 
-Each rectangle is the RE note that cites its functions most often, sized by
-their bytes and split by state; its label gives the share of its functions the
-port's code references. A function only catalog notes cite (small functions,
+Each square is one retail function, in address order inside the RE note that
+cites its functions most often (hover a group for its validated count).
+Blue is validated against retail, green is ported (referenced by port code),$(if ($tileCounts['none'] -gt 0) { "`ngray is not looked into," }) and muted red is skipped (``not-needed``). Validated
+means a private audit compared the function with retail and no open divergence
+still cites it ([``validated.csv``](validated.csv)).$(if ($notesOnly -gt 0) { " $(Format-Count $notesOnly) functions that only RE notes cite show as gray." }) A function only catalog notes cite (small functions,
 the Infestation cross-reference, the fidelity-gap list) joins its nearest
 neighbour's note.
 
@@ -343,7 +349,7 @@ $newReadme = $markers.Replace($readme, { param($m) $block.Replace("`r`n", "`n") 
 
 $outputs = [ordered]@{
     'docs/progress/README.md' = $report.Replace("`r`n", "`n") + "`n"
-    'docs/progress/treemap.svg' = $svg.ToString()
+    'docs/progress/map.svg' = $svg.ToString()
     'README.md' = $newReadme
 }
 

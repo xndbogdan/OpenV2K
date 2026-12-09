@@ -54,6 +54,8 @@ fn wreck_fixture() -> (GameSession, EntityManager, u32, [i16; 3]) {
     // tested lethal transaction, retaining the authored Sub-N and controller.
     hive.collision.state_flags_at_0x08.overwrite(0x4000, 0x4000);
     hive.model_index = Some(343);
+    // Health 0: the first walk's death branch clears the controller word.
+    hive.collision.health_raw = RetailRuntimeValue::Known(0);
     let emitter = hive.authored_radial_emitter.as_mut().unwrap();
     emitter.enter_dying_slot0();
     emitter.arm_wreck_suction();

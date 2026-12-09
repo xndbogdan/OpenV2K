@@ -1,6 +1,7 @@
 //! Native E/L gun turrets, with distinct authored and campaign origins.
 
 pub mod aim;
+pub(crate) mod cargo;
 pub(crate) mod host;
 pub mod impact;
 mod live;

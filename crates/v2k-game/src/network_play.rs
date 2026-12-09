@@ -10,10 +10,11 @@ use v2k_game::entity::{
     EntityManager, PlayerCheckedDamageFrame, PlayerCheckedDamageOutcome,
     PlayerCheckedDamageRequest, PlayerDamageEntry,
 };
+use v2k_game::entity_collision_state::RetailRuntimeValue;
 use v2k_game::network::game::{LocalBodyState, NetworkEvent, NetworkGame, WorldFrame};
 use v2k_game::network::protocol::GameRecord;
 use v2k_game::player::PlayerCraft;
-use v2k_game::player_hull::PlayerHull;
+use v2k_game::player_hull::{PlayerHull, HULL_LOW_WARNING_BELOW_RAW};
 use v2k_game::world_fx::{
     NetworkParticleBirth, NetworkSend, ParticleEnvironment, TerrainCollisionContext, WorldFx,
 };
@@ -40,8 +41,6 @@ pub struct NetworkWorldFrame<'a> {
 #[derive(Debug, Default)]
 pub struct NetworkWorldOutcome {
     pub winner_flash: bool,
-    /// The local player died this frame (`FUN_00447280` ran).
-    pub player_died: bool,
     pub abort: bool,
 }
 
@@ -162,7 +161,10 @@ pub fn advance_network_world(
     for send in world_fx.take_network_sends() {
         match send {
             NetworkSend::Particle(birth) => {
-                let owner = birth.owner_id.and_then(|id| net.handle_of(id)).unwrap_or(0);
+                let owner = birth
+                    .owner_id
+                    .and_then(|id| em.body_handle(id))
+                    .unwrap_or(0);
                 net.send(GameRecord::Particle(particle_request(birth, owner)));
             }
             NetworkSend::Burst(request) => {
@@ -182,7 +184,7 @@ pub fn advance_network_world(
                 gain: None,
             }),
             NetworkSend::Impact { entity_id, deltas } => {
-                if let Some(handle) = net.handle_of(entity_id) {
+                if let Some(handle) = em.body_handle(entity_id) {
                     verbose(format_args!(
                         "Network: peer body {entity_id} jolted by {deltas:?} (kind 10)"
                     ));
@@ -209,7 +211,7 @@ pub fn advance_network_world(
                 z_raw,
             } => {
                 if let (Some(parent), Some(cargo)) =
-                    (net.handle_of(parent_id), net.handle_of(cargo_id))
+                    (em.body_handle(parent_id), em.body_handle(cargo_id))
                 {
                     verbose(format_args!(
                         "Network: peer body {cargo_id} dropped at ({x_raw}, {z_raw}) (kind 15)"
@@ -225,9 +227,9 @@ pub fn advance_network_world(
     }
     // FUN_00418640 on the player: kind 13 asks the owner of each peer's body
     // in its cargo to attach it.
-    let player_handle = em.player().and_then(|player| net.handle_of(player.id));
+    let player_handle = em.player().and_then(|player| em.body_handle(player.id));
     for (cargo_id, flags) in em.network_player_cargo_rows() {
-        if let (Some(parent), Some(cargo)) = (player_handle, net.handle_of(cargo_id)) {
+        if let (Some(parent), Some(cargo)) = (player_handle, em.body_handle(cargo_id)) {
             verbose(format_args!(
                 "Network: peer body {cargo_id} in the cargo, flags {flags} (kind 13)"
             ));
@@ -237,7 +239,7 @@ pub fn advance_network_world(
     // FUN_00425AF0 sends kind 8 for each power-up the player picked up,
     // a peer's or this machine's, before it is destroyed.
     for id in removals.drain(..) {
-        if let Some(handle) = net.handle_of(id) {
+        if let Some(handle) = em.body_handle(id) {
             net.send(GameRecord::Removed(handle));
         }
     }
@@ -253,7 +255,6 @@ pub fn advance_network_world(
         verbose(format_args!("Network: the player took a hit {hit:?}"));
     }
     let mut outcome = NetworkWorldOutcome {
-        player_died: hits.iter().any(|hit| hit.lethal),
         ..NetworkWorldOutcome::default()
     };
     net.report_player_hits(hits, &mut || {
@@ -262,11 +263,16 @@ pub fn advance_network_world(
     let (name, initials) = v2k_game::network::arena::profile_names(net.local_slot());
     let vars = craft.anim_vars();
     let player = LocalBodyState {
-        // The craft's model selectors 1..=7 travel in order.
-        model_variables: (1..8)
+        // The type's eight model variables travel in order.
+        model_variables: (1..=8)
             .map(|selector| vars.dynamic[selector] as u16)
             .collect(),
         shield: hull.pre_health_damage_buffer_raw.max(0) as u32,
+        throttle: craft.fan_powered(),
+        low_hull: em.player().is_some_and(|player| {
+            matches!(player.collision.health_raw,
+                RetailRuntimeValue::Known(health) if health < HULL_LOW_WARNING_BELOW_RAW)
+        }),
     };
     {
         let model_extent = |id: usize| cache.global_model(id).map(|model| model.radius);
@@ -282,6 +288,7 @@ pub fn advance_network_world(
             player,
             terrain: cache.level_terrain(),
             terrain_objects: cache.terrain_objects(),
+            resources: cache,
         };
         net.world_frame(&mut world_frame);
     }
@@ -386,6 +393,7 @@ pub fn advance_network_world(
                         ratio_denominator: 0,
                     },
                     PlayerCheckedDamageFrame {
+                        tasks: &mut *scheduler,
                         hull: &mut *hull,
                         resources: cache,
                         world_fx: &mut *world_fx,
@@ -423,9 +431,14 @@ pub fn advance_network_world(
                     .and_then(|terrain| terrain.water_enabled().then(|| terrain.sea_level_raw()));
                 let request: [u16; 6] = std::array::from_fn(word);
                 verbose(format_args!("Network: a peer's burst {request:?}"));
-                world_fx.materialize_network_burst(request, sea_level_raw);
+                world_fx.materialize_network_burst(
+                    request,
+                    sea_level_raw,
+                    v2k_game::world_fx::ParticleBirthContext::current_level(cache, retail_tick),
+                );
             }
             NetworkEvent::Terrain { record, from_host } => CellWorld {
+                retail_tick,
                 cache: &mut *cache,
                 em: &mut *em,
                 world_fx: &mut *world_fx,
@@ -434,6 +447,7 @@ pub fn advance_network_world(
             }
             .apply_terrain(&record),
             NetworkEvent::Cell { record, from_host } => CellWorld {
+                retail_tick,
                 cache: &mut *cache,
                 em: &mut *em,
                 world_fx: &mut *world_fx,
@@ -442,6 +456,7 @@ pub fn advance_network_world(
             }
             .apply_cell(record),
             NetworkEvent::CellRequest(record) => CellWorld {
+                retail_tick,
                 cache: &mut *cache,
                 em: &mut *em,
                 world_fx: &mut *world_fx,
@@ -539,7 +554,25 @@ pub fn advance_network_world(
                 entity_type,
                 reason,
             } => report_held(format!("a peer's Type{entity_type} copy ({reason})")),
-            NetworkEvent::HeldPeerBodyPass(what) => report_held(what.into()),
+            // shortcut: run after the message's records rather than inside
+            // the copy's constructor; only the cull's draws move.
+            NetworkEvent::PeerMineBuilt => {
+                if let Err(block) = v2k_game::class49_terminal::cull_proximity_mines(
+                    v2k_game::class49_terminal::ProximityMineCapFrame {
+                        entities: &mut *em,
+                        resources: &mut *cache,
+                        world_fx: &mut *world_fx,
+                        static_damage: &mut *static_damage,
+                        notifications: &mut *notifications,
+                        retail_tick,
+                        scheduler: &mut *scheduler,
+                        player_hull: &mut *hull,
+                        extra_lives: RetailRuntimeValue::Known(extra_lives),
+                    },
+                ) {
+                    report_held(format!("the mine cull for a peer's mine ({block:?})"));
+                }
+            }
             NetworkEvent::UnknownAttachmentList => {
                 report_held("a peer's body named by an unresolved attachment list".into())
             }
@@ -604,6 +637,7 @@ struct CellWorld<'a> {
     world_fx: &'a mut WorldFx,
     scheduler: &'a mut v2k_game::static_damage::StaticDamageScheduler,
     host_record: bool,
+    retail_tick: u32,
 }
 
 impl CellWorld<'_> {
@@ -632,6 +666,7 @@ impl CellWorld<'_> {
             self.cache,
             self.world_fx,
             v2k_game::infection_evolution::InfectionCellWrite::at_cell(cell, infected),
+            self.retail_tick,
         ) {
             report_held(format!("a peer's infection at a cell ({listener})"));
         }
@@ -656,6 +691,7 @@ impl CellWorld<'_> {
             self.em,
             self.world_fx,
             self.scheduler,
+            self.retail_tick,
         ) {
             report_held(format!("a peer's burn at a cell ({})", failure.phase));
         }
@@ -831,6 +867,7 @@ pub fn draw_network_hud(
     net: &mut NetworkGame,
     retail_tick: u32,
     elapsed_micros: u32,
+    push_down: bool,
 ) {
     let (width, height) = renderer.viewport_size();
     let mapping = v2k_render::UiMapping::new(v2k_render::UiMappingRequest {
@@ -887,10 +924,15 @@ pub fn draw_network_hud(
         return;
     };
     let font = fonts.font(true);
-    let wrap = (canvas[0] - i32::from(x)) as f32;
+    let wrap = canvas[0] - i32::from(x);
     let mut baseline = f32::from(y);
-    for line in lines {
-        for wrapped in wrap_words(font, &line, wrap) {
+    for (row, line) in lines.into_iter().enumerate() {
+        // Retail keeps message `row` on its row, so the next one covers a
+        // wrapped message's tail; the port's fix pushes it down.
+        if !push_down {
+            baseline = f32::from(y) + row as f32 * step as f32;
+        }
+        for wrapped in font.wrap(&line, wrap) {
             crate::menu_text_submission::draw_menu_text(
                 renderer,
                 font,
@@ -904,28 +946,6 @@ pub fn draw_network_hud(
         }
         baseline += step as f32 - font.line_step;
     }
-}
-
-/// `FUN_00470AE0`'s wrap: at spaces, a whole word to the next line.
-fn wrap_words(font: &v2k_game::menu_text::MenuFont, text: &str, width: f32) -> Vec<String> {
-    let mut lines = Vec::new();
-    let mut line = String::new();
-    for word in text.split(' ').filter(|word| !word.is_empty()) {
-        let candidate = if line.is_empty() {
-            word.to_string()
-        } else {
-            format!("{line} {word}")
-        };
-        if !line.is_empty() && font.measure(&candidate) > width {
-            lines.push(std::mem::replace(&mut line, word.to_string()));
-        } else {
-            line = candidate;
-        }
-    }
-    if !line.is_empty() {
-        lines.push(line);
-    }
-    lines
 }
 
 /// `FUN_00421590` in a network game: a peer's craft wears its initials

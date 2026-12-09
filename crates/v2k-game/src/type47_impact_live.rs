@@ -179,6 +179,37 @@ pub(crate) fn apply_type47_impact_c690_live_with_random(
     }
 }
 
+/// `FUN_00446D70`'s `FUN_0040AC60` on a released living gunner: no style
+/// hook, the type's own weighted choice and its initializer.
+pub(crate) fn release_possessed_gunner(
+    manager: &mut EntityManager,
+    entity_id: u32,
+    world_fx: &mut WorldFx,
+) -> Result<(), Type47ImpactLiveError> {
+    let unavailable = Type47ImpactLiveError::AllocationCohortUnavailable;
+    let metadata = crate::shared_type47::gunner_type_metadata(manager, entity_id)
+        .ok_or(unavailable.clone())?;
+    if !crate::shared_type47::type47_manager_allocation_authenticates(manager, entity_id) {
+        return Err(unavailable);
+    }
+    let entity = manager
+        .ordinary_type47_entity_mut(entity_id)
+        .ok_or(unavailable.clone())?;
+    let cohort =
+        crate::type47_initial_behavior_live::live_type47_cohort(entity).ok_or(unavailable)?;
+    let selection = crate::entity_behavior::select_initial_behavior(
+        &crate::ordinary_type47_death_live::TYPE47_COMMON_DYING_BEHAVIOR_CHOICES,
+        |rule| i32::from(rule == crate::entity_behavior::BehaviorWeightRule::Always),
+        || u32::from(world_fx.next_shared_retail_random_u16()),
+    )
+    .ok()
+    .flatten()
+    .ok_or(Type47ImpactLiveError::CurrentBehaviorContextAbsent)?;
+    publish_type47_reselected_initial_behavior(entity, &metadata, cohort, selection, world_fx)
+        .map(drop)
+        .map_err(Type47ImpactLiveError::Publish)
+}
+
 pub fn type47_live_graph_is_initial_guard(entity: &Entity) -> bool {
     let RetailRuntimeValue::Known(Some(context)) = entity.current_behavior_context else {
         return false;

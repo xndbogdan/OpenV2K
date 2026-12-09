@@ -14,11 +14,16 @@
 //!
 //! The particle's frame selection, size jitter and ground height
 //! (`FUN_0043DB60`) are the caller's; the terrain light a frame can carry
-//! (`FUN_004385E0`) is not a draw.
+//! (`FUN_004385E0`) is not a draw. Its cull, which marks the record for
+//! deletion, is the game's: [`project_native_particle_center`] gives the
+//! game the same centre.
 
 use super::queue::{PrimitiveQueue, QueueError};
 use super::slots::FillSlot;
 use super::terrain::{GroundMaterial, GroundPoint, GroundProjection};
+use crate::projection::{
+    NativeScreenProjection, NativeViewportWords, ParticleCenterProjection, ProjectionEffect,
+};
 
 /// What `FUN_0043D410` reads from its render context.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,6 +70,38 @@ pub struct ParticleShadow {
     pub colour: u32,
 }
 
+/// `FUN_0043D410`'s centre: the particle's words minus the eye words through
+/// the world projector (context `+0xB4`, the wet one underwater) over `lens`.
+pub fn project_native_particle_center(
+    view: NativeViewportWords,
+    lens: NativeScreenProjection,
+    position: [i16; 3],
+) -> ParticleCenterProjection {
+    let projection = GroundProjection {
+        axes_q31: view.axes_q31,
+        translation: [0; 3],
+        focal: lens.focal_pixels(),
+        bounds: lens.viewport_pixels().map(|value| value as u32),
+        centre: lens.centre_pixels(),
+        fade: [0, i32::MAX, i32::MAX],
+        wet_clock: match lens.effect {
+            ProjectionEffect::RetailUnderwater { tick } => Some(tick as u32),
+            ProjectionEffect::None => None,
+        },
+        screen: lens.fit(),
+    };
+    let delta: [i32; 3] = std::array::from_fn(|axis| {
+        i32::from(position[axis].wrapping_sub(view.origin_raw[axis] as i16))
+    });
+    let mut centre = GroundPoint::default();
+    let depth_raw = projection.project(&mut centre, delta);
+    ParticleCenterProjection {
+        screen: centre.screen.map(i32::from),
+        depth_raw,
+        clip: centre.clip,
+    }
+}
+
 fn word_pair(payload: &mut [u8], at: usize, x: i16, y: i16) {
     payload[at..at + 2].copy_from_slice(&x.to_le_bytes());
     payload[at + 2..at + 4].copy_from_slice(&y.to_le_bytes());
@@ -103,6 +140,8 @@ pub fn queue_particle(
     if depth >= scene.far {
         return Ok(false);
     }
+    // Retail's one-pixel minimum, on this screen.
+    let least = projection.screen.pixels(1).max(1);
     let size = |dimension: u16, focal: i32| -> i32 {
         ((u32::from(dimension).wrapping_mul(particle.scale as u32) as i32) >> 8)
             .wrapping_mul(focal)
@@ -112,8 +151,8 @@ pub fn queue_particle(
     let mut half_width = size(particle.sprite.width, projection.focal[0]);
     let mut half_height = size(particle.sprite.height, projection.focal[1]);
     if particle.flags & 8 != 0 {
-        half_width = half_width.max(1);
-        half_height = half_height.max(1);
+        half_width = half_width.max(least);
+        half_height = half_height.max(least);
     }
     let reaches = |half: i32, at: i32, extent: i32| {
         (half.wrapping_add(at) as u32) < (extent.wrapping_add(half.wrapping_mul(2)) as u32)
@@ -154,6 +193,8 @@ pub fn queue_particle(
         payload[0x18..0x1C].copy_from_slice(&scene.fog_colour.to_le_bytes());
         payload[0x1C..0x20].fill(centre.fade);
     }
+    // Retail's sort bias too: it means to draw as if that much nearer.
+    queue.set_depth([key; 4]);
     if let Some(shadow) = particle.shadow {
         queue_shadow(queue, scene, particle, shadow, depth, dx, dz, centre.fade)?;
     }
@@ -171,7 +212,11 @@ fn queue_shadow(
     dz: i16,
     fade: u8,
 ) -> Result<(), QueueError> {
-    let product = (scene.projection.focal[0] as u32)
+    // A width in view units, from the authored lens: the projection below
+    // scales it to the screen.
+    let focal = (i64::from(scene.projection.focal[0]) << 16)
+        / i64::from(scene.projection.screen.pixel_q16.max(1));
+    let product = (focal as u32)
         .wrapping_mul(u32::from(shadow.size))
         .wrapping_mul(i32::from(particle.frame_size as i16) as u32) as i32;
     let mut half = product.checked_div(depth).unwrap_or(0) >> 9;
@@ -219,5 +264,37 @@ fn queue_shadow(
     let step_y: i16 = if ax < bx { 1 } else { -1 };
     set_word(payload, 10, by.wrapping_add(step_y));
     set_word(payload, 14, ay.wrapping_add(step_y));
+    let ground = scene
+        .projection
+        .project(&mut GroundPoint::default(), [i32::from(dx), y, z]);
+    // In front of the ground and whatever covers it.
+    queue.set_depth([ground - ground / 64 - 0x10; 4]);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn native_centre_takes_the_integer_quotient_and_the_eye_words() {
+        let one = i32::MAX;
+        let view = NativeViewportWords {
+            origin_raw: [0x100, 0, -0x100],
+            axes_q31: [[one, 0, 0], [0, one, 0], [0, 0, one]],
+        };
+        let lens =
+            NativeScreenProjection::new([320, 320], [320, 240], [640, 480], ProjectionEffect::None)
+                .unwrap();
+        // One unit below the eye, three ahead: the Q31 rows make that -256
+        // and 767, and -256 * 320 / 767 truncates to -106.
+        let centre = project_native_particle_center(view, lens, [0x100, -0x100, 0x200]);
+        assert_eq!(centre.screen, [320, 240 + 106]);
+        assert_eq!((centre.depth_raw, centre.clip), (767, 0x12));
+        // Behind the near plane only the 0x40 outcode is meaningful.
+        assert_eq!(
+            project_native_particle_center(view, lens, [0x100, 0, -0x100]).clip,
+            0x40
+        );
+    }
 }

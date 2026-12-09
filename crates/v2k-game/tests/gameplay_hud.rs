@@ -2,11 +2,10 @@
 
 use v2k_formats::models::face_material;
 use v2k_game::gameplay_hud::{
-    decode_gameplay_hud_sprite, GameplayHudCargoAnimation, GameplayHudCargoFrame,
-    GameplayHudLayout, GameplayHudPoint, GameplayHudResources, GameplayHudSprite,
-    GameplayHudTimeTrophyLayout, GameplayHudWeaponState, DEFAULT_WEAPON_MODEL_ID,
+    decode_gameplay_hud_sprite, GameplayHudCargoAnimation, GameplayHudLayout, GameplayHudPoint,
+    GameplayHudResources, GameplayHudSprite, GameplayHudTimeTrophyLayout, GameplayHudWeaponState,
+    DEFAULT_WEAPON_MODEL_ID,
 };
-use v2k_game::model_tree::model_is_camera_facing_actor;
 use v2k_game::session::GameSession;
 use v2k_game::weapon_inventory::{WeaponDescriptor, WEAPON_MASTER_TABLE_RAW};
 use v2k_render::WorldSpriteBlend;
@@ -143,42 +142,6 @@ fn carried_peasant_materializes_the_retail_four_phase_walk_cycle() {
         .global_model(558)
         .expect("global model 558 man2");
     assert_eq!(peasant.name.as_deref(), Some("man2"));
-    let weight = session
-        .cache
-        .global_model(81)
-        .expect("global model 81 weight");
-    assert_eq!(weight.name.as_deref(), Some("weight"));
-    assert!(model_is_camera_facing_actor(peasant));
-    assert!(!model_is_camera_facing_actor(weight));
-
-    let cargo_at_first_angle = GameplayHudCargoFrame {
-        global_model_id: Some(558),
-        marker: GameplayHudSprite::CargoEmpty,
-        marker_position: GameplayHudPoint { x: 0, y: 0 },
-        model_position: GameplayHudPoint { x: 0, y: 0 },
-        spin_raw: 0x1000,
-        animation: GameplayHudCargoAnimation::from_retail_tick(0),
-    };
-    let cargo_at_second_angle = GameplayHudCargoFrame {
-        spin_raw: 0x5000,
-        ..cargo_at_first_angle
-    };
-    assert_eq!(
-        cargo_at_first_angle.orientation_for_model(peasant),
-        cargo_at_second_angle.orientation_for_model(peasant),
-        "flat cargo remains face-on while its animation advances"
-    );
-    assert_eq!(
-        cargo_at_first_angle.orientation_for_model(peasant),
-        [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
-        "the peasant's local +Z face points into the fixed HUD camera"
-    );
-    assert_ne!(
-        cargo_at_first_angle.orientation_for_model(weight),
-        cargo_at_second_angle.orientation_for_model(weight),
-        "rigid cargo retains the shared 3D spin"
-    );
-
     for (retail_tick, expected_sprite) in [
         (0, 1_341),
         (6, 1_342),

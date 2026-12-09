@@ -65,6 +65,16 @@ pub struct LiveActorDamageFeedback<'a> {
     pub retail_tick: u32,
 }
 
+/// The sink a death callback gets back from a request that supplied one; the
+/// request holds the caller's borrow, so the callback reaches it through here.
+pub(crate) fn death_sink<'a>(
+    feedback: Option<&'a mut LiveActorDamageFeedback<'_>>,
+) -> &'a mut GameplayNotifications {
+    feedback
+        .expect("the request supplied the sink")
+        .notifications
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LiveActorDamageEntry {
     /// 415040: admission bit and filtered-zero player feedback.
@@ -109,6 +119,8 @@ pub(crate) const LETHAL_SPLIT_DAMAGE_MODIFIER: u32 = 0x0041_6820;
 /// Instance damage modifier `FUN_00421910`, installed by `104B0` for Type110:
 /// the Queen's weak spot.
 pub(crate) const QUEEN_WEAK_SPOT_DAMAGE_MODIFIER: u32 = 0x0042_1910;
+/// `FUN_004484A0`, type 46's modifier.
+const PLAYER_DAMAGE_MODIFIER: u32 = 0x0044_84A0;
 
 /// `FUN_00416820`'s lethal branch, which the actor's own death owner runs:
 /// the capped births, the particle, the zeroed buffer and health, then 10C10.
@@ -241,6 +253,9 @@ pub(crate) fn apply_live_actor_checked_damage_with_split<D, E>(
         .iter_all()
         .find(|entity| entity.id == request.delivery.owner_handle)
         .is_some_and(|owner| owner.capability_flags & 1 != 0);
+    // 4484A0 walks the controller's +220 list, which phase 4's craft shares.
+    let attract_craft_hold_empty = (manager.attract_craft_id() == Some(request.entity_id))
+        .then(|| manager.player_pair_damage_modifier_context_empty());
     let Some(entity) = manager.entity_mut(request.entity_id) else {
         return Ok(outcome);
     };
@@ -272,6 +287,12 @@ pub(crate) fn apply_live_actor_checked_damage_with_split<D, E>(
                     .delivery
                     .filtered_zero_feedback_required(entity.capability_flags)
             {
+                if let Some(feedback) = request.feedback.as_mut() {
+                    feedback
+                        .notifications
+                        .queue_filtered_zero_feedback(feedback.retail_tick as i32);
+                    return Ok(outcome);
+                }
                 return Err(error(
                     Phase::Filter,
                     false,
@@ -334,6 +355,26 @@ pub(crate) fn apply_live_actor_checked_damage_with_split<D, E>(
                 ) == Some(0) =>
             {
                 crate::queen::weak_spot_gate(&mut entity.queen, from_player, filtered)
+            }
+            // Phase 4's craft: an empty list hands nobody the packet, and the
+            // pad feedback is a PC no-op. 4484A0 closes with the low-hull
+            // cue and returns the amount.
+            Some(PLAYER_DAMAGE_MODIFIER)
+                if attract_craft_hold_empty == Some(RetailRuntimeValue::Known(true)) =>
+            {
+                let health = known(entity.collision.health_raw)
+                    .ok_or_else(|| unresolved(Phase::Modifier, false, "craft health"))?;
+                let buffer = known(entity.collision.pre_health_damage_buffer_raw)
+                    .ok_or_else(|| unresolved(Phase::Modifier, false, "craft shield"))?;
+                let Some(tick) = request.feedback.as_ref().map(|f| f.retail_tick) else {
+                    return Err(error(
+                        Phase::Modifier,
+                        false,
+                        LiveActorDamageBlock::PlayerFeedback,
+                    ));
+                };
+                world_fx.poll_damage_modifier_hull_cue(health, buffer, filtered, tick as i32);
+                filtered
             }
             Some(address) => {
                 return Err(error(
@@ -833,7 +874,7 @@ mod tests {
     }
 
     #[test]
-    fn live_checked_damage_unchecked_filter_zero_does_not_request_player_feedback() {
+    fn live_checked_damage_filtered_zero_feedback_is_queued_only_for_the_checked_entry() {
         for entry in [
             LiveActorDamageEntry::Checked,
             LiveActorDamageEntry::Unchecked,
@@ -854,13 +895,14 @@ mod tests {
                 req,
                 |_, _, _feedback| panic!("zero filtered damage"),
             );
-            assert_eq!(result.is_ok(), entry == LiveActorDamageEntry::Unchecked);
-            if let Err(error) = result {
-                assert_eq!(error.phase, LiveActorDamagePhase::Filter);
-                assert_eq!(error.reason, LiveActorDamageBlock::PlayerFeedback);
-                assert!(!error.committed_prefix);
+            // 415040 selector 23: 4568B0(0x17) then 456900(0xDB, 0), and the
+            // hit completes with no damage.
+            assert_eq!(result.unwrap().filtered_damage_raw, 0);
+            let mut expected = GameplayNotifications::new();
+            if entry == LiveActorDamageEntry::Checked {
+                expected.queue_filtered_zero_feedback(123);
             }
-            assert_eq!(notifications, GameplayNotifications::new());
+            assert_eq!(notifications, expected);
         }
     }
 

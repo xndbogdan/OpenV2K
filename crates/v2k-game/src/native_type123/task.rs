@@ -1,7 +1,7 @@
 //! Native Type123 task visit; wrapper elapsed/retarget survive a blocked mover.
 use super::*;
 use crate::{
-    actor_task_owner::{ActorTaskVisit, PreparedActorTask},
+    actor_task_owner::{run_retail_task_pass, ActorTaskVisit, PreparedActorTask},
     attract_attention::{
         execute_attract_attention_target_setup, AttractAttentionTargetSetupAdapter,
         AttractAttentionTargetTaskPreparation,
@@ -50,6 +50,21 @@ pub(super) fn run_task(
     frame: &TaskFrame<'_>,
     fx: &mut WorldFx,
 ) -> Result<bool, Type123Block> {
+    run_retail_task_pass(|from| run_task_from(manager, owner, frame, fx, from))
+}
+
+/// One 0A800 walk from `from` (see [`run_retail_task_pass`]).
+fn run_task_from(
+    manager: &mut EntityManager,
+    owner: &mut Type123Owner,
+    frame: &TaskFrame<'_>,
+    fx: &mut WorldFx,
+    from: ActorTaskSlot,
+) -> Result<Option<bool>, Type123Block> {
+    if from != ActorTaskSlot::Primary && owner.kind != TaskKind::AttractAcquiring {
+        // Every other graph holds only a Primary task.
+        return Ok(Some(false));
+    }
     let id = owner.entity_id();
     // Snapshots that require the manager precede the exclusive entity borrow.
     // The enclosing scheduler guarantees this owner still holds the birth or
@@ -101,7 +116,7 @@ pub(super) fn run_task(
             TaskKind::Wander => run_wander(entity, frame, visit, &mut next_random),
             TaskKind::Exploding => run_exploding(entity, frame, visit, &mut next_random),
             TaskKind::AttractAcquiring => {
-                run_attract_acquiring(entity, frame, visit, &candidates, &mut next_random)
+                run_attract_acquiring(entity, frame, visit, from, &candidates, &mut next_random)
             }
             TaskKind::AttractTarget => {
                 run_attract_target(entity, frame, visit, target, &mut next_random)
@@ -119,16 +134,25 @@ pub(super) fn run_task(
     if transition == TaskVisitOutcome::Readopt {
         *owner = Type123Owner::adopt_published(entity)
             .ok_or(Type123Block::Runtime("attract variant publication"))?;
-        return Ok(false);
+        return Ok(Some(false));
     }
-    if !transition.requests_reselect()
-        || bits(
-            entity,
-            ACTOR_OWNER_TRANSITION_SUPPRESSED_STATE_BIT,
-            "owner suppression",
-        )? != 0
+    if !transition.requests_reselect() {
+        return Ok(Some(false));
+    }
+    // After a Primary transition 0A800 goes on to Secondary, reselected or
+    // not; a Tertiary one ends the pass.
+    let rest_of_pass = if transition == TaskVisitOutcome::Reselect {
+        None
+    } else {
+        Some(false)
+    };
+    if bits(
+        entity,
+        ACTOR_OWNER_TRANSITION_SUPPRESSED_STATE_BIT,
+        "owner suppression",
+    )? != 0
     {
-        return Ok(false);
+        return Ok(rest_of_pass);
     }
     if owner.kind == TaskKind::Exploding {
         let context =
@@ -150,16 +174,19 @@ pub(super) fn run_task(
         }
         entity.mark_actor_deferred_destroy_pending();
         manager.queue_actor_deferred_destroy(id);
-        return Ok(true);
+        return Ok(Some(true));
     }
     *owner = birth::reselect(manager, id, fx)?;
-    Ok(false)
+    Ok(rest_of_pass)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TaskVisitOutcome {
     Continue,
+    /// The Primary task ended: choose a new root.
     Reselect,
+    /// The Tertiary cue expired: choose a new root; the pass is over.
+    ReselectAfterTertiary,
     /// The candidate arm published the variant+1 target-route graph through
     /// C7D0/AF50. The owner must re-adopt the new graph without consuming a
     /// root-selector word.
@@ -168,7 +195,7 @@ enum TaskVisitOutcome {
 
 impl TaskVisitOutcome {
     const fn requests_reselect(self) -> bool {
-        matches!(self, Self::Reselect)
+        matches!(self, Self::Reselect | Self::ReselectAfterTertiary)
     }
 }
 
@@ -309,13 +336,16 @@ fn run_attract_acquiring(
     entity: &mut Entity,
     frame: &TaskFrame<'_>,
     primary_visit: ActorTaskVisit,
+    from: ActorTaskSlot,
     candidates: &[GuardLocationEntityRef],
     next_random: &mut impl FnMut() -> u32,
 ) -> Result<TaskVisitOutcome, Type123Block> {
     // Primary first: a variant change below must not tick a newborn task in
-    // the same visit, and IN_RETAIL_TICK_ORDER leads with Primary. Stop after
-    // any graph change; later slots are gone with it.
-    if run_local_wander(entity, frame, primary_visit, next_random)? {
+    // the same visit, and IN_RETAIL_TICK_ORDER leads with Primary. A Primary
+    // transition hands the rest of the pass back to the owner.
+    if from == ActorTaskSlot::Primary
+        && run_local_wander(entity, frame, primary_visit, next_random)?
+    {
         return Ok(TaskVisitOutcome::Reselect);
     }
     // Secondary candidate acquisition may publish the target-route graph
@@ -325,7 +355,7 @@ fn run_attract_acquiring(
         return Ok(TaskVisitOutcome::Readopt);
     }
     if run_cue(entity, frame)? {
-        return Ok(TaskVisitOutcome::Reselect);
+        return Ok(TaskVisitOutcome::ReselectAfterTertiary);
     }
     Ok(TaskVisitOutcome::Continue)
 }

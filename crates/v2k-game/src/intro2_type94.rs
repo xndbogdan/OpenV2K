@@ -1,7 +1,7 @@
 //! Native Intro2 Type94 construction, current task graph, and component custody.
 
 pub mod aim;
-mod behavior;
+pub(crate) mod behavior;
 
 pub mod impact;
 mod live;
@@ -82,7 +82,7 @@ pub struct Intro2Type94Runtime {
     /// Intro2's spawn43 or an authored ordinary row; a Hive birth has none.
     spawn_index: Option<usize>,
     pub(crate) sub_d_runtime: Type9SubDRuntime,
-    sub_d_owner: Type9SubDFrameOwner,
+    pub(crate) sub_d_owner: Type9SubDFrameOwner,
     sub_e_runtime: crate::generic_projectile_emitter::GenericEmitterRuntime,
     /// Ordinary-world 104B0 receipt; Intro2 spawn43 carries none and owns its
     /// recorded first-query Sub-D seed instead.

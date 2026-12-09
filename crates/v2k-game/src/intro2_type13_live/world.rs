@@ -391,9 +391,18 @@ fn master_motion_bits(entity: &Entity) -> Result<u32, Intro2Type13WorldBlock> {
 }
 
 fn preflight_suffix(entity: &Entity) -> Result<(), Intro2Type13WorldBlock> {
-    if entity.attached_to.is_some()
-        || entity.collision.recent_relation_id_at_0x60 != RetailRuntimeValue::Known(None)
-    {
+    // 1BEB0 writes a Hive child's source handle to +60 after 104B0 returns.
+    // It is not the +80 attachment; with 0x1000 excluded, 12DA0's flight
+    // suffix never reads it (as for the native flyers).
+    let relation_supported = if entity.native_type13_allocation.is_some() {
+        matches!(
+            entity.collision.recent_relation_id_at_0x60,
+            RetailRuntimeValue::Known(_)
+        )
+    } else {
+        entity.collision.recent_relation_id_at_0x60 == RetailRuntimeValue::Known(None)
+    };
+    if entity.attached_to.is_some() || !relation_supported {
         return Err(Intro2Type13WorldBlock::UnsupportedRelation);
     }
     if entity.actor_animation_runtime != RetailRuntimeValue::Known(None)
@@ -444,8 +453,9 @@ fn commit_suffix(
     // basis policy that DCA0/E870 latched before entering the tasks.
     preflight_suffix(entity)?;
     // Effective 8 keeps drag bit8: E100 calls EC60 with the current wind
-    // after gravity, reading the basis F70 published after the tasks.
-    apply_effective8_flyer_environment(entity, physics, terrain, frame.elapsed_micros)
+    // after gravity, reading the basis F70 published after the tasks. Type 13
+    // is admitted without Sub-C, so E100 has no water response.
+    apply_effective8_flyer_environment(entity, physics, terrain, false, 0, frame.elapsed_micros)
         .map_err(|_| Intro2Type13WorldBlock::WindFrameUnavailable)?;
     // Type 13 authors +72/+73/+74 = 0/0/0. E370 therefore takes its common
     // saturating timer decay without terrain, bubbles or lifecycle callbacks.

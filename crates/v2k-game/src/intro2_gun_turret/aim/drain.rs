@@ -146,17 +146,9 @@ pub fn drain_intro2_gun_turret_shots(
             }),
             suppresses_impact_damage: suppression,
         };
-        // 4E770 method16 reaches 410B0's unchanged-class50 fallthrough to
-        // 40A60, with no defensive-bolt underwater descriptor replacement.
-        let particle_class = if descriptor.projectile_method == 16 && source_class != 32 {
-            world_fx
-                .materialize_descriptor_particle_request(particle_request, environment, retail_tick)
-                .map(|_| method.particle_class)
-        } else {
-            world_fx
-                .materialize_combat_projectile_410b0(particle_request, environment, retail_tick)
-                .map(|birth| birth.particle_class)
-        };
+        let particle_class = world_fx
+            .materialize_combat_projectile_410b0(particle_request, environment, retail_tick)
+            .map(|birth| birth.particle_class);
         if let Some(particle_class) = particle_class {
             outcome.materialized_particle_classes.push(particle_class);
         }

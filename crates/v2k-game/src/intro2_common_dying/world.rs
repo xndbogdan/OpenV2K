@@ -239,8 +239,11 @@ fn run_frame(
         &entity.sub_j_attachment_runtime,
     ) {
         (RetailRuntimeValue::Known(None), RetailRuntimeValue::Known(None)) => {}
+        // A captor released from possession while carrying has no style that
+        // drops (40D040), so its row stays with the corpse until 14990.
         (RetailRuntimeValue::Known(Some(_)), RetailRuntimeValue::Known(Some(runtime)))
-            if runtime.is_empty() && runtime.policy_raw_at_0x0c() == 0 => {}
+            if (runtime.is_empty() || entity.native_capture_relation.is_some())
+                && runtime.policy_raw_at_0x0c() == 0 => {}
         _ => return Err(Block::Runtime("empty Sub-J")),
     }
     let RetailRuntimeValue::Known(prefix) =
@@ -454,6 +457,13 @@ fn run_frame(
         particle_environment,
         frame.world_fx,
     )?;
+    // 413135: Sub-J (FUN_00418640) after the type callback, from the
+    // pre-integration origin, corpse or not.
+    if entity.native_capture_relation.is_some() {
+        crate::native_actor_capture::update_carried_pose(manager, id)
+            .map_err(|block| Block::Runtime(block.reason))?;
+    }
+    let entity = manager.entity_mut(id).unwrap();
     commit_motion(entity, dt)?;
     Ok(Intro2CommonDyingOutcome::Advanced {
         entity_id: id,

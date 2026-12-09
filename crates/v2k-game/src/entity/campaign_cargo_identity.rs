@@ -114,7 +114,31 @@ impl EntityManager {
         let Some(player) = self.player() else {
             return RetailRuntimeValue::Unresolved;
         };
-        let rows = match &player.sub_j_attachment_runtime {
+        self.campaign_cargo_controller_state_of(player)
+    }
+
+    /// Whether `FUN_00443260` takes the copy's selection from this body: it
+    /// does when the body has its own runtime weapon state (component `+2C`,
+    /// allocated for its type's Sub-E).
+    pub fn body_has_weapon_state(&self, body: &Entity) -> RetailRuntimeValue<bool> {
+        match self
+            .type_runtime_metadata(body.entity_type)
+            .map(|metadata| &metadata.projectile_emitter_descriptor)
+        {
+            Some(RetailRuntimeValue::Known(descriptor)) => {
+                RetailRuntimeValue::Known(descriptor.is_some())
+            }
+            _ => RetailRuntimeValue::Unresolved,
+        }
+    }
+
+    /// The same copy from the controller's body: a possessed body's own
+    /// Sub-J while one runs, with the controller's slot count and owned types.
+    pub fn campaign_cargo_controller_state_of(
+        &self,
+        body: &Entity,
+    ) -> RetailRuntimeValue<CampaignCargoControllerState> {
+        let rows = match &body.sub_j_attachment_runtime {
             RetailRuntimeValue::Known(Some(runtime)) => runtime.ordered_entity_ids(),
             RetailRuntimeValue::Known(None) => &[],
             RetailRuntimeValue::Unresolved => return RetailRuntimeValue::Unresolved,
@@ -309,6 +333,40 @@ mod tests {
         assert_eq!(
             snapshot(&manager),
             CampaignCargoControllerState::from_packed(3, [0x0802_0044, 0, 0])
+        );
+    }
+
+    #[test]
+    fn a_possessed_body_gives_the_copy_its_own_hold() {
+        // Lab g124-poss17: a weight in the craft's hold, then a takeover of
+        // a Level 1 Type17, whose one-slot Sub-J is empty: the copy's hold
+        // empties, and world 31 arrives with none.
+        let descriptor = SubJAttachmentDescriptor {
+            reserved_at_0x01: 0,
+            slots: vec![SubJAttachmentSlotDescriptor {
+                policy_word_raw: 0,
+                local_offset_raw: [0; 3],
+            }]
+            .into_boxed_slice(),
+        };
+        let mut type17 = body(3, 17, RetailRuntimeValue::Known(0));
+        type17.sub_j_attachment_runtime = RetailRuntimeValue::Known(Some(
+            SubJAttachmentRuntime::from_descriptor(&descriptor).unwrap(),
+        ));
+        let weight = body(2, 0x44, RetailRuntimeValue::Known(0x0426));
+        let manager = snapshot_manager(&[2], vec![weight, type17], 1);
+        assert_eq!(
+            snapshot(&manager),
+            CampaignCargoControllerState::from_packed(1, [0x0426_0044])
+        );
+        let possessed = manager
+            .entities
+            .iter()
+            .find(|entity| entity.id == 3)
+            .unwrap();
+        assert_eq!(
+            manager.campaign_cargo_controller_state_of(possessed),
+            RetailRuntimeValue::Known(CampaignCargoControllerState::from_packed(1, [0]))
         );
     }
 

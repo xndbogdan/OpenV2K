@@ -77,9 +77,10 @@ pub fn set_cheat(word: &mut u32, id: u32, on: bool, network: bool) -> bool {
     }
 }
 
-/// `FUN_0044F830`, from a native save's load (`FUN_0044F650` mode 6): each
-/// of the six bits goes back through `FUN_00450FC0`, so each one on plays
-/// its sound again. Returns the ids switched on, in order.
+/// `FUN_0044F830`, from a native save's load (`FUN_0044F650` mode 6) and
+/// every death's `FUN_00450980`: each of the six bits goes back through
+/// `FUN_00450FC0`, so each one on plays its sound again. Returns the ids
+/// switched on, in order.
 pub fn reapply_cheats(word: &mut u32, network: bool) -> Vec<u32> {
     let mut sounds = Vec::new();
     for id in 0..CHEAT_COUNT {

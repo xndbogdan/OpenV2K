@@ -116,6 +116,14 @@ pub struct PrimitiveQueue {
     arena: Vec<u8>,
     /// Address of the root header (arena byte 0).
     base: u32,
+    /// View depths of records' corners in packet corner order, by payload
+    /// arena offset. Beside the retail arena: only OpenGL's depth buffer
+    /// extra reads them.
+    depths: Vec<(usize, [i32; 4])>,
+    /// The latest record's payload offset.
+    last: usize,
+    /// Set while records keep painter order whatever their depth.
+    pub(crate) flat: bool,
 }
 
 impl PrimitiveQueue {
@@ -139,6 +147,9 @@ impl PrimitiveQueue {
         let mut queue = Self {
             arena: vec![0; bytes],
             base,
+            depths: Vec::new(),
+            last: 0,
+            flat: false,
         };
         let limit = base + bytes as u32 - RESERVED_TAIL;
         queue.write(base + 0x10, limit);
@@ -148,6 +159,7 @@ impl PrimitiveQueue {
 
     /// `FUN_004948C0`: forget every record and reopen the sorted root.
     pub fn reset(&mut self) {
+        self.depths.clear();
         let root = self.base;
         self.write(root, 1);
         self.write(root + 8, root + 4);
@@ -199,6 +211,7 @@ impl PrimitiveQueue {
         self.write(root + 0x14, end);
         self.write(tail, record);
         self.write(root + 8, record);
+        self.last = (record + 8 - self.base) as usize;
         Ok(self.payload(record + 8, end))
     }
 
@@ -237,7 +250,20 @@ impl PrimitiveQueue {
         self.write(root + 0x14, end);
         self.write(tail, node);
         self.write(root + 8, node);
-        Ok((record + 0xC - self.base) as usize)
+        self.last = (record + 0xC - self.base) as usize;
+        Ok(self.last)
+    }
+
+    /// Note the latest record's corner depths, in packet corner order.
+    pub(crate) fn set_depth(&mut self, corners: [i32; 4]) {
+        self.set_depth_at(self.last, corners);
+    }
+
+    /// [`Self::set_depth`] for the record whose payload is at `at`.
+    pub(crate) fn set_depth_at(&mut self, at: usize, corners: [i32; 4]) {
+        if !self.flat {
+            self.depths.push((at, corners));
+        }
     }
 
     /// The arena from payload offset `at` on.
@@ -347,6 +373,23 @@ impl PrimitiveQueue {
             self.end_group().expect("open group");
         }
         self.sort_and_dispatch(self.base, fill)
+    }
+
+    /// [`Self::flush`], handing `fill` each record's noted corner depths.
+    pub(crate) fn flush_with_depth(
+        &mut self,
+        fill: &mut dyn FnMut(FillSlot, &[u8], Option<[i32; 4]>) -> u32,
+    ) -> u32 {
+        let mut depths = std::mem::take(&mut self.depths);
+        depths.sort_unstable_by_key(|&(at, _)| at);
+        let end = self.arena.len();
+        let result = self.flush(&mut |slot, payload| {
+            let at = end - payload.len();
+            let found = depths.binary_search_by_key(&at, |&(at, _)| at);
+            fill(slot, payload, found.ok().map(|index| depths[index].1))
+        });
+        self.depths = depths;
+        result
     }
 
     /// `FUN_00494930`: sort the list whose head field is at `header + 4`,

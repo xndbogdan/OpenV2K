@@ -1,4 +1,5 @@
 use super::*;
+use crate::native_model_frame::NativeModelFrame;
 use crate::{
     common_mover::type9_attitude::Type9BodyBasis,
     entity::EntityManager,
@@ -681,9 +682,7 @@ fn native_wasp_hive_ground_burial_pose_runs_shared_solid_response() {
         .collide_terrain_raw_oriented(
             f.session.cache.level_terrain().unwrap(),
             [-14449, -1823, 31443],
-            basis
-                .orientation_world_from_model()
-                .map(|row| row.map(f64::from)),
+            &NativeModelFrame::contact(basis),
             &f.entities
                 .iter_all()
                 .find(|e| e.id == f.id)
@@ -692,7 +691,7 @@ fn native_wasp_hive_ground_burial_pose_runs_shared_solid_response() {
         )
         .unwrap()
         .unwrap();
-    assert_eq!(before.penetration_raw, 880.0);
+    assert_eq!(before.penetration_raw, 881.0);
     let outcome = f.run(1060);
     assert!(
         matches!(
@@ -714,9 +713,7 @@ fn native_wasp_hive_ground_burial_pose_runs_shared_solid_response() {
         .collide_terrain_raw_oriented(
             f.session.cache.level_terrain().unwrap(),
             entity.position_raw(),
-            basis
-                .orientation_world_from_model()
-                .map(|row| row.map(f64::from)),
+            &NativeModelFrame::contact(basis),
             &entity.presentation_anim_vars(1060),
         )
         .unwrap();

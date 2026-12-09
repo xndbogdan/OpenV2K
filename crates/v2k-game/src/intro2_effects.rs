@@ -7,8 +7,8 @@
 
 use crate::damage::EntityHitEntry;
 use crate::entity::{
-    CheckedProjectileDamageOutcome, CheckedProjectileDamageRequest, Entity, EntityKind,
-    EntityManager, Fun00411250Applied, Fun00411250Type9DamageOutcome,
+    CheckedProjectileDamageOutcome, CheckedProjectileDamageRequest, EntityKind, EntityManager,
+    Fun00411250Applied, Fun00411250Type9DamageOutcome,
 };
 use crate::entity_collision_state::{particle_model_collision_eligible, RetailRuntimeValue};
 use crate::gameplay_notifications::GameplayNotifications;
@@ -180,8 +180,14 @@ impl ParticleTraversalHost for Intro2ParticleHost<'_> {
         &mut self,
         world_fx: &mut WorldFx,
         mutations: &[ParticleTerrainMutation],
+        retail_tick: u32,
     ) -> ParticleTerrainPublication {
-        crate::infection_listeners::publish_particle_terrain_writes(self.cache, world_fx, mutations)
+        crate::infection_listeners::publish_particle_terrain_writes(
+            self.cache,
+            world_fx,
+            mutations,
+            retail_tick,
+        )
     }
 
     fn context(&self) -> ParticleTraversalContext<'_> {
@@ -301,16 +307,27 @@ impl ParticleTraversalHost for Intro2ParticleHost<'_> {
         impact: ParticleStaticImpact,
     ) -> Option<crate::world_fx::ParticleTerrainMutation> {
         let mut delivery = deliver_static_impact(self.static_damage, world_fx, impact);
-        if let Intro2StaticImpactDelivery::Delivered(StaticDamageOutcome::ImmediateBurn {
-            cell,
-            ..
-        }) = delivery
-        {
-            if let Err(error) =
-                crate::static_terrain_burn::apply_immediate_static_burn(cell, self.cache, world_fx)
-            {
-                delivery = Intro2StaticImpactDelivery::BurnCallbackBlocked(error);
+        match delivery {
+            Intro2StaticImpactDelivery::Delivered(StaticDamageOutcome::ImmediateBurn {
+                cell,
+                ..
+            }) => {
+                if let Err(error) = crate::static_terrain_burn::apply_immediate_static_burn(
+                    cell,
+                    self.cache,
+                    world_fx,
+                    self.retail_tick,
+                ) {
+                    delivery = Intro2StaticImpactDelivery::BurnCallbackBlocked(error);
+                }
             }
+            // FUN_00427950's burned kind-10 branch, synchronous inside F800.
+            Intro2StaticImpactDelivery::Delivered(
+                StaticDamageOutcome::BurnedKind10Transition { cell, .. },
+            ) => {
+                self.cache.apply_burned_kind_10_transition(cell);
+            }
+            _ => {}
         }
         self.static_deliveries.push((impact, delivery));
         None
@@ -373,7 +390,7 @@ pub fn intro2_particle_collision_models(
                 center_world: entity.position,
                 radius_raw,
                 model_id,
-                orientation_world_from_model: physical_orientation(entity),
+                body_basis: entity.stored_or_angle_basis(),
                 // FCE0 supplies the type+78 callback words and live entity+5C
                 // context to 6AEF0, just as the physical model submission.
                 anim_vars: entity.presentation_anim_vars(retail_tick),
@@ -387,15 +404,6 @@ pub fn intro2_particle_collision_models(
         }
     }
     projection
-}
-
-fn physical_orientation(entity: &Entity) -> [[f32; 3]; 3] {
-    match entity.physical_body_basis_q31() {
-        RetailRuntimeValue::Known(basis) => basis.orientation_world_from_model(),
-        RetailRuntimeValue::Unresolved => {
-            v2k_render::orientation_from_ypr(std::f32::consts::FRAC_PI_2 - entity.heading, 0.0, 0.0)
-        }
-    }
 }
 
 fn deliver_entity_impact(
@@ -434,6 +442,7 @@ fn deliver_entity_impact(
             cache,
             world_fx,
             scheduler,
+            notifications,
             impact,
             retail_tick,
         );
@@ -485,6 +494,7 @@ fn deliver_entity_impact(
         entities,
         world_fx,
         scheduler,
+        notifications,
         impact,
         retail_tick,
     );
@@ -535,6 +545,7 @@ fn deliver_entity_impact(
         cache,
         world_fx,
         scheduler,
+        notifications,
         impact,
         retail_tick,
     );
@@ -549,6 +560,7 @@ fn deliver_entity_impact(
         cache,
         world_fx,
         scheduler,
+        notifications,
         impact,
         retail_tick,
     );
@@ -581,6 +593,7 @@ fn deliver_entity_impact(
         cache,
         world_fx,
         scheduler,
+        notifications,
         impact,
         retail_tick,
     );
@@ -626,6 +639,7 @@ fn deliver_entity_impact(
         entities,
         world_fx,
         scheduler,
+        notifications,
         impact,
         retail_tick,
     );
@@ -640,6 +654,7 @@ fn deliver_entity_impact(
         cache,
         world_fx,
         scheduler,
+        notifications,
         impact,
         retail_tick,
     );
@@ -799,6 +814,7 @@ fn deliver_entity_impact(
             },
             retail_tick,
         },
+        crate::world_fx::ParticleBirthContext::current_level(cache, retail_tick),
     );
     if let Type47CheckedDamageOutcome::Lethal {
         publication: Some(publication),
@@ -900,10 +916,6 @@ fn deliver_static_impact(
     let outcome = scheduler.submit_hit(current.target, damage.packet, &mut || {
         world_fx.next_shared_retail_random_u16()
     });
-    debug_assert!(
-        !matches!(outcome, StaticDamageOutcome::BurnedKind10Transition { .. }),
-        "the admitted F800 packets cannot enter kind-10's immediate mutation"
-    );
     Intro2StaticImpactDelivery::Delivered(outcome)
 }
 

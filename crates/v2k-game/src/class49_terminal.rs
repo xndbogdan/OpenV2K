@@ -106,6 +106,66 @@ pub enum Class49TerminalBlock {
     Capture(crate::native_actor_capture::CaptureBlock),
 }
 
+/// `FUN_004104B0` keeps this many live type-0x30 bodies.
+pub const PROXIMITY_MINE_CAP: u32 = 15;
+
+pub struct ProximityMineCapFrame<'a> {
+    pub entities: &'a mut EntityManager,
+    pub resources: &'a mut ResourceCache,
+    pub world_fx: &'a mut WorldFx,
+    pub static_damage: &'a mut StaticDamageScheduler,
+    pub notifications: &'a mut GameplayNotifications,
+    pub retail_tick: u32,
+    pub scheduler: &'a mut SpecializedActorTaskScheduler,
+    pub player_hull: &'a mut PlayerHull,
+    pub extra_lives: crate::entity_collision_state::RetailRuntimeValue<u8>,
+}
+
+/// The cull at the tail of `FUN_004104B0`, after a body is linked: walk from
+/// the newest, keep the first fifteen live mines and run `FUN_00410C10` (the
+/// standard death) on every one beyond them, in walk order.
+pub fn cull_proximity_mines(frame: ProximityMineCapFrame<'_>) -> Result<(), Class49TerminalBlock> {
+    let ProximityMineCapFrame {
+        entities,
+        resources,
+        world_fx,
+        static_damage,
+        notifications,
+        retail_tick,
+        scheduler,
+        player_hull,
+        extra_lives,
+    } = frame;
+    let mut kept = PROXIMITY_MINE_CAP;
+    for id in entities.proximity_mine_walk_ids() {
+        if !entities.is_live_proximity_mine(id) {
+            continue;
+        }
+        if kept > 0 {
+            kept -= 1;
+            continue;
+        }
+        run_class49_standard_death(
+            Class49TerminalFrame {
+                entities: &mut *entities,
+                resources: &mut *resources,
+                world_fx: &mut *world_fx,
+                static_damage: &mut *static_damage,
+                notifications: &mut *notifications,
+                retail_tick,
+                world: Class49WorldContext::Playing {
+                    scheduler: &mut *scheduler,
+                    player_hull: &mut *player_hull,
+                    extra_lives,
+                    active_terminal_calls: Vec::new(),
+                },
+            },
+            id,
+        )?;
+    }
+    Ok(())
+}
+
 pub(crate) fn run_class49_standard_death(
     mut frame: Class49TerminalFrame<'_>,
     id: u32,
@@ -155,6 +215,33 @@ fn run(
         returned_nonzero: true,
         publication: None,
     })
+}
+
+/// The class1/class63 alternate a possessed body's release installs.
+pub(crate) fn run_possessed_class49_death(
+    mut frame: Class49TerminalFrame<'_>,
+    id: u32,
+) -> Result<(), Class49TerminalBlock> {
+    let receipt = begin_possessed_class49_death(
+        frame.entities,
+        id,
+        frame.resources,
+        frame.world_fx,
+        frame.retail_tick,
+    )
+    .map_err(Class49TerminalBlock::Death)?;
+    let result = terminal(&mut frame, receipt);
+    if result.is_err() {
+        match &mut frame.world {
+            Class49WorldContext::Cinematic { actor_tasks, .. } => {
+                actor_tasks.park_class49_terminal(frame.entities, id)
+            }
+            Class49WorldContext::Playing { scheduler, .. } => {
+                scheduler.park_class49_terminal(frame.entities, id)
+            }
+        }
+    }
+    result
 }
 
 /// 10C10 -> DB80 on a class63 carrier holding a carrying style. Style+2C is
@@ -258,6 +345,7 @@ fn terminal(
                 frame.world_fx,
                 receipt.position_raw,
                 receipt.radial_damage,
+                frame.retail_tick,
             )
             .map_err(Block::StaticLookup)?;
             let mut calls = active_terminal_calls.clone();

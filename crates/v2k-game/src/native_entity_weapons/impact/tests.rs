@@ -106,6 +106,133 @@ impl World {
             id,
         }
     }
+    /// The first authored Power Up of overlay 18, as the world built it.
+    fn power_up() -> Self {
+        let data = v2k_test_support::retail_dir();
+        let mut session = GameSession::init(&data).unwrap();
+        session.load_auxiliary_ovl(3, 1).unwrap();
+        session.load_level_by_id(18, 1).unwrap();
+        let metadata: Vec<_> = (0..session.cache.global_entity_model_table().len())
+            .map(|id| {
+                EntityTypeRuntimeMetadata::from_section12(
+                    session.cache.global_entity_type(id).unwrap(),
+                )
+            })
+            .collect();
+        let mut fx = WorldFx::new();
+        let mut manager = EntityManager::from_authored_world(
+            AuthoredWorldConstruction {
+                level: session.cache.level_desc().unwrap(),
+                logical_world_index: 6,
+                type_metadata: &metadata,
+                resources: EntityConstructionResources {
+                    terrain: session.cache.level_terrain(),
+                    terrain_objects: session.cache.terrain_objects(),
+                    model_extent_raw: Some(&|id| {
+                        session.cache.global_model(id).map(|model| model.radius)
+                    }),
+                },
+                player_arrival: Some(AuthoredPlayerArrival {
+                    position_raw: [1000, 1024, 2000],
+                    heading_raw: 0,
+                }),
+                retail_tick: 0,
+            },
+            &mut fx,
+        )
+        .unwrap();
+        manager.cleanup_pending_actor_deferred_destroys();
+        let id = manager
+            .iter_all()
+            .find(|entity| crate::native_type61::entity_authenticates(entity))
+            .expect("an authored Power Up")
+            .id;
+        Self {
+            session,
+            manager,
+            fx,
+            tasks: SpecializedActorTaskScheduler::default(),
+            statics: StaticDamageScheduler::new(),
+            hull: PlayerHull::default(),
+            notifications: GameplayNotifications::new(),
+            id,
+        }
+    }
+    /// A Power Up a Working Factory of overlay 14 has just built.
+    fn factory_power_up() -> Self {
+        let data = v2k_test_support::retail_dir();
+        let mut session = GameSession::init(&data).unwrap();
+        session.load_auxiliary_ovl(3, 1).unwrap();
+        session.load_level_by_id(14, 1).unwrap();
+        let metadata: Vec<_> = (0..session.cache.global_entity_model_table().len())
+            .map(|id| {
+                EntityTypeRuntimeMetadata::from_section12(
+                    session.cache.global_entity_type(id).unwrap(),
+                )
+            })
+            .collect();
+        let mut fx = WorldFx::new();
+        let mut manager = EntityManager::from_authored_world(
+            AuthoredWorldConstruction {
+                level: session.cache.level_desc().unwrap(),
+                logical_world_index: 2,
+                type_metadata: &metadata,
+                resources: EntityConstructionResources {
+                    terrain: session.cache.terrain(),
+                    terrain_objects: session.cache.terrain_objects(),
+                    model_extent_raw: Some(&|id| {
+                        session.cache.global_model(id).map(|model| model.radius)
+                    }),
+                },
+                player_arrival: Some(AuthoredPlayerArrival {
+                    position_raw: [1000, 1024, 2000],
+                    heading_raw: 0,
+                }),
+                retail_tick: 0,
+            },
+            &mut fx,
+        )
+        .unwrap();
+        manager.cleanup_pending_actor_deferred_destroys();
+        let factory = manager
+            .iter_all()
+            .find(|entity| entity.entity_type == 66)
+            .unwrap();
+        let RetailRuntimeValue::Known(Some(runtime)) = factory.base_factory_runtime else {
+            panic!("native factory context");
+        };
+        let live = runtime.live_owner.unwrap();
+        let version = crate::factory_production_live::FactoryProductionEntityVersion {
+            entity_id: factory.id,
+            allocation_identity: live.allocation_identity,
+            state_version: live.state_version,
+        };
+        let request = crate::factory_production_live::FactoryEntitySpawnRequest {
+            requested_handle:
+                crate::factory_production_live::FactoryRequestedEntityHandle::Allocate,
+            entity_type: 61,
+            // Born on the factory, whose owner the class49 blast reaches.
+            position_raw: factory.position_raw(),
+            spawn_parameter_6: 0x0001_f412,
+        };
+        let id = manager
+            .append_factory_pickup(version, request, &mut fx)
+            .unwrap()
+            .entity_id
+            .get();
+        let mut tasks = SpecializedActorTaskScheduler::default();
+        assert_eq!(tasks.adopt_intro2_type66(&manager), 1);
+        Self {
+            session,
+            manager,
+            fx,
+            tasks,
+            statics: StaticDamageScheduler::new(),
+            hull: PlayerHull::default(),
+            notifications: GameplayNotifications::new(),
+            id,
+        }
+    }
     fn hit(&mut self, class: u8, channel: u8, amount: i32) -> NativeWeaponImpactOutcome {
         let source_owner_id = self.manager.player().map(|entity| entity.id);
         let outcome = apply_playing_actor_particle_hit(
@@ -249,4 +376,80 @@ fn infection_keeps_null_style_hooks_and_live_task_custody() {
             .masked(0x2000),
         RetailRuntimeValue::Known(0x2000)
     );
+}
+
+/// G46: a shot at a Power Up takes 10EB0 (or 11180) like any class49 body:
+/// the null class23 hooks, the jolt, the checked damage and, when lethal,
+/// 410C10's class49 death.
+#[v2k_test_support::retail_test]
+fn a_shot_power_up_takes_the_hit_and_its_class49_death() {
+    // G79: a Working Factory's product is the same 104B0 body.
+    for (class, factory) in [(16, false), (52, false), (16, true), (52, true)] {
+        let mut world = if factory {
+            World::factory_power_up()
+        } else {
+            World::power_up()
+        };
+        let light = world.hit(class, 2, 1);
+        assert!(
+            matches!(light, NativeWeaponImpactOutcome::Applied(_)),
+            "class{class}: {light:?}"
+        );
+        let mut killed = false;
+        for _ in 0..50 {
+            let outcome = world.hit(class, 2, 30_000);
+            assert!(
+                matches!(outcome, NativeWeaponImpactOutcome::Applied(_)),
+                "class{class}: {outcome:?}"
+            );
+            if crate::class49_death::finished_terminal_hit_authenticates(&world.manager, world.id) {
+                killed = true;
+                break;
+            }
+        }
+        assert!(killed, "class{class}: the Power Up dies");
+    }
+}
+
+/// G79: a radial kills a factory-born Power Up through the same class49.
+#[v2k_test_support::retail_test]
+fn a_radial_kills_a_factory_power_up_through_class49() {
+    let mut world = World::factory_power_up();
+    let origin_raw = [0, -30_000, 0];
+    world
+        .manager
+        .entity_mut(world.id)
+        .unwrap()
+        .set_position_raw(origin_raw);
+    for _ in 0..50 {
+        let result = world.tasks.apply_playing_radial_damage(
+            crate::specialized_actor_task_production::PlayingRadialFrame {
+                extra_lives: RetailRuntimeValue::Known(1),
+                entities: &mut world.manager,
+                player_hull: &mut world.hull,
+                origin_raw,
+                template: crate::radial_damage::RadialDamageTemplate {
+                    inner_radius_raw: 8,
+                    outer_radius_raw: 16,
+                    impulse_raw: 0,
+                    packet: DamagePacket {
+                        channels: [2, 3],
+                        amounts_raw: [30_000, 30_000],
+                    },
+                    trailing_raw: [0, 0],
+                },
+                world_fx: &mut world.fx,
+                notifications: &mut world.notifications,
+                retail_tick: 0x644,
+                resources: &mut world.session.cache,
+                static_damage: &mut world.statics,
+                active_terminal_calls: Vec::new(),
+            },
+        );
+        assert!(result.blocked.is_none(), "{result:?}");
+        if crate::class49_death::finished_terminal_hit_authenticates(&world.manager, world.id) {
+            return;
+        }
+    }
+    panic!("the Power Up dies");
 }

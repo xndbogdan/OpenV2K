@@ -310,7 +310,7 @@ fn publish_gun_turret_at(
     let context = BehaviorContextRuntime::from_fresh_weighted_selection(publication.selection)
         .ok_or(Intro2GunTurretError::Selection)?;
     entity.initial_behavior = RetailRuntimeValue::Known(Some(publication.selection));
-    publish_graph(entity, publication.selection, context);
+    publish_graph(entity, profile.capability(), publication.selection, context);
     Ok(publication)
 }
 
@@ -381,12 +381,13 @@ pub(crate) fn reselect_intro2_gun_turret(
             program.initial_style,
         )
         .ok_or(Intro2GunTurretError::Selection)?;
-    publish_graph(entity, publication.selection, context);
+    publish_graph(entity, profile.capability(), publication.selection, context);
     Ok(publication)
 }
 
 fn publish_graph(
     entity: &mut Entity,
+    normal_capability: u32,
     selection: BehaviorSelection,
     context: BehaviorContextRuntime,
 ) {
@@ -419,8 +420,9 @@ fn publish_graph(
         .expect("authenticated E/L allocation");
     // 44EA60(method12/14) returns zero; flower method16 returns one.
     let state = task::GunTurretTaskState::from_408df0(
-        // Retail reads the type record's capability word (FUN_00410480).
-        entity.capability_flags,
+        // 0x408DF0 stores the type record's capability word (FUN_00410480),
+        // not the entity's current one, so a cured turret sheds the enemy bit.
+        normal_capability,
         runtime.sub_l_output_raw,
         runtime.profile.gravity_lead(),
     );

@@ -81,11 +81,12 @@ fn an_infected_or_cured_object_emits_its_kinds_carriers() {
         [x + 0x80, height + (extent >> 1) as i16, z - 0x80],
         5,
         words[4],
+        crate::world_fx::ParticleBirthContext::DRY,
     );
     let before = fx.particle_count();
     let infect = InfectionCellWrite::at_cell(cell, true);
     assert_eq!(
-        write_infection(&mut session.cache, &mut fx, infect),
+        write_infection(&mut session.cache, &mut fx, infect, 0),
         Ok(true)
     );
     assert!(fx.particle_count() > before);
@@ -103,15 +104,23 @@ fn an_infected_or_cured_object_emits_its_kinds_carriers() {
     // An unchanged bit notifies nothing.
     let count = fx.particle_count();
     assert_eq!(
-        write_infection(&mut session.cache, &mut fx, infect),
+        write_infection(&mut session.cache, &mut fx, infect, 0),
         Ok(false)
     );
     assert_eq!(fx.particle_count(), count);
 
     let mut twin = fx.fork_for_main_base_abort_transaction();
-    twin.emit_static_object_infection_effect_raw([x + 0x80, height, z + 0x80], 6, words[4]);
+    twin.emit_static_object_infection_effect_raw(
+        [x + 0x80, height, z + 0x80],
+        6,
+        words[4],
+        crate::world_fx::ParticleBirthContext::DRY,
+    );
     let cure = InfectionCellWrite::at_cell(cell, false);
-    assert_eq!(write_infection(&mut session.cache, &mut fx, cure), Ok(true));
+    assert_eq!(
+        write_infection(&mut session.cache, &mut fx, cure, 0),
+        Ok(true)
+    );
     assert!(fx.particle_count() > count);
     assert_eq!(
         fx.test_particles_in_virgin_birth_order(),
@@ -137,6 +146,7 @@ fn a_network_clients_object_carriers_are_harmless() {
         &mut session.cache,
         &mut fx,
         InfectionCellWrite::at_cell(cell, false),
+        0,
     )
     .unwrap();
     let born = fx.test_particles_in_virgin_birth_order();
@@ -176,6 +186,7 @@ fn the_radar_redraw_draws_one_word_for_a_covered_cell() {
             &mut session.cache,
             &mut fx,
             InfectionCellWrite::at_cell(dark, true),
+            0,
         )
         .unwrap();
         assert_eq!(fx.shared_retail_random_state(), state);
@@ -190,6 +201,7 @@ fn the_radar_redraw_draws_one_word_for_a_covered_cell() {
             &mut session.cache,
             &mut fx,
             InfectionCellWrite::at_cell(lit, true),
+            0,
         )
         .unwrap();
         assert_eq!(fx.shared_retail_random_state(), expected);

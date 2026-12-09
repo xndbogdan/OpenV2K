@@ -192,9 +192,7 @@ impl Fixture {
                         model_pool: &self.session.cache,
                         tick: self.tick,
                         active_model: model,
-                        active_model_to_world_basis: basis
-                            .orientation_world_from_model()
-                            .map(|row| row.map(f64::from)),
+                        active_model_basis: basis,
                         active_anim_vars: &entity.presentation_anim_vars(self.tick),
                         position_raw: position,
                     })

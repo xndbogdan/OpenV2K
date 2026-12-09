@@ -100,6 +100,7 @@ fn live_spawn11_primary_packets_reach_10c10() {
                 entry: EntityHitEntry::PrimaryProjectile,
                 retail_tick: shot,
             },
+            v2k_game::world_fx::ParticleBirthContext::current_level(&session.cache, shot),
         );
         let health = manager
             .iter_all()

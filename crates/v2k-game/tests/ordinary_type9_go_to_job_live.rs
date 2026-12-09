@@ -629,6 +629,7 @@ fn peasant_campaign_return_type9_go_to_job_or_wander_leaves_spawn() {
         [0x4D00, 0, 0x3A00],
         0x4000,
         session.cache.terrain(),
+        None,
     );
 
     let start: Vec<_> = manager

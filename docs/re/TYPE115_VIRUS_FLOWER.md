@@ -87,7 +87,7 @@ neither a flower shot nor the camera command triggers it. The
 [Hive audio contract](VIRUS_SPREAD.md#hive-visible-actor-audio) owns the source
 and passive-capture bounds.
 
-`DAT_004D02C0[16]` is `[leading=0,speed=2000,particle_class=50,trailing=0]`.
+`0x004D02C0[16]` is `[leading=0,speed=2000,particle_class=50,trailing=0]`.
 The projectile is therefore class50, not a direct class5 hive spit. Its
 descriptor at `004CC138 + 50*0x34` retains:
 
@@ -107,15 +107,15 @@ below do not pass that packet to an entity or static damage routine.
 
 All three callbacks prepare class5 children at the class50 particle's current
 `+08/+0A/+0C` position. Child owner comes from the current global
-`DAT_004DCA00`, **not** the parent's stored owner. Child allocator mode copies
+`0x004DCA00`, **not** the parent's stored owner. Child allocator mode copies
 only parent`+1D & 1`. When this bit is set, the ordinary spawn branch is
 suppressed; the parent is still consumed. No callback requests sound or
 consumes the shared random stream.
 
-The spawn count is signed `DAT_004F72CC >> 13`, replaced by1 when the result
+The spawn count is signed `0x004F72CC >> 13`, replaced by1 when the result
 is zero: eight attempts at the ordinary0x10000 pace. Each attempt first
-increments shared direction cursor`DAT_004DE840`, selects
-`DAT_004CD4B8[cursor % 100]`, and then calls440A60. A rejected fixed-pool
+increments shared direction cursor`0x004DE840`, selects
+`0x004CD4B8[cursor % 100]`, and then calls440A60. A rejected fixed-pool
 allocation does not stop the loop or undo the cursor step. No additional RNG
 draw selects those directions.
 

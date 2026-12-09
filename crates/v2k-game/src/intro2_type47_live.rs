@@ -998,7 +998,12 @@ fn tick_intro2_guard_acquisition_after_primary(
                 let Some(metadata) = metadata.as_ref() else {
                     return 1;
                 };
-                match apply_type47_guard_pursuing_handoff(entity, metadata, handoff.candidate.id) {
+                match apply_type47_guard_pursuing_handoff(
+                    entity,
+                    metadata,
+                    handoff.candidate.id,
+                    &mut || next_shared_random(world_fx) as u16,
+                ) {
                     Ok(()) => 0,
                     Err(_) => 1,
                 }
@@ -1521,6 +1526,10 @@ fn tick_intro2_type47_pursuing_chase(
     };
     let (target_state, tracked_target) = type47_chase_target_runtime_state(manager, target_id)
         .map_err(|_| Intro2Type47SchedulerProductionBlock::ChaseTargetStateUnresolved)?;
+    let target_position_raw = manager
+        .iter_all()
+        .find(|entity| entity.id == target_id)
+        .map(|entity| entity.position_raw());
     let Some(entity) = manager.intro2_type47_entity_mut(entity_id) else {
         return Err(Intro2Type47SchedulerProductionBlock::ChaseVisitUnavailable);
     };
@@ -1577,8 +1586,30 @@ fn tick_intro2_type47_pursuing_chase(
             applied_mover = Some(outcome);
             Ok::<_, Intro2Type47CommonMoverBlock>(result)
         },
-        |_, _| unreachable!("Intro2 Type-47 Chase disables proximity-controller writes"),
+        |_, _| unreachable!("the Sub-H controller runs after the mover borrow"),
     );
+    // A gunner has Sub-H: 03490's proximity writes Sub-A after the mover.
+    if let (Ok(ChaseTargetCallbackResult::Continue { .. }), Some(metadata), Some(target)) =
+        (&evaluated, metadata.as_ref(), target_position_raw)
+    {
+        // The mover's Sub-A is committed below; the controller writes after it.
+        let sub_a = match applied_mover.as_mut() {
+            Some(outcome)
+                if matches!(outcome.sub_a_runtime, RetailRuntimeValue::Known(Some(_))) =>
+            {
+                &mut outcome.sub_a_runtime
+            }
+            _ => &mut entity.sub_a_propulsion_runtime,
+        };
+        crate::chase_target::live_primary::apply_sub_h_proximity_controller(
+            &mut stage,
+            metadata,
+            sub_a,
+            owner_position_raw,
+            target,
+        )
+        .map_err(|_| Intro2Type47SchedulerProductionBlock::ChaseVisitUnavailable)?;
+    }
     let result = match &evaluated {
         Ok(ChaseTargetCallbackResult::Tagged(singleton)) => {
             Some(Intro2Type47ChaseVisitResult::Tagged(*singleton))

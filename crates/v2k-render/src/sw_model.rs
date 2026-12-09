@@ -482,6 +482,10 @@ pub(crate) fn prepare_model_body(
     let eye = scene.eye_near(draw.transform.position);
     let resolved = resolve_model_vertices(draw, eye, scene.camera_basis);
     let node = draw.transform.position;
+    // Retail's slot cache starts unprojected (FUN_0046D580) and only a
+    // primitive's fetch projects a slot (FUN_0045B320): a body with no face
+    // and no edge keeps its attachment points out of VIEW altogether.
+    let fetched = !(mesh.triangles.is_empty() && mesh.edges.is_empty());
     let mut corners: Vec<ModelCorner> = Vec::with_capacity(mesh.vertices.len());
     corners.extend(
         resolved
@@ -492,7 +496,7 @@ pub(crate) fn prepare_model_body(
             .map(|(index, (world, &admitted))| match world {
                 // A native scene rejects through the native depth's 0x40
                 // outcode; the floating camera may sit in another torus image.
-                Some(world) if admitted || scene.native.is_some() => {
+                Some(world) if fetched && (admitted || scene.native.is_some()) => {
                     // A source-owned VIEW point is the vertex cache itself.
                     // Otherwise callback world points are projected on their own.
                     // Every corner is projected here; retail projects a mirror
@@ -541,6 +545,9 @@ pub(crate) fn prepare_model_body(
     // A node with its integer frame shades from the raw pool normals and
     // its model-space light; slot 0 is the face normal, 1..=3 its corners.
     let native_light = mesh.native_light_raw.filter(|_| scene.native.is_some());
+    let native_origin = mesh
+        .native_view_origin_raw
+        .filter(|_| scene.native.is_some());
     let shade_dword = |face: usize, slot: usize, normal: [f32; 3]| -> u32 {
         let raw = native_light.zip(mesh.face_normals_raw.get(face));
         match raw {
@@ -598,13 +605,20 @@ pub(crate) fn prepare_model_body(
         let material = mesh.materials.get(index);
         let texture = material.and_then(|material| material.texture);
         let culled = mesh.face_cull.get(index).is_some_and(|cull| {
-            matches!(cull, ModelFaceCull::Plane(plane) if !authored_face_plane_visible(
-                *plane,
-                draw.transform.orientation,
-                draw.transform.position,
-                draw.transform.scale,
-                eye,
-            ))
+            let ModelFaceCull::Plane(plane) = cull else {
+                return false;
+            };
+            // A node with its integer frame tests the raw anchor words.
+            match native_origin.and_then(|origin| plane.native_visible(origin)) {
+                Some(visible) => !visible,
+                None => !authored_face_plane_visible(
+                    *plane,
+                    draw.transform.orientation,
+                    draw.transform.position,
+                    draw.transform.scale,
+                    eye,
+                ),
+            }
         });
         let face_normal = mesh.normals.get(index).copied().unwrap_or([0.0, 1.0, 0.0]);
         let corner_normals = mesh
@@ -1062,6 +1076,7 @@ pub(crate) fn queue_world_sprites(
             payload[0x18..0x1C].copy_from_slice(&fog_colour.to_le_bytes());
             payload[0x1C..0x20].fill(fade);
         }
+        queue.set_depth([sprite.sort_key_raw; 4]);
     }
     Ok(())
 }
@@ -1080,6 +1095,7 @@ impl PreparedNode {
             centre: [320, 240],
             fade: [0, i32::MAX, i32::MAX],
             wet_clock: None,
+            screen: crate::projection::ScreenFit::RETAIL,
         };
         let mut corners = Vec::new();
         let mut colours = Vec::new();
@@ -1143,8 +1159,8 @@ impl PreparedNode {
 mod tests {
     use super::*;
     use crate::renderer::{
-        ExternalFrameMode, FaceMaterial, ModelDepthPolicy, ModelMesh, ModelOverlayKind,
-        ModelSurfaceResolution, ModelTransform, ViewPinMode,
+        ExternalFrameMode, FaceMaterial, ModelDepthPolicy, ModelMesh, ModelSurfaceResolution,
+        ModelTransform, ViewPinMode,
     };
     use v2k_formats::models::ModelEntry;
 
@@ -1204,7 +1220,6 @@ mod tests {
             surface_resolution: ModelSurfaceResolution::Intrinsic,
             world_surface: None,
             external_frame: ExternalFrameMode::Raw,
-            overlay: ModelOverlayKind::None,
             painter: None,
         };
         let scene = PreparedNode::test_triangles(&[]).scene;
@@ -1252,7 +1267,6 @@ mod tests {
             surface_resolution: ModelSurfaceResolution::Intrinsic,
             world_surface: None,
             external_frame: ExternalFrameMode::Raw,
-            overlay: ModelOverlayKind::None,
             painter: None,
         };
         let mut scene = PreparedNode::test_triangles(&[]).scene;
@@ -1270,5 +1284,16 @@ mod tests {
             native.corners[1].view,
             scene.node_view_raw(position, [5.0, 0.0, 8.0])
         );
+        // A body with no face and no edge fetches no slot.
+        let bare = ModelDraw {
+            mesh: ModelMesh {
+                triangles: &[],
+                face_vertices: &[],
+                ..draw.mesh
+            },
+            ..draw
+        };
+        let bare = prepare_model_body(&bare, &scene, &mut NoSprites).unwrap();
+        assert_eq!(bare.corners, [REJECTED_CORNER; 3]);
     }
 }

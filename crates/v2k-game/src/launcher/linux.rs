@@ -150,6 +150,22 @@ struct Pending {
     effects_volume: u32,
     controller: usize,
     fix_beam: bool,
+    fix_trophy: bool,
+    fix_ribbons: bool,
+    fix_colour: bool,
+    fix_solid_blend: bool,
+    fix_solid_fog: bool,
+    fix_music_loop: bool,
+    fix_map_colour: bool,
+    fix_window_monitor: bool,
+    fix_net_messages: bool,
+    fix_explosion_light: bool,
+    fix_ptero: bool,
+    fix_background_mouse: bool,
+    pad_pause: bool,
+    pad_notice: bool,
+    pad_prompts: bool,
+    depth_buffer: bool,
     skip: bool,
     crash_reports: bool,
 }
@@ -176,7 +192,8 @@ struct Launcher {
     /// the installation.
     settings_dir: Option<PathBuf>,
     /// `V2K_LAUNCHER_SNAPSHOT`: a PNG of the launcher's own window once the
-    /// check is done (`V2K_LAUNCHER_SNAPSHOT_PAGE=options` shows Options).
+    /// check is done (`V2K_LAUNCHER_SNAPSHOT_PAGE=options` shows Options,
+    /// `fixes` shows them scrolled to the retail-bug fixes).
     snapshot: Option<PathBuf>,
     snapshot_frames: u32,
 }
@@ -507,6 +524,22 @@ impl Launcher {
             effects_volume: (config.sfx_volume.clamp(0.0, 1.0) * 15.0).round() as u32,
             controller: config.controller_layout.index() as usize,
             fix_beam: config.fixes.beam_commands,
+            fix_trophy: config.fixes.hidden_trophy_stops_clock,
+            fix_ribbons: config.fixes.far_ribbons,
+            fix_colour: config.fixes.full_colour,
+            fix_solid_blend: config.fixes.solid_blend,
+            fix_solid_fog: config.fixes.solid_fog,
+            fix_music_loop: config.fixes.seamless_music_loop,
+            fix_map_colour: config.fixes.smooth_map_colour,
+            fix_window_monitor: config.fixes.window_keeps_monitor,
+            fix_net_messages: config.fixes.network_messages_push_down,
+            fix_explosion_light: config.fixes.explosion_ground_light,
+            fix_ptero: config.fixes.ptero_ground_contact,
+            fix_background_mouse: config.fixes.ignore_background_mouse,
+            pad_pause: config.fixes.pad_removal_pause,
+            pad_notice: config.fixes.pad_notice,
+            pad_prompts: config.fixes.pad_prompts,
+            depth_buffer: config.extras.depth_buffer,
             skip: self.request.preferences.skip_launcher,
             crash_reports: v2k_game::crash_reports::available()
                 && self.request.preferences.send_crash_reports,
@@ -548,6 +581,22 @@ impl Launcher {
         config.sfx_volume = pending.effects_volume.min(15) as f32 / 15.0;
         config.controller_layout = ControllerLayout::from_index(pending.controller as u32);
         config.fixes.beam_commands = pending.fix_beam;
+        config.fixes.hidden_trophy_stops_clock = pending.fix_trophy;
+        config.fixes.far_ribbons = pending.fix_ribbons;
+        config.fixes.full_colour = pending.fix_colour;
+        config.fixes.solid_blend = pending.fix_solid_blend;
+        config.fixes.solid_fog = pending.fix_solid_fog;
+        config.fixes.seamless_music_loop = pending.fix_music_loop;
+        config.fixes.smooth_map_colour = pending.fix_map_colour;
+        config.fixes.window_keeps_monitor = pending.fix_window_monitor;
+        config.fixes.network_messages_push_down = pending.fix_net_messages;
+        config.fixes.explosion_ground_light = pending.fix_explosion_light;
+        config.fixes.ptero_ground_contact = pending.fix_ptero;
+        config.fixes.ignore_background_mouse = pending.fix_background_mouse;
+        config.fixes.pad_removal_pause = pending.pad_pause;
+        config.fixes.pad_notice = pending.pad_notice;
+        config.fixes.pad_prompts = pending.pad_prompts;
+        config.extras.depth_buffer = pending.depth_buffer;
         let skip = pending.skip;
         let crash_reports = pending.crash_reports;
         let dir = self
@@ -675,6 +724,8 @@ impl Launcher {
         let Some(p) = self.options.as_mut() else {
             return;
         };
+        let snapshot_fixes = self.snapshot.is_some()
+            && std::env::var("V2K_LAUNCHER_SNAPSHOT_PAGE").as_deref() == Ok("fixes");
         let mut action = None;
         egui::ScrollArea::vertical().show(ui, |ui| {
             group(ui, |ui| {
@@ -744,6 +795,18 @@ impl Launcher {
                     ui.end_row();
                 });
                 ui.weak("Gamepads only. Flight sticks always use the PC original.");
+                ui.checkbox(
+                    &mut p.pad_pause,
+                    "Pause when the controller you're playing with is unplugged",
+                );
+                ui.checkbox(
+                    &mut p.pad_notice,
+                    "Show a message when a controller is plugged in or out",
+                );
+                ui.checkbox(
+                    &mut p.pad_prompts,
+                    "Show controller buttons in on-screen prompts while you use one",
+                );
             });
             group(ui, |ui| {
                 ui.strong("Fixes for retail bugs (off restores retail)");
@@ -751,6 +814,59 @@ impl Launcher {
                     &mut p.fix_beam,
                     "The C and D beam commands work at high frame rates",
                 );
+                ui.checkbox(
+                    &mut p.fix_trophy,
+                    "The hidden trophy stops the time-trophy clock",
+                );
+                ui.checkbox(
+                    &mut p.fix_ribbons,
+                    "Very long sprite ribbons don't wrap across the screen (OpenGL)",
+                );
+                ui.checkbox(
+                    &mut p.fix_colour,
+                    "OpenGL draws in full colour (retail: banded 16-bit)",
+                );
+                ui.checkbox(
+                    &mut p.fix_solid_blend,
+                    "OpenGL plain faces never glow after a glow (retail: some do)",
+                );
+                ui.checkbox(
+                    &mut p.fix_solid_fog,
+                    "OpenGL fogs distant plain faces once (retail: often twice)",
+                );
+                ui.checkbox(&mut p.fix_music_loop, "CD music loops without a break");
+                ui.checkbox(
+                    &mut p.fix_map_colour,
+                    "Full-screen map blends in full colour (retail: coarser)",
+                );
+                ui.checkbox(
+                    &mut p.fix_window_monitor,
+                    "A window stays on its own monitor (retail: the main one)",
+                );
+                ui.checkbox(
+                    &mut p.fix_net_messages,
+                    "A wrapped network message pushes later ones down",
+                );
+                ui.checkbox(
+                    &mut p.fix_explosion_light,
+                    "Explosions light the ground (retail: never shows)",
+                );
+                ui.checkbox(
+                    &mut p.fix_ptero,
+                    "A pterodactyl touching the ground isn't thrown into the sky",
+                );
+                ui.checkbox(
+                    &mut p.fix_background_mouse,
+                    "Mouse movement in the background is ignored (retail: it counts; Windows only, no effect here)",
+                );
+                if snapshot_fixes {
+                    ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
+                    ui.ctx().request_repaint();
+                }
+            });
+            group(ui, |ui| {
+                ui.strong("Cheats and extras (off is retail)");
+                ui.checkbox(&mut p.depth_buffer, "Depth buffer (OpenGL)");
             });
             ui.checkbox(
                 &mut p.skip,
@@ -859,12 +975,15 @@ impl Launcher {
         }
         if self.snapshot_frames == 0
             && self.options.is_none()
-            && std::env::var("V2K_LAUNCHER_SNAPSHOT_PAGE").as_deref() == Ok("options")
+            && matches!(
+                std::env::var("V2K_LAUNCHER_SNAPSHOT_PAGE").as_deref(),
+                Ok("options" | "fixes")
+            )
         {
             self.open_options();
         }
         self.snapshot_frames += 1;
-        if self.snapshot_frames == 30 {
+        if self.snapshot_frames == 120 {
             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
         }
     }

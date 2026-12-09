@@ -62,6 +62,13 @@ pub fn ensure_intro2_type58_aim_runtime(
 ) -> Result<(), Intro2Type58AimError> {
     shared::ensure_native_aim_runtime::<Type58Profile>(entity, metadata)
 }
+pub(crate) fn fire_possessed_type58(
+    entity: &mut Entity,
+    metadata: Option<&EntityTypeRuntimeMetadata>,
+    fire: shared::PossessedFire,
+) -> Result<(usize, Option<u16>), Intro2Type58AimError> {
+    shared::fire_possessed::<Type58Profile>(entity, metadata, fire)
+}
 pub fn tick_intro2_type58_aim(
     dispatch_mode: CommonMoverDispatchMode,
     manager: &mut EntityManager,

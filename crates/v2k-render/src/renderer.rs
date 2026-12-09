@@ -88,6 +88,14 @@ pub enum NativeTexels<'a> {
         indices: &'a [u8],
         palette: NativePalette,
     },
+    /// Indices read in place from retail's shared texel pool, where the
+    /// record's texel pointer is `pool[origin]`: a span that leaves the
+    /// record's rectangle reads its neighbours.
+    Pooled {
+        pool: std::sync::Arc<[u8]>,
+        origin: usize,
+        palette: NativePalette,
+    },
     Raw {
         words: &'a [u16],
     },
@@ -255,6 +263,10 @@ pub struct ModelMesh<'a> {
     /// owns the node's integer frame. Both the software and OpenGL backends
     /// dot it with `face_normals_raw` instead of rotating normals.
     pub native_light_raw: Option<[i32; 3]>,
+    /// The node's model origin from the camera in its local axes (ctx+0x7C),
+    /// when the producer owns the node's integer frame: the software queue
+    /// tests each face plane on it with the raw anchor words (46D3F0).
+    pub native_view_origin_raw: Option<[i32; 3]>,
     /// Signed contextual shift applied to the 16-slot model-light table.
     /// World entity draws use terrain light minus the 0..8 underwater
     /// darkness step; menu and diagnostic draws leave this at zero.
@@ -287,6 +299,7 @@ impl<'a> ModelMesh<'a> {
             shade_table: None,
             light_direction_raw: RETAIL_ORDINARY_MODEL_LIGHT_DIRECTION_RAW,
             native_light_raw: None,
+            native_view_origin_raw: None,
             shade_shift: 0,
             materials,
         }
@@ -489,88 +502,6 @@ pub enum ViewPinMode {
     WorldSurface,
 }
 
-/// Whether one model-body submission is a terrain-conformant overlay.
-///
-/// World-surface faces detect this from resolved tf13 provenance, including
-/// linked imports (`player4` shadow uses direct tf13 corners). Intrinsic
-/// diagnostics use authored flags. The Targetter crosshair is a flat ordinary
-/// mesh placed on the recovered terrain hit (`FUN_0044DF00`), so that draw
-/// must opt in explicitly rather than inventing type-13 vertices.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum ModelOverlayKind {
-    #[default]
-    None,
-    /// Terrain-conformant overlay: same GL depth treatment as an all-type-13
-    /// world-surface decal under [`OverlayDepthPolicy`].
-    TerrainSurface,
-}
-
-/// Controlled depth policy for ground-conformant world overlays while the
-/// open surface-overlay depth gap is being diagnosed
-/// ([RENDER_PIPELINE.md](../../../docs/re/RENDER_PIPELINE.md) "Open
-/// ground-surface overlay depth gap").
-///
-/// Live default is [`Self::TerrainRecede`]: retail has no z-buffer, plants
-/// type-13 / Targetter overlays on the sampled surface, and the stable painter
-/// drains terrain before same-depth model primitives so those overlays always
-/// paint. A GPU depth buffer is a strict improvement for occlusion, but it
-/// must not reintroduce a test the software filler never ran. [`Self::DecalOffset`]
-/// is the previous port workaround; [`Self::OverlayAlways`] is diagnosis only.
-/// Each policy applies to all-type-13 world-surface decals **and** draws
-/// tagged [`ModelOverlayKind::TerrainSurface`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum OverlayDepthPolicy {
-    /// Previous port workaround: terrain-conformant overlay faces use `LEQUAL`
-    /// plus a small eye-side polygon offset; terrain writes ordinary depth.
-    /// Ties improve; genuine geometric crossing with the hardware terrain
-    /// mesh still drops fragments.
-    DecalOffset,
-    /// Recede the opaque terrain fill's depth with a slope-scaled offset so
-    /// later-submitted surface overlays win ties — retail's stable painter
-    /// sorts terrain before same-depth model primitives. Decal-side offsets
-    /// are skipped so this isolates the terrain-side variable; foreground
-    /// geometry stays unoffset and still occludes.
-    #[default]
-    TerrainRecede,
-    /// Diagnosis only: submit terrain-conformant overlay faces without a
-    /// depth test. Foreground terrain can no longer occlude them, so missing
-    /// fragments under this policy rule out depth as the cause.
-    OverlayAlways,
-}
-
-impl OverlayDepthPolicy {
-    /// Window-Z `units` covering about one Section-10 height byte (0.125 world)
-    /// at a typical gameplay depth against the 0.1/500 projection.
-    ///
-    /// `PolygonOffset(1, 1)` is one depth-buffer ULP. Bilinear type-13 / cell-hit
-    /// Y versus two-triangle terrain is a cell-scale mismatch (hundreds of ULPs
-    /// at 20 world), and the Targetter mesh is a rigid plane on `FUN_0044DF00`'s
-    /// three-sample basis, so it extends below the GL triangles. Retail never
-    /// depth-tested those fragments. This is a window-Z bias, not a world-Y lift.
-    pub(crate) const DEPTH_BIAS_UNITS: f32 = 512.0;
-
-    /// `(factor, units)` polygon offset applied to the opaque terrain fill.
-    pub(crate) const fn terrain_fill_offset(self) -> Option<(f32, f32)> {
-        match self {
-            Self::TerrainRecede => Some((1.0, Self::DEPTH_BIAS_UNITS)),
-            Self::DecalOffset | Self::OverlayAlways => None,
-        }
-    }
-
-    /// `(factor, units)` eye-side offset for terrain-conformant overlay faces.
-    pub(crate) const fn overlay_fill_offset(self) -> Option<(f32, f32)> {
-        match self {
-            Self::OverlayAlways => None,
-            Self::DecalOffset | Self::TerrainRecede => Some((-1.0, -Self::DEPTH_BIAS_UNITS)),
-        }
-    }
-
-    /// Whether terrain-conformant overlay faces skip the depth test entirely.
-    pub(crate) const fn disables_decal_depth_test(self) -> bool {
-        matches!(self, Self::OverlayAlways)
-    }
-}
-
 /// Per-frame state consumed by retail's world type-13 callback family.
 ///
 /// The two Q1.31 slopes are derived once from the authored Section-10
@@ -730,9 +661,6 @@ pub struct ModelDraw<'a> {
     /// context fails closed for type-13 vertices rather than guessing.
     pub world_surface: Option<WorldSurfaceProjection<'a>>,
     pub external_frame: ExternalFrameMode,
-    /// Explicit terrain-overlay opt-in for draws that sit on the recovered
-    /// terrain hit without authored type-13 vertices.
-    pub overlay: ModelOverlayKind,
     /// The node's place in its tree's retail painter program, for backends
     /// that queue primitives the way the original does. `Some` promises a
     /// [`Renderer::end_model_node`] once the node's children are submitted;
@@ -1056,6 +984,24 @@ pub trait Renderer {
         let _ = effect;
     }
 
+    /// Whether the last world scene's projectors were the underwater pair.
+    /// `FUN_00433FA0` installs them in the world context, which keeps them
+    /// until the next world frame: the loading card draws through them.
+    fn world_context_underwater(&self) -> bool {
+        false
+    }
+
+    /// The eye Y word `FUN_0040F350` last copied into the world context
+    /// (`+8`, statically 0). `FUN_00433FA0` tests it before a frame's copy.
+    fn world_context_eye_y_raw(&self) -> i32 {
+        0
+    }
+
+    /// `FUN_0040F350`'s copy of a frame's eye Y into the world context.
+    fn set_world_context_eye_y_raw(&mut self, eye_y_raw: i32) {
+        let _ = eye_y_raw;
+    }
+
     /// Publish source display authority for this scene. Begin-scene reset is
     /// explicit; the value is captured into each model draw before buffering.
     fn set_scene_projection_authority(
@@ -1110,7 +1056,8 @@ pub trait Renderer {
     /// fallback used when those assets cannot be resolved. `lights` is the
     /// original world-anchored scrolling 32×32 signed shade-delta field.
     /// `elapsed_micros` advances the recovered process-global infected-vertex
-    /// motion only on frames that actually execute the terrain draw callback.
+    /// motion only on frames that actually execute the terrain draw callback;
+    /// its selector refill draws from `random_u16`, the shared retail stream.
     fn draw_terrain(
         &mut self,
         terrain: &TerrainGrid,
@@ -1118,36 +1065,20 @@ pub trait Renderer {
         frames: Option<&crate::terrain_tiles::TerrainFrames>,
         lights: Option<&crate::terrain_light::TerrainLightWindow>,
         elapsed_micros: u32,
+        random_u16: &mut dyn FnMut() -> u16,
     );
 
-    /// Draw the wave-displaced sea at `sea_level_y` (port units), blended
-    /// translucently over the terrain. `retail_tick` is the executable's
-    /// wrapping signed 50 Hz simulation tick; `terrain` provides the ground
-    /// height for per-point depth scaling, shoreline clamping and the
-    /// marching-squares corner codes. When `frames` is given, cells are
-    /// textured with the engine's 5 shoreline shape sprites (see
-    /// [`crate::water`]); otherwise a flat `color` stand-in is used. Only
-    /// called when the level has water (`TerrainGrid::water_enabled`). Default
-    /// no-op for backends without a 3D pipeline.
+    /// Queue the water of a level that has any
+    /// (`TerrainGrid::water_enabled`), after its terrain. Default no-op.
     fn draw_water(
         &mut self,
         terrain: &TerrainGrid,
-        sea_level_y: f32,
-        color: [f32; 3],
         retail_tick: i32,
-        frames: Option<&crate::water::WaterFrames>,
+        elapsed_micros: u32,
+        random_u16: &mut dyn FnMut() -> u16,
     ) {
-        let _ = (terrain, sea_level_y, color, retail_tick, frames);
+        let _ = (terrain, retail_tick, elapsed_micros, random_u16);
     }
-
-    /// Discard any cached per-level GPU data (e.g. the terrain mesh) so the
-    /// next draw rebuilds it. Called on level load. Default no-op.
-    fn invalidate_terrain_cache(&mut self) {}
-
-    /// Select the controlled ground-overlay depth policy used while a
-    /// diagnosis of the open surface-overlay depth gap is running. The
-    /// software backend has no depth buffer and ignores it.
-    fn set_overlay_depth_policy(&mut self, _policy: OverlayDepthPolicy) {}
 
     /// Draw one static or materialized model body. Backends without a 3-D
     /// model pipeline may retain the default no-op.
@@ -1206,6 +1137,28 @@ pub trait Renderer {
         self.create_texture(rgba, width, height)
     }
 
+    /// The Bilinear Filtering option.
+    fn set_bilinear_filtering(&mut self, _on: bool) {}
+
+    /// Whether the world may take the authored lens fitted to a viewport
+    /// other than the authored one.
+    fn fits_world_lens(&self) -> bool {
+        false
+    }
+
+    /// OpenGL tests the queued world against a depth buffer
+    /// (`PortExtras::depth_buffer`).
+    fn set_depth_buffer(&mut self, _on: bool) {}
+
+    /// Off draws OpenGL into retail's 16-bit buffer
+    /// (`PortFixes::full_colour`).
+    fn set_full_colour(&mut self, _on: bool) {}
+
+    /// OpenGL: untextured faces keep their own blend and are fogged once
+    /// (`PortFixes::solid_blend`, `solid_fog`). Off, they inherit both from
+    /// the last textured draw, as retail's Hardware renderer does.
+    fn set_solid_fixes(&mut self, _own_blend: bool, _fog_once: bool) {}
+
     /// Upload a shaded indexed model texture. Backends without an indexed
     /// model shader retain the brightest-row RGBA fallback.
     fn create_indexed_model_texture(
@@ -1227,6 +1180,15 @@ pub trait Renderer {
     /// stretched over the four corners.
     fn draw_native_sprite_quad(&mut self, _id: u32, _corners: [(i32, i32); 4]) {}
 
+    /// [`Self::draw_native_sprite_quad`] as a record keyed `key` in the
+    /// scene's sorted queue, which frees the record once drained. Backends
+    /// without that queue draw it now.
+    fn queue_native_sprite_quad(&mut self, id: u32, corners: [(i32, i32); 4], key: i32) {
+        let _ = key;
+        self.draw_native_sprite_quad(id, corners);
+        self.destroy_texture(TextureId(id));
+    }
+
     /// Publish the retained world viewport words for producers that
     /// transform natively. Scene boundaries do not clear it; callers pass
     /// `None` when the scene has no native viewport.
@@ -1239,6 +1201,19 @@ pub trait Renderer {
     /// Free a texture created with [`Renderer::create_texture`]. Default no-op.
     fn destroy_texture(&mut self, id: TextureId) {
         let _ = id;
+    }
+
+    /// Draw the radar globe's rim over the framebuffer, `source` scaled to
+    /// `rect` (`x, y, width, height`). False where the renderer cannot read
+    /// its own pixels back; the caller then leaves the rim to its sprite.
+    fn draw_globe_rim(
+        &mut self,
+        rim: &[crate::software::GlobeRimPixel],
+        source: [u32; 2],
+        rect: (i32, i32, u32, u32),
+    ) -> bool {
+        let _ = (rim, source, rect);
+        false
     }
 
     /// Render a 2D sprite overlay (RGBA data).
@@ -1284,22 +1259,30 @@ pub trait Renderer {
     /// `view_depth`, using source-one/destination-one blending without writing
     /// depth. Draw this after opaque geometry: nearer geometry masks it while
     /// the sprite adds over farther geometry, matching the original sorted
-    /// additive billboard path. Backends without a depth buffer fall back to
-    /// an ordinary overlay.
+    /// additive billboard path. The `width` x `height` image is stretched
+    /// over `rect` (x, y, width, height). Backends without a depth buffer
+    /// fall back to an ordinary additive quad.
     #[allow(clippy::too_many_arguments)]
     fn draw_additive_sprite_at_depth(
         &mut self,
         rgba: &[u8],
         width: u32,
         height: u32,
-        x: i32,
-        y: i32,
+        rect: (i32, i32, u32, u32),
         view_depth: f32,
         near: f32,
         far: f32,
     ) {
         let _ = (view_depth, near, far);
-        self.draw_sprite(rgba, width, height, x, y);
+        let (x, y, w, h) = rect;
+        let (right, bottom) = (x + w as i32, y + h as i32);
+        self.draw_material_sprite_quad(
+            rgba,
+            width,
+            height,
+            [(x, y), (right, y), (right, bottom), (x, bottom)],
+            WorldSpriteBlend::Additive,
+        );
     }
 
     /// Render a fullscreen RGBA image (for video playback / backgrounds).
@@ -1483,47 +1466,6 @@ mod viewport_tests {
         assert!((frontier_width - 330.0).abs() < 0.1);
     }
 
-    #[test]
-    fn overlay_depth_policies_scope_their_gl_side_effects() {
-        use super::{ModelOverlayKind, OverlayDepthPolicy};
-
-        assert_eq!(ModelOverlayKind::default(), ModelOverlayKind::None);
-
-        // Live default: recede only the opaque terrain fill so later overlays
-        // win ties the way the software painter overwrites terrain pixels.
-        assert_eq!(
-            OverlayDepthPolicy::default(),
-            OverlayDepthPolicy::TerrainRecede
-        );
-        assert_eq!(
-            OverlayDepthPolicy::TerrainRecede.terrain_fill_offset(),
-            Some((1.0, OverlayDepthPolicy::DEPTH_BIAS_UNITS))
-        );
-        assert_eq!(
-            OverlayDepthPolicy::TerrainRecede.overlay_fill_offset(),
-            Some((-1.0, -OverlayDepthPolicy::DEPTH_BIAS_UNITS))
-        );
-        assert!(!OverlayDepthPolicy::TerrainRecede.disables_decal_depth_test());
-
-        assert_eq!(OverlayDepthPolicy::DecalOffset.terrain_fill_offset(), None);
-        assert_eq!(
-            OverlayDepthPolicy::DecalOffset.overlay_fill_offset(),
-            Some((-1.0, -OverlayDepthPolicy::DEPTH_BIAS_UNITS))
-        );
-        assert!(!OverlayDepthPolicy::DecalOffset.disables_decal_depth_test());
-
-        // Diagnosis aid: decals bypass the depth test entirely and the
-        // terrain stays authoritative.
-        assert_eq!(
-            OverlayDepthPolicy::OverlayAlways.terrain_fill_offset(),
-            None
-        );
-        assert_eq!(
-            OverlayDepthPolicy::OverlayAlways.overlay_fill_offset(),
-            None
-        );
-        assert!(OverlayDepthPolicy::OverlayAlways.disables_decal_depth_test());
-    }
     #[test]
     fn native_world_node_selector_matches_original_464e60_queued_controls() {
         use super::{

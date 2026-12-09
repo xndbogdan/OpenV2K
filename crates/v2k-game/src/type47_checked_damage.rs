@@ -146,6 +146,7 @@ pub fn apply_type47_checked_damage_after_c690(
     world_fx: &mut WorldFx,
     entity_id: u32,
     request: Type47CheckedDamageRequest,
+    birth: crate::world_fx::ParticleBirthContext<'_>,
 ) -> Type47CheckedDamageOutcome {
     let Some(index) = manager.iter_all().position(|entity| entity.id == entity_id) else {
         return Type47CheckedDamageOutcome::NotApplicable;
@@ -282,6 +283,7 @@ pub fn apply_type47_checked_damage_after_c690(
             generic,
             accepted_hit_sound_id,
             request,
+            birth,
         ),
         CheckedLocalDamageTransition::DeathDispatchRequired { generic } => {
             apply_type47_lethal_10c10(
@@ -291,6 +293,7 @@ pub fn apply_type47_checked_damage_after_c690(
                 generic,
                 accepted_hit_sound_id,
                 request,
+                birth,
             )
         }
         CheckedLocalDamageTransition::Survived(applied) => {
@@ -325,7 +328,7 @@ pub fn apply_type47_checked_damage_after_c690(
                 world_fx.queue_fixed_positional_sound_raw(sound_id, position_raw);
             }
             if let Some(emission) = capability_follow_up {
-                world_fx.emit_primary_hit_capability_follow_up_raw(emission);
+                world_fx.emit_primary_hit_capability_follow_up_raw(emission, birth);
             }
             Type47CheckedDamageOutcome::Survived {
                 entity_id,
@@ -345,6 +348,7 @@ fn apply_type47_already_dying_15040(
     generic: GenericEntityDamageTransition,
     accepted_hit_sound_id: Option<u16>,
     request: Type47CheckedDamageRequest,
+    birth: crate::world_fx::ParticleBirthContext<'_>,
 ) -> Type47CheckedDamageOutcome {
     let presentation = request.presentation(true, accepted_hit_sound_id);
     let Some(entity) = manager.ordinary_type47_entity_mut(entity_id) else {
@@ -367,7 +371,7 @@ fn apply_type47_already_dying_15040(
         RetailRuntimeValue::Known(generic.health_after_subtraction_raw)
     );
     if let Some(emission) = capability_follow_up {
-        world_fx.emit_primary_hit_capability_follow_up_raw(emission);
+        world_fx.emit_primary_hit_capability_follow_up_raw(emission, birth);
     }
     Type47CheckedDamageOutcome::AlreadyDying {
         entity_id,
@@ -386,6 +390,7 @@ fn apply_type47_lethal_10c10(
     generic: GenericEntityDamageTransition,
     accepted_hit_sound_id: Option<u16>,
     request: Type47CheckedDamageRequest,
+    birth: crate::world_fx::ParticleBirthContext<'_>,
 ) -> Type47CheckedDamageOutcome {
     let Some(metadata) = manager
         .type_runtime_metadata(TYPE47_COMMON_DYING_ENTITY_TYPE)
@@ -418,7 +423,7 @@ fn apply_type47_lethal_10c10(
                 .and_then(|entity| type47_10eb0_capability_follow_up(entity, request.entry).ok())
                 .flatten();
             if let Some(emission) = capability_follow_up {
-                world_fx.emit_primary_hit_capability_follow_up_raw(emission);
+                world_fx.emit_primary_hit_capability_follow_up_raw(emission, birth);
             }
             Type47CheckedDamageOutcome::Lethal {
                 entity_id,
@@ -638,6 +643,7 @@ mod tests {
                     },
                     ..primary_request(250)
                 },
+                crate::world_fx::ParticleBirthContext::DRY,
             );
             assert_eq!(
                 outcome,
@@ -686,6 +692,7 @@ mod tests {
                     entry: EntityHitEntry::Infected,
                     retail_tick: 250,
                 },
+                crate::world_fx::ParticleBirthContext::DRY,
             );
             if already_dying {
                 assert!(
@@ -737,6 +744,7 @@ mod tests {
             &mut world_fx,
             ENTITY_ID,
             primary_request(250),
+            crate::world_fx::ParticleBirthContext::DRY,
         );
         let Type47CheckedDamageOutcome::Survived {
             entity_id,
@@ -797,6 +805,7 @@ mod tests {
             &mut world_fx,
             ENTITY_ID,
             primary_request(250),
+            crate::world_fx::ParticleBirthContext::DRY,
         );
         assert!(matches!(
             outcome,
@@ -829,6 +838,7 @@ mod tests {
             &mut world_fx,
             ENTITY_ID,
             primary_request(255),
+            crate::world_fx::ParticleBirthContext::DRY,
         );
         let Type47CheckedDamageOutcome::AlreadyDying {
             entity_id,
@@ -887,6 +897,7 @@ mod tests {
                 &mut world_fx,
                 ENTITY_ID,
                 primary_request(251),
+                crate::world_fx::ParticleBirthContext::DRY,
             ),
             Type47CheckedDamageOutcome::Blocked {
                 reason: Type47CheckedDamageBlock::MissingTypeMetadata,
@@ -1040,6 +1051,7 @@ mod tests {
             &mut world_fx,
             ENTITY_ID,
             primary_request(254),
+            crate::world_fx::ParticleBirthContext::DRY,
         );
         let Type47CheckedDamageOutcome::Lethal {
             entity_id,
@@ -1097,6 +1109,7 @@ mod tests {
                 &mut world_fx,
                 ENTITY_ID,
                 primary_request(252),
+                crate::world_fx::ParticleBirthContext::DRY,
             ),
             Type47CheckedDamageOutcome::Blocked {
                 entity_id: ENTITY_ID,
@@ -1117,6 +1130,7 @@ mod tests {
                 &mut world_fx,
                 ENTITY_ID,
                 primary_request(253),
+                crate::world_fx::ParticleBirthContext::DRY,
             ),
             Type47CheckedDamageOutcome::NotApplicable
         );

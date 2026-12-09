@@ -100,9 +100,15 @@ with the terrain context, physical particles) before the visit, with no
 gameplay visit, HUD, captions or Section-2 records. In play's first frame
 ED10 still sees the proxy in `+2A8`; `FUN_004532E0` hands it the player's
 body after that frame, and the eye's springs carry on. In network play
-(`DAT_004F741C`) and in worlds without a player (`FUN_00450390`) the first
+(`0x004F741C`) and in worlds without a player (`FUN_00450390`) the first
 visit starts play. Arriving with the window inactive runs the deactivate
 hook (`FUN_004513E0`), so play's first frame suspends.
+
+The attract demo (phase 4) builds its craft in every row but logical world
+11's, so it glides too: the proxy steps toward the craft, which `+2A8`
+names, and the demo's first tick waits for the arrival. In the lab's row 11
+the load is at pass 28178, the steps run to 28193, the arrival is at 28194
+and the first tick at 28195; the port's proxy matches every step.
 
 The lab (Replay this World on Level 1, dumps of the proxy and the springs at
 `004DAF18` each pass): the load at pass 1696, sixteen steps (1696 to 1711)
@@ -117,7 +123,7 @@ The eye starts where the loading card's last redraw leaves it:
 (`FUN_00457170`, `FUN_004571B0`), and `FUN_004571B0` waits for one more
 callback (`FUN_00456FB0` -> `FUN_0042AF00`), which resets the springs and
 runs ED10 with no terrain context on the class-1 handle it saved before the
-load (`DAT_004F71B8`; it resolves to the new proxy). So after `FUN_00451710`'s
+load (`0x004F71B8`; it resolves to the new proxy). So after `FUN_00451710`'s
 own ED10 with terrain (eye Y 319 on Level 1), the eye restarts level with
 the unstepped proxy (Y 256, Z `0x2C00 - 0x800`); a watchpoint on the terrain
 header and the springs in the load's pass shows both inits in that order.
@@ -155,8 +161,23 @@ Klaus's closing morph (unless the final card's flag `+28A` was up, which
 keeps the black card), with no captions or emblem; the flash covers both,
 as its key zero drains after Klaus. In the lab the skip at pass 800 shows
 grey, the washed world at 801 to 805, the world at 808 and Klaus from 812;
-Level 1 loads at 854. The port leaves on the skip frame and draws the leg
-from the next, the flash first among them.
+Level 1 loads at 854. The skip pass's presentation is the leg's first frame:
+its model selectors draw the same words as every later leg pass (the lab's
+twelve at pass 800), and Klaus's first pose word follows in the next pass.
+The port draws that frame on the skip frame, then runs the leg from the next.
+Klaus's close requests the world mode one pass before the load. The load pass's
+scheduler (`FUN_0044E460` -> `FUN_00494070`) switches modes only after it has
+run the leg's list once more, so that pass draws the leg's 121 words (Klaus's
+pose word and 40 class-20 puffs, three words each) before the world's
+construction (83 words) and its radar coverage (28,357). The port runs the
+leg's update once in its load frame before building the world. The load pass
+also draws the world: after the radar, the glide's first visit is followed
+by its frame, whose terrain advances the infection animation
+(`FUN_00433530`, globals `004CAB78..84`) twice with the pass's 20 ms, so the
+selector refill falls at pass 856. The lab's snapshot takes a pass's first
+present, at 854 the card (Klaus over black and "Loading"), so the glide
+frame after it is not captured; from 855 the frames are Klaus over black.
+The port draws the glide frame after its card in the load frame.
 
 The exact commands, retained task fields, and descriptor transitions are in
 [the Klaus handoff contract](MENU_SYSTEM.md#persistent-klaus-animation-intro-sequence-behavior).
@@ -168,8 +189,8 @@ turns black has a source-backed positional-audio boundary. It does not imply
 that every audio channel is muted.
 
 At the first cinematic `503C0` visit with `tick > 4000` and `world+0x28A == 0`,
-`4F3E0(0x20)` ORs the bit into `DAT_004F72D0` and passes the resulting mask to
-`4CE70`. That function writes `DAT_004F716C`; on a zero-to-nonzero transition,
+`4F3E0(0x20)` ORs the bit into `0x004F72D0` and passes the resulting mask to
+`4CE70`. That function writes `0x004F716C`; on a zero-to-nonzero transition,
 it walks every logical positional emitter and calls `4C810`. The latter stops
 and releases the emitter's physical voice through `495700`, then clears its
 voice pointer at `+0x1C`. The logical looping emitter remains allocated.
@@ -346,6 +367,18 @@ switch with a reset class-0 record, but reproducing that double-free-adjacent
 hazard without a focused runtime trace would be less defensible than the safe
 observable result.
 
+`FUN_00440120` measures each walk from its last tick, `0x004FE6D0`. The
+word starts at zero and nothing resets it, so it outlives every world: a new
+world's first walk, on a clock restarted below it, wraps and frees every
+record still live.
+
+A request for class 0 (priority 0; the player's ground spray `FUN_0043E8A0`
+makes one over a material with no debris class) takes the free list's tail only
+when that record's leftover age byte is not zero, clears the byte and links the
+blank record back at the head. Class 1's update `FUN_0043EF30` drags each
+velocity word by its own truncated share under water, and `FUN_0043F260`
+subtracts the tick's whole gravity word.
+
 `FUN_00440A60` classifies water at allocation and stores that state in the
 record; `FUN_00440120` compares it with the post-integration classification
 rather than reconstructing an old state from an earlier wave tick. Descriptors
@@ -357,13 +390,16 @@ signed truncation toward zero, and continue from water into the endpoint
 terrain stage. Selector 6 always consumes its one-in-four RNG gate,
 conditionally calls `FUN_0043E060` for sound 26/27 and rate, attempts one
 stationary class-13 particle while the parent remains live, then deletes the
-parent and short-circuits terrain. The terrain gate uses the four-corner
-bilinear height; `FUN_0043DB60` subsequently supplies the coarse current-cell
-height to the response callback for this descriptor family.
+parent and short-circuits terrain. The terrain gate (`44051A`) compares
+in words: a sphere wholly more than `0x180` below the coarse cell height
+touches, one wholly more than `0x180` above it misses, and anything between
+tests its bottom against the bilinear height. `FUN_0043DB60` then supplies the response callback
+the bilinear height while `+1D` bit `0x10` (allocation, or drawn last frame)
+is set, else the cell's own.
 
 For the later E4F0 family, the ordinary branch passes strength `0x1000` to
-`FUN_00440DC0`, producing `max(1, (4 * DAT_004F72CC) >> 16)` attempts.
-Selector-6 water instead uses `DAT_004F72CC >> 13` directly, so a normal
+`FUN_00440DC0`, producing `max(1, (4 * 0x004F72CC) >> 16)` attempts.
+Selector-6 water instead uses `0x004F72CC >> 13` directly, so a normal
 `0x10000` frame attempts eight children while a scale below `0x2000` attempts
 none. The port now preserves both policies and feeds them from the exact
 eight-frame Intro2/gameplay governor.
@@ -395,17 +431,17 @@ Related state flags at `g_rng_state`:
 5. Handler vtable dispatch per section (load function at `[vtable + 0]`)
 6. `FUN_00493DB0` — error check (success code `0x3600`)
 
-**Buffered read** (`File_BufferedRead` at 0x468E70): Reads in chunks of `DAT_004d48e8` bytes, calling progress callback `FUN_00468DB0` between chunks — drives the loading bar update.
+**Buffered read** (`File_BufferedRead` at 0x468E70): Reads in chunks of `0x004D48E8` bytes, calling progress callback `FUN_00468DB0` between chunks — drives the loading bar update.
 
 **PRELOAD.DAT** loaded by `FUN_00493860` — reads per-section per-level resource counts into `g_sprite_meta[]` arrays before any level OVL.
 
 ### Loading Screen Display (`FUN_0042b040`)
 
 Renders during OVL load:
-1. Draws 3 background sprites from `DAT_004fe62c + 0x1428/0x142C/0x1430`
+1. Draws 3 background sprites from `0x004FE62C + 0x1428/0x142C/0x1430`
 2. Draws centered text:
-   - String index 34 (0x22): **"Loading"** when `param_4 <= 2`
-   - String index 35 (0x23): **"Retrying"** when `param_4 > 2`
+   - String index 34 (0x22): **"Loading"** when the retry count is at most 2
+   - String index 35 (0x23): **"Retrying"** when the retry count is above 2
 3. Text centered via `FUN_00470f80` (measure width) → `screen_center_x - width/2`
 
 While a world loads, `FUN_004515E0` reads the time (`004F72E0`), starts a
@@ -452,7 +488,9 @@ by `FUN_004515E0`) never sets it. Only the frontend's entry
 (`FUN_0042B230`) uses a record with it set (`004DB1D8`, `+0C` 1, drawn by
 its own timer callback `FUN_0042D620` while it reads overlays 12, 5 and 3).
 Nothing is drawn before the first callback: a load shorter than one period
-shows only the final callback's card, after the load.
+shows only the final callback's card, after the load. Klaus on the card is
+lit as the world context last was
+([Klaus over a world](RENDER_PIPELINE.md#entity-model-visibility)).
 
 ### The frontend's card
 
@@ -510,7 +548,7 @@ Cheats skip moved closer to the lab's on every pass compared.
 While the world is built, retail's timer thread interrupts the
 construction wherever it is. The port builds on the frame thread, so it
 runs a callback that fell due at the next of eight points between the
-construction's steps (after the level checks and music, the terrain upload,
+construction's steps (after the level checks, the terrain upload,
 the sky and water frames, the actors, the radar, the cargo and HUD
 resources, the player and camera, and the task adoption), and it decodes
 the terrain atlases, the longest step, on a worker while the frame thread
@@ -575,8 +613,11 @@ has flags `0x04` (masked); `0x228..=0x22C` have flags `0x14` (additive).
 
 The mode pump's `493FA0 -> 493F50` order places this presentation consumer
 after simulation, so a simulation producer first appears in that same frame.
-Its signed queue key zero sorts after positive-depth world geometry/effects
-and Klaus, while captions and gameplay HUD belong to later passes. Intro2
+Its signed queue key zero sorts after positive-depth world geometry and
+effects and before Klaus's group (`-2561`), so he covers it: after an
+Intro2 skip the lab's pass 807 shows his first cover polygons black over
+the flash's last entry. Captions and gameplay HUD belong to later passes.
+The port queues the flash at key zero in the same queue. Intro2
 preserves this boundary and composition. The legacy Playing adapter still
 prepares before simulation, delaying its producers by one frame; that host
 timing remains open. Both backends implement the masked/additive operations;
@@ -609,12 +650,12 @@ cursor; they do not own a separate flash or presentation sequence.
 
 **Win trigger** (`FUN_004567b0`, 0x4567B0):
 - Requires `+0x28F == 0` (not abort) and session `+0x2BC < 1`
-- Stamps `+0x2BC` with `DAT_004FED60` (50-Hz ticks since `FUN_00428AD0`)
+- Stamps `+0x2BC` with `0x004FED60` (50-Hz ticks since `FUN_00428AD0`)
 - Calls `FUN_0042EE70` (campaign world-completion/time-trophy transaction) +
   `FUN_0042EB00` (current-world index; NULL out-arg is a no-op)
 - This callback does not change the active descriptor or pause gameplay.
 - In-game `FUN_00452CB0` draws `0xBD..0xC4` only while `+0x2BC > 500`,
-  with age `(DAT_004FED60 - +0x2BC) * 1000 / 50`. The `0xBD` row formats
+  with age `(0x004FED60 - +0x2BC) * 1000 / 50`. The `0xBD` row formats
   minutes = `+0x2BC / 3000` and seconds = `(+0x2BC / 50) % 60` through
   `FUN_00452270` case 1. The HUD and hive-exit hint remain visible.
 
@@ -642,7 +683,7 @@ reaches this same body through `0042DD10` after its `0xD4` message. That cause
 has no Main Base terminal actor. Main Base destruction's separate `+0x1F8`
 request is consumed at the same deferred campaign-selector boundary.
 
-**Return to menu** (`FUN_0042a940`, 0x42A940): Routes based on `DAT_004db200` — 0=single-player menu, 1-2=network lobby.
+**Return to menu** (`FUN_0042a940`, 0x42A940): Routes based on `0x004DB200` — 0=single-player menu, 1-2=network lobby.
 
 ### Per-Level Time-Trophy Countdown (STATIC + PORT-LIVE 2026-08-10)
 
@@ -852,6 +893,24 @@ Accepted synchronized trace
 the route callback. A nonzero result writes destination `session+0x34` and
 pending `+0x290`; the next tick at `00450089` consumes that pending byte and
 dispatches event2 through `494540`. `44FCD0` selects descriptor `4D0A30`.
+The route's own pass finishes and draws as any other (`494070` keeps walking
+the list), and the consuming pass ticks nothing more: `4942E0` installs the
+descriptor (`453BA0`) and runs its update and its presentation `4D07A8`, the
+world without HUD or captions under the raised fade planes, drawing no
+random word (lab `p134-route`: `+290` written at pass 1500, so pass 1499 is
+the route's). That presentation sees the pass's clock step (`44FE20` ran
+before the tick), and Klaus is not drawn: play left him hidden, and command
+3 shows him only from his first callback, the next pass. The port matches
+1496 to 1507 pixel for pixel. A Cheats skip's event 2 (lab `p134-cheatskip`,
+pass 1679) draws the same way. The Cheats screen's Return pass before it
+(1678) ticks nothing: `FUN_00450D70` empties the menu at once
+(`FUN_0043C7D0`) and `FUN_004512E0` restores play's descriptor inside the
+pause's update, so the pass presents play's list (`0x4D0728`): the world,
+`FUN_00453AA0`'s sounds, the HUD and `FUN_00452CB0`'s caption, still typing
+("The natives have managed t_"). Its only words are the menu's two Return
+words and the radar's four. The port draws that pass through the pause
+list's world with play's sounds and play's captions, and matches 1676 to
+1684 pixel for pixel and the route word for word.
 `453E00` then selects map descriptor `4D0AA0` for phase `+0x296 > 4` after
 the transition helper completes. There is no source-level, destination-level,
 secret-route or first-visit gate. `4555A0` bypasses normal map input only for
@@ -1018,18 +1077,21 @@ ten scatter attempts whose two particle class bytes are both `0x10`, the usual
 class-18 above-sea tail (or class 45/46 underwater tail), and one randomized
 sound 62; unlike the player-wreck caller it has no second fixed-rate sound.
 The radial template is inner radius `0x200`, outer radius `0x400`, impulse
-`200`, damage channels `[1,4]`, amounts `[10000,8000]`, followed by source
-type 67 and the live Hive handle. These values are exposed as a pure plan for
+`200`, damage channels `[1,3]`, amounts `[8000,8000]` (the exe's bytes and the
+2026-12-05 lab run), followed by source type 67 and the live Hive handle. The
+Hive's next `FUN_0041BEB0` visit runs its death branch with its own
+`[1,4]`/`[10000,8000]` template ([hive wreck](HIVE_WRECK.md)). These values are exposed as a pure plan for
 an already-admitted Hive allocation; allocation identity and publication stay
 with the external live transaction. The generic `FUN_00440950` presentation
 helper is now reusable without the player-only cue.
 
 The projectile owner now commits the planned entity writes: health 0, dying
 slot 3/model 343, and class-46 variant 1, and keeps the shared `FUN_0041BEB0`
-program on the wreck because dying-slot-0 `FUN_004260F0` calls it. The host then
-emits shared `FUN_00440950` scatter/surface (no
-player-wreck second sound) and `FUN_004566E0` static-then-dynamic radial with
-template `0x004C9748`. Dying-slot-0 `FUN_004260F0` ramps the Sub-K bound u16
+program on the wreck because dying-slot-0 `FUN_004260F0` calls it. Within the
+same hit (`FUN_00425F60`, before the next particle) the host emits shared
+`FUN_00440950` scatter/surface (no player-wreck second sound) and
+`FUN_004566E0` static-then-dynamic radial with template `0x004C9748`.
+Dying-slot-0 `FUN_004260F0` ramps the Sub-K bound u16
 (`elapsed_us >> 8`, cap `0xD000`); live `FUN_00425EA0` writes that word from a
 sine of Sub-K `+0x08`. Type 67 Sub-K `[1, 0]` binds that word through
 `FUN_0040a950(entity, 1)` into the model-callback word bank
@@ -1082,26 +1144,26 @@ and capture routing remain in `OBJECTIVE.md` and the runtime-RE ledger.
 
 ### Fade/Transition Effects
 
-**Screen fade engine** (`FUN_0043c7f0`): Same function as menu transition tick. `_DAT_004cb4e0` counts down from `0x7000`, `DAT_004dceb0` accumulates fade value.
+**Screen fade engine** (`FUN_0043c7f0`): Same function as menu transition tick. `0x004CB4E0` counts down from `0x7000`, `0x004DCEB0` accumulates fade value.
 
-`DAT_004DB210` is the frontend transition-command state documented under
+`0x004DB210` is the frontend transition-command state documented under
 Menu-to-Game Transition, not a campaign completion/result state machine. In
 particular, command 4 is used by the main-ring submenu transition and command
 5 by both manual New Game and idle attract; the former next-level/results/
 score/victory/defeat labels were unsupported. Gameplay warp uses the separate
 entry below.
 
-**Warp/enter level** (`FUN_00456d10`, 0x456D10): Sets camera to warp transition params (`local_8 = 0x4000` = full-speed warp, transition type 15).
+**Warp/enter level** (`FUN_00456d10`, 0x456D10): Sets the camera to the warp transition parameters: the speed word is `0x4000` (full-speed warp) and the transition type is 15.
 
 ### Exception Codes
 
 | Code | Meaning |
 |------|---------|
 | 0xC00 | Clean cancel (menu returns) |
-| 0xC01 | Game complete → `_DAT_004db224 = 6`, pop menu |
-| 0xC02 | Game failed → `_DAT_004db224 = 7`, pop menu |
-| 0xA403 | Game over → push `PTR_DAT_004c19e0` |
-| 0xA404 | Save complete → replace with `PTR_DAT_004c1900` |
+| 0xC01 | Game complete → `0x004DB224 = 6`, pop menu |
+| 0xC02 | Game failed → `0x004DB224 = 7`, pop menu |
+| 0xA403 | Game over → push `PTR0x004C19E0` |
+| 0xA404 | Save complete → replace with `PTR0x004C1900` |
 
 ---
 

@@ -1,15 +1,13 @@
-//! Scheduler-owned Level-1 Working Factory arrival and production.
+//! Scheduler-owned Working Factory arrival and production for the test-only
+//! captured Level 1 world (the game builds Level 1 natively, where the
+//! factory's native receipt keeps it with `Intro2Type66Owner`).
 //!
-//! Arrival still requires a named scientist whose Primary Go-To-Job targets
-//! the factory. The pair walker may queue that scientist after an oriented
-//! factory/scientist contact; tests may queue it directly. Production reuses
-//! the existing full-health phase-0/1 and finite-stock phase-2 bridge. The
-//! owner visits the published Working Factory Primary first (`FUN_00401120` ->
+//! Arrival requires a named scientist whose Primary Go-To-Job targets the
+//! factory; tests queue it directly. Production reuses the existing
+//! full-health phase-0/1 and finite-stock phase-2 bridge. The owner visits the
+//! published Working Factory Primary first (`FUN_00401120` ->
 //! `FUN_00425C60` under-attack latch/`0xD3`), then `FUN_00419010`, then any
-//! leftover queued arrival. Pair-pass applies use [`apply_queued_arrival`]
-//! without a production tick. Proximity is never used.
-//! The shared `apply_queued_arrival` also services actual native Type66
-//! allocations; their task/production visit stays with `Intro2Type66Owner`.
+//! queued arrival. Proximity is never used.
 
 use v2k_formats::terrain::TerrainGrid;
 
@@ -152,10 +150,6 @@ impl LevelOneFactoryArrivalOwner {
 
     pub fn queue_explicit_scientist(&mut self, scientist_id: u32) {
         self.pending_scientist_id = Some(scientist_id);
-    }
-
-    pub(crate) fn take_pending_scientist(&mut self) -> Option<u32> {
-        self.pending_scientist_id.take()
     }
 }
 

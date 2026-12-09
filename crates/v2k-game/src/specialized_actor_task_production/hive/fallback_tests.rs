@@ -151,6 +151,7 @@ fn missing_actor_resources_keep_native_custody_while_hive_final_ejection_restore
         let emitter = parent.authored_radial_emitter.as_mut().unwrap();
         emitter.restore_birth_runtime(runtime);
         emitter.enter_dying_slot0();
+        emitter.enter_dead();
         emitter.arm_wreck_suction();
         emitter.advance_wreck_timer(6_000_000);
         let mut scheduler = SpecializedActorTaskScheduler::new();
@@ -186,42 +187,49 @@ fn missing_actor_resources_keep_native_custody_while_hive_final_ejection_restore
         let mut notifications = GameplayNotifications::new();
         let mut tally = WorldCompleteTally::default();
         let mut static_damage = StaticDamageScheduler::new();
-        let pass = scheduler.tick(
-            &mut manager,
-            SpecializedActorTaskProductionFrame {
-                world:
-                    crate::specialized_actor_task_production::SpecializedActorTaskWorld::Cinematic,
-                hive_components: Some(HiveComponentProductionContext {
-                    world_complete_tally: &mut tally,
-                    view_detail: RetailViewDetailContext::from_raw(
-                        position.map(i32::from),
-                        0,
-                        (52, 30),
-                    ),
-                }),
-                resources: &mut cache,
-                world_fx: &mut fx,
-                static_damage: &mut static_damage,
-                elapsed_micros: 500_000,
-                global_elapsed_micros: 500_000,
-                retail_tick: 25,
-                notification_phase: GameplayNotificationPhase::Playing,
-                main_base_abort_active: true,
-            },
-            &mut notifications,
+        // The camera at the Hive: presentation publishes it in full detail.
+        RetailViewDetailContext::from_raw(position.map(i32::from), 0, (52, 30)).publish(
+            manager.entity_mut(hive).unwrap().position_raw(),
+            &mut manager
+                .entity_mut(hive)
+                .unwrap()
+                .collision
+                .state_flags_at_0x08,
         );
-        assert_eq!(
-            pass.block,
-            Some(if has_terrain {
-                SpecializedActorTaskProductionBlock::CurrentLevelCollisionContextUnavailable
-            } else {
-                SpecializedActorTaskProductionBlock::CurrentLevelTerrainUnavailable
-            })
-        );
-        assert!(
-            pass.outcomes.is_empty(),
-            "blocked actor was not visited or dropped"
-        );
+        // Half a second in the four visits 12DA0's 125,000 us cap makes of it.
+        for visit in 1..=4 {
+            let pass = scheduler.tick(
+                &mut manager,
+                SpecializedActorTaskProductionFrame {
+                    world:
+                        crate::specialized_actor_task_production::SpecializedActorTaskWorld::Cinematic,
+                    hive_components: Some(HiveComponentProductionContext {
+                        world_complete_tally: &mut tally,
+                    }),
+                    resources: &mut cache,
+                    world_fx: &mut fx,
+                    static_damage: &mut static_damage,
+                    elapsed_micros: 125_000,
+                    global_elapsed_micros: visit * 125_000,
+                    retail_tick: 19 + visit,
+                    notification_phase: GameplayNotificationPhase::Playing,
+                    main_base_abort_active: true,
+                },
+                &mut notifications,
+            );
+            assert_eq!(
+                pass.block,
+                Some(if has_terrain {
+                    SpecializedActorTaskProductionBlock::CurrentLevelCollisionContextUnavailable
+                } else {
+                    SpecializedActorTaskProductionBlock::CurrentLevelTerrainUnavailable
+                })
+            );
+            assert!(
+                pass.outcomes.is_empty(),
+                "blocked actor was not visited or dropped"
+            );
+        }
         assert_eq!(scheduler.registered_len(), 1);
         let child_entity = manager.entity_mut(child).unwrap();
         let after_tasks: Vec<_> = ActorTaskSlot::IN_RETAIL_TICK_ORDER
@@ -256,7 +264,8 @@ fn missing_actor_resources_keep_native_custody_while_hive_final_ejection_restore
             .as_ref()
             .unwrap();
         assert_eq!(emitter.suction_timer_us(), 500_000);
-        assert_eq!(emitter.sub_k_output(), 1_953);
+        // Four capped visits round 260F0's `>> 8` four times.
+        assert_eq!(emitter.sub_k_output(), 1_952);
         assert_eq!(
             emitter.birth_runtime().unwrap().ejection_slots(),
             &[HiveEjectionSlot::default(); 2]

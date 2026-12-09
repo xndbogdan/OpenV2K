@@ -425,7 +425,10 @@ fn publish_common_dying(
                 } => sub_a.set_direction_multiplier(direction_multiplier),
                 CommonDyingConstructorEffect::WriteSubATargetSpeed {
                     target_speed_raw, ..
-                } => sub_a.apply_shared_initializer_target_speed_write(target_speed_raw),
+                }
+                | CommonDyingConstructorEffect::WriteSubATailTargetSpeed { target_speed_raw } => {
+                    sub_a.apply_shared_initializer_target_speed_write(target_speed_raw)
+                }
                 CommonDyingConstructorEffect::WriteOwnerVerticalVelocity { velocity_raw } => {
                     velocity[1] = velocity_raw
                 }
@@ -465,7 +468,8 @@ mod tests {
         entity.set_motion_raw([0, 10_000, 0], [50, -80, 100]);
         let mut fx = WorldFx::new();
         let mut control = WorldFx::new();
-        let sample = control.next_shared_retail_random_u16();
+        // FUN_00406070's speed draw; FUN_00404120's tail then writes speed 1.
+        control.next_shared_retail_random_u16();
         let owner = publish_intro2_common_standard_death(&mut manager, id, &mut fx)
             .unwrap()
             .unwrap();
@@ -478,10 +482,7 @@ mod tests {
         let RetailRuntimeValue::Known(Some(sub_a)) = entity.sub_a_propulsion_runtime else {
             panic!()
         };
-        assert_eq!(
-            sub_a.target_speed_raw(),
-            RetailRuntimeValue::Known(400 + i32::from(sample >> 8) * 400 / 0xa00)
-        );
+        assert_eq!(sub_a.target_speed_raw(), RetailRuntimeValue::Known(1));
         // The positional sound is queued until the audio/event drain; that
         // drain does not consume the constructor's shared-RNG stream.
         assert_eq!(fx.pending_event_count(), 1);

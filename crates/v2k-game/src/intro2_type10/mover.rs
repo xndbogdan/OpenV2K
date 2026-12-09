@@ -74,6 +74,7 @@ pub(super) fn run(
             self_mass_raw: entity.mass_raw,
             attached_cargo_mass: 0,
             capability_flags: frame.metadata.capability_flags,
+            waves_enabled: frame.waves_enabled,
             retail_tick: frame.retail_tick,
             elapsed_micros: frame.elapsed_micros,
             global_elapsed_micros: frame.global_elapsed_micros,

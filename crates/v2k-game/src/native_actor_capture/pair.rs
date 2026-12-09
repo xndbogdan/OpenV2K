@@ -2,6 +2,10 @@
 //! captor 17/122, independent 58 and bounded insect/Type66 lanes, and the
 //! general visit for every other pair.
 //!
+//! In network play 11AD0 skips a pair of two peers' bodies and visits one with
+//! a single peer's body as any other: both bodies move here, and only the
+//! peer's copy takes collision damage (kind 9, to its owner).
+//!
 //! The intrusive next chain and actual oriented Section-8 query select contacts.
 //! C910's A300 return suppresses only response/damage: the opposite behavior
 //! and both freshly read A900 task chains still execute. This lane owns the
@@ -72,10 +76,24 @@ impl PlayingPlayerContact<'_> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NativeCaptorPairBlock {
     Runtime(&'static str),
+    /// The Main Base's conversion or a factory's intake stopped.
+    Delivery(String),
+    /// A Hive this contact killed stopped in its own burst and radial.
+    HiveDeath(Box<crate::hive_death::HiveDeathBlastReport>),
+    /// An authored meteor's death inside a pair hit did not finish.
+    MeteorDeath(Box<crate::intro2_radial::Intro2MeteorDeathReport>),
     /// The possessed body's checked collision damage or its death stopped.
     PossessedDamage(String),
     /// The Autobot's checked hit or its class11 death stopped.
     AutobotPairDamage,
+    Class0PairDamage(
+        crate::live_actor_checked_damage::LiveActorDamageError<
+            crate::class0_impact::Class0DeathBlock,
+            crate::class0_impact::Class0Death,
+        >,
+    ),
+    /// The Defender Ball's checked hit or its class2 death stopped.
+    DefenderBallPairDamage,
     /// `FUN_0040CAF0` past its receiver: the Type93 or its attach stopped.
     RemoteBeam {
         beamer: u32,
@@ -184,6 +202,16 @@ pub enum NativeCaptorPairBehaviorResult {
     },
     /// `FUN_0040C800` met another Type63: `0x004BE320`'s A300.
     DefenderBallPairA300,
+    /// `FUN_00425850` delivered the worker (`FUN_00418D30`): `0x004BEAA0`.
+    FactoryDeliveryA300,
+    /// `FUN_00425AF0` gave the craft its pickup (`FUN_00445A90`): `0x004BEAB0`.
+    PowerUpPickupA300,
+    /// `FUN_004258A0` converted the body (event 1, its deferred destroy and
+    /// the world style's replacement, `None` when the spawn failed), then
+    /// returned null.
+    Converted {
+        replacement: Option<u32>,
+    },
 }
 
 pub use crate::native_actor_descriptor_contact::NativeDescriptorContactOutcome as NativeCaptorPairComponentResult;
@@ -204,6 +232,10 @@ pub enum NativeCaptorPairStage {
     DispatchRemoteBeam,
     /// `0x004BE320`, the Defender Ball's A300, shares the same RET.
     DispatchDefenderBall,
+    /// `0x004BEAA0`, the factory's delivery A300, shares the same RET.
+    DispatchFactoryDelivery,
+    /// `0x004BEAB0`, the pickup's A300, shares the same RET.
+    DispatchPowerUpPickup,
     Component {
         owner: u32,
         slot: ActorTaskSlot,
@@ -250,15 +282,6 @@ pub enum ActivePairHoldReason {
     /// The player adapter's pair stopped before its commit (or came after
     /// the craft's death, whose wreck's pairs the port does not model).
     PlayerPair(crate::player_active_contact::PlayerActivePairError),
-    /// The craft while a body is possessed: Passive Player's `447D70` fails
-    /// `443AF0` and returns `4C20C0` against a body without `0xC00`, which
-    /// skips the other body's hook and ends the walk after the response.
-    PassivePlayer,
-    /// The possessed body's `447D70` would pick this body up (`443B50`
-    /// into its own hold, with the player's row callbacks).
-    PossessedPickup {
-        entity_type: u32,
-    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -363,9 +386,54 @@ pub(crate) struct NativeActorPairRequest<'a> {
     pub subject_entry: Option<&'a ActivePairBody>,
 }
 
+/// The craft's pair with a Power-Up, stopped at the Power-Up's `425AF0` so
+/// that the caller runs the pickup (`445A90`) at its place in the walk, then
+/// [`resume_after_power_up_pickup`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingPowerUpPickup {
+    pub subject: u32,
+    pub power_up: u32,
+    subject_entry: ActivePairBody,
+    contact: ActivePairContact,
+    /// 11AD0's successor of the Power-Up, cached before its callbacks.
+    next: Option<u32>,
+    /// The Power-Up is the subject: the craft's own hook runs after its.
+    craft_hook_after: bool,
+}
+
+/// Finish the pair [`PendingPowerUpPickup`] stopped at (the pickup `taken`
+/// or not), then the subject's later pairs.
+pub fn resume_after_power_up_pickup(
+    frame: &mut Intro2ContactFrame<'_>,
+    pending: PendingPowerUpPickup,
+    taken: bool,
+    feedback: CaptureFeedbackPolicy,
+    playing_player: Option<PlayingPlayerContact<'_>>,
+) -> NativeCaptorPairOutcome {
+    let subject_entry = pending.subject_entry.clone();
+    resolve_at(
+        frame,
+        NativeActorPairRequest {
+            id: pending.subject,
+            feedback,
+            playing_player,
+            subject_entry: Some(&subject_entry),
+        },
+        Some((pending, taken)),
+    )
+}
+
 pub(crate) fn resolve_native_actor_active_contacts_at_entry(
     frame: &mut Intro2ContactFrame<'_>,
     request: NativeActorPairRequest<'_>,
+) -> NativeCaptorPairOutcome {
+    resolve_at(frame, request, None)
+}
+
+fn resolve_at(
+    frame: &mut Intro2ContactFrame<'_>,
+    request: NativeActorPairRequest<'_>,
+    resume: Option<(PendingPowerUpPickup, bool)>,
 ) -> NativeCaptorPairOutcome {
     let NativeActorPairRequest {
         id,
@@ -382,6 +450,7 @@ pub(crate) fn resolve_native_actor_active_contacts_at_entry(
         subject_entry,
         feedback,
         playing_player,
+        resume,
         &mut committed,
         &mut visits,
         &mut participants,
@@ -453,8 +522,10 @@ fn owns_independent_type58_contact(manager: &EntityManager, entity: &Entity) -> 
         && crate::intro2_type58::type58_manager_allocation_authenticates(manager, entity.id)
 }
 
+/// A peer's weapon copy has no local weapon owner: its pairs are a peer
+/// body's, not the weapon lane's.
 fn owns_native_weapon_contact(entity: &Entity) -> bool {
-    entity.native_entity_weapon_runtime.is_some()
+    entity.native_entity_weapon_runtime.is_some() && !entity.is_network_remote()
 }
 
 /// The player and a native shark or Type21: class69's 5E10 hook bites
@@ -704,29 +775,44 @@ fn resolve(
     subject_entry: Option<&ActivePairBody>,
     feedback: CaptureFeedbackPolicy,
     mut playing_player: Option<PlayingPlayerContact<'_>>,
+    resume: Option<(PendingPowerUpPickup, bool)>,
     committed: &mut bool,
     visits: &mut Vec<NativeCaptorPairVisit>,
     participants: &mut Vec<u32>,
 ) -> Result<bool, NativeCaptorPairBlock> {
     let subject = actor(frame.entities, id)?;
-    if !subject.active {
+    if !subject.active && resume.is_none() {
         return Ok(false);
     }
     let subject_entry = subject_entry
         .filter(|entry| entry.id == id)
         .ok_or(NativeCaptorPairBlock::Runtime("subject entry admission"))?;
-    let mut candidate_cursor = frame
-        .entities
-        .retail_live_successor_id(id)
-        .map_err(|_| NativeCaptorPairBlock::Runtime("subject intrusive cursor"))?;
+    let mut candidate_cursor = match resume {
+        Some((pending, taken)) => {
+            let next = pending.next;
+            finish_power_up_pair(
+                frame,
+                pending,
+                taken,
+                feedback,
+                playing_player.as_mut().map(PlayingPlayerContact::reborrow),
+                committed,
+                visits,
+            )?;
+            next
+        }
+        None => frame
+            .entities
+            .retail_live_successor_id(id)
+            .map_err(|_| NativeCaptorPairBlock::Runtime("subject intrusive cursor"))?,
+    };
     let player = frame.entities.player().map(|entity| entity.id);
     // 11AD0 begins at *subject, the next node. Earlier nodes had their own pass.
     // This lane owns pairs containing a native captor, a native-gunner
     // versus bound-hive pair, native Type9 peers, or a native Type58 participant in either seat.
     // Player-as-subject visits native weapons here; its other pairs retain
     // the player adapter. Captor-as-subject still visits the player candidate.
-    // Every other pair takes the general visit, except those the Main Base
-    // conversion and factory intake passes deliver. The caller visits every
+    // Every other pair takes the general visit. The caller visits every
     // subject in the same live order, so each unordered pair is visited
     // exactly once from its earlier participant's pass.
     while let Some(candidate_id) = candidate_cursor {
@@ -739,49 +825,103 @@ fn resolve(
             .map_err(|_| NativeCaptorPairBlock::Runtime("candidate intrusive cursor"))?;
         let subject = actor(frame.entities, id)?;
         let candidate = actor(frame.entities, candidate_id)?;
+        let (subject_peer, candidate_peer) =
+            (subject.is_network_remote(), candidate.is_network_remote());
+        if subject_peer && candidate_peer {
+            continue;
+        }
+        // A pair with one peer's body takes the general visit, whatever lanes
+        // its types have.
+        let peer = subject_peer || candidate_peer;
+        let player_pair = player.is_some_and(|player| player == id || player == candidate_id);
+        // The craft's pair with a Power-Up: its `425AF0` gives the pickup
+        // here, in the walk's order, through the caller.
+        if player_pair
+            && frame.actor_tasks.possession.is_none()
+            && playing_player
+                .as_ref()
+                .is_some_and(|playing| playing.craft.is_some())
+        {
+            let craft_first = player == Some(id);
+            let power_up = if craft_first { candidate } else { subject };
+            if crate::player_active_contact::uses_dedicated_power_up_transaction(power_up) {
+                let power_up = power_up.id;
+                let contact = match classify_oriented_active_pair_contact(
+                    crate::player_active_contact::OrientedActivePairContactRequest {
+                        subject,
+                        candidate,
+                        subject_entry,
+                        retail_tick: frame.retail_tick,
+                    },
+                    frame.resources,
+                ) {
+                    Ok(Some(contact)) => contact,
+                    Ok(None) => continue,
+                    Err(error) => return Err(NativeCaptorPairBlock::Geometry(error)),
+                };
+                // 11AD0 runs a peer's Power-Up copy's pair as a local one's:
+                // 425AF0 has no remote test, and the pickup is this craft's.
+                let mut stages = Vec::new();
+                contact_sounds(frame, id, candidate_id, committed, &mut stages)?;
+                if craft_first {
+                    let style = style_address(actor(frame.entities, id)?)?;
+                    let result = behavior(
+                        frame,
+                        id,
+                        candidate_id,
+                        feedback,
+                        playing_player.as_mut().map(PlayingPlayerContact::reborrow),
+                        committed,
+                    )?;
+                    stages.push(NativeCaptorPairStage::Behavior {
+                        owner: id,
+                        style,
+                        result,
+                    });
+                }
+                visits.push(NativeCaptorPairVisit {
+                    candidate_id,
+                    contact,
+                    stages,
+                    physical_suppressed: true,
+                    general_types: None,
+                });
+                frame.actor_tasks.pending_power_up_pickup = Some(PendingPowerUpPickup {
+                    subject: id,
+                    power_up,
+                    subject_entry: subject_entry.clone(),
+                    contact,
+                    next: candidate_cursor,
+                    craft_hook_after: !craft_first,
+                });
+                return Ok(true);
+            }
+        }
+        if peer && player_pair {
+            // A Type61's pickup is the Power-Up lane's, whoever owns the
+            // Type61; a walk lent no player leaves the craft's pairs out.
+            let other = if player == Some(id) {
+                candidate
+            } else {
+                subject
+            };
+            if playing_player.is_none()
+                || crate::player_active_contact::uses_dedicated_power_up_transaction(other)
+            {
+                continue;
+            }
+        }
         let pair_weapon = [subject, candidate]
             .into_iter()
             .any(owns_native_weapon_contact);
         let possession = frame.actor_tasks.possession.map(|custody| custody.state);
-        let craft_pair =
-            possession.is_some_and(|state| state.craft == id || state.craft == candidate_id);
-        // Passive Player's `447D70` fails `443AF0` and returns `0x4C20C0`
-        // against a body without `0xC00`: the other hook is skipped, the
-        // response and collision damage run, and the walk ends there. Weapon
-        // and shark pairs keep the held stop: their lanes assume the craft's
-        // own controller.
-        if craft_pair
-            && (pair_weapon
-                || is_native_shark_player_pair(frame.entities, subject, candidate)
-                || is_native_type29_player_pair(frame.entities, subject, candidate))
-        {
-            if let Ok(Some(contact)) = classify_oriented_active_pair_contact(
-                crate::player_active_contact::OrientedActivePairContactRequest {
-                    subject,
-                    candidate,
-                    subject_entry,
-                    retail_tick: frame.retail_tick,
-                },
-                frame.resources,
-            ) {
-                visits.push(NativeCaptorPairVisit {
-                    candidate_id,
-                    contact,
-                    stages: vec![NativeCaptorPairStage::Held(
-                        ActivePairHoldReason::PassivePlayer,
-                    )],
-                    physical_suppressed: true,
-                    general_types: Some([subject.entity_type, candidate.entity_type]),
-                });
-            }
-            continue;
-        }
+        let craft_pair = passive_craft(frame, [id, candidate_id]).is_some();
         let possessed = possession.map(|state| state.body);
         // A possessed craft's pairs take the general visit below with
         // Passive Player's `447D70`, not the player adapter (which assumes
         // the craft's own controller) nor the ownerless stop.
         // The wreck's pairs with native-owned bodies take this walk below.
-        if !craft_pair {
+        if !craft_pair && !peer {
             if let Some(other) = player_adapter_pair(frame.entities, subject, candidate, player)
                 .filter(|_| !is_native_player_walk_pair(frame.entities, subject, candidate))
             {
@@ -827,7 +967,7 @@ fn resolve(
                 continue;
             }
         }
-        if !craft_pair {
+        if !craft_pair && !peer {
             if let Some(other) = ownerless_player_pair(frame.entities, subject, candidate, player) {
                 // Retail visits it too; the port has no owner for the body's
                 // callbacks, so a touching pair is a stop.
@@ -859,13 +999,13 @@ fn resolve(
         let pair_shark = is_native_shark_player_pair(frame.entities, subject, candidate)
             || is_native_type29_player_pair(frame.entities, subject, candidate)
             || player_walk;
-        if player == Some(id) && !pair_weapon && !pair_shark && !craft_pair {
+        if player == Some(id) && !pair_weapon && !pair_shark && !craft_pair && !peer {
             continue;
         }
         // A possessed captor runs Player Control: its pairs take 447D70.
         let pair_captors = [subject, candidate]
             .into_iter()
-            .filter(|entity| owns_captor_contact(entity) && Some(entity.id) != possessed)
+            .filter(|entity| !peer && owns_captor_contact(entity) && Some(entity.id) != possessed)
             .map(|entity| entity.id)
             .collect::<Vec<_>>();
         let pair_type58 = [subject, candidate]
@@ -873,7 +1013,7 @@ fn resolve(
             .any(|entity| owns_independent_type58_contact(frame.entities, entity));
         // The family lanes own callbacks that commit, and fail closed. Every
         // other pair takes the general visit when its preflight proves it.
-        let listed = !pair_captors.is_empty()
+        let family = !pair_captors.is_empty()
             || is_native_gunner_hive_pair(frame.entities, subject, candidate)
             || pair_type58
             || pair_weapon
@@ -883,13 +1023,10 @@ fn resolve(
             || is_native_type40_person_pair(subject, candidate)
             || hive_impact_counterpart(subject, candidate).is_some()
             || native_remote_beam_pair(frame.entities, subject, candidate).is_some();
-        // The player adapter owns the player's other pairs, and the Main Base
-        // conversion and factory intake passes their deliveries. A possessed
+        let listed = family && !peer;
+        // The player adapter owns the player's other pairs. A possessed
         // craft's pairs belong to the general visit below instead.
-        if !listed
-            && !craft_pair
-            && (player == Some(candidate_id) || delivery_pair_owned_elsewhere(subject, candidate))
-        {
+        if !listed && !craft_pair && !peer && player == Some(candidate_id) {
             continue;
         }
         let (subject_type, candidate_type) = (subject.entity_type, candidate.entity_type);
@@ -933,14 +1070,22 @@ fn resolve(
         }
         let subject = actor(frame.entities, id)?;
         let candidate = actor(frame.entities, candidate_id)?;
-        if bits(subject, REMOTE_OWNED_STATE_BIT)? != 0
-            || bits(candidate, REMOTE_OWNED_STATE_BIT)? != 0
-        {
-            return Err(NativeCaptorPairBlock::Runtime("local pair callbacks"));
-        }
+        // The body whose 447D70 returns `0x4C20C0`, which skips the other
+        // hook when it is the subject and ends 11AD0 after the response: the
+        // possessing craft, or a peer's wreck (a copy's 443AF0 fails).
+        let ending_hook = if craft_pair {
+            [(id, candidate), (candidate_id, subject)]
+                .into_iter()
+                .find(|&(craft, other)| {
+                    passive_craft(frame, [craft, craft]).is_some() && passive_craft_ends_walk(other)
+                })
+                .map(|(craft, _)| craft)
+        } else {
+            peer.then(|| peer_ending_hook(subject, candidate)).flatten()
+        };
         if let Some(counterpart) = hive_impact_counterpart(subject, candidate) {
             let opposite = actor(frame.entities, counterpart)?;
-            if !requires_body_custody(opposite) {
+            if !general_body_custody(opposite) {
                 return Err(NativeCaptorPairBlock::UnsupportedHiveImpactCounterpart {
                     entity_id: counterpart,
                     entity_type: opposite.entity_type,
@@ -973,6 +1118,8 @@ fn resolve(
         for owner in [id, candidate_id] {
             let entity = actor(frame.entities, owner)?;
             if general_body_custody(entity)
+                && !entity.is_network_remote()
+                && !is_cleared_corpse(entity)?
                 && !crate::native_actor_descriptor_contact::completed_contact_owner(
                     frame.entities,
                     frame.actor_tasks,
@@ -981,7 +1128,10 @@ fn resolve(
             {
                 return Err(NativeCaptorPairBlock::BodyCustody { entity_id: owner });
             }
-            if general_body_custody(entity) && !participants.contains(&owner) {
+            if general_body_custody(entity)
+                && !entity.is_network_remote()
+                && !participants.contains(&owner)
+            {
                 participants.push(owner);
             }
         }
@@ -997,11 +1147,8 @@ fn resolve(
         // D780 resolves the current behavior context for each directional call.
         for (owner, opposite) in [(id, candidate_id), (candidate_id, id)] {
             let style = style_address(actor(frame.entities, owner)?)?;
-            // The craft's 0x4C20C0 as subject skips the candidate's hook.
-            let result = if craft_pair
-                && possession.is_some_and(|state| state.craft == id)
-                && owner == candidate_id
-            {
+            // A subject's 0x4C20C0 skips the candidate's hook.
+            let result = if ending_hook == Some(id) && owner == candidate_id {
                 NativeCaptorPairBehaviorResult::Null
             } else {
                 behavior(
@@ -1041,39 +1188,30 @@ fn resolve(
                         .push(NativeCaptorPairStage::DispatchDefenderBall);
                     visit.physical_suppressed = true;
                 }
-                NativeCaptorPairBehaviorResult::Null => {}
+                NativeCaptorPairBehaviorResult::FactoryDeliveryA300 => {
+                    visit
+                        .stages
+                        .push(NativeCaptorPairStage::DispatchFactoryDelivery);
+                    visit.physical_suppressed = true;
+                }
+                NativeCaptorPairBehaviorResult::PowerUpPickupA300 => {
+                    visit
+                        .stages
+                        .push(NativeCaptorPairStage::DispatchPowerUpPickup);
+                    visit.physical_suppressed = true;
+                }
+                NativeCaptorPairBehaviorResult::Null
+                | NativeCaptorPairBehaviorResult::Converted { .. } => {}
             }
         }
-        // A900 re-reads each slot after every prior callback. ADB0 may have
-        // replaced the victim by None, and C6B0 installed a new captor Primary.
-        for (owner, opposite) in [(id, candidate_id), (candidate_id, id)] {
-            for slot in ActorTaskSlot::IN_RETAIL_TICK_ORDER {
-                let result =
-                    if crate::shared_fish::shark_contact::owns_shark_hook(frame, owner, slot) {
-                        let result = crate::shared_fish::shark_contact::resolve_shark_pair_hook(
-                            frame,
-                            owner,
-                            opposite,
-                            slot,
-                            playing_player.as_mut().map(PlayingPlayerContact::reborrow),
-                        )
-                        .map_err(|error| {
-                            *committed |= error.committed_prefix;
-                            NativeCaptorPairBlock::Component(error)
-                        })?;
-                        *committed |=
-                            matches!(result, NativeCaptorPairComponentResult::Applied { .. });
-                        result
-                    } else {
-                        component(frame, owner, opposite, slot, committed)?
-                    };
-                visit.stages.push(NativeCaptorPairStage::Component {
-                    owner,
-                    slot,
-                    result,
-                });
-            }
-        }
+        pair_components(
+            frame,
+            id,
+            candidate_id,
+            playing_player.as_mut().map(PlayingPlayerContact::reborrow),
+            committed,
+            &mut visit.stages,
+        )?;
         let physical_suppressed = visit.physical_suppressed;
         if !physical_suppressed {
             physical(
@@ -1096,20 +1234,212 @@ fn resolve(
                 adopt_captor(frame, captor)?;
             }
         }
-        // Passive Player's `0x4C20C0` ends 11AD0 after the response, and
-        // 11A80's whole pass with it (the lab's pass ran 3 walks, not ~40).
-        if craft_pair {
-            if physical_suppressed {
-                // 11AD0 keeps the 0x4C20C0 and walks on; not ported.
-                return Err(NativeCaptorPairBlock::Runtime(
-                    "possessed craft pair after an A300",
-                ));
-            }
+        // `0x4C20C0` ends 11AD0 after the response, and 11A80's whole pass
+        // with it (the lab's pass ran 3 walks, not ~40). After a subject's
+        // A300 there is no response and 11AD0 walks on past the return test.
+        if ending_hook.is_some() && !physical_suppressed {
             frame.actor_tasks.possession_pair_pass_ended = true;
             break;
         }
     }
     Ok(true)
+}
+
+/// A900 for both bodies, in that order. It re-reads each slot after every
+/// prior callback: ADB0 may have replaced the victim by None, and C6B0
+/// installed a new captor Primary.
+fn pair_components(
+    frame: &mut Intro2ContactFrame<'_>,
+    id: u32,
+    candidate_id: u32,
+    mut playing_player: Option<PlayingPlayerContact<'_>>,
+    committed: &mut bool,
+    stages: &mut Vec<NativeCaptorPairStage>,
+) -> Result<(), NativeCaptorPairBlock> {
+    for (owner, opposite) in [(id, candidate_id), (candidate_id, id)] {
+        for slot in ActorTaskSlot::IN_RETAIL_TICK_ORDER {
+            let result = if crate::shared_fish::shark_contact::owns_shark_hook(frame, owner, slot) {
+                let result = crate::shared_fish::shark_contact::resolve_shark_pair_hook(
+                    frame,
+                    owner,
+                    opposite,
+                    slot,
+                    playing_player.as_mut().map(PlayingPlayerContact::reborrow),
+                )
+                .map_err(|error| {
+                    *committed |= error.committed_prefix;
+                    NativeCaptorPairBlock::Component(error)
+                })?;
+                *committed |= matches!(result, NativeCaptorPairComponentResult::Applied { .. });
+                result
+            } else {
+                component(frame, owner, opposite, slot, committed)?
+            };
+            stages.push(NativeCaptorPairStage::Component {
+                owner,
+                slot,
+                result,
+            });
+        }
+    }
+    Ok(())
+}
+
+/// The rest of [`PendingPowerUpPickup`]'s pair after the caller's pickup:
+/// the Power-Up's A300 (dispatched, no response), the craft's own hook when
+/// it is the candidate, and both A900s. A pickup the caller did not take
+/// (the craft's wreck in a campaign world) leaves the pair there, as before.
+fn finish_power_up_pair(
+    frame: &mut Intro2ContactFrame<'_>,
+    pending: PendingPowerUpPickup,
+    taken: bool,
+    feedback: CaptureFeedbackPolicy,
+    mut playing_player: Option<PlayingPlayerContact<'_>>,
+    committed: &mut bool,
+    visits: &mut Vec<NativeCaptorPairVisit>,
+) -> Result<(), NativeCaptorPairBlock> {
+    let PendingPowerUpPickup {
+        subject: id,
+        power_up,
+        contact,
+        craft_hook_after,
+        ..
+    } = pending;
+    let candidate_id = if craft_hook_after {
+        frame
+            .entities
+            .player()
+            .map(|player| player.id)
+            .ok_or(NativeCaptorPairBlock::Runtime("Power-Up pair craft"))?
+    } else {
+        power_up
+    };
+    let mut stages = Vec::new();
+    if taken {
+        stages.push(NativeCaptorPairStage::Behavior {
+            owner: power_up,
+            style: style_address(actor(frame.entities, power_up)?)?,
+            result: NativeCaptorPairBehaviorResult::PowerUpPickupA300,
+        });
+        stages.push(NativeCaptorPairStage::DispatchPowerUpPickup);
+        if craft_hook_after {
+            let style = style_address(actor(frame.entities, candidate_id)?)?;
+            let result = behavior(
+                frame,
+                candidate_id,
+                power_up,
+                feedback,
+                playing_player.as_mut().map(PlayingPlayerContact::reborrow),
+                committed,
+            )?;
+            stages.push(NativeCaptorPairStage::Behavior {
+                owner: candidate_id,
+                style,
+                result,
+            });
+        }
+        pair_components(
+            frame,
+            id,
+            candidate_id,
+            playing_player,
+            committed,
+            &mut stages,
+        )?;
+    }
+    visits.push(NativeCaptorPairVisit {
+        candidate_id,
+        contact,
+        stages,
+        physical_suppressed: true,
+        general_types: None,
+    });
+    Ok(())
+}
+
+/// The craft while a body is possessed: Passive Player's `447D70` fails
+/// The first of the pair's bodies that is a craft whose controller names
+/// another body: the one parked for a possession, or one the controller left
+/// in the world. `FUN_00443AF0` fails in its `447D70` either way.
+fn passive_craft(frame: &Intro2ContactFrame<'_>, pair: [u32; 2]) -> Option<u32> {
+    let parked = frame
+        .actor_tasks
+        .possession
+        .map(|custody| custody.state.craft);
+    pair.into_iter()
+        .find(|&id| parked == Some(id) || frame.entities.is_controller_less_craft(id))
+}
+
+/// `443AF0` (the controller's `+68` is the possessed body) against a body
+/// without `0xC00` and returns `0x4C20C0`, which skips the other body's hook
+/// when the craft is the subject and ends the walk after the response.
+/// Against a body with `0xC00` it returns null: an ordinary pair.
+fn passive_craft_ends_walk(other: &Entity) -> bool {
+    other.capability_flags & 0xc00 == 0
+}
+
+/// A peer's dying craft (class 25) keeps `447D70`, which fails `443AF0` for
+/// a copy and returns `0x4C20C0` against a body without `0xC00`.
+fn peer_ending_hook(first: &Entity, second: &Entity) -> Option<u32> {
+    [(first, second), (second, first)]
+        .into_iter()
+        .find(|(owner, opposite)| {
+            owner.is_network_remote()
+                && owner.capability_flags & 1 != 0
+                && opposite.capability_flags & 0xc00 == 0
+                && matches!(owner.current_behavior_context, RetailRuntimeValue::Known(Some(context))
+                    if context.active_style().pair_contact_callback_policy()
+                        == PairContactCallbackPolicy::PlayerContact)
+        })
+        .map(|(owner, _)| owner.id)
+}
+
+/// The D780 branches a pair with a peer's body runs. Retail calls both hooks
+/// on this machine, the copy's included; those with a write the port has not
+/// ported for a copy are held.
+fn peer_behavior_hold(
+    entity: &Entity,
+    opposite: &Entity,
+    local_player: bool,
+) -> Result<Option<ActivePairHoldReason>, NativeCaptorPairBlock> {
+    use crate::hive_impact::{hive_pair_callback_branch, HivePairCallbackBranch};
+    let context = match entity.current_behavior_context {
+        RetailRuntimeValue::Known(Some(context)) => context,
+        RetailRuntimeValue::Known(None) => return Ok(None),
+        RetailRuntimeValue::Unresolved => {
+            return Ok(Some(ActivePairHoldReason::UnresolvedBehavior {
+                entity_type: entity.entity_type,
+            }))
+        }
+    };
+    let ported = match context.active_style().pair_contact_callback_policy() {
+        PairContactCallbackPolicy::None => true,
+        // A copy's fails 443AF0; this machine's craft's is its feedback.
+        PairContactCallbackPolicy::PlayerContact => entity.is_network_remote() || local_player,
+        // CEF0's 10C10 returns at once on a copy; this machine's weapon runs
+        // its terminal.
+        PairContactCallbackPolicy::UnknownAddress(0x0040_cef0) => {
+            entity.is_network_remote() || owns_native_weapon_contact(entity)
+        }
+        PairContactCallbackPolicy::CapturePeople => {
+            opposite.capability_flags & 0xc00 == 0 || bits(opposite, DYING_STATE_BIT)? != 0
+        }
+        PairContactCallbackPolicy::LifterDelivery => opposite.capability_flags & 0x400 == 0,
+        // 4258DD returns at once for a peer's body.
+        PairContactCallbackPolicy::MainBaseConversion => {
+            opposite.capability_flags & 0x800 == 0 || bits(opposite, REMOTE_OWNED_STATE_BIT)? != 0
+        }
+        PairContactCallbackPolicy::PowerUp => power_up_takes_nothing(opposite, None),
+        PairContactCallbackPolicy::Hive => matches!(
+            hive_pair_callback_branch(opposite.capability_flags),
+            HivePairCallbackBranch::NoEffect
+        ),
+        _ => false,
+    };
+    Ok((!ported).then_some(ActivePairHoldReason::UnportedBehavior {
+        entity_type: entity.entity_type,
+        style: context.active_style().style_address(),
+    }))
 }
 
 /// `447D70` on the possessed body (a body without capability bit 0): it
@@ -1149,59 +1479,67 @@ fn general_pair_hold(
     candidate_id: u32,
     contact: ActivePairContact,
 ) -> Result<Option<ActivePairHoldReason>, NativeCaptorPairBlock> {
+    let player = frame.entities.player().map(|player| player.id);
+    let peer = bits(actor(frame.entities, id)?, REMOTE_OWNED_STATE_BIT)? != 0
+        || bits(actor(frame.entities, candidate_id)?, REMOTE_OWNED_STATE_BIT)? != 0;
+    let parked = passive_craft(frame, [id, candidate_id]);
     for (owner, opposite) in [(id, candidate_id), (candidate_id, id)] {
         let entity = actor(frame.entities, owner)?;
-        if bits(entity, REMOTE_OWNED_STATE_BIT)? != 0 {
-            return Ok(Some(ActivePairHoldReason::RemoteBody {
-                entity_type: entity.entity_type,
-            }));
-        }
         let opposite = actor(frame.entities, opposite)?;
+        if peer {
+            // Possession against a peer's body is not ported.
+            if frame
+                .actor_tasks
+                .possession
+                .is_some_and(|custody| [custody.state.craft, custody.state.body].contains(&owner))
+            {
+                return Ok(Some(ActivePairHoldReason::RemoteBody {
+                    entity_type: opposite.entity_type,
+                }));
+            }
+            if let Some(reason) = peer_behavior_hold(entity, opposite, player == Some(owner))? {
+                return Ok(Some(reason));
+            }
+            continue;
+        }
+        // The possessed body's FUN_00447D70 is owned whole.
         if frame
             .actor_tasks
             .possession
             .is_some_and(|custody| custody.state.body == owner)
         {
-            if !possessed_pair_hook_is_null(entity, opposite)? {
-                return Ok(Some(ActivePairHoldReason::PossessedPickup {
-                    entity_type: opposite.entity_type,
-                }));
-            }
             continue;
         }
-        // Passive Player's `447D70` fails `443AF0` (the controller's `+68`
-        // is the possessed body) and returns `0x4C20C0` against a body
-        // without `0xC00`. The other body's hook is skipped. A body with
-        // `0xC00` keeps the held stop: that branch is not ported.
-        if let Some(craft) = frame
-            .actor_tasks
-            .possession
-            .map(|custody| custody.state.craft)
-        {
+        // The parked craft's own hook writes nothing; see
+        // [`passive_craft_ends_walk`].
+        if let Some(craft) = parked {
             if owner == craft {
-                if opposite.capability_flags & 0xc00 != 0 {
-                    return Ok(Some(ActivePairHoldReason::PassivePlayer));
-                }
                 continue;
             }
             // Only a subject craft's 0x4C20C0 skips the other hook; a
             // candidate craft's comes after the subject's own.
-            if opposite.id == craft && craft == id {
+            if opposite.id == craft && craft == id && passive_craft_ends_walk(entity) {
                 continue;
             }
         }
-        if let Some(reason) = general_behavior_hold(entity, opposite)? {
+        if let Some(reason) = general_behavior_hold(entity, opposite, parked)? {
             return Ok(Some(reason));
         }
     }
-    // A Power-Up's A300 cancels 12760, so no body moves.
+    // A Power-Up's A300 or a possessed body's pickup cancels 12760, so no
+    // body moves.
+    let possessed_body = frame
+        .actor_tasks
+        .possession
+        .map(|custody| custody.state.body);
     let suppressed = [(id, candidate_id), (candidate_id, id)]
         .into_iter()
         .map(|(owner, opposite)| {
-            Ok(power_up_cancels_response(
-                actor(frame.entities, owner)?,
-                actor(frame.entities, opposite)?,
-            ))
+            let entity = actor(frame.entities, owner)?;
+            let opposite = actor(frame.entities, opposite)?;
+            Ok(power_up_cancels_response(entity, opposite, parked)
+                || (possessed_body == Some(owner)
+                    && !possessed_pair_hook_is_null(entity, opposite)?))
         })
         .collect::<Result<Vec<_>, NativeCaptorPairBlock>>()?
         .contains(&true);
@@ -1217,7 +1555,19 @@ fn general_pair_hold(
     if !suppressed && plan.capped_pair_damage_raw != 0 {
         for target in [id, candidate_id] {
             let entity = actor(frame.entities, target)?;
-            if crate::intro2_gun_turret::is_native_ordinary_gun_turret(entity)
+            if peer {
+                // Only the copy takes damage; 15040's modifier on a copy
+                // (types 73, 109 and 110) is not ported.
+                if entity.is_network_remote()
+                    && entity.collision.pair_callbacks.damage_modifier_address
+                        != RetailRuntimeValue::Known(None)
+                {
+                    return Ok(Some(ActivePairHoldReason::UnportedDamage {
+                        entity_type: entity.entity_type,
+                        style: style_address(entity)?,
+                    }));
+                }
+            } else if crate::intro2_gun_turret::is_native_ordinary_gun_turret(entity)
                 && turret_pair_damage_block(frame.entities, target)?.is_some()
             {
                 return Ok(Some(ActivePairHoldReason::UnportedDamage {
@@ -1231,18 +1581,22 @@ fn general_pair_hold(
         .actor_tasks
         .possession
         .map(|custody| custody.state.body);
-    let craft = frame
-        .actor_tasks
-        .possession
-        .map(|custody| custody.state.craft);
     for body in [&plan.subject, &plan.candidate] {
         let current = actor(frame.entities, body.id)?;
         if !suppressed
             && (current.position_raw() != body.position_raw
                 || current.velocity_raw() != body.velocity_raw)
             && !general_body_custody(current)
+            && !owned_materialiser(frame.entities, current.id)
+            // Killed earlier in the walk (a meteor by an earlier pair's hit):
+            // 11AD0 has no dying test, so 12760 still moves the corpse.
+            && !is_cleared_corpse(current)?
             && Some(current.id) != possessed
-            && Some(current.id) != craft
+            && passive_craft(frame, [current.id, current.id]).is_none()
+            // A copy needs no owner; a peer pair lends the craft, and so
+            // does a pair with a craft the controller left.
+            && !current.is_network_remote()
+            && !((peer || parked.is_some()) && Some(current.id) == player)
         {
             return Ok(Some(ActivePairHoldReason::NoBodyOwner {
                 entity_type: current.entity_type,
@@ -1255,11 +1609,27 @@ fn general_pair_hold(
         // An owned body lends its completed owner; any other body's tasks
         // must all keep a null contact hook, which A900 skips. The Main Base's
         // null-hook Primary still needs its completed owner, as in A900.
-        let owned = if general_body_custody(entity)
-            || crate::main_base_runtime::main_base_manager_allocation_authenticates(
-                frame.entities,
-                owner,
-            ) {
+        if ActorTaskSlot::IN_RETAIL_TICK_ORDER.into_iter().any(|slot| {
+            peer && crate::shared_fish::shark_contact::owns_shark_hook(frame, owner, slot)
+        }) {
+            return Ok(Some(ActivePairHoldReason::NoTaskOwner { entity_type }));
+        }
+        let entity = actor(frame.entities, owner)?;
+        let owned = if entity.is_network_remote() {
+            ActorTaskSlot::IN_RETAIL_TICK_ORDER.into_iter().all(|slot| {
+                crate::native_actor_descriptor_contact::peer_slot_contact_ported(
+                    frame.entities,
+                    owner,
+                    slot,
+                )
+            })
+        } else if !is_cleared_corpse(entity)?
+            && (general_body_custody(entity)
+                || crate::main_base_runtime::main_base_manager_allocation_authenticates(
+                    frame.entities,
+                    owner,
+                ))
+        {
             crate::native_actor_descriptor_contact::completed_contact_owner(
                 frame.entities,
                 frame.actor_tasks,
@@ -1277,31 +1647,37 @@ fn general_pair_hold(
     Ok(None)
 }
 
-/// 4258A0's conversion of a 0x800 body and 425850's delivery of a 0x400 body
-/// belong to the Main Base conversion and factory intake passes.
-fn delivery_pair_owned_elsewhere(first: &Entity, second: &Entity) -> bool {
-    [(first, second), (second, first)]
-        .into_iter()
-        .any(|(owner, opposite)| match owner.current_behavior_context {
-            RetailRuntimeValue::Known(Some(context)) => {
-                match context.active_style().pair_contact_callback_policy() {
-                    PairContactCallbackPolicy::MainBaseConversion => {
-                        opposite.capability_flags & 0x800 != 0
-                    }
-                    PairContactCallbackPolicy::LifterDelivery => {
-                        opposite.capability_flags & 0x400 != 0
-                    }
-                    _ => false,
-                }
-            }
-            _ => false,
-        })
-}
-
-fn power_up_cancels_response(entity: &Entity, opposite: &Entity) -> bool {
+fn power_up_cancels_response(entity: &Entity, opposite: &Entity, parked: Option<u32>) -> bool {
     matches!(entity.current_behavior_context, RetailRuntimeValue::Known(Some(context))
         if context.active_style().pair_contact_callback_policy() == PairContactCallbackPolicy::PowerUp)
-        && opposite.capability_flags & 1 == 0
+        && power_up_takes_nothing(opposite, parked)
+}
+
+/// `425AF0` writes nothing and returns its A300 for a body without capability
+/// bit 0; for a craft whose style has no pickup, since Type46's `40DB20` calls
+/// the style's `+30`; and where the pickup (`445A90`) fails `443AF0`: a peer's
+/// craft, and the `parked` craft of a possession. An unresolved style is not
+/// claimed, so the pair holds.
+fn power_up_takes_nothing(opposite: &Entity, parked: Option<u32>) -> bool {
+    opposite.capability_flags & 1 == 0
+        || opposite.is_network_remote()
+        || parked == Some(opposite.id)
+        || (opposite.entity_type == crate::intro2_flyers_live::TYPE46_ENTITY_TYPE
+            && match opposite.current_behavior_context {
+                RetailRuntimeValue::Known(Some(context)) => {
+                    !style_has_pickup(context.active_style().style_address())
+                }
+                RetailRuntimeValue::Known(None) => true,
+                RetailRuntimeValue::Unresolved => false,
+            })
+}
+
+/// Only the six player styles, Passive Player `4CD8F8` and Player Control's
+/// frames 0..4 (`4CD940`..`4CDA60`, `0x48` apart), hold `445A90` at `+30`;
+/// every other style's is null, the attract craft's Move styles and the
+/// Dying bounce included.
+fn style_has_pickup(style: u32) -> bool {
+    (0x004c_d8f8..=0x004c_da60).contains(&style) && (style - 0x004c_d8f8) % 0x48 == 0
 }
 
 /// The D780 branches of [`behavior`] the general visit admits: those that
@@ -1309,6 +1685,7 @@ fn power_up_cancels_response(entity: &Entity, opposite: &Entity) -> bool {
 fn general_behavior_hold(
     entity: &Entity,
     opposite: &Entity,
+    parked: Option<u32>,
 ) -> Result<Option<ActivePairHoldReason>, NativeCaptorPairBlock> {
     use crate::hive_impact::{hive_pair_callback_branch, HivePairCallbackBranch};
     let context = match entity.current_behavior_context {
@@ -1335,8 +1712,9 @@ fn general_behavior_hold(
                     && entity.sub_j_attachment_runtime == RetailRuntimeValue::Known(None)
                     && requires_body_custody(opposite))
         }
-        PairContactCallbackPolicy::LifterDelivery => opposite.capability_flags & 0x400 == 0,
-        PairContactCallbackPolicy::MainBaseConversion => opposite.capability_flags & 0x800 == 0,
+        // 425850's intake and 4258A0's conversion run in [`behavior`].
+        PairContactCallbackPolicy::LifterDelivery
+        | PairContactCallbackPolicy::MainBaseConversion => true,
         // The consuming branch stages a native-owned body's deferred destroy.
         PairContactCallbackPolicy::Hive => {
             match hive_pair_callback_branch(opposite.capability_flags) {
@@ -1345,17 +1723,31 @@ fn general_behavior_hold(
                 HivePairCallbackBranch::Impact => false,
             }
         }
-        // 425AF0 returns its A300 for any non-player: a RET, then no 12760.
-        PairContactCallbackPolicy::PowerUp => opposite.capability_flags & 1 == 0,
-        // 40CF00 (both Mobbing styles) hits only a capability-bit0 body.
+        // 40CAF0, the Remote Beamer's, reads only a person.
+        PairContactCallbackPolicy::UnknownAddress(0x0040_caf0) => {
+            opposite.capability_flags & 0xc00 == 0
+        }
+        // 425AF0's A300: a RET, then no 12760.
+        PairContactCallbackPolicy::PowerUp => power_up_takes_nothing(opposite, parked),
+        // Phase 4's wreck: 447D70 writes nothing ([`behavior`]).
+        PairContactCallbackPolicy::PlayerContact => entity.is_attract_craft(),
+        // 40CF00 (both Mobbing styles) hits only a capability-bit0 body; the
+        // attract craft takes it through its own 15040 ([`behavior`]).
         PairContactCallbackPolicy::UnknownAddress(0x0040_cf00) => {
-            crate::intro2_type10::mobbing::is_type29(entity) && opposite.capability_flags & 1 == 0
+            crate::intro2_type10::mobbing::is_type29(entity)
+                && (opposite.capability_flags & 1 == 0 || opposite.is_attract_craft())
         }
         // 40C800: another ball takes the A300; any other body its checked
-        // hit, which needs that body's native owner.
+        // hit, which needs that body's native owner (a Hive has its death, a
+        // boulder its own; a Power-Up outlives it).
         PairContactCallbackPolicy::UnknownAddress(0x0040_c800) => {
             is_native_defender_ball(entity)
-                && (opposite.entity_type == DEFENDER_BALL || requires_body_custody(opposite))
+                && (matches!(
+                    opposite.entity_type,
+                    DEFENDER_BALL
+                        | crate::hive_controller::HIVE_ENTITY_TYPE
+                        | crate::main_base_type61_abort::LEVEL_ONE_TYPE61_ENTITY_TYPE
+                ) || general_body_custody(opposite))
         }
         // 40C730, a resting boulder's +18: C6B0 wakes it under its owner,
         // whatever the opposite body.
@@ -1417,15 +1809,21 @@ fn behavior(
     committed: &mut bool,
 ) -> Result<NativeCaptorPairBehaviorResult, NativeCaptorPairBlock> {
     let entity = actor(frame.entities, owner)?;
-    // Passive Player's `447D70` while a body is possessed: `443AF0` fails
-    // (the controller's `+68` is the body), so it returns `0x4C20C0`
-    // without feedback against a body without `0xC00`. The general
-    // preflight holds the `0xC00` branch; the caller skips the candidate's
-    // hook after a subject craft's.
-    if frame
-        .actor_tasks
-        .possession
-        .is_some_and(|custody| custody.state.craft == owner)
+    // A copy's admitted hooks ([`peer_behavior_hold`]) write nothing here.
+    if entity.is_network_remote() {
+        return Ok(NativeCaptorPairBehaviorResult::Null);
+    }
+    // Passive Player's `447D70` while a body is possessed writes nothing and
+    // gives no feedback ([`passive_craft_ends_walk`]).
+    if passive_craft(frame, [owner, owner]).is_some() {
+        return Ok(NativeCaptorPairBehaviorResult::Null);
+    }
+    // Phase 4's wreck: 447D70 returns null against a 0xC00 body; otherwise
+    // the controller lookup passes and the pad feedback is a PC no-op.
+    if entity.is_attract_craft()
+        && matches!(entity.current_behavior_context, RetailRuntimeValue::Known(Some(context))
+            if context.active_style().pair_contact_callback_policy()
+                == PairContactCallbackPolicy::PlayerContact)
     {
         return Ok(NativeCaptorPairBehaviorResult::Null);
     }
@@ -1433,7 +1831,8 @@ fn behavior(
         .entities
         .player()
         .is_some_and(|player| player.id == owner)
-        && (owns_native_weapon_contact(actor(frame.entities, opposite)?)
+        && (actor(frame.entities, opposite)?.is_network_remote()
+            || owns_native_weapon_contact(actor(frame.entities, opposite)?)
             || is_native_shark_player_pair(
                 frame.entities,
                 entity,
@@ -1444,7 +1843,11 @@ fn behavior(
                 entity,
                 actor(frame.entities, opposite)?,
             )
-            || is_native_player_walk_pair(frame.entities, entity, actor(frame.entities, opposite)?))
+            || is_native_player_walk_pair(frame.entities, entity, actor(frame.entities, opposite)?)
+            || crate::player_active_contact::uses_dedicated_power_up_transaction(actor(
+                frame.entities,
+                opposite,
+            )?))
     {
         // 447D70: the actual local controller bound to this player satisfies
         // 43AF0. A body without capability c00 leaves the two bodies'
@@ -1471,14 +1874,31 @@ fn behavior(
         .possession
         .is_some_and(|custody| custody.state.body == owner)
     {
-        return if possessed_pair_hook_is_null(entity, actor(frame.entities, opposite)?)? {
-            Ok(NativeCaptorPairBehaviorResult::Null)
-        } else {
-            Err(NativeCaptorPairBlock::UnsupportedBehavior {
-                entity_id: owner,
-                style: style_address(entity)?,
-            })
-        };
+        if possessed_pair_hook_is_null(entity, actor(frame.entities, opposite)?)? {
+            return Ok(NativeCaptorPairBehaviorResult::Null);
+        }
+        // 443B50, then 4C20D0: the A300 that cancels 12760.
+        let result = capture::pick_up_child(
+            frame.entities,
+            owner,
+            opposite,
+            &mut capture::CaptureContext {
+                resources: Some(&*frame.resources),
+                tasks: frame.actor_tasks,
+                world_fx: frame.world_fx,
+                notifications: frame.notifications,
+                retail_tick: frame.retail_tick,
+                result_screen:
+                    crate::main_base_type9_abort::MainBaseType9ResultScreenState::NotShown,
+                hive_dying: Default::default(),
+            },
+        );
+        if let Err(error) = result {
+            *committed |= error.committed_prefix;
+            return Err(NativeCaptorPairBlock::Capture(error));
+        }
+        *committed = true;
+        return Ok(NativeCaptorPairBehaviorResult::CaptureAcceptedA300);
     }
     let context = match entity.current_behavior_context {
         RetailRuntimeValue::Known(Some(context)) => context,
@@ -1656,26 +2076,33 @@ fn behavior(
         PairContactCallbackPolicy::UnknownAddress(0x0040_cf00)
             if crate::intro2_type10::mobbing::is_type29(entity) =>
         {
-            if actor(frame.entities, opposite)?.capability_flags & 1 == 0 {
+            let target = actor(frame.entities, opposite)?;
+            if target.capability_flags & 1 == 0 {
                 return Ok(NativeCaptorPairBehaviorResult::Null);
             }
-            if frame.entities.player().map(|player| player.id) != Some(opposite) {
+            let delivery = crate::damage::DamageDeliveryRecord {
+                packet: crate::intro2_type10::mobbing::pair_hit_packet(),
+                source_entity_type_raw: 29,
+                owner_handle: owner,
+            };
+            *committed = true;
+            if frame.entities.player().map(|player| player.id) == Some(opposite) {
+                apply_native_pair_checked_damage(
+                    frame,
+                    opposite,
+                    delivery,
+                    playing_player,
+                    committed,
+                )?;
+            } else if target.is_attract_craft() {
+                // 40CF00 has no player test: the attract craft takes the
+                // same checked hit, through its own 15040.
+                apply_pair_checked_damage(frame, opposite, delivery, playing_player, committed)?;
+            } else {
                 return Err(NativeCaptorPairBlock::Runtime(
                     "Mobbing hit on a non-player",
                 ));
             }
-            *committed = true;
-            apply_native_pair_checked_damage(
-                frame,
-                opposite,
-                crate::damage::DamageDeliveryRecord {
-                    packet: crate::intro2_type10::mobbing::pair_hit_packet(),
-                    source_entity_type_raw: 29,
-                    owner_handle: owner,
-                },
-                playing_player,
-                committed,
-            )?;
             Ok(NativeCaptorPairBehaviorResult::Null)
         }
         PairContactCallbackPolicy::UnknownAddress(0x0040_cd50) if entity.entity_type == 30 => {
@@ -1759,7 +2186,7 @@ fn behavior(
                     Ok(NativeCaptorPairBehaviorResult::Null)
                 }
                 HivePairCallbackBranch::Impact => {
-                    if !requires_body_custody(counterpart) {
+                    if !general_body_custody(counterpart) {
                         return Err(NativeCaptorPairBlock::UnsupportedHiveImpactCounterpart {
                             entity_id: opposite,
                             entity_type: counterpart.entity_type,
@@ -1786,8 +2213,47 @@ fn behavior(
         {
             Ok(NativeCaptorPairBehaviorResult::Null)
         }
+        // 425850 -> 418D30: a worker the factory takes (its event, staffing
+        // and deferred destroy) returns `0x4BEAA0`'s A300; a refused one
+        // (a full or dying factory, a dying worker) returns null.
+        PairContactCallbackPolicy::LifterDelivery => {
+            let delivered = frame
+                .actor_tasks
+                .deliver_factory_pair_in_walk(
+                    frame.entities,
+                    frame.world_fx,
+                    frame.notifications,
+                    owner,
+                    opposite,
+                    frame.retail_tick,
+                )
+                .map_err(NativeCaptorPairBlock::Delivery)?;
+            *committed |= delivered;
+            Ok(if delivered {
+                NativeCaptorPairBehaviorResult::FactoryDeliveryA300
+            } else {
+                NativeCaptorPairBehaviorResult::Null
+            })
+        }
+        // 4258A0: event 1, the body's deferred destroy and the world style's
+        // replacement at its place (`+60` the Base), then null: the pair's
+        // components and response go on.
+        PairContactCallbackPolicy::MainBaseConversion => {
+            let converted =
+                crate::main_base_conversion_live::convert_in_pair_walk(frame, owner, opposite)
+                    .map_err(|error| NativeCaptorPairBlock::Delivery(format!("{error:?}")))?;
+            *committed |= converted.is_some();
+            Ok(
+                converted.map_or(NativeCaptorPairBehaviorResult::Null, |replacement| {
+                    NativeCaptorPairBehaviorResult::Converted { replacement }
+                }),
+            )
+        }
         PairContactCallbackPolicy::PowerUp
-            if actor(frame.entities, opposite)?.capability_flags & 1 == 0 =>
+            if power_up_takes_nothing(
+                actor(frame.entities, opposite)?,
+                passive_craft(frame, [opposite, opposite]),
+            ) =>
         {
             Ok(NativeCaptorPairBehaviorResult::PowerUpUnsupportedRecipientA300)
         }
@@ -1968,6 +2434,9 @@ fn physical(
     let weapon_pair = [id, candidate]
         .into_iter()
         .any(|id| actor(frame.entities, id).is_ok_and(owns_native_weapon_contact));
+    let peer = [id, candidate]
+        .into_iter()
+        .any(|id| actor(frame.entities, id).is_ok_and(Entity::is_network_remote));
     // The shark lane's player is lent with the Playing world like a weapon's.
     let shark_pair = is_native_shark_player_pair(
         frame.entities,
@@ -1992,18 +2461,21 @@ fn physical(
         .actor_tasks
         .possession
         .map(|custody| custody.state.body);
-    let craft = frame
-        .actor_tasks
-        .possession
-        .map(|custody| custody.state.craft);
     for body in [&plan.subject, &plan.candidate] {
         let current = actor(frame.entities, body.id)?;
         if (current.position_raw() != body.position_raw
             || current.velocity_raw() != body.velocity_raw)
             && !general_body_custody(current)
+            && !owned_materialiser(frame.entities, current.id)
+            // Killed by a hook's hit within this visit: 12760 still moves it.
+            && !is_cleared_corpse(current)?
             && Some(current.id) != possessed
-            && Some(current.id) != craft
-            && !((weapon_pair || shark_pair)
+            && passive_craft(frame, [current.id, current.id]).is_none()
+            && !current.is_network_remote()
+            && !((weapon_pair
+                || shark_pair
+                || peer
+                || passive_craft(frame, [id, candidate]).is_some())
                 && frame
                     .entities
                     .player()
@@ -2018,7 +2490,7 @@ fn physical(
             .entities
             .entity_mut(body.id)
             .unwrap()
-            .set_motion_raw(body.position_raw, body.velocity_raw);
+            .set_pair_motion_raw(body.position_raw, body.velocity_raw);
     }
     *committed = true;
     stages.push(NativeCaptorPairStage::Physical {
@@ -2037,14 +2509,20 @@ fn physical(
                 source_entity_type_raw: source_type,
                 owner_handle: source,
             };
-            if Some(target) == possessed {
-                crate::possession::live::possessed_pair_damage(frame, delivery).map_err(
+            if bits(actor(frame.entities, target)?, REMOTE_OWNED_STATE_BIT)? != 0 {
+                forward_pair_damage(frame, target, delivery)?;
+            } else if Some(target) == possessed {
+                let player = playing_player
+                    .as_mut()
+                    .map(|player| (&mut *player.hull, player.extra_lives));
+                crate::possession::live::possessed_pair_damage(frame, delivery, player).map_err(
                     |block| {
                         *committed = true;
                         NativeCaptorPairBlock::PossessedDamage(format!("{block:?}"))
                     },
                 )?;
-            } else if weapon_pair || shark_pair || Some(target) == craft {
+            } else if weapon_pair || shark_pair || passive_craft(frame, [target, target]).is_some()
+            {
                 // A possessed craft's own damage takes the player path, as
                 // every other player-involved general pair does.
                 apply_native_pair_checked_damage(
@@ -2104,6 +2582,52 @@ fn run_weapon_pair_terminal(
     .map_err(NativeCaptorPairBlock::WeaponTerminal)
 }
 
+/// A class0-host body's 15040, then its row's 10C10 alternate.
+fn apply_class0_pair_damage(
+    frame: &mut Intro2ContactFrame<'_>,
+    target: u32,
+    delivery: crate::damage::DamageDeliveryRecord,
+    playing_player: Option<PlayingPlayerContact<'_>>,
+    committed: &mut bool,
+) -> Result<(), NativeCaptorPairBlock> {
+    let player = playing_player.map(|player| (player.hull, player.extra_lives));
+    crate::live_actor_checked_damage::apply_live_actor_checked_damage(
+        frame.entities,
+        frame.world_fx,
+        crate::live_actor_checked_damage::LiveActorDamageRequest {
+            ratio_numerator: 0,
+            ratio_denominator: 0,
+            entity_id: target,
+            delivery,
+            entry: crate::live_actor_checked_damage::LiveActorDamageEntry::Checked,
+            feedback: Some(crate::live_actor_checked_damage::LiveActorDamageFeedback {
+                notifications: &mut *frame.notifications,
+                retail_tick: frame.retail_tick,
+            }),
+        },
+        |manager, world_fx, feedback| {
+            crate::class0_impact::class0_death(
+                crate::class0_impact::Class0DeathWorld {
+                    manager,
+                    world_fx,
+                    resources: &mut *frame.resources,
+                    scheduler: &mut *frame.actor_tasks,
+                    static_damage: &mut *frame.static_damage,
+                    player,
+                    retail_tick: frame.retail_tick,
+                },
+                feedback,
+                target,
+            )
+        },
+    )
+    .map(|_| ())
+    .map_err(|error| {
+        *committed |= error.committed_prefix;
+        NativeCaptorPairBlock::Class0PairDamage(error)
+    })
+}
+
 // 12760's directional 15040 delivery has no particle/impact prefix. Native
 // terminals receive the actual enclosing Playing or Cinematic world custody.
 fn apply_native_pair_checked_damage(
@@ -2132,6 +2656,7 @@ fn apply_native_pair_checked_damage(
                 ratio_denominator: 0,
             },
             crate::entity::PlayerCheckedDamageFrame {
+                tasks: frame.actor_tasks,
                 hull: player.hull,
                 resources: frame.resources,
                 world_fx: frame.world_fx,
@@ -2150,6 +2675,14 @@ fn apply_native_pair_checked_damage(
                 Err(NativeCaptorPairBlock::Runtime("weapon pair player target"))
             }
         };
+    }
+    // A craft or weapon pair's class0 body takes its own death route too.
+    if is_class0_pair_body(actor(frame.entities, target)?)
+        && frame
+            .entities
+            .native_class0_allocation_authenticates(target)
+    {
+        return apply_class0_pair_damage(frame, target, delivery, playing_player, committed);
     }
     let request = crate::live_actor_checked_damage::LiveActorDamageRequest {
         entity_id: target,
@@ -2183,6 +2716,34 @@ fn apply_native_pair_checked_damage(
     })
 }
 
+/// 15040 on a peer's copy: 14E90's first branch sends the filtered damage to
+/// the owner (kind 9) before any health or death.
+fn forward_pair_damage(
+    frame: &mut Intro2ContactFrame<'_>,
+    target: u32,
+    delivery: crate::damage::DamageDeliveryRecord,
+) -> Result<(), NativeCaptorPairBlock> {
+    use crate::live_actor_checked_damage as checked;
+    checked::apply_live_actor_checked_damage(
+        frame.entities,
+        frame.world_fx,
+        checked::LiveActorDamageRequest {
+            ratio_numerator: 0,
+            ratio_denominator: 0,
+            entity_id: target,
+            delivery,
+            entry: checked::LiveActorDamageEntry::Checked,
+            feedback: Some(checked::LiveActorDamageFeedback {
+                notifications: &mut *frame.notifications,
+                retail_tick: frame.retail_tick,
+            }),
+        },
+        |_, _, _| -> Result<checked::LiveActorDeathResult<()>, ()> { Err(()) },
+    )
+    .map(|_| ())
+    .map_err(|_| NativeCaptorPairBlock::Runtime("peer pair damage"))
+}
+
 const DEFENDER_BALL: u32 = crate::main_base_type54_abort::TYPE63_ENTITY_TYPE;
 
 /// A Type63 on its class50 Primary, which reads its body from the entity.
@@ -2214,18 +2775,42 @@ fn is_native_queen(entity: &Entity) -> bool {
 
 /// A body whose owner takes a pair visit's response and collision damage:
 /// the native owners, and a native Rolling Boulder, whose 15040 runs its own
-/// class1 or class18 death. Callbacks that reach the opposite body (the
-/// Hive's impact, a ball's hit) still ask [`requires_body_custody`].
+/// class1 or class18 death. The Hive's impact only reads the opposite body
+/// (4259F0 -> 41CE10), so it asks this too; a ball's hit still asks
+/// [`requires_body_custody`].
+/// A quiet death's corpse has no task and no owner until 14990, and retail's
+/// walk still visits it.
+fn is_cleared_corpse(entity: &Entity) -> Result<bool, NativeCaptorPairBlock> {
+    Ok(bits(entity, DYING_STATE_BIT)? != 0
+        && ActorTaskSlot::IN_RETAIL_TICK_ORDER
+            .into_iter()
+            .all(|slot| entity.actor_tasks.task_in_slot(slot).is_none()))
+}
+
+/// A native Type93 materialiser: its cargo-drop owner holds the body, so
+/// 12760 may move it (the Main Base pushes it out of its own).
+fn owned_materialiser(entities: &EntityManager, id: u32) -> bool {
+    entities.native_materialiser_ids().contains(&id)
+}
+
 fn general_body_custody(entity: &Entity) -> bool {
     requires_body_custody(entity)
         || crate::rolling_boulder::rolling_boulder_allocation_authenticates(entity)
+        || authored_intro2_meteor(entity)
+}
+
+/// An authored Intro2 meteor (Type34, class19): its owner holds the body, so
+/// 12760 may move it, and its 15040 runs its own class1 death.
+fn authored_intro2_meteor(entity: &Entity) -> bool {
+    entity.native_entity_weapon_runtime.is_none()
+        && crate::intro2_meteors::Intro2MeteorOwner::adopt_published(entity).is_ok()
 }
 
 fn requires_body_custody(entity: &Entity) -> bool {
     is_native_defender_ball(entity)
         || is_native_autobot(entity)
         || is_native_queen(entity)
-        || entity.native_entity_weapon_runtime.is_some()
+        || owns_native_weapon_contact(entity)
         || entity.intro2_type66_runtime.is_some()
         || entity.intro2_type26_sub_d_runtime.is_some()
         || entity.intro2_type13_common_mover_runtime.is_some()
@@ -2259,13 +2844,114 @@ fn requires_body_custody(entity: &Entity) -> bool {
         || crate::native_type31::allocation_authenticates(entity)
         || crate::intro2_type94::intro2_type94_allocation_authenticates(entity)
         || crate::main_base_runtime::main_base_allocation_authenticates(entity)
+        || crate::portable_radar::allocation_authenticates(entity)
         || matches!(
             entity.actor_task_state(ActorTaskSlot::Primary),
             Some(ActorTaskRuntime::CommonDying(_))
         )
+        || is_class0_pair_body(entity)
 }
 
-fn apply_pair_checked_damage(
+/// A flag, weight, grock, plug, beamer or geyser trigger on the class0 host,
+/// or its Change Sea Level death. 12760 moves it and 15040 damages it.
+fn is_class0_pair_body(entity: &Entity) -> bool {
+    matches!(
+        entity.actor_task_state(ActorTaskSlot::Primary),
+        Some(
+            ActorTaskRuntime::Class0Timer(_)
+                | ActorTaskRuntime::DieWhenMoved(_)
+                | ActorTaskRuntime::ChangeSeaLevel(_)
+                | ActorTaskRuntime::RemoteBeamer(_)
+                | ActorTaskRuntime::Geyser(_)
+        )
+    )
+}
+
+/// An authored meteor's 15040 (threshold 2000, multiplier 256). A lethal hit
+/// runs its 10C10 death inside this hit, as retail's Intro2 lab run shows:
+/// class1's BAF0 effects and sound 62, the radial (which reaches the meteor
+/// and the body it hit), then BAC0's deferred destroy.
+fn apply_intro2_meteor_pair_damage(
+    frame: &mut Intro2ContactFrame<'_>,
+    target: u32,
+    delivery: crate::damage::DamageDeliveryRecord,
+    committed: &mut bool,
+) -> Result<(), NativeCaptorPairBlock> {
+    let owner = frame
+        .actor_tasks
+        .intro2_meteor_owner(target)
+        .filter(|owner| {
+            actor(frame.entities, target).is_ok_and(|entity| {
+                crate::intro2_meteors::Intro2MeteorOwner::adopt_published(entity) == Ok(*owner)
+            })
+        })
+        .ok_or(NativeCaptorPairBlock::Runtime("Intro2 meteor owner"))?;
+    let resources = &*frame.resources;
+    let outcome = crate::live_actor_checked_damage::apply_live_actor_checked_damage(
+        frame.entities,
+        frame.world_fx,
+        crate::live_actor_checked_damage::LiveActorDamageRequest {
+            ratio_numerator: 0,
+            ratio_denominator: 0,
+            entity_id: target,
+            delivery,
+            entry: crate::live_actor_checked_damage::LiveActorDamageEntry::Checked,
+            feedback: Some(crate::live_actor_checked_damage::LiveActorDamageFeedback {
+                notifications: &mut *frame.notifications,
+                retail_tick: frame.retail_tick,
+            }),
+        },
+        |manager, world_fx, _| -> Result<_, NativeCaptorPairBlock> {
+            let entity = manager
+                .entity_mut(target)
+                .ok_or(NativeCaptorPairBlock::Runtime("Intro2 meteor"))?;
+            Ok(crate::live_actor_checked_damage::LiveActorDeathResult {
+                returned_nonzero: true,
+                publication: Some(crate::intro2_meteors::begin_meteor_death(
+                    entity,
+                    resources,
+                    world_fx,
+                    None,
+                    frame.retail_tick,
+                )),
+            })
+        },
+    )
+    .map_err(|error| {
+        *committed |= error.committed_prefix;
+        NativeCaptorPairBlock::Runtime("Intro2 meteor checked damage")
+    })?;
+    let Some(receipt) = outcome.death_publication else {
+        return Ok(());
+    };
+    *committed = true;
+    let report = crate::intro2_radial::complete_intro2_meteor_death(
+        crate::intro2_radial::Intro2RadialFrame {
+            active_terminal_calls: Vec::new(),
+            entities: &mut *frame.entities,
+            resources: &mut *frame.resources,
+            world_fx: &mut *frame.world_fx,
+            static_damage: &mut *frame.static_damage,
+            notifications: &mut *frame.notifications,
+            retail_tick: frame.retail_tick,
+            actor_tasks: &mut *frame.actor_tasks,
+        },
+        receipt,
+    );
+    if !matches!(
+        report,
+        crate::intro2_radial::Intro2MeteorDeathReport::Applied {
+            finalized: true,
+            ..
+        }
+    ) {
+        return Err(NativeCaptorPairBlock::MeteorDeath(Box::new(report)));
+    }
+    frame.actor_tasks.retire_intro2_meteor(owner);
+    Ok(())
+}
+
+pub(crate) fn apply_pair_checked_damage(
     frame: &mut Intro2ContactFrame<'_>,
     target: u32,
     delivery: crate::damage::DamageDeliveryRecord,
@@ -2273,6 +2959,11 @@ fn apply_pair_checked_damage(
     committed: &mut bool,
 ) -> Result<(), NativeCaptorPairBlock> {
     let kind = actor(frame.entities, target)?.entity_type;
+    if kind == crate::intro2_meteors::INTRO2_METEOR_TYPE
+        && authored_intro2_meteor(actor(frame.entities, target)?)
+    {
+        return apply_intro2_meteor_pair_damage(frame, target, delivery, committed);
+    }
     // A boulder's 15040 is the player pair's: class1 for a Type3, class18's
     // split for a Type27. Both deaths need the Playing world's craft.
     if let Some(runtime) = actor(frame.entities, target)?
@@ -2339,7 +3030,10 @@ fn apply_pair_checked_damage(
                 entity_id: target,
                 delivery,
                 entry: crate::live_actor_checked_damage::LiveActorDamageEntry::Checked,
-                feedback: None,
+                feedback: Some(crate::live_actor_checked_damage::LiveActorDamageFeedback {
+                    notifications: &mut *frame.notifications,
+                    retail_tick: frame.retail_tick,
+                }),
             },
             |manager, world_fx, _| {
                 manager.apply_autobot_death(target, world_fx).map(|()| {
@@ -2354,6 +3048,44 @@ fn apply_pair_checked_damage(
         .map_err(|error| {
             *committed |= error.committed_prefix;
             NativeCaptorPairBlock::AutobotPairDamage
+        });
+    }
+    if is_class0_pair_body(actor(frame.entities, target)?)
+        && frame
+            .entities
+            .native_class0_allocation_authenticates(target)
+    {
+        return apply_class0_pair_damage(frame, target, delivery, playing_player, committed);
+    }
+    // The Defender Ball's 15040 (health 1), its 10C10 death class2.
+    if kind == DEFENDER_BALL && frame.entities.defender_ball_hit_ready(target) {
+        return crate::live_actor_checked_damage::apply_live_actor_checked_damage(
+            frame.entities,
+            frame.world_fx,
+            crate::live_actor_checked_damage::LiveActorDamageRequest {
+                ratio_numerator: 0,
+                ratio_denominator: 0,
+                entity_id: target,
+                delivery,
+                entry: crate::live_actor_checked_damage::LiveActorDamageEntry::Checked,
+                feedback: Some(crate::live_actor_checked_damage::LiveActorDamageFeedback {
+                    notifications: &mut *frame.notifications,
+                    retail_tick: frame.retail_tick,
+                }),
+            },
+            |manager, world_fx, _| {
+                manager.apply_megablast_death(target, world_fx).map(|()| {
+                    crate::live_actor_checked_damage::LiveActorDeathResult {
+                        returned_nonzero: true,
+                        publication: Some(()),
+                    }
+                })
+            },
+        )
+        .map(|_| ())
+        .map_err(|error| {
+            *committed |= error.committed_prefix;
+            NativeCaptorPairBlock::DefenderBallPairDamage
         });
     }
     // The Main Base's 15040, its 10C10 death the revival 19750.
@@ -2372,7 +3104,10 @@ fn apply_pair_checked_damage(
                 entity_id: target,
                 delivery,
                 entry: crate::live_actor_checked_damage::LiveActorDamageEntry::Checked,
-                feedback: None,
+                feedback: Some(crate::live_actor_checked_damage::LiveActorDamageFeedback {
+                    notifications: &mut *frame.notifications,
+                    retail_tick: frame.retail_tick,
+                }),
             },
             |manager, world_fx, _| {
                 crate::main_base_runtime::publish_main_base_standard_death(
@@ -2413,7 +3148,10 @@ fn apply_pair_checked_damage(
                 entity_id: target,
                 delivery,
                 entry: crate::live_actor_checked_damage::LiveActorDamageEntry::Checked,
-                feedback: None,
+                feedback: Some(crate::live_actor_checked_damage::LiveActorDamageFeedback {
+                    notifications: &mut *frame.notifications,
+                    retail_tick: frame.retail_tick,
+                }),
             },
             |manager, world_fx, _| {
                 crate::intro2_type66::death::publish_intro2_type66_standard_death(
@@ -2445,8 +3183,9 @@ fn apply_pair_checked_damage(
     }
     if matches!(
         kind,
-        13 | 14 | 15 | 39 | 41 | 87 | 108 | 10 | 5 | 80 | 126 | 55 | 81 | 29 | 57
-    ) {
+        13 | 14 | 15 | 39 | 41 | 87 | 108 | 10 | 5 | 80 | 126 | 55 | 81 | 29 | 11 | 57
+    ) || actor(frame.entities, target)?.is_attract_craft()
+    {
         let result = crate::live_actor_checked_damage::apply_live_actor_checked_damage(
             frame.entities,
             frame.world_fx,
@@ -2456,16 +3195,19 @@ fn apply_pair_checked_damage(
                 entity_id: target,
                 delivery,
                 entry: crate::live_actor_checked_damage::LiveActorDamageEntry::Checked,
-                feedback: None,
+                feedback: Some(crate::live_actor_checked_damage::LiveActorDamageFeedback {
+                    notifications: &mut *frame.notifications,
+                    retail_tick: frame.retail_tick,
+                }),
             },
-            |manager, world_fx, _| {
+            |manager, world_fx, feedback| {
                 crate::native_flying_surface_contact::run_native_flying_standard_death(
                     crate::class49_terminal::Class49TerminalFrame {
                         entities: manager,
                         resources: frame.resources,
                         world_fx,
                         static_damage: frame.static_damage,
-                        notifications: frame.notifications,
+                        notifications: crate::live_actor_checked_damage::death_sink(feedback),
                         retail_tick: frame.retail_tick,
                         // A death's class1/49 radial reaches Playing's player.
                         world: crate::class49_terminal::Class49WorldContext::for_contact(
@@ -2500,7 +3242,10 @@ fn apply_pair_checked_damage(
         return Ok(());
     }
     if kind == 67 {
-        let resources = &*frame.resources;
+        let resources = &mut *frame.resources;
+        let static_damage = &mut *frame.static_damage;
+        let scheduler = &mut *frame.actor_tasks;
+        let retail_tick = frame.retail_tick;
         let sea_level_raw = resources
             .terrain()
             .and_then(|terrain| terrain.water_enabled().then(|| terrain.sea_level_raw()));
@@ -2518,11 +3263,41 @@ fn apply_pair_checked_damage(
                     retail_tick: frame.retail_tick,
                 }),
             },
-            |manager, world_fx, _| {
+            |manager, world_fx, feedback| {
                 let dying_model = manager
                     .entity_mut(target)
                     .and_then(|entity| entity.apply_hive_dying_initializer())
                     .ok_or(NativeCaptorPairBlock::Runtime("hive dying initializer"))?;
+                // 425F60 bursts and runs the Hive's own radial within this hit.
+                if let Some(player) = playing_player {
+                    let position_raw = actor(manager, target)?.position_raw();
+                    let report = crate::hive_death::apply_hive_death_burst_and_radial(
+                        crate::hive_death::HiveDeathBlastFrame {
+                            entities: manager,
+                            cache: resources,
+                            world_fx,
+                            static_damage,
+                            player_hull: player.hull,
+                            extra_lives: player.extra_lives,
+                            actor_tasks: scheduler,
+                            notifications: crate::live_actor_checked_damage::death_sink(feedback),
+                            retail_tick,
+                            active_terminal_calls: Vec::new(),
+                        },
+                        crate::hive_death::HiveDeathBlast {
+                            target_id: target,
+                            position_raw,
+                            model_after: dying_model,
+                        },
+                    );
+                    if report.static_outcomes.is_err() || report.dynamic.blocked.is_some() {
+                        return Err(NativeCaptorPairBlock::HiveDeath(Box::new(report)));
+                    }
+                    return Ok(crate::live_actor_checked_damage::LiveActorDeathResult {
+                        returned_nonzero: true,
+                        publication: None::<()>,
+                    });
+                }
                 let extent = resources
                     .global_model(dying_model)
                     .map(|model| model.radius)
@@ -2533,6 +3308,7 @@ fn apply_pair_checked_damage(
                     target,
                     extent,
                     sea_level_raw,
+                    crate::world_fx::ParticleBirthContext::current_level(resources, retail_tick),
                 );
                 Ok(crate::live_actor_checked_damage::LiveActorDeathResult {
                     returned_nonzero: true,
@@ -2574,8 +3350,9 @@ fn apply_pair_checked_damage(
         }
         return Ok(());
     }
-    // Type128's alternate is class63 (BC90) and Type43's class1 (BAC0); both
-    // are shared BAF0 terminals with no living replacement owner.
+    // Type128's alternate is class63 (BC90), Type43's class1 (BAC0) and the
+    // Portable Radar's class49: shared BAF0 terminals with no living
+    // replacement owner.
     if frame.entities.iter_all().any(|entity| {
         entity.id == target
             && ((entity.entity_type == 128
@@ -2586,6 +3363,7 @@ fn apply_pair_checked_damage(
                     && crate::native_type43::allocation_authenticates(entity))
                 || crate::native_type38::type38_row(entity).is_some()
                 || crate::native_type12::type12_row(entity).is_some()
+                || crate::portable_radar::allocation_authenticates(entity)
                 // Type71's alternate is class63 too (BC90, then its Type61).
                 || crate::class49_death::source_profile(entity)
                     == Some(crate::class49_death::NativeExplosionSourceProfile::Type71Gunner))
@@ -2602,6 +3380,16 @@ fn apply_pair_checked_damage(
         entity.id == target && crate::intro2_gun_turret::is_native_ordinary_gun_turret(entity)
     }) {
         return apply_native_turret_pair_checked_damage(
+            frame,
+            target,
+            delivery,
+            playing_player,
+            committed,
+        );
+    }
+    // A fish's own 10C10 deaths, as a blast reaches them.
+    if actor(frame.entities, target)?.shared_fish_runtime.is_some() {
+        return apply_native_pair_checked_damage(
             frame,
             target,
             delivery,
@@ -2685,9 +3473,9 @@ fn turret_pair_damage_block(
         return Ok(Some("native turret pair allocation"));
     }
     // 4C8230 is the living Class29 style with a null pair slot; a flower's
-    // class0 wait (4C7468) has a null one too; 4C71E0 is the finished Class49
-    // continuation retained for re-hits. Anything else is an unaudited hit
-    // slot, matching the particle-hit style gate.
+    // class0 wait (4C7468) has a null one too; 4C71E0 and 4C7150 are the
+    // finished Class49 and Class1 continuations retained for re-hits. Anything
+    // else is an unaudited hit slot, matching the particle-hit style gate.
     let finished = crate::class49_death::finished_terminal_hit_authenticates(entities, target);
     let style = style_address(entity)?;
     let flower = entity
@@ -2695,7 +3483,7 @@ fn turret_pair_damage_block(
         .is_some_and(|runtime| runtime.profile.is_flower());
     let living = style == 0x004c_8230 || (flower && style == 0x004c_7468);
     if if finished {
-        style != 0x004c_71e0
+        !matches!(style, 0x004c_71e0 | 0x004c_7150)
     } else {
         !living
     } {
@@ -2727,9 +3515,12 @@ fn apply_native_turret_pair_checked_damage(
     if let Some(reason) = turret_pair_damage_block(frame.entities, target)? {
         return Err(NativeCaptorPairBlock::Runtime(reason));
     }
-    if !frame
-        .actor_tasks
-        .prepare_native_actor_mutation(frame.entities, target)
+    // A finished death keeps no task to hold: the hit that killed it came
+    // earlier in this visit.
+    if !crate::class49_death::finished_terminal_hit_authenticates(frame.entities, target)
+        && !frame
+            .actor_tasks
+            .prepare_native_actor_mutation(frame.entities, target)
     {
         return Err(NativeCaptorPairBlock::Runtime(
             "completed turret damage owner",

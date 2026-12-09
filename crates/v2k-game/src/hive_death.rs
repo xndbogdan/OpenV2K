@@ -96,20 +96,23 @@ pub fn hive_death_radial_template(hive_entity_id: u32) -> RadialDamageTemplate {
     }
 }
 
-/// `FUN_00440950` scatter/surface burst after `FUN_00425790`. Nested
-/// `FUN_004566E0` world radial stays with the projectile/abort host.
+/// `FUN_00440950` scatter/surface burst after `FUN_00425790`, for owners that
+/// cannot yet run the nested `FUN_004566E0` world radial with it.
 pub fn emit_hive_dying_surface_burst(
     world_fx: &mut crate::world_fx::WorldFx,
     position_raw: [i16; 3],
     source_extent_raw: u16,
     sea_level_raw: Option<i16>,
     hive_entity_id: u32,
+    birth: crate::world_fx::ParticleBirthContext<'_>,
 ) {
     world_fx.emit_scatter_surface_burst_raw(
         position_raw,
         source_extent_raw,
         sea_level_raw,
         hive_entity_id,
+        HIVE_ENTITY_TYPE as u8,
+        birth,
     );
 }
 
@@ -119,6 +122,7 @@ pub fn emit_hive_dying_surface_burst_for_entity(
     hive_entity_id: u32,
     source_extent_raw: u16,
     sea_level_raw: Option<i16>,
+    birth: crate::world_fx::ParticleBirthContext<'_>,
 ) {
     let Some(entity) = manager
         .iter_all()
@@ -132,6 +136,7 @@ pub fn emit_hive_dying_surface_burst_for_entity(
         source_extent_raw,
         sea_level_raw,
         hive_entity_id,
+        birth,
     );
 }
 
@@ -140,11 +145,29 @@ pub const HIVE_DEATH_RADIAL_TEMPLATE_BASE: RadialDamageTemplate = RadialDamageTe
     outer_radius_raw: 0x0400,
     impulse_raw: 200,
     packet: DamagePacket {
-        channels: [1, 4],
-        amounts_raw: [10_000, 8_000],
+        channels: [1, 3],
+        amounts_raw: [8_000, 8_000],
     },
     trailing_raw: [0, 0],
 };
+
+/// `FUN_0041BEB0`'s death branch builds its own template on the stack (lab:
+/// channels 1 and 4, where `0x004C9748` has 1 and 3).
+pub const HIVE_WALK_DEATH_RADIAL_TEMPLATE_BASE: RadialDamageTemplate = RadialDamageTemplate {
+    packet: DamagePacket {
+        channels: [1, 4],
+        amounts_raw: [10_000, 8_000],
+    },
+    ..HIVE_DEATH_RADIAL_TEMPLATE_BASE
+};
+
+/// The death branch's template with the Hive's type and handle.
+pub fn hive_walk_death_radial_template(hive_entity_id: u32) -> RadialDamageTemplate {
+    RadialDamageTemplate {
+        trailing_raw: [HIVE_ENTITY_TYPE as i32, hive_entity_id as i32],
+        ..HIVE_WALK_DEATH_RADIAL_TEMPLATE_BASE
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HiveDeathComponentProgram {
@@ -234,9 +257,9 @@ pub enum LevelOneHiveDeathPlanError {
     NonLethal { health_after_raw: i32 },
 }
 
-/// Authored live slots 0/2 and dying slots 1/3. Slot 3 is the `0x4000|0x2000`
-/// wreck model `FUN_00425790` selects. Level-1 uses 341/343; later worlds may
-/// override the ids without changing the slot policy.
+/// Authored live slots 0/2 and dying slots 1/3. `425F60` picks by state bits
+/// `0x4000` and `0x2000`, so a Hive on slot 0 dies on slot 1. Level-1 uses
+/// 341/343; later worlds may override the ids without changing the slot policy.
 pub fn hive_dying_model(model_slots: [Option<usize>; 4]) -> Option<usize> {
     let live = model_slots[0]?;
     let dying = model_slots[1]?;
@@ -246,16 +269,14 @@ pub fn hive_dying_model(model_slots: [Option<usize>; 4]) -> Option<usize> {
     Some(dying)
 }
 
-/// Class-46 live style on slot 2 with a complete live/dying slot pair.
+/// Class-46 live style with a complete live/dying slot pair.
 pub fn hive_dying_initializer_ready(
     entity_type: u32,
     model_slots: [Option<usize>; 4],
-    active_model_slot: usize,
     current_style: BehaviorStyle,
 ) -> bool {
     entity_type == HIVE_ENTITY_TYPE
         && hive_dying_model(model_slots).is_some()
-        && matches!(active_model_slot, 2 | 3)
         && current_style
             == *audited_behavior_style(46, 0)
                 .expect("Alien Hive initial style is in the static catalog")
@@ -271,7 +292,7 @@ pub fn plan_level_one_hive_lethal_continuation(
     let Some(dying_model) = hive_dying_model(request.model_slots) else {
         return Err(LevelOneHiveDeathPlanError::InvalidModelSlots);
     };
-    if request.active_model_slot != 2 {
+    if !matches!(request.active_model_slot, 0 | 2) {
         return Err(LevelOneHiveDeathPlanError::WrongActiveModelSlot);
     }
     let live_style =
@@ -312,7 +333,7 @@ pub fn plan_level_one_hive_lethal_continuation(
         entity_transition: LevelOneHiveEntityDeathTransition {
             health_after_raw: 0,
             pre_health_buffer_after_raw: generic_damage.pre_health_buffer_after_raw,
-            active_model_slot_after: 3,
+            active_model_slot_after: request.active_model_slot | 1,
             model_after: dying_model,
             style_after: dying_style,
         },
@@ -366,8 +387,8 @@ mod tests {
         assert_eq!(plan.radial.inner_radius_raw, 0x0200);
         assert_eq!(plan.radial.outer_radius_raw, 0x0400);
         assert_eq!(plan.radial.impulse_raw, 200);
-        assert_eq!(plan.radial.packet.channels, [1, 4]);
-        assert_eq!(plan.radial.packet.amounts_raw, [10_000, 8_000]);
+        assert_eq!(plan.radial.packet.channels, [1, 3]);
+        assert_eq!(plan.radial.packet.amounts_raw, [8_000, 8_000]);
         assert_eq!(
             plan.radial.trailing_raw,
             [HIVE_ENTITY_TYPE as i32, 0x04A3_0001]
@@ -388,7 +409,7 @@ mod tests {
         );
 
         let mut wrong_slot = request();
-        wrong_slot.active_model_slot = 0;
+        wrong_slot.active_model_slot = 3;
         assert_eq!(
             plan_level_one_hive_lethal_continuation(wrong_slot),
             Err(LevelOneHiveDeathPlanError::WrongActiveModelSlot)
@@ -466,6 +487,9 @@ pub struct HiveDeathBlastFrame<'a> {
         &'a mut crate::specialized_actor_task_production::SpecializedActorTaskScheduler,
     pub notifications: &'a mut crate::gameplay_notifications::GameplayNotifications,
     pub retail_tick: u32,
+    /// The terminals already in progress around this blast; a Hive killed
+    /// inside another radial inherits that radial's list.
+    pub active_terminal_calls: Vec<crate::intro2_radial::Intro2RadialTerminalCall>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -482,6 +506,27 @@ pub(crate) fn apply_hive_death_burst_and_radial(
     frame: HiveDeathBlastFrame<'_>,
     blast: HiveDeathBlast,
 ) -> HiveDeathBlastReport {
+    apply_burst_and_radial(frame, blast, hive_death_radial_template(blast.target_id))
+}
+
+/// The walk's death branch: the same burst and radial, from the mouth with
+/// its own template.
+pub(crate) fn apply_hive_walk_death_burst_and_radial(
+    frame: HiveDeathBlastFrame<'_>,
+    blast: HiveDeathBlast,
+) -> HiveDeathBlastReport {
+    apply_burst_and_radial(
+        frame,
+        blast,
+        hive_walk_death_radial_template(blast.target_id),
+    )
+}
+
+fn apply_burst_and_radial(
+    frame: HiveDeathBlastFrame<'_>,
+    blast: HiveDeathBlast,
+    template: RadialDamageTemplate,
+) -> HiveDeathBlastReport {
     let HiveDeathBlastFrame {
         entities,
         cache,
@@ -492,6 +537,7 @@ pub(crate) fn apply_hive_death_burst_and_radial(
         actor_tasks,
         notifications,
         retail_tick,
+        active_terminal_calls,
     } = frame;
     let source_extent_raw = cache
         .global_model(blast.model_after)
@@ -504,14 +550,16 @@ pub(crate) fn apply_hive_death_burst_and_radial(
         source_extent_raw,
         sea_level_raw,
         blast.target_id,
+        HIVE_ENTITY_TYPE as u8,
+        crate::world_fx::ParticleBirthContext::current_level(cache, retail_tick),
     );
-    let template = hive_death_radial_template(blast.target_id);
     let static_outcomes = crate::intro2_radial::apply_static_radial_damage(
         cache,
         static_damage,
         world_fx,
         blast.position_raw,
         template,
+        retail_tick,
     );
     let terrain_changed = static_outcomes.as_ref().is_ok_and(|outcomes| {
         outcomes.iter().any(|outcome| {
@@ -526,7 +574,7 @@ pub(crate) fn apply_hive_death_burst_and_radial(
         crate::specialized_actor_task_production::PlayingRadialFrame {
             resources: cache,
             static_damage,
-            active_terminal_calls: Vec::new(),
+            active_terminal_calls,
             entities,
             player_hull,
             extra_lives,

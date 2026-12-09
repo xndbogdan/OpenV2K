@@ -60,9 +60,9 @@ fn world_block(
 }
 
 /// The flyers have neither Sub-C nor Sub-J. The craft has both: under
-/// effective flags 8 and Sub-G, 01430's C/A/B tail and E100's water spring
-/// never read C, and 12DA0's `FUN_00418640` walks no Sub-J row while it
-/// carries none.
+/// effective flags 8 and Sub-G, 01430's C/A/B tail never reads C (E100's
+/// water response reads its `+0x0C`), and 12DA0's `FUN_00418640` walks no
+/// Sub-J row while it carries none.
 fn craft_c_and_j_admitted(entity: &Entity, metadata: &EntityTypeRuntimeMetadata) -> bool {
     if entity.entity_type != super::TYPE46_ENTITY_TYPE {
         return metadata.sub_c_lift_descriptor == RetailRuntimeValue::Known(None)
@@ -93,11 +93,13 @@ fn effective_flags(entity: &Entity) -> Result<u32, Intro2FlyerWorldBlock> {
         0x004c_79c0 => 0x0002_1000,
         0x004c_7ed0 => 0x2015,
         0x004c_7f18 => 0x2011,
+        // The craft's Dying bounce (class 25) masks nothing.
+        0x004c_daa8 => 0,
         _ => return Err(Intro2FlyerWorldBlock::UnsupportedEffectiveFlags),
     };
     let flags = default & !disable;
-    // Both authored flyer types use gravity and mode-zero drag, with no
-    // terrain attitude, extra mover, Sub-C water spring or attachment route.
+    // Effective 8 alone: gravity and drag, with no terrain attitude, extra
+    // mover or attachment route. E100's water response is Sub-C's, not a flag.
     if flags != 8 {
         return Err(Intro2FlyerWorldBlock::UnsupportedEffectiveFlags);
     }
@@ -313,6 +315,14 @@ pub(super) fn tick_world(
         );
     };
     entity.mass_raw = mass;
+    // FUN_00401BB0 writes the type's shared table, so a body reads what any
+    // earlier body of its type left there, in this world or a former one.
+    if let Some(flyer) = entity.intro2_flyer_frame_owner.as_mut() {
+        flyer.sub_g_target_limit_raw = world_fx.flyer_sub_g_target_limit(flyer.entity_type);
+    }
+    let wreck = entity
+        .intro2_flyer_frame_owner
+        .is_some_and(|frame_owner| frame_owner.craft_wreck.is_some());
     let (terrain, active_model_extent_raw, attached_cargo_mass) = frame_inputs.unwrap();
     let task_frame = FlyerTaskFrame {
         resources: frame.resources,
@@ -336,7 +346,20 @@ pub(super) fn tick_world(
             CommonMoverDispatchMode::Restricted
         },
     };
-    let tick = tick_flyer_tasks(manager, owner, task_frame, world_fx, next_random);
+    let tick = if wreck {
+        tick_craft_wreck(manager, owner, callback_elapsed_us)
+    } else {
+        tick_flyer_tasks(manager, owner, task_frame, world_fx, next_random)
+    };
+    if let Some(flyer) = manager
+        .iter_all()
+        .find(|entity| entity.id == entity_id)
+        .and_then(|entity| entity.intro2_flyer_frame_owner)
+    {
+        if let Some(limit) = flyer.sub_g_target_limit_raw {
+            world_fx.set_flyer_sub_g_target_limit(flyer.entity_type, limit);
+        }
+    }
     // Every completed visit, aimless and Type14 ones included, owns the suffix.
     let completed = matches!(
         tick.outcome,
@@ -345,16 +368,17 @@ pub(super) fn tick_world(
             | Intro2FlyerSchedulerProductionOutcome::AimlessVisit { .. }
             | Intro2FlyerSchedulerProductionOutcome::Type14Visit { .. }
             | Intro2FlyerSchedulerProductionOutcome::Type41Visit { .. }
+            | Intro2FlyerSchedulerProductionOutcome::CraftWreckVisit { .. }
     );
     if !completed {
         return tick;
     }
+    // A retired wreck's visit still runs DCA0's suffix; the walk's sweep
+    // then frees it.
+    let retained = tick.retained_owner.unwrap_or(owner);
     let entity = manager.intro2_flyer_entity_mut(entity_id).unwrap();
     if let Err(reason) = preflight_suffix(entity, &metadata, environment.0) {
-        return park_flyer(
-            tick.retained_owner.unwrap(),
-            Intro2FlyerRuntimeBlock::World(reason),
-        );
+        return park_flyer(retained, Intro2FlyerRuntimeBlock::World(reason));
     }
     if state & SCHEDULER_RANDOM_WAIT_DISABLED_STATE_BIT != 0 {
         // DCA0's post-task sound gate; E870's coarse suffix has none.
@@ -366,7 +390,7 @@ pub(super) fn tick_world(
             entity.collision.state_flags_at_0x08.masked(0x800),
         ) else {
             return park_flyer(
-                tick.retained_owner.unwrap(),
+                retained,
                 Intro2FlyerRuntimeBlock::World(Intro2FlyerWorldBlock::DetailedSoundUnavailable),
             );
         };
@@ -391,18 +415,25 @@ pub(super) fn tick_world(
             .state_flags_at_0x08
             .overwrite(BODY_BASIS_REBUILT_STATE_BIT, BODY_BASIS_REBUILT_STATE_BIT);
     }
-    // The shared no-SubC effective 8 profile has no type-specific constants:
-    // gravity, then 44EC60's drag, with the current wind in modes 1 and 2.
+    // E100 under effective 8: gravity, the water response when Sub-C +0C is
+    // set (the craft's is 1), then 44EC60's drag, with the current wind in
+    // modes 1 and 2.
+    let water_response_enabled = matches!(
+        metadata.sub_c_lift_descriptor,
+        RetailRuntimeValue::Known(Some(sub_c)) if sub_c.surface_mode_raw != 0
+    );
     if apply_effective8_flyer_environment(
         entity,
         physics,
         frame.resources.level_terrain(),
+        water_response_enabled,
+        attached_cargo_mass,
         callback_elapsed_us,
     )
     .is_err()
     {
         return park_flyer(
-            tick.retained_owner.unwrap_or(owner),
+            retained,
             Intro2FlyerRuntimeBlock::World(Intro2FlyerWorldBlock::UnsupportedWindMode {
                 actual: environment.0,
             }),
@@ -429,4 +460,49 @@ pub(super) fn tick_world(
     commit_common_scheduler_post_callback(&mut entity.collision);
     commit_common_master_motion(entity, motion);
     tick
+}
+
+/// Slot 0 of the dead craft: `FUN_00401120`'s timed object with
+/// `FUN_004476F0`. On expiry the Dying bounce's `+00` (`FUN_00447AC0`)
+/// installs its next frame, whose initializer `FUN_004478E0` clears the task
+/// slots, frees the controller's list and stages the body (`FUN_00410B70`).
+fn tick_craft_wreck(
+    manager: &mut EntityManager,
+    owner: Intro2FlyerSchedulerOwner,
+    elapsed_us: u32,
+) -> Intro2FlyerSchedulerOwnerTick {
+    let entity_id = owner.entity_id;
+    let entity = manager.intro2_flyer_entity_mut(entity_id).unwrap();
+    let wreck = entity
+        .intro2_flyer_frame_owner
+        .as_mut()
+        .and_then(|frame_owner| frame_owner.craft_wreck.as_mut())
+        .unwrap();
+    let expired = matches!(
+        wreck.death.advance_micros(elapsed_us),
+        crate::player_hull::PlayerDeathTick::ExpiredNow { .. }
+    );
+    if expired {
+        for slot in [
+            crate::actor_task_owner::ActorTaskSlot::Primary,
+            crate::actor_task_owner::ActorTaskSlot::Secondary,
+            crate::actor_task_owner::ActorTaskSlot::Tertiary,
+        ] {
+            entity.actor_tasks.clear_slot(slot);
+        }
+        // 410B70 stages a body once.
+        if entity
+            .collision
+            .state_flags_at_0x08
+            .masked(crate::entity_collision_state::DEFERRED_DESTROY_PENDING_STATE_BIT)
+            == RetailRuntimeValue::Known(0)
+        {
+            entity.mark_actor_deferred_destroy_pending();
+            manager.queue_actor_deferred_destroy(entity_id);
+        }
+    }
+    Intro2FlyerSchedulerOwnerTick {
+        outcome: Intro2FlyerSchedulerProductionOutcome::CraftWreckVisit { entity_id, expired },
+        retained_owner: (!expired).then_some(owner),
+    }
 }

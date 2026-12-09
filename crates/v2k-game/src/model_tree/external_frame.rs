@@ -69,6 +69,31 @@ impl ModelTreeExternalFrame<'_> {
         )
     }
 
+    /// A hierarchy whose nodes take their frames from their parents', with
+    /// no live H/E owner: its painter may walk children natively.
+    pub(super) fn is_native_fixed(&self) -> bool {
+        matches!(self, Self::NativeFixed { .. })
+    }
+
+    /// Install one node's own frame for its deferred painter submission,
+    /// returning the frame it replaced. Only a fixed native hierarchy
+    /// carries per-node frames past its traversal.
+    pub(super) fn replace_native_fixed_context(
+        &mut self,
+        context: Option<(
+            crate::native_model_frame::NativeModelFrame,
+            crate::native_model_frame::NativeWorldViewport,
+        )>,
+    ) -> Option<(
+        crate::native_model_frame::NativeModelFrame,
+        crate::native_model_frame::NativeWorldViewport,
+    )> {
+        match self {
+            Self::NativeFixed { native_context, .. } => std::mem::replace(native_context, context),
+            _ => context,
+        }
+    }
+
     pub(super) fn owns_external_vertices(&self) -> bool {
         matches!(self, Self::SubH(_) | Self::Emitter(_))
     }
@@ -124,10 +149,20 @@ impl ModelTreeExternalFrame<'_> {
         node_view: &mut dyn FnMut(u16) -> Option<[i32; 3]>,
     ) -> Option<ActorExternalSlotPoint> {
         if let Self::Emitter(presentation) = self {
-            let point = presentation.emitter.resolve(0, parameters).ok()??;
+            // A9F0 tries Sub-E, then its terminal suffix; a boundary stops both.
+            let position_raw = match presentation.emitter.resolve(0, parameters).ok()? {
+                Some(point) => point.position_raw,
+                None => presentation
+                    .fallback
+                    .as_mut()?
+                    .resolve_raw(parameters)
+                    .ok()??
+                    .position_raw
+                    .map(i32::from),
+            };
             return Some(ActorExternalSlotPoint {
-                draw_world: presentation.draw_world(point.position_raw),
-                native_world_raw: point.position_raw,
+                draw_world: presentation.draw_world(position_raw),
+                native_world_raw: position_raw,
             });
         }
         let Self::SubH(presentation) = self else {
@@ -222,6 +257,16 @@ impl ModelTreeExternalFrame<'_> {
         Some([image[0], 0, image[2]])
     }
 
+    /// Sub-M's answer to selector zero (`FUN_0040A9F0` to `FUN_004198E0`):
+    /// the node's marker point in world words, each brought beside the
+    /// viewport origin as `FUN_0040D350` does.
+    pub(super) fn native_selector_zero_world_point_raw(&self) -> Option<[i32; 3]> {
+        let Self::SubM(presentation) = self else {
+            return None;
+        };
+        presentation.selector_zero_world_point_raw()
+    }
+
     pub(super) fn native_view_selection(&self) -> Option<v2k_formats::models::ModelViewSelection> {
         match self {
             Self::SubM(presentation) => presentation.native_view_selection(),
@@ -236,6 +281,28 @@ impl ModelTreeExternalFrame<'_> {
             Self::NativeFixed { native_context, .. } => native_context
                 .as_ref()
                 .map(|(frame, _)| frame.view_selection()),
+            Self::Fixed(_) => None,
+        }
+    }
+
+    /// The reached node's VIEW origin, when it has a native frame.
+    pub(super) fn native_origin_view(&self) -> Option<[i32; 3]> {
+        match self {
+            Self::SubM(presentation) => presentation
+                .native_frame
+                .as_ref()
+                .map(|frame| frame.origin_view_raw),
+            Self::SubH(presentation) => presentation
+                .native_context
+                .as_ref()
+                .map(|(frame, _)| frame.origin_view_raw),
+            Self::Emitter(presentation) => presentation
+                .emitter
+                .current_node_owned
+                .then(|| presentation.emitter.frame.origin_view_raw),
+            Self::NativeFixed { native_context, .. } => native_context
+                .as_ref()
+                .map(|(frame, _)| frame.origin_view_raw),
             Self::Fixed(_) => None,
         }
     }
@@ -586,6 +653,8 @@ mod tests {
         let view = ModelTreeView {
             position: [0.0, 0.0, -1.0],
             forward: [0.0, 0.0, 1.0],
+            right: [1.0, 0.0, 0.0],
+            up: [0.0, 1.0, 0.0],
         };
         let draw = |runtime: &mut SubHRuntimeState, retail_tick| {
             let mut external_frame = ModelTreeExternalFrame::SubH(SubHPresentation {
@@ -685,6 +754,8 @@ mod tests {
         let view = ModelTreeView {
             position: [0.0, 0.0, -1.0],
             forward: [0.0, 0.0, 1.0],
+            right: [1.0, 0.0, 0.0],
+            up: [0.0, 1.0, 0.0],
         };
         assert_eq!(
             requested_selectors(&ModelNodeGeometry::from_static(&model), transform(), view),
@@ -718,6 +789,8 @@ mod tests {
         let view = ModelTreeView {
             position: [0.0; 3],
             forward: [0.0, 0.0, 1.0],
+            right: [1.0, 0.0, 0.0],
+            up: [0.0, 1.0, 0.0],
         };
         assert_eq!(
             requested_selectors(&ModelNodeGeometry::from_static(&model), transform(), view),
@@ -748,6 +821,8 @@ mod tests {
             let view = ModelTreeView {
                 position: [0.0, 0.0, camera_z],
                 forward: [0.0, 0.0, -camera_z],
+                right: [1.0, 0.0, 0.0],
+                up: [0.0, 1.0, 0.0],
             };
             let transform = transform();
             let materialized = model.materialize_with_context(ModelMaterializationContext {
@@ -814,6 +889,8 @@ mod tests {
                 Some(ModelTreeView {
                     position: [9.0, 2.0, 3.0],
                     forward: [0.0, 0.0, 1.0],
+                    right: [1.0, 0.0, 0.0],
+                    up: [0.0, 1.0, 0.0],
                 }),
                 None
             ),
@@ -825,6 +902,8 @@ mod tests {
             Some(ModelTreeView {
                 position: [9.0, 2.0, 5.0],
                 forward: [0.0, 0.0, -1.0],
+                right: [1.0, 0.0, 0.0],
+                up: [0.0, 1.0, 0.0],
             }),
             None,
         );
@@ -883,6 +962,8 @@ mod tests {
         let view = Some(ModelTreeView {
             position: [0.0; 3],
             forward: [0.0, 0.0, 1.0],
+            right: [1.0, 0.0, 0.0],
+            up: [0.0, 1.0, 0.0],
         });
         assert_eq!(
             frame.resolve(
