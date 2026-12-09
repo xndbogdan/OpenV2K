@@ -618,7 +618,9 @@ path.
   console briefing set). The left stick reaches the craft reader at the
   console pad's 8-bit resolution, and the right stick drives `FUN_0040ED10`
   parameters 3 and 4. The steering mode stays the Joystick option's, whose
-  default is the Relative that Relative 1 selects.
+  default is the Relative that Relative 1 selects. In play the left stick
+  click, which the console driver drops, shows or hides the port's controls
+  list.
 - **Remastered**, the default, is the port's own layout, menus included:
 
 | Screen | Remastered (Xbox names) |
@@ -626,7 +628,7 @@ path.
 | Menus | D-pad or left stick move; A selects (Menu too on the frontend); B goes back; on a pause menu's root B or Menu resume, through its Continue row |
 | Intro movie | any button skips |
 | Level opening | A, B, X, Y or Menu skip |
-| Flight | left stick or D-pad steer and pitch; LT throttle; RT fire; B reverse thrust; A Hover/VTOL; X beam in; Y beam out; LB/RB previous/next weapon; LB+RB special weapon; R3 next target; right stick camera; Menu pause; View map |
+| Flight | left stick or D-pad steer and pitch; LT throttle; RT fire; B reverse thrust; A Hover/VTOL; X beam in; Y beam out; LB/RB previous/next weapon; LB+RB special weapon; R3 next target; LS the port's controls list; right stick camera; Menu pause; View map |
 | Full-screen map | View, B or A close it |
 | Progress map | A or Menu continue; Y saves |
 

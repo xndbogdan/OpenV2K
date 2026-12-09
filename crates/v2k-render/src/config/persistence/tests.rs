@@ -476,8 +476,16 @@ fn the_controls_hint_is_on_by_default_and_saved() {
         written.clone().unwrap(),
         native_to_save(&GameConfig::default())
     );
-    let restored = load_from_sources(&dir.0, written, None);
+    let mut restored = load_from_sources(&dir.0, written.clone(), None);
     assert!(!restored.extras.controls_hint && restored.extras.depth_buffer);
+    // Ticked again in the launcher: the hint comes back.
+    restored.extras.controls_hint = true;
+    save_with_registry(&mut restored, &dir.0, |_| Ok(())).unwrap();
+    assert!(
+        load_from_sources(&dir.0, written, None)
+            .extras
+            .controls_hint
+    );
 }
 
 #[test]

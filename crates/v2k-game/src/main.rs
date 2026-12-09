@@ -3743,7 +3743,30 @@ fn run_game(
         // Recorded as the game reads them, or a replay's instead.
         let (polled, frame_key_events) =
             tape.frame_input(polled, frame_key_events, |id| debug_panel.owns_window(id));
+        // A pad's binding sets follow the screen, as each retail mode installs
+        // its own; its button changes arrive as events, in order.
+        let screen = if network_pause.is_some() {
+            PadContext::PauseMenu
+        } else {
+            pad_context(
+                &state,
+                world_complete_results.is_progress_map_active(),
+                gameplay_radar
+                    .as_ref()
+                    .is_some_and(GameplayRadar::is_fullscreen_open),
+            )
+        };
+        // The controls list's presses act over play itself, never its maps.
+        let list_presses = screen == PadContext::Play && closing_scene.is_none();
+        // Left Shift as play's held keys will have it at each event.
+        let mut left_shift = keys_down.contains(&Keycode::LShift);
+        let mut list_found = false;
         for event in polled {
+            match event {
+                GameEvent::KeyDown(Keycode::LShift) => left_shift = true,
+                GameEvent::KeyUp(Keycode::LShift) => left_shift = false,
+                _ => {}
+            }
             match event {
                 // Backquote/tilde owns the text console in every state and
                 // must not skip the intro, activate a menu or move the camera.
@@ -3757,16 +3780,16 @@ fn run_game(
                     }
                 }
                 GameEvent::KeyUp(Keycode::Backquote) => {}
-                // F1 shows or hides the port's controls list in play. The
-                // game never reads it, so the simulation runs the same either
-                // way, a replay's and a network peer's included.
-                GameEvent::KeyDown(Keycode::F1)
-                    if matches!(state, GameState::Playing) && closing_scene.is_none() =>
+                // H shows or hides the port's controls list in play. Retail's
+                // play reads H only with Left Shift (cheat digit 6), and that
+                // press still goes to the game; the list's press never does,
+                // so the simulation runs the same either way, a replay's and
+                // a network peer's included. H's release always goes on.
+                GameEvent::KeyDown(key)
+                    if list_presses && controls_overlay::takes_key(key, left_shift) =>
                 {
-                    controls_overlay.toggle();
+                    list_found |= controls_overlay.toggle();
                 }
-                GameEvent::KeyUp(Keycode::F1)
-                    if matches!(state, GameState::Playing) && closing_scene.is_none() => {}
                 // F12 belongs to the diagnostics layer in every game state;
                 // consuming it here prevents it from skipping the intro or
                 // reaching menu/game controls. In play with the Repairs cheat
@@ -3829,19 +3852,6 @@ fn run_game(
                 Some(v2k_render::WindowPlacement::FullScreenOn { .. })
             ),
         ));
-        // A pad's binding sets follow the screen, as each retail mode installs
-        // its own; its button changes arrive as events, in order.
-        let screen = if network_pause.is_some() {
-            PadContext::PauseMenu
-        } else {
-            pad_context(
-                &state,
-                world_complete_results.is_progress_map_active(),
-                gameplay_radar
-                    .as_ref()
-                    .is_some_and(GameplayRadar::is_fullscreen_open),
-            )
-        };
         pad_bindings.set_context(screen);
         // FUN_00495940 applies the window's activity (WM_ACTIVATEAPP) once a
         // frame: deactivating (FUN_0044E6A0) raises the suspended flag and
@@ -3874,9 +3884,30 @@ fn run_game(
                 GameEvent::KeyDown(_) | GameEvent::MouseButtonDown(_) => keyboard_last = true,
                 GameEvent::PadButton { button, pressed } => {
                     keyboard_last &= !pressed;
+                    // Unbound in play, so the bindings below ignore it.
+                    if *pressed
+                        && list_presses
+                        && controls_overlay::takes_pad_button(*button, pad_bindings.layout())
+                    {
+                        list_found |= controls_overlay.toggle();
+                    }
                     pad_bindings.button(*button, *pressed, &mut pad_actions, &mut pad_releases);
                 }
                 _ => {}
+            }
+        }
+        // The player found the list: later games show no hint until the
+        // launcher's option brings it back. A probe's fixed step or script,
+        // a hidden run and a replayed session never write the settings.
+        if list_found
+            && probe.fixed_step_micros.is_none()
+            && probe.input.is_empty()
+            && !probe.hidden
+            && !tape.is_replaying()
+        {
+            config.extras.controls_hint = false;
+            if let Err(error) = config.try_save(settings_dir) {
+                eprintln!("Could not save settings: {error}");
             }
         }
         pad_notice.update(&events, u64::from(frame_delta_micros));

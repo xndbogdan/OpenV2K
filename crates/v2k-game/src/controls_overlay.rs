@@ -1,15 +1,32 @@
-//! The port's controls list, which F1 shows and hides in play, and the hint
-//! that names it when a game begins (`extras.controls_hint`). The original
-//! has neither. Neither touches the simulation: F1 never reaches the game's
-//! input, the list only reads, and nothing pauses.
+//! The port's controls list, which H (or a pad's left stick click) shows and
+//! hides in play, and the hint that names it when a game begins
+//! (`extras.controls_hint`). The original has neither. Neither touches the
+//! simulation: the list's presses never reach the game's input, the list only
+//! reads, and nothing pauses.
 
+use sdl2::keyboard::Keycode;
 use v2k_game::entity::{PossessedControls, PossessedMovement};
 use v2k_game::menu_text::{MenuFont, MenuFonts};
 use v2k_game::pad_layout::{binding_sets, input, PadAction, PadContext};
 use v2k_game::player::VehicleMode;
 use v2k_render::{
-    ControllerLayout, ControllerSample, PadFamily, Renderer, UiAnchor, UiMapping, UiMappingRequest,
+    ControllerLayout, ControllerSample, PadButton, PadFamily, Renderer, UiAnchor, UiMapping,
+    UiMappingRequest,
 };
+
+/// Whether a key press is the list's: H, unless Left Shift is down, when
+/// Shift+H is the in-play set's cheat digit 6 (`0x004C25E0`) and goes to the
+/// game instead.
+pub(super) fn takes_key(key: Keycode, left_shift: bool) -> bool {
+    key == Keycode::H && !left_shift
+}
+
+/// Whether a pad press is the list's: the left stick click, which no play
+/// set of the console or Remastered layout binds. The PC original layout's
+/// pad is retail's joystick, and gets none.
+pub(super) fn takes_pad_button(button: PadButton, layout: ControllerLayout) -> bool {
+    button == PadButton::LeftStick && layout != ControllerLayout::PcOriginal
+}
 
 use super::draw_menu_text;
 use super::pad_notice::dark_box;
@@ -40,10 +57,15 @@ impl ControlsOverlay {
         }
     }
 
-    /// F1: the list shows or hides, and the hint goes.
-    pub(super) fn toggle(&mut self) {
+    /// The list shows or hides, and the hint goes. True when this is the
+    /// first opening with the hint on: the player has found the list, so the
+    /// hint retires for good.
+    pub(super) fn toggle(&mut self) -> bool {
         self.open = !self.open;
         self.hint_micros = 0;
+        let found = self.open && self.hint_enabled;
+        self.hint_enabled &= !found;
+        found
     }
 
     /// One frame of real time.
@@ -54,7 +76,7 @@ impl ControlsOverlay {
     fn hint(&self) -> Option<[String; 2]> {
         (self.hint_micros > 0).then(|| {
             [
-                "F1 for controls".to_string(),
+                "H for controls".to_string(),
                 format!("closing in {}", self.hint_micros.div_ceil(1_000_000)),
             ]
         })
@@ -78,7 +100,7 @@ impl ControlsOverlay {
         let rows = if self.open {
             let mut rows = vec![Row::Title("Controls")];
             rows.extend(lines(situation));
-            rows.push(Row::Control("Hide this list", "F1".to_string()));
+            rows.push(hide(situation.device));
             rows
         } else if let Some([first, second]) = self.hint() {
             vec![Row::Text(first), Row::Text(second)]
@@ -380,6 +402,16 @@ fn pad(control: Control, situation: &Situation) -> Option<String> {
         names.insert(0, "Left stick".to_string());
     }
     Some(names.join(", "))
+}
+
+/// The list's own row: the pad's left stick click when the pad is in use,
+/// else H.
+fn hide(device: Device) -> Row {
+    let key = match device {
+        Device::Pad(_, family) => pad_name(input::L3, family),
+        Device::Keys | Device::Joystick(_) => "H",
+    };
+    Row::Control("Hide this list", key.to_string())
 }
 
 /// A pad input by the prints of the pad last pressed. A PlayStation pad's
@@ -713,7 +745,85 @@ mod tests {
     }
 
     #[test]
-    fn the_hint_counts_down_five_seconds_and_f1_ends_it() {
+    fn h_is_the_lists_unless_shift_makes_it_the_cheat_digit() {
+        use std::collections::HashSet;
+        use v2k_game::cheats::{newly_active_in_play_keys, InPlayCheatKey};
+        // Each press goes to the list or to the game's held keys, as the
+        // poll routes it, never both.
+        let press = |order: &[Keycode]| {
+            let (mut held, mut toggles, mut digits) = (HashSet::new(), 0, Vec::new());
+            for &key in order {
+                if takes_key(key, held.contains(&Keycode::LShift)) {
+                    toggles += 1;
+                    continue;
+                }
+                let before = held.clone();
+                held.insert(key);
+                digits.extend(newly_active_in_play_keys(&before, &held));
+            }
+            (toggles, digits)
+        };
+        assert_eq!(press(&[Keycode::H]), (1, vec![]));
+        assert_eq!(
+            press(&[Keycode::LShift, Keycode::H]),
+            (0, vec![InPlayCheatKey::Digit(6)])
+        );
+        // The list took H, so a Shift after it types nothing.
+        assert_eq!(press(&[Keycode::H, Keycode::LShift]), (1, vec![]));
+        assert!(takes_key(Keycode::H, false) && !takes_key(Keycode::F1, false));
+    }
+
+    #[test]
+    fn the_left_stick_click_opens_it_where_play_leaves_it_free() {
+        for layout in [
+            ControllerLayout::Remastered,
+            ControllerLayout::ConsoleOriginal,
+        ] {
+            assert!(takes_pad_button(PadButton::LeftStick, layout));
+            assert!(!takes_pad_button(PadButton::RightStick, layout));
+            for set in binding_sets(layout, PadContext::Play) {
+                for record in *set {
+                    let mut inputs = record.down.iter().chain(record.up);
+                    assert!(!inputs.any(|&input| input == input::L3), "{record:?}");
+                }
+            }
+        }
+        assert!(!takes_pad_button(
+            PadButton::LeftStick,
+            ControllerLayout::PcOriginal
+        ));
+        let hide = |device| match hide(device) {
+            Row::Control("Hide this list", key) => key,
+            row => panic!("{row:?}"),
+        };
+        assert_eq!(hide(Device::Keys), "H");
+        assert_eq!(hide(Device::Joystick(Some(PadFamily::Xbox))), "H");
+        assert_eq!(hide(XBOX_REMASTERED), "LS");
+        assert_eq!(
+            hide(Device::Pad(
+                ControllerLayout::ConsoleOriginal,
+                PadFamily::PlayStation
+            )),
+            "L3"
+        );
+    }
+
+    #[test]
+    fn the_first_opening_retires_the_hint() {
+        let mut overlay = ControlsOverlay::new(true);
+        overlay.arm();
+        assert!(overlay.toggle(), "the first opening with the hint on");
+        assert!(!overlay.toggle(), "closing");
+        assert!(!overlay.toggle(), "a second opening");
+        overlay.toggle();
+        overlay.arm();
+        assert!(!overlay.showing(), "later games show no hint");
+        let mut off = ControlsOverlay::new(false);
+        assert!(!off.toggle(), "already off: nothing to save");
+    }
+
+    #[test]
+    fn the_hint_counts_down_five_seconds_and_h_ends_it() {
         let mut overlay = ControlsOverlay::new(true);
         assert_eq!(overlay.hint(), None);
         overlay.arm();
@@ -727,7 +837,7 @@ mod tests {
         assert_eq!(count(&overlay).as_deref(), Some("closing in 1"));
         assert_eq!(
             overlay.hint().map(|[first, _]| first).as_deref(),
-            Some("F1 for controls")
+            Some("H for controls")
         );
         overlay.update(999_999);
         assert!(overlay.showing());
@@ -735,7 +845,7 @@ mod tests {
         assert_eq!(overlay.hint(), None);
         assert!(!overlay.showing());
 
-        // F1 opens the list and the hint goes; the next game finds it open.
+        // H opens the list and the hint goes; the next game finds it open.
         overlay.arm();
         overlay.toggle();
         assert!(overlay.open);
@@ -745,7 +855,7 @@ mod tests {
         overlay.toggle();
         assert!(!overlay.showing());
 
-        // Off in the launcher: no hint, F1 still works.
+        // Off in the launcher: no hint, H still works.
         let mut off = ControlsOverlay::new(false);
         off.arm();
         assert!(!off.showing());
@@ -793,7 +903,7 @@ mod tests {
                     };
                     let mut rows = vec![Row::Title("Controls")];
                     rows.extend(lines(&situation));
-                    rows.push(Row::Control("Hide this list", "F1".to_string()));
+                    rows.push(hide(device));
                     for row in &rows {
                         let (Row::Title(text) | Row::Control(text, _)) = row else {
                             continue;
