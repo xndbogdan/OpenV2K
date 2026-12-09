@@ -204,10 +204,13 @@ Type47 is excluded from the old first-world scheduler adopter, so the actor
 cannot receive two independent task visits.
 
 Static contact runs for ordinary and Intro2 newants through the shared
-`type47_static_contact` owner: deepest-static scan, physical response, and
-ordered static/actor damage on nonzero impact under read-only scheduler
-custody, with per-world standard death. The 02CA0 task-hook retarget stays
-open pending the Type47 style-hook matrix. Live-actor pair contact against
+`type47_static_contact` owner: deepest-static scan, the Primary's task hook,
+physical response, and ordered static/actor damage on nonzero impact under
+read-only scheduler custody, with per-world standard death. Wander (`02E20`,
+hook stored at `402E7B`) and Chase (`03360`, `4033C3`) install `02CA0`;
+Guard's acquisition and Aim (`402220`) keep `05FF0`'s null hook. With Sub-A
+and no Sub-I, `02CA0` reverses the direction through `019C0`, sets the
+2500 ms reversal timer and retargets X/Z with two shared words. Live-actor pair contact against
 the bound hive runs through the shared native pair lane
 (`native_actor_capture/pair.rs`): authored spawn 11 rests ~158 raw units
 outside the hive narrow solid with a +-1024 Guard retarget, so retail's

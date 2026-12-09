@@ -462,7 +462,7 @@ pub(super) fn bits(entity: &Entity, mask: u32) -> Result<u32, Type43Block> {
 
 /// C690/AC60 after a transition result. Suppression bit 0x1000 retains the
 /// current graph, as in the other class7 owners.
-pub(super) fn reselect(
+pub(crate) fn reselect(
     manager: &mut EntityManager,
     id: u32,
     metadata: &EntityTypeRuntimeMetadata,

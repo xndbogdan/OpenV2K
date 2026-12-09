@@ -133,6 +133,8 @@ fn draw_buffered(
     .with_view(ModelTreeView {
         position: [0.0; 3],
         forward: [0.0, 0.0, 1.0],
+        right: [1.0, 0.0, 0.0],
+        up: [0.0, 1.0, 0.0],
     })
     .with_actor_emitter_presentation(ActorEmitterModelPresentation {
         emitter: ActorEmitterExternalFramePresentation {
@@ -148,6 +150,7 @@ fn draw_buffered(
         },
         actor_origin_raw: draw.origin,
         actor_draw_origin: world,
+        fallback: None,
     });
     tree.draw_linked(41, draw.orientation, world, 8, None, vars);
     drop(tree);
@@ -367,6 +370,8 @@ fn native_player4_generated_shadow_sources_retain_the_complete_ground_footprint(
             .with_view(ModelTreeView {
                 position: viewport.origin_raw.map(|v| v as f32 / 256.0),
                 forward: viewport.axes_q31[2].map(|v| v as f32 / i32::MAX as f32),
+                right: [1.0, 0.0, 0.0],
+                up: [0.0, 1.0, 0.0],
             })
             .with_actor_emitter_presentation(ActorEmitterModelPresentation {
                 emitter: ActorEmitterExternalFramePresentation {
@@ -382,6 +387,7 @@ fn native_player4_generated_shadow_sources_retain_the_complete_ground_footprint(
                 },
                 actor_origin_raw: origin,
                 actor_draw_origin: world,
+                fallback: None,
             })
             // Child bodies cannot mask a missing root footprint.
             .draw_linked(

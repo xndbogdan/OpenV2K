@@ -128,6 +128,22 @@ fn admit_slot(
         .actor_tasks
         .task_state(task_id)
         .ok_or(Error::Runtime("component task"))?;
+    // A peer's copy is never scheduled, so no owner stands for it: its
+    // constructor's graph is the authority ([`peer_slot_contact_ported`]).
+    if entity.is_network_remote() {
+        if task_keeps_null_contact(task) {
+            return Ok(SlotAdmission::Null);
+        }
+        if !peer_slot_contact_ported(entities, id, slot) {
+            return Err(Error::UnsupportedTask {
+                entity_id: id,
+                slot,
+                family: task.family(),
+            });
+        }
+        let private = private_state(task).expect("known descriptor task");
+        return Ok(SlotAdmission::Descriptor { task_id, private });
+    }
     if entity.native_entity_weapon_runtime.is_some() {
         // 404580, 403840, 4069E0 and 401F80 all retain 05FF0's null+18;
         //the mine's 406B00/406E90 templates write it null too.
@@ -141,6 +157,7 @@ fn admit_slot(
                     | ActorTaskRuntime::RocketTrail
                     | ActorTaskRuntime::ProximityMine(_)
                     | ActorTaskRuntime::GuidedMissile(_)
+                    | ActorTaskRuntime::TrailingFire(_)
                     | ActorTaskRuntime::GuardLocationAcquisition(_)
             )
         {
@@ -163,6 +180,19 @@ fn admit_slot(
         }
         return Ok(SlotAdmission::Null);
     }
+    if entity.entity_type == crate::intro2_meteors::INTRO2_METEOR_TYPE
+        && matches!(
+            task,
+            ActorTaskRuntime::BoulderRolling(_) | ActorTaskRuntime::TrailingFire(_)
+        )
+    {
+        // B910's 04580 and 069E0 keep 05FF0's null +18; only the authored
+        // meteor's class19 owner lends custody.
+        if !completed_contact_owner(entities, tasks, id) {
+            return Err(Error::Runtime("completed Intro2 meteor contact owner"));
+        }
+        return Ok(SlotAdmission::Null);
+    }
     if entity.rolling_boulder_runtime.is_some()
         && matches!(
             task,
@@ -178,8 +208,12 @@ fn admit_slot(
         }
         return Ok(SlotAdmission::Null);
     }
-    if matches!(task, ActorTaskRuntime::TumbleOutOfSky(_)) {
-        // 04360/Class11 retains 05FF0's null task+18.
+    if matches!(
+        task,
+        ActorTaskRuntime::TumbleOutOfSky(_) | ActorTaskRuntime::Intro2Type57Tumble(_)
+    ) {
+        // 04360/Class11 retains 05FF0's null task+18; a Type57's tumble is
+        // the same 404360 task.
         if !native_insect_allocation_authenticates(entities, id)
             || !completed_contact_owner(entities, tasks, id)
         {
@@ -329,14 +363,14 @@ fn commit_plan(
                     .unwrap()
                     .sub_d_runtime
             }
-            14 | 15 | 39 | 41 | 87 | 108 => {
+            14 | 15 | 39 | 41 | 46 | 51 | 87 | 108 => {
                 &mut entity
                     .intro2_flyer_frame_owner
                     .as_mut()
                     .unwrap()
                     .sub_d_runtime
             }
-            10 | 5 | 80 | 126 | 55 | 81 | 29 => {
+            10 | 5 | 80 | 126 | 55 | 81 | 29 | 11 => {
                 &mut entity.intro2_type10_runtime.as_mut().unwrap().sub_d_runtime
             }
             57 => &mut entity.intro2_type57_runtime.as_mut().unwrap().sub_d_runtime,
@@ -561,10 +595,14 @@ fn contact_topology(
         });
     }
     let fish = crate::shared_fish::is_shared_fish_type(entity.entity_type);
-    let flying = matches!(
-        entity.entity_type,
-        13 | 14 | 15 | 39 | 41 | 87 | 108 | 10 | 5 | 80 | 126 | 55 | 81 | 29 | 57
-    );
+    // Phase 4's craft: a G flyer that keeps type 46's Sub-A, which 01A20's A
+    // branch reverses as a walker's.
+    let craft = entity.is_attract_craft();
+    let flying = craft
+        || matches!(
+            entity.entity_type,
+            13 | 14 | 15 | 39 | 41 | 51 | 87 | 108 | 10 | 5 | 80 | 126 | 55 | 81 | 29 | 11 | 57
+        );
     let person = matches!(entity.entity_type, 9 | 123)
         || NativeWorkerProfile::from_entity_type(entity.entity_type).is_some()
         || NativeFourChoiceProfile::from_entity_type(entity.entity_type).is_some();
@@ -583,7 +621,7 @@ fn contact_topology(
         || !animation_presence_matches
         || if fish {
             !crate::shared_fish::is_fish_topology(topology)
-        } else if flying {
+        } else if flying && !craft {
             topology.sub_a || topology.sub_f
         } else {
             !topology.sub_a || topology.sub_f
@@ -591,7 +629,7 @@ fn contact_topology(
     {
         return Err(Error::Runtime("native descriptor component shape"));
     }
-    let sub_a = if fish || flying {
+    let sub_a = if fish || (flying && !craft) {
         if entity.sub_a_propulsion_runtime != RetailRuntimeValue::Known(None)
             || metadata.sub_a_propulsion_descriptor != RetailRuntimeValue::Known(None)
         {
@@ -625,8 +663,8 @@ fn contact_topology(
             12 | 127 => entity.native_type12_runtime.is_none(),
             31 | 105 | 73 | 109 => entity.native_type31_runtime.is_none(),
             13 => entity.intro2_type13_common_mover_runtime.is_none(),
-            14 | 15 | 39 | 41 | 87 | 108 => entity.intro2_flyer_frame_owner.is_none(),
-            10 | 5 | 80 | 126 | 55 | 81 | 29 => entity.intro2_type10_runtime.is_none(),
+            14 | 15 | 39 | 41 | 46 | 51 | 87 | 108 => entity.intro2_flyer_frame_owner.is_none(),
+            10 | 5 | 80 | 126 | 55 | 81 | 29 | 11 => entity.intro2_type10_runtime.is_none(),
             57 => entity.intro2_type57_runtime.is_none(),
             17 => entity.type17_sub_d_runtime.is_none(),
             47 | 71 => entity.intro2_type47_sub_d_runtime.is_none(),
@@ -693,7 +731,7 @@ pub(crate) fn native_insect_allocation_authenticates(manager: &EntityManager, id
         14 | 15 | 39 | 41 | 87 | 108 => {
             crate::intro2_flyers_live::flyer_identity_authenticates(entity)
         }
-        10 | 5 | 80 | 126 | 55 | 81 | 29 => {
+        10 | 5 | 80 | 126 | 55 | 81 | 29 | 11 => {
             crate::intro2_type10::intro2_type10_allocation_authenticates(entity)
         }
         57 => crate::intro2_type57::intro2_type57_allocation_authenticates(entity),
@@ -750,12 +788,13 @@ pub(crate) fn completed_contact_owner(
                 || tasks.prepare_native_actor_mutation(manager, id)
         }
         15 | 41 | 87 | 108 => tasks.intro2_flyer_completed_owner(manager, id),
+        46 if entity.is_attract_craft() => tasks.intro2_flyer_completed_owner(manager, id),
         // A class1 flyer's corpse keeps only its Finished receipt until 14990.
         14 | 39 => {
             crate::class49_death::finished_terminal_hit_authenticates(manager, id)
                 || tasks.intro2_flyer_completed_owner(manager, id)
         }
-        10 | 5 | 80 | 126 | 55 | 81 | 29 => {
+        10 | 5 | 80 | 126 | 55 | 81 | 29 | 11 => {
             !tasks.intro2_type10_has_pending_prefix(id)
                 && (tasks.intro2_type10_completed_owner(manager, id)
                     || tasks.intro2_type10_tumble_completed_owner(manager, id))
@@ -766,6 +805,21 @@ pub(crate) fn completed_contact_owner(
             !tasks.intro2_type57_has_pending_prefix(id)
                 && (tasks.intro2_type57_completed_owner(manager, id)
                     || tasks.intro2_type57_tumble_completed_owner(manager, id))
+        }
+        // An authored Intro2 meteor: its class19 owner holds the exact
+        // Primary/Tertiary pair.
+        crate::intro2_meteors::INTRO2_METEOR_TYPE
+            if entity.native_entity_weapon_runtime.is_none() =>
+        {
+            tasks.intro2_meteor_owner(id).is_some_and(|owner| {
+                crate::intro2_meteors::Intro2MeteorOwner::adopt_published(entity) == Ok(owner)
+            })
+        }
+        // A class0-host body: its own owner, or the Change Sea Level task
+        // that took it over at death.
+        _ if manager.native_class0_allocation_authenticates(id) => {
+            tasks.prepare_class0_actor_external_mutation(manager, id)
+                || tasks.holds_main_base_type54_sea_level(manager, id)
         }
         _ => tasks.prepare_native_actor_mutation(manager, id),
     }
@@ -789,7 +843,20 @@ fn allocation_authenticates(manager: &EntityManager, id: u32, kind: u32) -> bool
     match kind {
         26 | 30 | 33 | 38 | 129 | 119 | 32 | 2 | 107 | 121 | 12 | 127 | 31 | 105 | 73 | 109
         | 40 | 56 | 43 | 13 | 14 | 15 | 39 | 41 | 87 | 108 | 10 | 5 | 80 | 126 | 55 | 81 | 29
-        | 57 => native_insect_allocation_authenticates(manager, id),
+        | 11 | 57 => native_insect_allocation_authenticates(manager, id),
+        // A peer's craft: type 46's flight table on the flyer constructor.
+        51 => manager
+            .iter_all()
+            .find(|entity| entity.id == id)
+            .is_some_and(crate::intro2_flyers_live::flyer_identity_authenticates),
+        // Phase 4's craft: the same constructor with type 51's list.
+        46 => manager
+            .iter_all()
+            .find(|entity| entity.id == id)
+            .is_some_and(|entity| {
+                entity.is_attract_craft()
+                    && crate::intro2_flyers_live::flyer_identity_authenticates(entity)
+            }),
         kind if NativeWorkerProfile::from_entity_type(kind).is_some() => {
             crate::intro2_type8::intro2_type8_manager_allocation_authenticates(manager, id)
         }
@@ -834,6 +901,48 @@ fn allocation_authenticates(manager: &EntityManager, id: u32, kind: u32) -> bool
             .is_some_and(crate::intro2_type94::intro2_type94_allocation_authenticates),
         _ => false,
     }
+}
+
+/// Every task kind whose constructor keeps the null contact hook, the ones
+/// [`admit_slot`] admits only under an owner included.
+fn task_keeps_null_contact(task: &ActorTaskRuntime) -> bool {
+    task_has_null_contact(task)
+        || matches!(
+            task,
+            ActorTaskRuntime::BoulderRolling(_)
+                | ActorTaskRuntime::BoulderResting(_)
+                | ActorTaskRuntime::RocketFlight(_)
+                | ActorTaskRuntime::RocketTrail
+                | ActorTaskRuntime::ProximityMine(_)
+                | ActorTaskRuntime::GuidedMissile(_)
+                // 4069E0, the meteor's fire.
+                | ActorTaskRuntime::TrailingFire(_)
+                | ActorTaskRuntime::Intro2GunTurret(_)
+                | ActorTaskRuntime::TumbleOutOfSky(_)
+                | ActorTaskRuntime::Intro2Type57Tumble(_)
+                | ActorTaskRuntime::Queen
+                | ActorTaskRuntime::WorkingFactory(_)
+                | ActorTaskRuntime::MainBase(_)
+        )
+}
+
+/// Whether A900 can run one slot of a peer's copy.
+pub(crate) fn peer_slot_contact_ported(
+    manager: &EntityManager,
+    id: u32,
+    slot: ActorTaskSlot,
+) -> bool {
+    let Some(entity) = manager.iter_all().find(|entity| entity.id == id) else {
+        return false;
+    };
+    let Some(task_id) = entity.actor_tasks.task_in_slot(slot) else {
+        return true;
+    };
+    entity.actor_tasks.task_state(task_id).is_some_and(|task| {
+        task_keeps_null_contact(task)
+            || (task_has_descriptor_contact(task)
+                && allocation_authenticates(manager, id, entity.entity_type))
+    })
 }
 
 /// An A900 slot [`admit_slot`] skips without consulting any owner: empty, or
@@ -891,6 +1000,11 @@ pub(crate) fn task_has_null_contact(task: &ActorTaskRuntime) -> bool {
             | ActorTaskRuntime::DefenderBall
             // So does 071F0's.
             | ActorTaskRuntime::DefenderDrone
+            // 07BC0's Geyser template zeroes +18 (the dead Type118).
+            | ActorTaskRuntime::Geyser(_)
+            // So do 04A20's Die When Moved and 05040's Change Sea Level.
+            | ActorTaskRuntime::DieWhenMoved(_)
+            | ActorTaskRuntime::ChangeSeaLevel(_)
     )
 }
 

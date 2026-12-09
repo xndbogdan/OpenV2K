@@ -94,9 +94,17 @@ pub(super) fn finish(
         .overwrite(BODY_BASIS_REBUILT_STATE_BIT, BODY_BASIS_REBUILT_STATE_BIT);
     effective_flags(entity)?;
     // Effective 8 keeps drag bit8: a nonzero wind mode takes EC60's
-    // current-wind branch with the basis F70 just rebuilt above.
-    apply_effective8_flyer_environment(entity, physics, frame.resources.level_terrain(), dt)
-        .map_err(Block::Runtime)?;
+    // current-wind branch with the basis F70 just rebuilt above. Type 10 is
+    // admitted without Sub-C, so E100 has no water response.
+    apply_effective8_flyer_environment(
+        entity,
+        physics,
+        frame.resources.level_terrain(),
+        false,
+        0,
+        dt,
+    )
+    .map_err(Block::Runtime)?;
     // Type10 has no surface selectors or lifetime: E370 only decays +48.
     if super::live::bits(entity, ACTOR_SURFACE_OWNER_DISABLED_STATE_BIT)? == 0 {
         let RetailRuntimeValue::Known(timer) = entity.surface_lifetime_timer_ms_at_0x48 else {

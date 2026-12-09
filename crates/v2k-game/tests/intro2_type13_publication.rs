@@ -98,6 +98,10 @@ fn primary_frame(session: &GameSession, elapsed_micros: u32) -> Intro2Type13Prim
         elapsed_micros,
         global_elapsed_micros: elapsed_micros,
         retail_tick: 0,
+        waves_enabled: session
+            .cache
+            .level_terrain()
+            .is_some_and(|terrain| terrain.water_enabled()),
     }
 }
 
@@ -1446,6 +1450,8 @@ fn pursuing_graph_rejects_foreign_aim_audio_before_the_aim_visit() {
         acquisition,
         SearchAttackLiveAcquisitionOutcome::Applied { .. }
     ));
+    // ADE0's 02220 and 03360 draw 06070's words; the rejected Aim must not.
+    let stream_after_acquisition = world_fx.shared_retail_random_state();
     assert!(Intro2Type13SchedulerOwner::adopt_published(
         manager
             .iter_all()
@@ -1486,10 +1492,9 @@ fn pursuing_graph_rejects_foreign_aim_audio_before_the_aim_visit() {
         "rejected graph cannot allocate the Type-13 Aim runtime"
     );
     assert!(world_fx.take_positional_sounds().is_empty());
-    let mut untouched_rng = WorldFx::new();
     assert_eq!(
-        world_fx.next_shared_retail_random_u16(),
-        untouched_rng.next_shared_retail_random_u16(),
+        world_fx.shared_retail_random_state(),
+        stream_after_acquisition,
         "foreign optional audio cannot consume the shared stream"
     );
 }

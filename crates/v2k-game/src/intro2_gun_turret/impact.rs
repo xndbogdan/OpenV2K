@@ -118,11 +118,6 @@ fn run(
     let retail_tick = frame.retail_tick;
     use Intro2GunTurretImpactBlock as Block;
     let id = impact.target_entity_id;
-    // 442950 owns the distinct 411180 wrapper; the class29 primary/infected
-    // slot proof does not authorize substituting 10EB0 for that entry.
-    if crate::world_fx::particle_uses_static_route_entity_hit(impact.source_particle_class) {
-        return Err(Block::Runtime("unsupported411180 turret target"));
-    }
     let delivery = impact
         .packet_delivery()
         .map_err(|()| Block::Runtime("particle provenance"))?;
@@ -168,6 +163,10 @@ fn run(
         entity.collision.last_hit_presentation_tick_at_0x34 =
             RetailRuntimeValue::Known(retail_tick);
         *committed = true;
+        if crate::shared_actor_impact::static_route_hit(&impact) {
+            crate::shared_actor_impact::play_static_route_cue(manager, world_fx, id)
+                .map_err(Block::Runtime)?;
+        }
     }
     let entity = manager.entity_mut(id).unwrap();
     let RetailRuntimeValue::Known(Some(context)) = entity.current_behavior_context else {
@@ -216,7 +215,7 @@ fn run(
     let reaction = apply_impact_reaction(
         &mut body,
         id,
-        delivery.packet.impact_sum_raw(),
+        crate::shared_actor_impact::impact_strength(&impact, delivery.packet.impact_sum_raw()),
         impact.velocity_raw,
         || u32::from(world_fx.next_shared_retail_random_u16()),
     )
@@ -234,19 +233,22 @@ fn run(
         LiveActorDamageRequest {
             ratio_numerator: 0,
             ratio_denominator: 0,
-            feedback: None,
+            feedback: Some(crate::live_actor_checked_damage::LiveActorDamageFeedback {
+                notifications: &mut *notifications,
+                retail_tick: retail_tick,
+            }),
             entity_id: id,
             delivery,
             entry: LiveActorDamageEntry::Checked,
         },
-        |manager, world_fx, _feedback| {
+        |manager, world_fx, feedback| {
             run_class49_standard_death(
                 Class49TerminalFrame {
                     entities: manager,
                     resources,
                     world_fx,
                     static_damage,
-                    notifications,
+                    notifications: crate::live_actor_checked_damage::death_sink(feedback),
                     retail_tick,
                     world: match &mut frame.world {
                         GunTurretImpactWorld::Cinematic => {
@@ -276,7 +278,11 @@ fn run(
     })?;
     // Infected entry changes live capability44 to 48. A later primary hit
     // must observe that bit8 even when this hit has just removed the turret.
-    if !infected && !cured && checked.filtered_damage_raw != 0 {
+    if !infected
+        && !cured
+        && !crate::shared_actor_impact::static_route_hit(&impact)
+        && checked.filtered_damage_raw != 0
+    {
         let entity = manager.entity_mut(id).unwrap();
         let flags = state_bits(entity, DYING_STATE_BIT | 0x2000 | 0x8000_0000)?;
         if flags & DYING_STATE_BIT == 0 {
@@ -297,16 +303,19 @@ fn run(
                 .radius;
             let mut position = entity.position_raw();
             position[2] = position[2].wrapping_sub(extent as i16);
-            world_fx.emit_primary_hit_capability_follow_up_raw(PrimaryHitCapabilityEmission {
-                target_handle: id,
-                target_allocation_identity: u64::from(id),
-                selected_model_slot: slot,
-                selected_global_model_id: model as u16,
-                position_raw: position,
-                particle_class: 5,
-                particle_scale_raw: 0x800,
-                owner_sign: flags >> 31,
-            });
+            world_fx.emit_primary_hit_capability_follow_up_raw(
+                PrimaryHitCapabilityEmission {
+                    target_handle: id,
+                    target_allocation_identity: u64::from(id),
+                    selected_model_slot: slot,
+                    selected_global_model_id: model as u16,
+                    position_raw: position,
+                    particle_class: 5,
+                    particle_scale_raw: 0x800,
+                    owner_sign: flags >> 31,
+                },
+                crate::world_fx::ParticleBirthContext::current_level(resources, retail_tick),
+            );
         }
     }
     Ok(checked)

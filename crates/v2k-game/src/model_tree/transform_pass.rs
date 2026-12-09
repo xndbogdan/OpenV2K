@@ -210,10 +210,13 @@ impl TransformWalk<'_> {
         };
         let resolver = WorldModelVertexResolver {
             surface,
+            surface_pin: true,
             transform,
             view: Some(ModelTreeView {
                 position: [0.0; 3],
                 forward: [0.0, 0.0, 1.0],
+                right: [1.0, 0.0, 0.0],
+                up: [0.0, 1.0, 0.0],
             }),
             native_view,
             native_edges_required: false,
@@ -227,6 +230,7 @@ impl TransformWalk<'_> {
             // generator yet, so a reached tf3 slot stops with its type.
             jitter: ModelJitterOwner::new(model_id, None, transform),
             fixed_world_point_raw: None,
+            selector_zero_world_point_raw: None,
         };
         let context = ModelMaterializationContext {
             vars,

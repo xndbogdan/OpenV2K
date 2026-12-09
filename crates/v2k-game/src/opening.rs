@@ -11,9 +11,7 @@ use crate::chase_camera::{
     ChaseCameraTarget, ChaseTerrainContext,
 };
 use crate::{
-    actor_task_dispatcher::ActorTaskRuntime,
-    actor_task_owner::ActorTaskSlot,
-    entity::{uses_audited_clock_model_callback, Entity},
+    actor_task_dispatcher::ActorTaskRuntime, actor_task_owner::ActorTaskSlot, entity::Entity,
     hover::integrate_position_word,
     intro2_type26_defecate_virus::INTRO2_DEFECATE_VIRUS_ENTITY_TYPE,
     intro2_type47_live::INTRO2_TYPE47_ENTITY_TYPE,
@@ -64,18 +62,17 @@ pub const MENU_BACKGROUND_ZOOM_SECS: f32 = 0.524;
 /// Physical Section-11 level-3 blob 43 is global pool slot 7 + 43.
 pub const POST_INTRO_SOUND_ID: usize = 50;
 
-/// Exact callback inputs currently proven for ordinary Intro2 actors.
+/// The callback inputs of an ordinary Intro2 actor without live components.
 ///
+/// Every type row's pair is `FUN_0040D320`/`FUN_0040D350` (`FUN_00410090`);
 /// `FUN_0040D320` returns the low 16 bits of the process 50-Hz clock for
 /// selector zero. Nonzero selectors address per-entity joint words; this
 /// stateless baseline leaves them zero. Live actors publish their recovered
 /// component outputs through `Entity::presentation_anim_vars`; the renderer
 /// consumes that same bank without advancing a separate presentation clock.
-pub fn intro_actor_anim_vars(entity_type: u32, retail_tick: u32) -> AnimVars {
+pub fn intro_actor_anim_vars(retail_tick: u32) -> AnimVars {
     let mut vars = AnimVars::default();
-    if uses_audited_clock_model_callback(entity_type) {
-        vars.dynamic[0] = i32::from(retail_tick as u16);
-    }
+    vars.dynamic[0] = i32::from(retail_tick as u16);
     vars
 }
 
@@ -110,6 +107,10 @@ pub struct IntroCameraController {
     /// `FUN_004503C0` skips its terrain-relative vertical bias when
     /// `FUN_0042EB50` (Section 13 `+48`, the world style) is 6.
     vertical_bias: bool,
+    /// The rows ED10 reads from the actor it follows: 413F70's identity for
+    /// the class-1 proxy, the player's last rows where the session still
+    /// follows the player (`+2A8`).
+    body_basis: ChaseBodyBasis,
 }
 
 impl Default for IntroCameraController {
@@ -119,6 +120,7 @@ impl Default for IntroCameraController {
             velocity_raw: [0; 3],
             chase: ChaseCameraState::default(),
             vertical_bias: true,
+            body_basis: ChaseBodyBasis::RETAIL_IDENTITY,
         }
     }
 }
@@ -145,6 +147,22 @@ impl IntroCameraController {
             velocity_raw: [0; 3],
             chase,
             vertical_bias: world_style != 6,
+            body_basis: ChaseBodyBasis::RETAIL_IDENTITY,
+        }
+    }
+
+    /// The player's stand-in after a world: `FUN_00453C20` leaves the
+    /// session's camera handle (`+2A8`) on the player, so `FUN_004555A0`'s
+    /// ED10 keeps the position and rows it last copied from it (`0x004DAF98`,
+    /// `0x004DAFA0`): `chase`'s last target.
+    pub fn at_rest_on_player(
+        position_raw: [i16; 3],
+        world_style: u32,
+        chase: ChaseCameraState,
+    ) -> Self {
+        Self {
+            body_basis: chase.target_rows(),
+            ..Self::at_rest(position_raw, world_style, chase)
         }
     }
 
@@ -157,6 +175,7 @@ impl IntroCameraController {
             velocity_raw: self.velocity_raw,
             chase: ChaseCameraState::default(),
             vertical_bias: world_style != 6,
+            body_basis: ChaseBodyBasis::RETAIL_IDENTITY,
         }
     }
 
@@ -189,7 +208,7 @@ impl IntroCameraController {
         self.chase.update(
             ChaseCameraTarget {
                 position_raw: self.position_raw,
-                body_basis: ChaseBodyBasis::RETAIL_IDENTITY,
+                body_basis: self.body_basis,
                 active_camera: request.active_camera,
                 // The opening's pad camera parameters are not traced; this
                 // keeps the PC's zero values.
@@ -207,12 +226,19 @@ impl IntroCameraController {
     /// ED10 with no terrain context. The world's first ED10 with terrain then
     /// steps from an eye level with the proxy, the chase distance behind it.
     pub fn start_eye_after_load(&mut self, active_camera: u8) -> ChaseCameraPose {
-        self.chase.reset();
-        self.advance_eye(IntroCameraEyeUpdate {
+        self.restart_eye(IntroCameraEyeUpdate {
             elapsed_micros: 0,
             active_camera,
             terrain: None,
         })
+    }
+
+    /// `FUN_0040F390` resets the eye's springs, then ED10 starts them on the
+    /// proxy again: the loading card's callback (no terrain) and every tick
+    /// of the progress map (`FUN_004555A0`, with the world's terrain).
+    pub fn restart_eye(&mut self, request: IntroCameraEyeUpdate<'_>) -> ChaseCameraPose {
+        self.chase.reset();
+        self.advance_eye(request)
     }
 
     /// 503C0 reads the surviving subject after the contact pass. A missing
@@ -318,76 +344,10 @@ pub fn intro_actor_visible(entity_index: usize) -> bool {
     !INTRO2_CAMERA_ANCHORS.contains(&entity_index)
 }
 
-fn intro_actor_model_slot(entity_index: usize) -> usize {
-    match entity_index {
-        // The full-session trace records the type-115 infected plant born and
-        // retained on slot 2: model 332 `virusedsunflower`, not slot-0 model
-        // 331 `sunflwr`. This is initial state, independent of timeline age.
-        61 => 2,
-        _ => 0,
-    }
-}
-
-fn intro_actor_motion_position(entity_index: usize, base: [f32; 3], elapsed_secs: f32) -> [f32; 3] {
-    // Creature groups begin moving on the Section-2 command clusters that
-    // introduce them. Ground attackers advance in deterministic formation;
-    // flying attackers add the authored-looking altitude oscillation that
-    // their generic AI callback would otherwise supply. Default-operation
-    // camera cuts to the red turret actors (52..=54) do not activate motion:
-    // retail keeps their authored position and parked basis until combat
-    // destroys them.
-    let attack_start = match entity_index {
-        4 | 5 | 20 | 38 => Some(5.5),
-        21 | 46 => Some(6.5),
-        7 | 8 | 30 | 41 | 42 | 43 | 44 => Some(15.0),
-        // Entity 61 is the infected sunflower selected by the same command
-        // cluster. The full-session retail trace keeps its position, velocity,
-        // and rotation exactly authored throughout; operation 2 changes its
-        // activation flags, not its world transform.
-        // Type77 spawn 45 has capability 8 and no enable record; bounce or a
-        // synthetic flying group is not a substitute for that dormant gate.
-        0 | 6 | 10 | 25 => Some(22.0),
-        _ => None,
-    };
-    if let Some(start) = attack_start {
-        let t = (elapsed_secs - start).max(0.0);
-        let distance = (t * 1.7).min(18.0);
-        let angle = entity_index as f32 * 2.399_963_1;
-        let flying = matches!(entity_index, 0 | 44 | 46);
-        return [
-            base[0] + angle.sin() * distance,
-            base[1]
-                + if flying {
-                    2.5 + (t * 2.2 + entity_index as f32).sin() * 1.2
-                } else {
-                    0.0
-                },
-            base[2] + angle.cos() * distance,
-        ];
-    }
-
-    // Villagers scatter once the attack reaches the settlement at 22 s.
-    if matches!(
-        entity_index,
-        2 | 3 | 9 | 11 | 16 | 17 | 18 | 19 | 49 | 50 | 58 | 59 | 60
-    ) {
-        let t = (elapsed_secs - 22.0).clamp(0.0, 8.0);
-        let angle = entity_index as f32 * 1.618_034;
-        return [
-            base[0] + angle.sin() * t * 1.25,
-            base[1],
-            base[2] + angle.cos() * t * 1.25,
-        ];
-    }
-
-    base
-}
-
-/// Whether Intro2 should submit this actor from its committed runtime pose.
+/// Whether an Intro2 actor's native owner is published, so presentation
+/// writes the next mover's detail mode from its pose.
 ///
-/// Recovered component ownership survives task replacement. Presentation uses
-/// the same position, body basis, active model and selector bank as the live
-/// scheduler and camera; a scripted trajectory must not overwrite those writes.
+/// Recovered component ownership survives task replacement.
 pub fn intro2_uses_live_actor_pose(entity: &Entity) -> bool {
     match entity.entity_type {
         8 => crate::intro2_type8::intro2_type8_allocation_authenticates(entity),
@@ -425,8 +385,8 @@ pub fn intro2_uses_live_actor_pose(entity: &Entity) -> bool {
 }
 
 /// Intro2's twelve Type52 flags publish the shared class-0 timer. They are
-/// invisible camera/beacon anchors, so live pose is the grounded entity
-/// transform rather than `intro_actor_pose`.
+/// invisible camera/beacon anchors; their pose is the grounded entity
+/// transform.
 pub fn intro2_type52_class0_allocation_authenticates(entity: &Entity) -> bool {
     entity.active
         && entity.entity_type == 52
@@ -445,8 +405,7 @@ pub fn intro2_type67_hive_allocation_authenticates(entity: &Entity) -> bool {
 }
 
 /// Type77 spawn 45 is constructed and visible, but capability 8 never receives
-/// an operation-2 enable. Presentation must keep the committed authored pose
-/// rather than the old synthetic flying oscillator.
+/// an operation-2 enable, so it stays at its committed authored pose.
 pub fn intro2_type77_dormant_allocation_authenticates(entity: &Entity) -> bool {
     entity.active
         && entity.entity_type == 77
@@ -476,34 +435,6 @@ pub fn publish_intro2_actor_view_detail(
             &mut entity.collision.state_flags_at_0x08,
         );
     }
-}
-
-/// Remaining presentation fallback for actors without native task ownership.
-/// Native actors, including the hut/factory damage and crater lifecycle, use
-/// their committed entity model, position and body basis through
-/// [`intro2_uses_live_actor_pose`]. No clock selects a destroyed model here.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct IntroActorPose {
-    pub model_slot: usize,
-    pub position: [f32; 3],
-}
-
-pub fn intro_actor_pose(entity_index: usize, base: [f32; 3], elapsed_secs: f32) -> IntroActorPose {
-    IntroActorPose {
-        model_slot: intro_actor_model_slot(entity_index),
-        position: intro_actor_motion_position(entity_index, base, elapsed_secs),
-    }
-}
-
-/// Heading supplied by the corresponding Intro2 behavior approximation.
-pub fn intro_actor_heading(entity_index: usize) -> f32 {
-    if matches!(
-        entity_index,
-        0 | 4 | 5 | 6 | 7 | 8 | 10 | 19 | 20 | 21 | 25 | 30 | 38 | 41 | 42 | 43 | 44 | 46
-    ) {
-        return entity_index as f32 * 2.399_963_1;
-    }
-    0.0
 }
 
 /// Where `FUN_00452790` lays out an Intro2 narrative record.
@@ -651,6 +582,51 @@ pub const fn story_caption_cursor_visible(retail_tick: u32) -> bool {
 mod tests {
     use super::*;
 
+    /// Lab p139-rows and p139-cam: after a cheat skip the progress map's ED10
+    /// still follows the player's last rows, pitched at rest, so its focus
+    /// sits 7 units under the identity proxy's.
+    #[test]
+    fn the_map_camera_keeps_the_players_last_rows() {
+        let position_raw = [19708, -604, 13932];
+        let rows = ChaseBodyBasis::from_vectors([
+            [0x7FFE_0000, 0, 0],
+            [0, 0x7FF4_0000, 0x032F_0000],
+            [0, 0xFCD0_0000_u32 as i32, 0x7FF4_0000],
+        ]);
+        let mut gameplay = ChaseCameraState::default();
+        gameplay.update(
+            ChaseCameraTarget {
+                position_raw,
+                body_basis: rows,
+                active_camera: 0,
+                parameters: ChaseCameraParameters::default(),
+            },
+            None,
+            0,
+        );
+        let request = IntroCameraEyeUpdate {
+            elapsed_micros: 20_000,
+            active_camera: 0,
+            terrain: None,
+        };
+        let focus = |mut camera: IntroCameraController| {
+            camera.restart_eye(request);
+            camera.into_chase().springs_raw()[0]
+        };
+        assert_eq!(
+            focus(IntroCameraController::at_rest_on_player(
+                position_raw,
+                0,
+                gameplay.clone()
+            )),
+            [19708, -611, 14181]
+        );
+        assert_eq!(
+            focus(IntroCameraController::at_rest(position_raw, 0, gameplay)),
+            [19708, -604, 14181]
+        );
+    }
+
     #[test]
     fn caption_cursor_blinks_on_the_clock_alone() {
         // The faststart04 recording's first final-card frame, tick 4003,
@@ -734,15 +710,11 @@ mod tests {
     }
 
     #[test]
-    fn intro_actor_model_callback_exposes_wrapping_50_hz_clock_only_when_proven() {
-        for entity_type in [9, 13, 17, 26, 47] {
-            let vars = intro_actor_anim_vars(entity_type, 0x1_2345);
-            assert_eq!(vars.dynamic[0], 0x2345);
-            assert!(vars.dynamic[1..].iter().all(|value| *value == 0));
-            assert!(vars.registers.iter().all(|value| *value == 0));
-        }
-
-        assert_eq!(intro_actor_anim_vars(34, 0x1_2345).dynamic, [0; 64]);
+    fn intro_actor_model_callback_exposes_the_wrapping_50_hz_clock() {
+        let vars = intro_actor_anim_vars(0x1_2345);
+        assert_eq!(vars.dynamic[0], 0x2345);
+        assert!(vars.dynamic[1..].iter().all(|value| *value == 0));
+        assert!(vars.registers.iter().all(|value| *value == 0));
     }
 
     #[test]
@@ -834,91 +806,6 @@ mod tests {
         for anchor in INTRO2_CAMERA_ANCHORS {
             assert!(!intro_actor_visible(*anchor));
         }
-    }
-
-    #[test]
-    fn intro_red_turret_camera_subjects_keep_authored_pose() {
-        // Default-operation records only select these actors as camera
-        // subjects. Their later deaths are combat-driven and deliberately not
-        // encoded as deterministic Intro2 clock events.
-        let post_cut_samples = [
-            (52, [88.0, 0.125, -28.0], 54.0),
-            (53, [100.0, 0.75, -11.0], 52.0),
-            (54, [104.0, 1.125, -21.0], 57.0),
-        ];
-
-        for (entity_index, authored_position, elapsed_secs) in post_cut_samples {
-            let pose = intro_actor_pose(entity_index, authored_position, elapsed_secs);
-            assert_eq!(pose.position, authored_position);
-            assert_eq!(intro_actor_heading(entity_index), 0.0);
-        }
-    }
-
-    #[test]
-    fn intro_type77_spawn45_fallback_cannot_lift_or_translate() {
-        let base = [40.0, 1.0, -12.0];
-        for elapsed_secs in [0.0, 1.0, 5.5, 6.0, 22.0, INTRO2_DURATION_SECS] {
-            assert_eq!(
-                intro_actor_pose(45, base, elapsed_secs),
-                IntroActorPose {
-                    model_slot: 0,
-                    position: base
-                }
-            );
-            assert_eq!(intro_actor_heading(45), 0.0);
-        }
-        // Neighbors in the old synthetic flying group still have a clock path
-        // if they lack a native owner; spawn 45 must not share it.
-        assert_ne!(intro_actor_pose(21, base, 7.0).position, base);
-        assert_ne!(intro_actor_pose(46, base, 7.0).position, base);
-    }
-
-    #[test]
-    fn intro_fallback_cannot_destroy_structures_at_sampled_retail_times() {
-        for (spawn, base) in [(36, [-112.0, -1.0, -128.0]), (51, [82.0, -1.25, -23.0])] {
-            for elapsed in [
-                0.0,
-                308.0 / 50.0,
-                309.0 / 50.0,
-                3479.0 / 50.0,
-                70.0,
-                INTRO2_DURATION_SECS,
-            ] {
-                assert_eq!(
-                    intro_actor_pose(spawn, base, elapsed),
-                    IntroActorPose {
-                        model_slot: 0,
-                        position: base
-                    }
-                );
-            }
-        }
-        assert_eq!(
-            intro_actor_pose(35, [0.0; 3], INTRO2_DURATION_SECS).model_slot,
-            0
-        );
-        assert_eq!(intro_actor_pose(61, [0.0; 3], 0.0).model_slot, 2);
-        assert_eq!(
-            intro_actor_pose(61, [0.0; 3], INTRO2_DURATION_SECS).model_slot,
-            2
-        );
-    }
-
-    #[test]
-    fn infected_sunflower_keeps_its_captured_authored_world_pose() {
-        let base = [-64.0, 0.5, 11.0];
-        for elapsed_secs in [
-            0.12, 22.0799, 23.10025, 27.75982, 33.01986, 41.51992, 48.10006,
-        ] {
-            let pose = intro_actor_pose(61, base, elapsed_secs);
-            assert_eq!(pose.model_slot, 2);
-            assert_eq!(pose.position, base);
-        }
-        assert_eq!(intro_actor_heading(61), 0.0);
-
-        // The correction is specific to the stationary plant and must not
-        // erase the existing proxy motion of its neighboring attacker group.
-        assert_ne!(intro_actor_pose(25, base, 27.7598).position, base);
     }
 
     fn camera_request(

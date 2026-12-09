@@ -69,7 +69,7 @@ fn level_one_virus_bomb_follows_retails_flight_bounce_and_slide() {
     let context = TerrainCollisionContext::from_current_level_cache(&session.cache).unwrap();
     let mut fx = WorldFx::new();
     fx.frame_pacing.count_scale_q16 = 0x1_0000;
-    fx.last_retail_tick = Some(312);
+    fx.last_retail_tick = 312;
     let bomb = descriptor_test_particle(
         77,
         raw_position_to_world([19850, -596, 14422]),
@@ -102,6 +102,31 @@ fn level_one_virus_bomb_follows_retails_flight_bounce_and_slide() {
         panic!("{:?}", outcome.held_bomb_tails)
     };
     assert_eq!(world_position_to_raw(tail.position), [19850, -303, 16072]);
+}
+
+/// G44: `FUN_0043E300` indexes the 13-entry table 0x4CD788, so ground selectors
+/// 8-12 burst classes 59, 10, 71, 70 and 72 where the port's table of eight
+/// panicked.
+#[test]
+fn shell_landing_on_ground_selectors_8_to_12_bursts_the_retail_classes() {
+    for (selector, class) in [(8, 59), (9, 10), (10, 71), (11, 70), (12, 72)] {
+        let mut fx = WorldFx::new();
+        fx.frame_pacing.count_scale_q16 = 0x1_0000;
+        let shell = descriptor_test_particle(
+            77,
+            raw_position_to_world([100, -50, 100]),
+            [0, -282, 1762],
+            None,
+        );
+        let slot = fx.particles.allocate(shell).unwrap();
+        fx.apply_shell_surface_response(slot, selector, -60, ParticleBirthContext::DRY);
+        assert!(
+            fx.test_particles_in_virgin_birth_order()
+                .iter()
+                .any(|particle| particle.source_class == class),
+            "selector {selector}"
+        );
+    }
 }
 
 /// `FUN_00440A60` adds class 77's `+0x2A` (+50) to the launch's vertical

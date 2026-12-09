@@ -116,7 +116,11 @@ graphs are rejected at this boundary.
 ## Live tasks
 
 The scheduler owner ticks the Primary first, then Secondary, then Tertiary in
-retail slot order, stopping after any graph change:
+retail slot order. 0A800 reads each slot afresh, so when the Primary ends and
+AC60 reselects (or the owner suppresses the transition) the new graph's
+Secondary and Tertiary tick in that same visit: a Run Away reselection's newborn
+acquisition can hand off to fleeing at once (row 10, pass 4060). A Tertiary
+cue's expiry ends the pass; other graph changes stop the visit:
 
 - RunAway acquiring ticks the 500ms wander Primary (Neutral) and the
   TargetAcquisition Secondary through the shared 22CD0 first-eligible walk
@@ -184,7 +188,9 @@ plays the profile's cue74/35, then C3A0 installs the 1000ms class14 graph.
   Type123 and workers8/79/90/91/116. All return explicit `DeferredDestroy` so
   their callers retire scheduler/cursor custody; parent/Sub-J linkage survives
   until ordinary cleanup. The living `RetainedGraph` result keeps the actual
-  relation transfer receipt and ADB0's distinct2→1→replacement0 order.
+  relation transfer receipt and ADB0's distinct2→1→replacement0 order; its
+  None comes from 403230 through 405F80's 06070 suffix, one shared word and
+  the Sub-A direction/speed writes (row 10, pass 4423).
 - Attachment plans authenticate both allocation leases, all task IDs/private
   states, context, Sub-I, and the parent's capability/position before optional
   sound or callback writes. Pending/remote actors do not enter a fresh attach.

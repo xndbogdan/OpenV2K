@@ -220,6 +220,67 @@ fn dying_native_people_and_workers_attach_to_terminal_c470_without_rng_or_anothe
 }
 
 #[v2k_test_support::retail_test]
+fn living_native_people_and_workers_attach_through_403230_none_and_one_sub_a_word() {
+    for (level, kind) in [(24, 86), (16, 95), (49, 123), (25, 8)] {
+        let (mut manager, mut fx, id, parent) = fixture(level, kind);
+        let before = actor(&manager, id);
+        let old = before
+            .actor_tasks
+            .task_in_slot(ActorTaskSlot::Primary)
+            .unwrap();
+        let base = match manager
+            .type_runtime_metadata(kind)
+            .unwrap()
+            .sub_a_propulsion_descriptor
+        {
+            RetailRuntimeValue::Known(Some(descriptor)) => descriptor.target_speed_base_raw,
+            _ => panic!("people carry Sub-A"),
+        };
+        let mut expected_sub_a = before.sub_a_propulsion_runtime;
+        let RetailRuntimeValue::Known(Some(sub_a)) = &mut expected_sub_a else {
+            panic!();
+        };
+        // 403230 -> 405F80 -> 06070: direction 1, then the drawn speed.
+        let mut oracle = fx.fork_for_main_base_abort_transaction();
+        sub_a.set_direction_multiplier(1);
+        sub_a.apply_shared_initializer_target_speed_write(
+            crate::common_mover::shared_initializer_target_speed_raw(
+                base,
+                oracle.next_shared_retail_random_u16(),
+            ),
+        );
+        let plan = prepare(&manager, id, parent).unwrap();
+        relation_prefix(&mut manager, id, parent);
+        assert_eq!(
+            commit(&mut manager, id, plan, &mut fx),
+            NativeActorAttachOutcome::RetainedGraph
+        );
+        let after = actor(&manager, id);
+        assert_eq!(
+            after.sub_a_propulsion_runtime, expected_sub_a,
+            "type {kind}"
+        );
+        assert_eq!(after.actor_tasks.wrapper_flags(old), None);
+        let primary = after
+            .actor_tasks
+            .task_in_slot(ActorTaskSlot::Primary)
+            .unwrap();
+        assert_eq!(
+            after.actor_tasks.task_state(primary),
+            Some(&ActorTaskRuntime::None)
+        );
+        for slot in [ActorTaskSlot::Secondary, ActorTaskSlot::Tertiary] {
+            assert_eq!(after.actor_tasks.task_in_slot(slot), None);
+        }
+        assert_eq!(
+            fx.next_shared_retail_random_u16(),
+            oracle.next_shared_retail_random_u16(),
+            "type {kind}: one word"
+        );
+    }
+}
+
+#[v2k_test_support::retail_test]
 fn native_attach_420760_uses_parent_cues_for_living_and_dying_people() {
     for dying in [false, true] {
         let (mut manager, mut fx, id, _) = fixture(24, 86);

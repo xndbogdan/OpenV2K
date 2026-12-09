@@ -19,6 +19,61 @@ pub const CALLBACK_SCHEDULER_RANDOM_SPAN_US: u32 = 125_000;
 /// Normal `FUN_00412DA0` callback-enable bit at entity `+0x08`.
 pub const COMMON_SCHEDULER_CALLBACK_ENABLED_STATE_BIT: u32 = 0x0002_0000;
 
+/// `004DB09C` and `004DB0A0`: the frame's load shedding, which
+/// `FUN_00413500` takes from `FUN_0044FFA0`'s frame average. While the mask
+/// is set, a body out of view whose handle entry matches the team under it
+/// skips its visit.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LoadShed {
+    pub mask: u32,
+    pub team: u32,
+}
+
+impl LoadShed {
+    /// `FUN_0044FFA0`: the particle scale picks the mask (none at
+    /// 0xD144 and above, 7 from 0xA2C3, 3 above 25,000, else 1), and the
+    /// frame counter the team.
+    pub fn from_frame_average(count_scale_q16: u32, frame_counter: u32) -> Self {
+        let mask = match count_scale_q16 {
+            0xD144.. => 0,
+            0xA2C3.. => 7,
+            25_001.. => 3,
+            _ => 1,
+        };
+        Self {
+            mask,
+            team: frame_counter & mask,
+        }
+    }
+
+    fn sheds(self, handle: u32) -> bool {
+        self.mask != 0 && crate::body_slots::handle_entry(handle) & self.mask == self.team
+    }
+}
+
+impl EntityCollisionRuntimeState {
+    /// `FUN_00412DA0`'s first test: a shed body ends its visit at once,
+    /// with `+0x70` raised to 1 when it was zero, and nothing carried.
+    pub fn shed_visit(&mut self, handle: u32, shed: LoadShed) -> RetailRuntimeValue<bool> {
+        if !shed.sheds(handle) {
+            return RetailRuntimeValue::Known(false);
+        }
+        let RetailRuntimeValue::Known(view) = self
+            .state_flags_at_0x08
+            .masked(SCHEDULER_RANDOM_WAIT_DISABLED_STATE_BIT)
+        else {
+            return RetailRuntimeValue::Unresolved;
+        };
+        if view != 0 {
+            return RetailRuntimeValue::Known(false);
+        }
+        if self.subject_scan_gate_at_0x70 == RetailRuntimeValue::Known(0) {
+            self.subject_scan_gate_at_0x70 = RetailRuntimeValue::Known(1);
+        }
+        RetailRuntimeValue::Known(true)
+    }
+}
+
 /// Whether retail returns at the secondary gate or continues to callbacks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommonSchedulerPrefixFlow {
@@ -183,6 +238,22 @@ impl EntityCollisionRuntimeState {
     }
 }
 
+#[cfg(test)]
+impl EntityCollisionRuntimeState {
+    /// A constructor's zeroed `FUN_00412DA0` words, in full view: the prefix
+    /// draws nothing and hands each visit's time on.
+    pub(crate) fn zero_scheduler_words_in_view(&mut self) {
+        self.state_flags_at_0x08.overwrite(
+            SCHEDULER_RANDOM_WAIT_DISABLED_STATE_BIT,
+            SCHEDULER_RANDOM_WAIT_DISABLED_STATE_BIT,
+        );
+        self.recent_relation_elapsed_us_at_0x68 = RetailRuntimeValue::Known(0);
+        self.callback_scheduler_accumulator_us_at_0x6c = RetailRuntimeValue::Known(0);
+        self.subject_scan_gate_at_0x70 = RetailRuntimeValue::Known(0);
+        self.scheduler_unit_delta_flag_at_0xb6 = RetailRuntimeValue::Known(0);
+    }
+}
+
 /// Reproduce retail's low-16-bit random scaling without floating point.
 const fn scaled_random_us(random_sample: u32, span_us: u32) -> u32 {
     (((random_sample & 0xffff) as u64 * span_us as u64) >> 16) as u32
@@ -269,6 +340,72 @@ mod tests {
         state.scheduler_unit_delta_flag_at_0xb6 = RetailRuntimeValue::Known(0);
         state.animation_offset_at_0xb2 = RetailRuntimeValue::Known(77);
         state
+    }
+
+    /// The frame average starts cold (`FUN_0044FA30`'s history), so the
+    /// run's first four frames shed, as after any frame over 125 ms. Lab:
+    /// the first frames of New Game and of a world 14 load shed with masks
+    /// 1, 3, 3, 7 and teams 1, 2, 3, 4.
+    #[test]
+    fn the_cold_frame_average_sheds_four_frames_and_a_long_frame_five() {
+        let mut fx = crate::world_fx::WorldFx::new();
+        let mut sheds = |frames: &[u32]| {
+            frames
+                .iter()
+                .map(|&dt| {
+                    fx.advance_frame_pacing(dt);
+                    let shed = fx.load_shed();
+                    (shed.mask, shed.team)
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            sheds(&[20_000; 5]),
+            [(1, 1), (3, 2), (3, 3), (7, 4), (0, 0)]
+        );
+        assert_eq!(
+            sheds(&[20_000, 200_000, 20_000, 20_000, 20_000, 20_000, 20_000]),
+            [(0, 0), (1, 1), (1, 0), (3, 1), (3, 2), (7, 3), (0, 0)]
+        );
+    }
+
+    /// Lab, a world 14 load's first frame (mask 1, team 1): the odd entries
+    /// out of view end their visit, raising `+0x70` to 1; every other body's
+    /// visit runs on. Their next visits carried nothing.
+    #[test]
+    fn a_shed_visit_ends_out_of_view_bodies_of_the_frames_team() {
+        let shed = LoadShed { mask: 1, team: 1 };
+        for (handle, state, ends) in [
+            (0x04CF_0001, 0x0842_892D, true),  // Type 104 at 207
+            (0x04DF_0001, 0x0046_8805, true),  // Type 9 at 223
+            (0x04D0_0001, 0x0850_8805, false), // Type 61 at 208: even
+            (0x04D7_0001, 0x0750_8805, false), // Type 53 at 215: in view
+        ] {
+            let mut body = known_runtime_state();
+            body.state_flags_at_0x08 = RetailStateWord::exact(state);
+            assert_eq!(
+                body.shed_visit(handle, shed),
+                RetailRuntimeValue::Known(ends),
+                "{handle:08X}"
+            );
+            let m70 = RetailRuntimeValue::Known(u32::from(ends));
+            assert_eq!(body.subject_scan_gate_at_0x70, m70, "{handle:08X}");
+        }
+        // A gate already running keeps its time; no mask, no shed.
+        let mut body = known_runtime_state();
+        body.subject_scan_gate_at_0x70 = RetailRuntimeValue::Known(90_000);
+        assert_eq!(
+            body.shed_visit(0x04CF_0001, shed),
+            RetailRuntimeValue::Known(true)
+        );
+        assert_eq!(
+            body.subject_scan_gate_at_0x70,
+            RetailRuntimeValue::Known(90_000)
+        );
+        assert_eq!(
+            body.shed_visit(0x04CF_0001, LoadShed::default()),
+            RetailRuntimeValue::Known(false)
+        );
     }
 
     #[test]
@@ -508,5 +645,54 @@ mod tests {
             continuing.animation_offset_at_0xb2,
             RetailRuntimeValue::Known(77)
         );
+    }
+
+    /// Lab, world 14 save: Hive `04D40001`'s first visit after the load is
+    /// out of view, draws 0x461A and 0xC637 and waits; the next, once the
+    /// view is published, hands its task 40,000 µs.
+    #[test]
+    fn a_hives_first_visit_after_a_load_waits_and_the_next_carries_both_steps() {
+        let mut hive = known_runtime_state();
+        hive.state_flags_at_0x08 = RetailStateWord::exact(0x0846_E805);
+        let mut rng = 0xFE9B_A374;
+        let mut draws = Vec::new();
+        assert_eq!(
+            hive.advance_common_scheduler_prefix(20_000, &mut || {
+                let sample = crate::retail_rng::retail_random_u16(&mut rng);
+                draws.push(sample);
+                u32::from(sample)
+            }),
+            RetailRuntimeValue::Known(CommonSchedulerPrefixFlow::WaitingAtCallbackGate)
+        );
+        assert_eq!(draws, [0x461A, 0xC637]);
+        assert_eq!(
+            hive.subject_scan_gate_at_0x70,
+            RetailRuntimeValue::Known(20_000)
+        );
+        assert_eq!(
+            hive.callback_scheduler_accumulator_us_at_0x6c,
+            RetailRuntimeValue::Known(20_000)
+        );
+        assert_eq!(
+            hive.recent_relation_elapsed_us_at_0x68,
+            RetailRuntimeValue::Known(0)
+        );
+
+        hive.state_flags_at_0x08 = RetailStateWord::exact(0x0A46_E805);
+        assert_eq!(
+            hive.advance_common_scheduler_prefix(20_000, &mut || unreachable!()),
+            RetailRuntimeValue::Known(CommonSchedulerPrefixFlow::Continue {
+                callback_elapsed_us: 40_000
+            })
+        );
+        assert_eq!(
+            hive.recent_relation_elapsed_us_at_0x68,
+            RetailRuntimeValue::Known(40_000)
+        );
+        assert_eq!(
+            hive.callback_scheduler_accumulator_us_at_0x6c,
+            RetailRuntimeValue::Known(0)
+        );
+        assert_eq!(hive.subject_scan_gate_at_0x70, RetailRuntimeValue::Known(0));
     }
 }

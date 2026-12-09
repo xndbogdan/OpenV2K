@@ -103,12 +103,15 @@ Shared Type17 contact delivers its collision packet to the actor only after
 the static result returns; a filtered-zero fuel hit is not an unsupported-kind
 failure. This closes the world20 native spider's reached fuel-contact branch.
 
-Playing still queues its hive-death burst and radial until particle traversal
-finishes. That helper observes the committed traversal journal, but this does
-not establish retail's exact interleaving: a static write from a particle after
-the lethal hive hit can precede the deferred radial in the port. This existing
-queued hive boundary is separate from the synchronous static/F800 overlay and
-the mutable Intro2 host; shared Type17 hit callbacks do not scan static terrain.
+Playing runs a Hive's death burst and radial inside the hit that kills it
+(`FUN_00425790` -> `FUN_00425F60`), so its static writes, draws and damage fall
+before the next particle's, as in retail. A radial, a Playing pair contact or
+an attached particle that kills a Hive runs them the same way, before the next
+target or contact. A Hive killed in a cinematic world, as a capture
+destination or by the Main Base abort's Type61 radial still gets only the burst
+(an Intro2 particle kill not even that): those owners do not yet carry the
+static damage, task and player context the nested radial needs. Shared Type17
+hit callbacks do not scan static terrain.
 
 Accepted kind-0 hits enter the cell-keyed FIFO used by `FUN_004281A0`:
 
@@ -128,8 +131,10 @@ gain/rate `0x10000`.
 Enqueue (`FUN_00428720`) does not itself execute time-zero records. The main
 update enqueues direct collision hits before its scheduler pass, so they run
 their initial records in that frame and inherit its delta. Radial child hits
-are enqueued from inside the pass; its saved next pointer excludes them until
-the following update. A terminating parent remains in the active-cell list
+are appended from inside the pass. `4281B5` reads each node's successor as the
+node begins, so children appended while an earlier node runs are reached in
+the same pass with its delta; only the last node's children (its saved
+successor was null) wait for the following update. A terminating parent remains in the active-cell list
 while its opcode-12 radial scan runs, preventing its own blast from restarting
 the same cell. The following opcode 0 removes that parent before the next FIFO
 program's radial returns, so two parents terminating in one update retain their
@@ -262,7 +267,7 @@ action adapter therefore supplies the authored plane whenever terrain exists.
 At/equal below that word it allocates45 then46 even when the visible water pass
 is disabled; a focused signed-plane boundary regression preserves that rule.
 
-Both class-79 paths pass the zero `DAT_004DCA00` owner sentinel from
+Both class-79 paths pass the zero `0x004DCA00` owner sentinel from
 `FUN_004281A0`. `FUN_004407D0` and the ordinary `FUN_004410B0` branch retain
 that argument. At allocation, `FUN_00440A60` stores owner dword zero at particle
 `+0x14`; its failed `FUN_0043A580(0)` lookup writes source byte zero at `+0x1C`.
@@ -363,7 +368,7 @@ and Y is that cell's current signed height byte times 32. This differs from
 the FIFO's ordinary effect/radial origin: `281A0` already cached that origin
 before the same-deadline action sequence, so opcode 12 retains its pre-crater
 position. Keep the parent registered through the callback and subsequent radial;
-new crater-enqueued programs enter the next scheduler pass.
+new crater-enqueued programs follow the same successor rule.
 
 After the crater, `427760` also submits descriptor `+0x10 / 100` scatter
 attempts of particle type `+0x14` through `440950`, with known null owner and
@@ -406,7 +411,7 @@ build-specific, so retail's 90/62 rather than the demo's 92/64 remain
 authoritative for this port.
 
 Opcode 6 measures the wrapped-word distance from the static cell base to the
-current camera **focus spring** at retail `DAT_004DAF18`, not to the render eye.
+current camera **focus spring** at retail `0x004DAF18`, not to the render eye.
 Distance `<= 0x1400` invokes the full-frame setter, which unconditionally
 restarts cursor `+0x295` at one. The static FIFO runs before the later chase-
 camera update and therefore samples the focus already stored for that frame.

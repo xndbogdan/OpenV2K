@@ -77,7 +77,9 @@ an `FUN_004012E0` target record (null handle), and two speeds drawn as
 The result tag `9C00` reaches style `4C7D20`'s null `+04`, so the hunt never
 ends by itself. Record words `[10]`/`[11]` (a sound and its period) lie in
 the target record's untouched zeros: the shark never plays that sound.
-Style `4C7D20` holds `C690` at `+10`, `+20`, `+24` and `+28`.
+Style `4C7D20` holds `C690` at `+10`, `+20`, `+24` and `+28`. The late
+`11AD0` walk's terrain step runs that `+10` on a solid hit
+([terrain and water contact](FISH_RUNTIME.md#terrain-and-water-contact)).
 
 ### The bite
 
@@ -116,8 +118,6 @@ Main Base abort's `10C10` takes the same death in worlds 23 and 34.
 - Shark pairs with bodies other than the player stay outside the native pair
   lane, as every fish pair does: a fish touching the shark neither breaks an
   attack nor pushes it.
-- No fish reaches the `11AD0` terrain walk, so the shark's bare-terrain
-  `C690` (`+10`) never runs.
 
 ## Validation
 

@@ -178,7 +178,7 @@ half differs from every zero-extended entity word. Preserve this asymmetry.
 
 A match calls `443B30(controller, matched_handle)` at `00451D89` and consumes
 no allocation stamp. A miss zeros the spawn record, sets its requested type
-and the default allocation-handle argument `DAT_004DCA00`, then calls
+and the default allocation-handle argument `0x004DCA00`, then calls
 `438080` at `00451DD1`. Its authored position, velocity, Euler angles, and
 optional constructor parameters are zero; the arrival pose is not substituted
 for that constructor input. Normal native construction must run first.
@@ -254,7 +254,7 @@ New session setup uses `GameplayNotifications::reset_session`.
 
 Load callbacks use the existing clock. `451740..451750` marks the normal
 load's session `+0x274` reset flag and clears `+0x270`; the following `4FE20`
-visit consumes that flag and calls `428AD0` to reset `DAT_004FED60`. Keeping
+visit consumes that flag and calls `428AD0` to reset `0x004FED60`. Keeping
 restoration before the port's post-load clock reset preserves this order;
 rebasing a restoration hint for display would bypass the source slot clear.
 

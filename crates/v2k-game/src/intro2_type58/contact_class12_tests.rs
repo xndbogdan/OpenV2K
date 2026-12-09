@@ -44,9 +44,7 @@ fn place_overlap(f: &mut Fixture) -> StaticModelContact {
                         model_pool: &f.session.cache,
                         tick: 0,
                         active_model: model,
-                        active_model_to_world_basis: basis
-                            .orientation_world_from_model()
-                            .map(|row| row.map(f64::from)),
+                        active_model_basis: basis,
                         active_anim_vars: &entity.presentation_anim_vars(0),
                         position_raw: position,
                     })

@@ -5,6 +5,7 @@
 //! suffix retains the current task graph without replaying committed work.
 
 use super::{authenticate_metadata, intro2_type66_allocation_authenticates};
+use crate::native_model_frame::NativeModelFrame;
 use crate::{
     actor_task_dispatcher::ActorTaskRuntime,
     actor_task_owner::{ActorTaskId, ActorTaskSlot, ActorTaskVisit, ActorTaskWrapperFlags},
@@ -629,10 +630,10 @@ fn run_factory_callback(
                     FactoryProductionOwnerAction::Production { action, .. } => {
                         resume = super::production::apply_action(manager, frame, factory, action)?;
                     }
-                    // 456BD0 writes only the session's HUD countdown (+2C8/+2CC),
-                    // which nothing in the simulation reads; the port draws no
-                    // countdown, as on the Level-1 factory's path.
-                    FactoryProductionOwnerAction::PublishCountdownSeconds { .. } => {}
+                    FactoryProductionOwnerAction::PublishCountdownSeconds {
+                        remaining_seconds_raw,
+                        ..
+                    } => frame.notifications.publish_meltdown(remaining_seconds_raw),
                     _ => return Err(Block::UnsupportedProduction(phase)),
                 }
                 machine
@@ -680,13 +681,9 @@ fn dispatch_model_effect(
     let RetailRuntimeValue::Known(basis) = entity.physical_body_basis_q31() else {
         return Err(Block::Runtime("staged effect basis"));
     };
-    let orientation = basis.orientation_world_from_model();
     let points = model
         .staged_effect_points_raw(
-            v2k_formats::models::StagedEffectRequest {
-                model_to_output_basis: orientation.map(|row| row.map(f64::from)),
-                model_origin_raw: entity.position_raw().map(f64::from),
-            },
+            &NativeModelFrame::world(entity.position_raw(), basis),
             &entity.presentation_anim_vars(frame.retail_tick),
             frame.resources,
         )
@@ -695,14 +692,14 @@ fn dispatch_model_effect(
         if threshold >= 0x1_0000
             || i32::from(frame.world_fx.next_shared_retail_random_u16() & 0xff) < threshold
         {
-            lights.push(
-                frame.world_fx.emit_common_explosion_bundle_raw(
-                    point
-                        .center_raw
-                        .map(|component| (component.round() as i32) as i16),
-                    point.scatter_radius_raw,
+            lights.push(frame.world_fx.emit_common_explosion_bundle_raw(
+                point.center_raw,
+                point.scatter_radius_raw,
+                crate::world_fx::ParticleBirthContext::current_level(
+                    frame.resources,
+                    frame.retail_tick,
                 ),
-            );
+            ));
         }
     }
     Ok(())

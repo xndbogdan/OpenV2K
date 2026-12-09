@@ -49,6 +49,9 @@ enum Leg {
 pub struct CampaignMapKlaus {
     pub klaus: MenuShell,
     leg: Leg,
+    /// The save menu's entry narrowed the terrain scan (`FUN_004330D0`);
+    /// only the next world's load sets it again.
+    scan_narrowed: bool,
 }
 
 /// `FUN_004555A0` clamps its delta before the visit.
@@ -66,7 +69,13 @@ impl CampaignMapKlaus {
                 save: false,
                 closing: false,
             },
+            scan_narrowed: false,
         }
+    }
+
+    /// Whether the save menu's entry has narrowed the terrain scan.
+    pub fn scan_narrowed(&self) -> bool {
+        self.scan_narrowed
     }
 
     /// Whether the save menu's descriptor is current.
@@ -138,6 +147,7 @@ impl CampaignMapKlaus {
             continue_chosen: false,
             return_ms: 0,
         };
+        self.scan_narrowed = true;
         self.klaus.queue_klaus_command(4);
         self.klaus.set_klaus_model_argument(0);
         self.tick_save_menu(frame_micros, effects)

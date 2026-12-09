@@ -278,14 +278,30 @@ fn fullscreen_map_status_uses_each_tiers_authored_layout_and_strings() {
             (236, 10),
             10,
             15,
-            [[236, 10], [236, 20], [236, 35], [236, 45]],
+            [
+                [236, 10],
+                [236, 20],
+                [236, 35],
+                [236, 45],
+                [236, 60],
+                [236, 70],
+                [236, 80],
+            ],
         ),
         (
             1,
             (469, 20),
             20,
             30,
-            [[469, 20], [469, 40], [469, 70], [469, 90]],
+            [
+                [469, 20],
+                [469, 40],
+                [469, 70],
+                [469, 90],
+                [469, 120],
+                [469, 140],
+                [469, 160],
+            ],
         ),
     ] {
         let mut session = GameSession::init(&dir).expect("game session");
@@ -315,6 +331,9 @@ fn fullscreen_map_status_uses_each_tiers_authored_layout_and_strings() {
                 "1".to_owned(),
                 "Trophies".to_owned(),
                 "1".to_owned(),
+                "Building".to_owned(),
+                "new ship".to_owned(),
+                "20%".to_owned(),
             ]
         );
     }

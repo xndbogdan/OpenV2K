@@ -253,9 +253,8 @@ impl SplitAndExplodeHost for RollingBoulderSplitHost<'_, '_> {
             .and_then(|model| self.frame.resources.global_model(model))
             .ok_or(Self::Block::Metadata)?
             .radius;
-        self.frame
-            .world_fx
-            .emit_explode_with_ring_burst_raw(ExplodeWithRingBurstRequest {
+        self.frame.world_fx.emit_explode_with_ring_burst_raw(
+            ExplodeWithRingBurstRequest {
                 position_raw: e.position_raw(),
                 source_extent_raw: extent,
                 sea_level_raw: self
@@ -268,7 +267,12 @@ impl SplitAndExplodeHost for RollingBoulderSplitHost<'_, '_> {
                 scatter_count: SPLIT_BURST_COUNT,
                 scatter_classes: [SPLIT_BURST_CLASS; 2],
                 suppresses_impact_damage: flags & 0x8000_0000 != 0,
-            });
+            },
+            crate::world_fx::ParticleBirthContext::current_level(
+                self.frame.resources,
+                self.frame.retail_tick,
+            ),
+        );
         // The solo network path returns zero; 440950 delivers no radial.
         Ok(0)
     }

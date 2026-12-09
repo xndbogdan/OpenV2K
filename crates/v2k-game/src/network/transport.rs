@@ -50,7 +50,9 @@ pub const SEARCH_EXPIRY: Duration = Duration::from_secs(3);
 const JOIN_RETRY: Duration = Duration::from_millis(250);
 const JOIN_TIMEOUT: Duration = Duration::from_secs(5);
 const MAGIC: &[u8; 4] = b"V2KN";
-const VERSION: u8 = 1;
+// Raised once per release whose peers would compute differently, so a
+// mismatched peer does not see the session instead of desyncing.
+const VERSION: u8 = 2;
 const MAX_DATAGRAM: usize = 2048;
 const NAME_LIMIT: usize = 63;
 

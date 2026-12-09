@@ -19,6 +19,7 @@ fn class54_static_hit_runs_its_radial_between_sound_90_and_its_debris() {
             terrain_objects: Some(&objects),
             ground_response_selectors: [5; 8],
             water_response_selectors: [7; 8],
+            waves_enabled: true,
         };
         let pool = solid_sphere_pool(200);
         let mut parent = descriptor_test_particle(54, [4.0, 2.0, 5.0], [1000, 0, 0], Some(7));

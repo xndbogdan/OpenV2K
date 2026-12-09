@@ -20,6 +20,7 @@ pub fn write_infection(
     resources: &mut ResourceCache,
     world_fx: &mut WorldFx,
     write: InfectionCellWrite,
+    retail_tick: u32,
 ) -> Result<bool, &'static str> {
     let changed = resources
         .apply_level_infection_writes(&[write])
@@ -27,7 +28,7 @@ pub fn write_infection(
         != 0;
     if changed {
         radar_redraw(resources, world_fx, write)?;
-        static_object_effect(resources, world_fx, write)?;
+        static_object_effect(resources, world_fx, write, retail_tick)?;
     }
     Ok(changed)
 }
@@ -39,6 +40,7 @@ pub fn publish_particle_terrain_writes(
     resources: &mut ResourceCache,
     world_fx: &mut WorldFx,
     mutations: &[ParticleTerrainMutation],
+    retail_tick: u32,
 ) -> ParticleTerrainPublication {
     if resources.level_terrain().is_none() {
         return ParticleTerrainPublication::Deferred;
@@ -57,6 +59,7 @@ pub fn publish_particle_terrain_writes(
             resources,
             world_fx,
             InfectionCellWrite::at(position_raw, infected),
+            retail_tick,
         ) {
             Ok(true) => resources.mark_level_terrain_presentation_dirty(),
             Ok(false) => {}
@@ -95,6 +98,7 @@ fn static_object_effect(
     resources: &ResourceCache,
     world_fx: &mut WorldFx,
     write: InfectionCellWrite,
+    retail_tick: u32,
 ) -> Result<(), &'static str> {
     let Some(request) = static_object_effect_request(resources, write)? else {
         return Ok(());
@@ -103,6 +107,7 @@ fn static_object_effect(
         request.position_raw,
         request.particle_class,
         request.scale_raw,
+        crate::world_fx::ParticleBirthContext::current_level(resources, retail_tick),
     );
     Ok(())
 }

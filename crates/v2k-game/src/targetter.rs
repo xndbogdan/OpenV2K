@@ -324,6 +324,22 @@ impl TargetterRuntime {
         self.ring_spin_raw = self.ring_spin_raw.wrapping_add(elapsed_micros >> 5);
     }
 
+    /// `FUN_0044DB10`'s ring turn on the target's basis: yaw by minus the low
+    /// word, roll by bits 1..16, so the roll carries across the word's wrap.
+    pub fn ring_turn(&self) -> [[f32; 3]; 3] {
+        ring_turn(self.ring_spin_raw)
+    }
+
+    /// The ring's draw record basis: the target's consecutive Q31 rows turned
+    /// by `FUN_00457C30` with the spin, then `FUN_00457DD0` with half of it.
+    pub fn ring_basis_q31(&self, body: [[i32; 3]; 3]) -> [[i32; 3]; 3] {
+        use crate::intro2_gun_turret::task::math::rotate;
+        let [mut lateral, mut up, mut forward] = body;
+        rotate(&mut lateral, &mut forward, self.ring_spin_raw as i32);
+        rotate(&mut lateral, &mut up, (self.ring_spin_raw >> 1) as i32);
+        [lateral, up, forward]
+    }
+
     /// Build `FUN_0044DB10`'s draw requests. The word at `DAT_004D0148`
     /// guarding the entity ring is a constant 1 nothing writes; the Targetter
     /// setting (`+0x34`) instead gates the whole draw in `FUN_00453710`.
@@ -591,7 +607,14 @@ fn ray_point_at(ray: TargetterRay, parameter: i32) -> [i16; 3] {
         let parameter_squared = parameter.wrapping_mul(parameter);
         let drop =
             (i64::from(parameter_squared) * i64::from(TARGETTER_BALLISTIC_GRAVITY_RAW)) >> 31;
-        point[1] = point[1].wrapping_sub(drop as i16);
+        // 0x44D28A/0x44D572/0x44D716: the word height minus the 32-bit drop,
+        // stored as -0x7FFF when it falls below that, else truncated to a word.
+        let height = i32::from(point[1]).wrapping_sub(drop as i32);
+        point[1] = if height < -0x7FFF {
+            -0x7FFF
+        } else {
+            height as i16
+        };
     }
     point
 }
@@ -601,6 +624,62 @@ fn approximate_wrapping_distance_raw(first: [i16; 3], second: [i16; 3]) -> i32 {
         std::array::from_fn(|axis| i32::from(first[axis].wrapping_sub(second[axis])).abs());
     components.sort_unstable();
     components[2] + ((components[0] + components[1]) >> 1)
+}
+
+/// `FUN_0044DF00`: the terrain crosshair's draw record basis at `point_raw`
+/// from the owner's forward row. Up runs one cell forward over the ground,
+/// lateral one cell to its right, both through `FUN_00457960`; the third row
+/// is their cross product in plain 32-bit products (`IMUL`), so only the low
+/// words of the Q31 products survive, as retail keeps them.
+pub fn terrain_crosshair_basis_q31(
+    terrain: &TerrainGrid,
+    point_raw: [i16; 3],
+    owner_forward_q31: [i32; 3],
+) -> [[i32; 3]; 3] {
+    use crate::common_mover::target_correction::normalize_retail_q31;
+    let [mut a, _, mut b] = owner_forward_q31;
+    let mut larger = a.wrapping_abs() | b.wrapping_abs();
+    while larger > 0x6882 {
+        a >>= 1;
+        b >>= 1;
+        larger >>= 1;
+    }
+    let length = v2k_formats::fixed_math::retail_integer_sqrt(a * a + b * b) as i32 + 1;
+    let (a, b) = ((a << 8) / length, (b << 8) / length);
+    let height = |x: i16, z: i16| -> i32 {
+        terrain
+            .cell(usize::from((x as u16) >> 8), usize::from((z as u16) >> 8))
+            .map_or(0, |cell| i32::from(i16::from(cell.height as i8) << 5))
+    };
+    let [x, _, z] = point_raw;
+    let base = height(x, z);
+    let up = normalize_retail_q31([
+        a,
+        height(x.wrapping_add(a as i16), z.wrapping_add(b as i16)) - base,
+        b,
+    ]);
+    let lateral = normalize_retail_q31([
+        b,
+        height(x.wrapping_add(b as i16), z.wrapping_sub(a as i16)) - base,
+        a.wrapping_neg(),
+    ]);
+    let forward = [
+        lateral[2]
+            .wrapping_mul(up[1])
+            .wrapping_sub(lateral[1].wrapping_mul(up[2])),
+        lateral[0]
+            .wrapping_mul(up[2])
+            .wrapping_sub(up[0].wrapping_mul(lateral[2])),
+        up[0]
+            .wrapping_mul(lateral[1])
+            .wrapping_sub(lateral[0].wrapping_mul(up[1])),
+    ];
+    [lateral, up, forward]
+}
+
+fn ring_turn(spin_raw: u32) -> [[f32; 3]; 3] {
+    let angle = |raw: u32| f32::from(raw as u16) * std::f32::consts::TAU / 65_536.0;
+    v2k_render::orientation_from_ypr(-angle(spin_raw), 0.0, angle(spin_raw >> 1))
 }
 
 #[cfg(test)]
@@ -953,6 +1032,17 @@ mod tests {
     }
 
     #[test]
+    fn ballistic_height_floors_at_minus_0x7fff_instead_of_wrapping() {
+        let ray = TargetterRay {
+            origin_raw: [0; 3],
+            velocity_raw: [0; 3],
+            trajectory: TargetterTrajectory::Ballistic,
+        };
+        // Drop FixMul(0x180000, 8000^2) is far past a word: retail stores -0x7FFF.
+        assert_eq!(ray_point_at(ray, 8000)[1], -0x7FFF);
+    }
+
+    #[test]
     fn callback_scale_adds_32_then_shifts_and_caps() {
         assert_eq!(targetter_model_scale_raw(0), 0x1000);
         assert_eq!(targetter_model_scale_raw(100), 0x4200);
@@ -984,5 +1074,81 @@ mod tests {
         set_height(&mut terrain, 255, 0, -8);
         // x=0xffff interpolates 255/256 of the way from wrapped cell 255 to 0.
         assert_eq!(targetter_terrain_height_raw(&terrain, -1, 0), -1);
+    }
+
+    #[test]
+    fn ring_turns_against_the_clock_and_rolls_at_half_speed() {
+        use std::f32::consts::FRAC_PI_2;
+        let close = |a: [[f32; 3]; 3], b: [[f32; 3]; 3]| {
+            (0..9).all(|i| (a[i / 3][i % 3] - b[i / 3][i % 3]).abs() < 1e-3)
+        };
+        let quarter = v2k_render::orientation_from_ypr(-FRAC_PI_2, 0.0, FRAC_PI_2 / 2.0);
+        assert!(close(ring_turn(0x4000), quarter));
+        assert!(close(ring_turn(0xffff), ring_turn(0x1_0000)));
+    }
+
+    /// Consecutive Q31 local axes as the renderer's world-from-model rows.
+    fn rows_f32(basis: [[i32; 3]; 3]) -> [[f32; 3]; 3] {
+        std::array::from_fn(|row| {
+            std::array::from_fn(|column| (f64::from(basis[column][row]) / 2_147_483_648.0) as f32)
+        })
+    }
+
+    #[test]
+    fn ring_record_basis_turns_the_target_rows_as_the_float_turn_does() {
+        const ONE: [[i32; 3]; 3] = [[i32::MAX, 0, 0], [0, i32::MAX, 0], [0, 0, i32::MAX]];
+        for spin in [0_u32, 0x1234, 0x4000, 0xffff, 0x1_8765] {
+            let mut runtime = TargetterRuntime::new(1);
+            runtime.advance_ring_spin(spin << 5);
+            let integer = rows_f32(runtime.ring_basis_q31(ONE));
+            let float = runtime.ring_turn();
+            assert!(
+                (0..9).all(|i| (integer[i / 3][i % 3] - float[i / 3][i % 3]).abs() < 1e-3),
+                "spin {spin:#x}: {integer:?} != {float:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn terrain_crosshair_basis_samples_forward_and_right_cells_and_keeps_low_product_words() {
+        use crate::common_mover::target_correction::normalize_retail_q31;
+        let mut terrain = TerrainGrid {
+            header: [0; 5],
+            cells: vec![
+                TerrainCell {
+                    height: 0,
+                    attribute: 0,
+                    terrain_type: 0,
+                };
+                GRID_SIZE * GRID_SIZE
+            ],
+        };
+        // Facing +Z, the forward words reduce to (0, 255): one cell ahead is
+        // (0, 1), one to the right (1, 0).
+        terrain.cells[1].height = 4;
+        terrain.cells[GRID_SIZE].height = (-2_i8) as u8;
+        let [lateral, up, forward] =
+            terrain_crosshair_basis_q31(&terrain, [0x80, 0, 0x80], [0, 0, i32::MAX]);
+        assert_eq!(up, normalize_retail_q31([0, 4 << 5, 255]));
+        assert_eq!(lateral, normalize_retail_q31([255, -2 << 5, 0]));
+        // 44E045..44E07C: 32-bit IMUL keeps the low words, not a Q31 cross.
+        assert_eq!(
+            forward,
+            [
+                lateral[2]
+                    .wrapping_mul(up[1])
+                    .wrapping_sub(lateral[1].wrapping_mul(up[2])),
+                lateral[0]
+                    .wrapping_mul(up[2])
+                    .wrapping_sub(up[0].wrapping_mul(lateral[2])),
+                up[0]
+                    .wrapping_mul(lateral[1])
+                    .wrapping_sub(lateral[0].wrapping_mul(up[1])),
+            ]
+        );
+        assert_ne!(
+            forward[1], 0,
+            "the low words are not the unit cross product"
+        );
     }
 }

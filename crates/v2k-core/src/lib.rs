@@ -55,13 +55,18 @@ pub mod render_scan {
     /// colour.
     pub fn terrain_row_lead_raw(camera_forward_y: f32) -> i32 {
         let camera_forward_y = camera_forward_y.clamp(-1.0, 1.0);
-        let component_q31 = if camera_forward_y <= -1.0 {
+        terrain_row_lead_raw_q31(if camera_forward_y <= -1.0 {
             i32::MIN
         } else if camera_forward_y >= 1.0 {
             i32::MAX
         } else {
             (f64::from(camera_forward_y) * 2_147_483_648.0).round() as i32
-        };
+        })
+    }
+
+    /// The same lead from the view matrix's own word (`view[0xC]`), which a
+    /// float camera cannot always reproduce to the unit.
+    pub fn terrain_row_lead_raw_q31(component_q31: i32) -> i32 {
         let shifted = component_q31.wrapping_add(0x5800_0000);
         if shifted < 0 {
             (((i64::from(shifted) * 0x1c00) >> 31) as i32).wrapping_add(DEFAULT_LEAD_RAW)
@@ -94,6 +99,13 @@ pub mod render_scan {
             assert_eq!(terrain_row_lead_raw(0.5), -0x14c0);
             assert_eq!(terrain_row_lead_raw(0.75), -0xdc0);
             assert_eq!(terrain_row_lead_raw(1.0), -0x6c1);
+        }
+
+        #[test]
+        fn the_matrix_word_gives_the_lead_to_the_unit() {
+            // Lab row10-d6-tscan, pass 21953: view[0xC] 8D729D2E with the eye
+            // at z 2256 starts FUN_0042F530's rows at 5 (2256 - 975 = 0x501).
+            assert_eq!(terrain_row_lead_raw_q31(0x8d72_9d2e_u32 as i32), -975);
         }
     }
 }

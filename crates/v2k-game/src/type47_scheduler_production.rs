@@ -55,6 +55,7 @@ use crate::chase_target::{
     ChaseTargetCallbackResult, ChaseTargetLifetimeStatus, ChaseTargetProximityControl,
     ChaseTargetTaggedSingleton, ChaseTargetTargetRuntimeState, ChaseTargetTaskState,
 };
+use crate::search_attack_live;
 
 use crate::common_mover::target_prelude::CommonMoverTrackedTargetSnapshot;
 use crate::common_mover::type9_attitude::Type9BodyBasis;
@@ -89,7 +90,6 @@ use crate::ordinary_type47_live::{
     FRESH_LEVEL1_ORDINARY_TYPE47_SPAWN_INDICES,
 };
 use crate::ordinary_type9_wander_owner::OrdinaryType9WanderCallbackStage;
-use crate::sub_h_external_frame::commit_sub_h_geometry;
 use crate::type47_c690::{
     plan_type47_scheduler_c690, Type47C690Reselection, Type47C690ReselectionBlock, Type47C690Slot,
     Type47ImpactC690Outcome, Type47SchedulerC690Request, TYPE47_C690_SUPPRESS_STATE_BIT,
@@ -1051,7 +1051,7 @@ fn tick_type47_class6_wander(
     entity: &mut Entity,
     metadata: Option<&EntityTypeRuntimeMetadata>,
     terrain: Option<&TerrainGrid>,
-    model_records: Option<&[[i16; 4]]>,
+    _model_records: Option<&[[i16; 4]]>,
     elapsed_micros: u32,
     next_random: &mut impl FnMut() -> u32,
 ) -> Result<Type47WanderVisit, OrdinaryType47SchedulerProductionBlock> {
@@ -1118,14 +1118,7 @@ fn tick_type47_class6_wander(
     );
     let result = match mover {
         Ok(outcome) => {
-            commit_type47_chase_pose(
-                entity,
-                metadata,
-                terrain,
-                model_records,
-                outcome,
-                elapsed_micros,
-            );
+            commit_type47_chase_pose(entity, outcome, elapsed_micros);
             match outcome.result {
                 crate::chase_target::ChaseTargetCommonMoverReturn::NonZero => {
                     Type47WanderVisitResult::Continue
@@ -1166,7 +1159,7 @@ fn tick_type47_pursuing_chase(
     world_fx: &mut WorldFx,
     entity_id: u32,
     terrain: Option<&TerrainGrid>,
-    model_records: Option<&[[i16; 4]]>,
+    _model_records: Option<&[[i16; 4]]>,
     elapsed_micros: u32,
     next_shared_random: &mut impl FnMut(&mut WorldFx) -> u32,
 ) -> Result<
@@ -1201,6 +1194,10 @@ fn tick_type47_pursuing_chase(
         }
     };
 
+    let target_position_raw = manager
+        .iter_all()
+        .find(|entity| entity.id == target_id)
+        .map(|entity| entity.position_raw());
     let Some(entity) = manager.ordinary_type47_entity_mut(entity_id) else {
         return Err(OrdinaryType47SchedulerProductionDrop::EntityUnavailable);
     };
@@ -1258,16 +1255,48 @@ fn tick_type47_pursuing_chase(
             applied_mover = Some(outcome);
             Ok(result)
         },
-        |_, _| {
-            unreachable!("Type-47 Chase does not invent post-mover positions without FUN_00401430")
-        },
+        |_, _| unreachable!("the Sub-H controller runs after the mover borrow"),
     );
-    if entity
+    // A gunner has Sub-H: 03490's proximity writes Sub-A after the mover.
+    if let (Ok(ChaseTargetCallbackResult::Continue { .. }), Some(metadata), Some(target)) =
+        (&evaluated, metadata.as_ref(), target_position_raw)
+    {
+        // The mover's Sub-A is committed below; the controller writes after it.
+        let sub_a = match applied_mover.as_mut() {
+            Some(outcome)
+                if matches!(outcome.sub_a_runtime, RetailRuntimeValue::Known(Some(_))) =>
+            {
+                &mut outcome.sub_a_runtime
+            }
+            _ => &mut entity.sub_a_propulsion_runtime,
+        };
+        if crate::chase_target::live_primary::apply_sub_h_proximity_controller(
+            &mut stage,
+            metadata,
+            sub_a,
+            owner_position_raw,
+            target,
+        )
+        .is_err()
+        {
+            return Ok(Err(
+                OrdinaryType47SchedulerProductionBlock::ChaseVisitUnavailable,
+            ));
+        }
+    }
+    let survived = entity
         .actor_tasks
         .wrapper_flags(visit.task_id)
         .is_some_and(|flags| flags.in_callback)
-    {
-        let _ = entity.actor_tasks.finish_exact_visit(visit);
+        && entity.actor_tasks.finish_exact_visit(visit);
+    // 03490 writes its private record in place: the mover's target and the
+    // controller's direction.
+    if evaluated.is_ok() && survived {
+        if let Some(ActorTaskRuntime::ChaseTarget(surviving)) =
+            entity.actor_tasks.task_state_mut(visit.task_id)
+        {
+            stage.commit(surviving);
+        }
     }
     let result = match evaluated {
         Ok(ChaseTargetCallbackResult::Tagged(singleton)) => {
@@ -1286,14 +1315,7 @@ fn tick_type47_pursuing_chase(
         Type47ChaseVisitResult::Continue | Type47ChaseVisitResult::Tagged(_)
     ) {
         if let Some(outcome) = applied_mover {
-            commit_type47_chase_pose(
-                entity,
-                metadata.as_ref(),
-                terrain,
-                model_records,
-                outcome,
-                elapsed_micros,
-            );
+            commit_type47_chase_pose(entity, outcome, elapsed_micros);
         }
     }
     Ok(Ok(Type47ChaseVisit { prefix, result }))
@@ -1500,7 +1522,12 @@ fn tick_type47_guard_acquisition_after_primary(
                 let Some(metadata) = metadata.as_ref() else {
                     return 1;
                 };
-                match apply_type47_guard_pursuing_handoff(entity, metadata, handoff.candidate.id) {
+                match apply_type47_guard_pursuing_handoff(
+                    entity,
+                    metadata,
+                    handoff.candidate.id,
+                    &mut || next_shared_random(world_fx) as u16,
+                ) {
                     Ok(()) => 0,
                     Err(_) => 1,
                 }
@@ -1535,6 +1562,7 @@ pub(crate) fn apply_type47_guard_pursuing_handoff(
     entity: &mut Entity,
     metadata: &EntityTypeRuntimeMetadata,
     target_id: u32,
+    next_random: &mut impl FnMut() -> u16,
 ) -> Result<(), OrdinaryType47SchedulerProductionBlock> {
     let RetailRuntimeValue::Known(Some(current)) = entity.current_behavior_context else {
         return Err(OrdinaryType47SchedulerProductionBlock::PursuingHandoffUnavailable);
@@ -1555,6 +1583,19 @@ pub(crate) fn apply_type47_guard_pursuing_handoff(
         entity.sub_a_propulsion_runtime,
         RetailRuntimeValue::Known(Some(_))
     ) {
+        return Err(OrdinaryType47SchedulerProductionBlock::PursuingHandoffUnavailable);
+    }
+    // 06070's arms below: no Sub-G or Sub-F on a gunner, Sub-H present.
+    let topology = match metadata.common_mover_topology {
+        RetailRuntimeValue::Known(topology) if !topology.sub_g && !topology.sub_f => topology,
+        _ => return Err(OrdinaryType47SchedulerProductionBlock::PursuingHandoffUnavailable),
+    };
+    if topology.sub_h
+        && !matches!(
+            entity.sub_h_external_frame_runtime,
+            RetailRuntimeValue::Known(Some(_))
+        )
+    {
         return Err(OrdinaryType47SchedulerProductionBlock::PursuingHandoffUnavailable);
     }
     let pursuing_style = *audited_behavior_style(
@@ -1608,19 +1649,25 @@ pub(crate) fn apply_type47_guard_pursuing_handoff(
     .ok_or(OrdinaryType47SchedulerProductionBlock::PursuingHandoffUnavailable)?;
     entity.current_behavior_context = RetailRuntimeValue::Known(Some(pursuing));
 
+    // ADE0's 02220 and 03360 each reach 06070 through 06030: Sub-H on and
+    // one Sub-A draw, before 03360's own Sub-A speed.
+    search_attack_live::apply_06070_component_arms(entity, metadata, topology, None, next_random);
+    let aim_task = aim.apply_suffix(|_, suffix| {
+        debug_assert!(!suffix.enables_sub_f());
+    });
+    entity
+        .actor_tasks
+        .replace_prepared(ActorTaskSlot::Tertiary, aim_task);
+    entity.actor_tasks.clear_slot(ActorTaskSlot::Secondary);
+    search_attack_live::apply_06070_component_arms(entity, metadata, topology, None, next_random);
     let Entity {
         actor_tasks,
         sub_a_propulsion_runtime,
         ..
     } = entity;
     let RetailRuntimeValue::Known(Some(sub_a)) = sub_a_propulsion_runtime else {
-        return Err(OrdinaryType47SchedulerProductionBlock::PursuingHandoffUnavailable);
+        unreachable!("checked Sub-A above");
     };
-    let aim_task = aim.apply_suffix(|_, suffix| {
-        debug_assert!(!suffix.enables_sub_f());
-    });
-    actor_tasks.replace_prepared(ActorTaskSlot::Tertiary, aim_task);
-    actor_tasks.clear_slot(ActorTaskSlot::Secondary);
     let chase_task = chase.apply_suffix(|_, suffix| {
         debug_assert!(!suffix.enables_sub_f());
         if let Some(speed) = suffix.sub_a_target_speed_raw() {
@@ -1658,9 +1705,6 @@ fn type47_chase_body_basis(
 
 fn commit_type47_chase_pose(
     entity: &mut Entity,
-    metadata: Option<&EntityTypeRuntimeMetadata>,
-    terrain: Option<&TerrainGrid>,
-    model_records: Option<&[[i16; 4]]>,
     outcome: Type47ChaseMoverOutcome,
     elapsed_micros: u32,
 ) {
@@ -1702,37 +1746,6 @@ fn commit_type47_chase_pose(
             ),
         );
     }
-    // FUN_0041D360 writes PRIMARY_CACHE_VALID / TERRAIN_OFFSET_VALID on the
-    // live 0x3C-byte record. Those bits alias COPY_TARGET / WAIT_FOR_DEPS
-    // in FUN_0041D0A0, so a rest-pose constructor (flags 0) can start a
-    // stride. Presentation still copies the record; this commit is the
-    // writer's live input.
-    let Some(model_records) = model_records else {
-        return;
-    };
-    let Some(metadata) = metadata else {
-        return;
-    };
-    let RetailRuntimeValue::Known(Some(descriptor)) = &metadata.sub_h_external_frame_descriptor
-    else {
-        return;
-    };
-    let axes = match entity.physical_body_basis_q31() {
-        RetailRuntimeValue::Known(basis) => Some([basis.lateral, basis.up, basis.forward]),
-        RetailRuntimeValue::Unresolved => None,
-    };
-    let origin_raw = entity.position_raw();
-    let RetailRuntimeValue::Known(Some(runtime)) = &mut entity.sub_h_external_frame_runtime else {
-        return;
-    };
-    let _ = commit_sub_h_geometry(
-        runtime,
-        descriptor,
-        model_records,
-        origin_raw,
-        axes,
-        |x, z| terrain.map_or(0, |grid| grid.bilinear_height_raw(x, z)),
-    );
 }
 
 fn apply_type47_chase_mover(
@@ -2039,7 +2052,8 @@ mod tests {
         owner: OrdinaryType47SchedulerOwner,
         random: u32,
     ) -> OrdinaryType47SchedulerOwnerTick {
-        tick_with_randoms(manager, owner, &[1, random])
+        // A handoff's 02220 and 03360 each reach 06070's Sub-A draw.
+        tick_with_randoms(manager, owner, &[1, random, 0, 0])
     }
 
     fn tick_with_randoms(
@@ -2059,6 +2073,35 @@ mod tests {
             19_500,
             &mut |_: &mut WorldFx| words.next().expect("scripted Type-47 RNG word"),
         )
+    }
+
+    #[test]
+    fn an_undrawn_type47_walker_keeps_its_sub_h_flags_clear() {
+        // G20: only the draw's model walk (0x41D360) sets the leg flags; a
+        // sim visit without a draw leaves them 0 so 0x41D0A0 starts no stride.
+        let (mut manager, publication) = publish_guard_with_in_range_player(12);
+        let owner = OrdinaryType47SchedulerOwner::adopt(&manager, publication).unwrap();
+        let records = vec![[0_i16, 4, 8, 12]; 64];
+        let mut world_fx = WorldFx::new();
+        let terrain = flat_terrain(0);
+        let mut words = [1_u32, 0].into_iter();
+        tick_ordinary_type47_scheduler_owner(
+            &mut manager,
+            owner,
+            &mut world_fx,
+            Some(&terrain),
+            Some(&records),
+            19_500,
+            &mut |_: &mut WorldFx| words.next().unwrap_or(0),
+        );
+        let entity = manager
+            .iter_all()
+            .find(|entity| entity.id == ENTITY_ID)
+            .unwrap();
+        let RetailRuntimeValue::Known(Some(runtime)) = &entity.sub_h_external_frame_runtime else {
+            panic!("the guard carries its Sub-H runtime")
+        };
+        assert!(runtime.records().iter().all(|record| record.flags_raw == 0));
     }
 
     #[test]

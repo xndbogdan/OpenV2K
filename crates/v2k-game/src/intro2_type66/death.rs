@@ -204,6 +204,7 @@ pub(crate) fn finish_intro2_type66_progressive_death(
                 world_fx,
                 world.static_damage,
                 request,
+                world.retail_tick,
             )
         },
         run_global_death_broadcast,

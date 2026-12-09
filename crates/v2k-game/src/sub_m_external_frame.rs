@@ -249,6 +249,15 @@ impl<'a> SubMPresentation<'a> {
         .map(|point| point.position_raw);
     }
 
+    /// What a type-14 slot naming selector zero receives: the marker's world
+    /// words (`FUN_004199B0`), each brought beside the viewport origin
+    /// (`FUN_0040D350`). `None` without a native frame or a plain marker.
+    pub(crate) fn selector_zero_world_point_raw(&self) -> Option<[i32; 3]> {
+        let (_, viewport) = self.native_context()?;
+        let marker = self.marker_native_world?;
+        Some(viewport.actor_world_image(marker.map(|word| word as i16)))
+    }
+
     pub(crate) fn publish_native(&mut self, marker_world_raw: [i32; 3]) -> [f32; 3] {
         let marker_draw_world = std::array::from_fn(|axis| {
             self.root_draw_origin[axis]
@@ -338,6 +347,7 @@ mod tests {
             "the same owned frame admits a plain marker"
         );
         assert_eq!(presentation.native_issue, None);
+        assert_eq!(presentation.selector_zero_world_point_raw(), Some([0; 3]));
 
         let body = presentation.native_frame.as_ref().unwrap();
         assert!(
@@ -350,6 +360,7 @@ mod tests {
             presentation.marker_native_world, None,
             "a pre-stream marker must not consume the attachment snapshot"
         );
+        assert_eq!(presentation.selector_zero_world_point_raw(), None);
         presentation.record_native_boundary(None);
         assert_eq!(
             presentation.native_boundaries(),

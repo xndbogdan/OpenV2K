@@ -15,6 +15,7 @@ pub(crate) mod birth;
 mod profile;
 pub(crate) use profile::{validate_four_choice_metadata, NativeFourChoiceProfile};
 pub(crate) mod cargo;
+pub mod contact;
 pub mod impact;
 #[cfg(test)]
 mod profile_tests;

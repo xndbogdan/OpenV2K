@@ -296,13 +296,14 @@ impl NativeGroundResources<'_> {
         &mut self,
         write: crate::infection_evolution::InfectionCellWrite,
         world_fx: &mut crate::world_fx::WorldFx,
+        retail_tick: u32,
     ) -> Result<(), NativeGroundActorBlock> {
         let Self::Mutable(resources) = self else {
             return Err(NativeGroundActorBlock::Runtime(
                 "live class4 terrain writer",
             ));
         };
-        crate::infection_listeners::write_infection(resources, world_fx, write)
+        crate::infection_listeners::write_infection(resources, world_fx, write, retail_tick)
             .map_err(NativeGroundActorBlock::Runtime)?;
         Ok(())
     }

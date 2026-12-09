@@ -5,8 +5,8 @@ exit, last frame and notable log lines.
 
 .DESCRIPTION
 Each level (default 13..50: the campaign worlds, Intro1 and Intro2) starts
-from its own arrival (`--start {"level": N}`), hidden at 640x480 with a
-20 ms fixed step, for -Frames frames (3000 is a game minute). Output goes to
+from its own arrival (`--start {"level": N}`), hidden at -Width x -Height
+(640x480) with a 20 ms fixed step, for -Frames frames (3000 is a game minute). Output goes to
 .tmp/level-sweep/<Tag>/: outNN.txt, eventsNN.jsonl, endNN.png and
 summary.json, rewritten after each level. The executable is copied there
 first, so cargo can rebuild during a sweep. -Baseline prints, per level,
@@ -27,6 +27,8 @@ param(
     [string]$Renderer = 'opengl',
     # Levels and ranges, such as '13..50' or '13,20,49..50'.
     [string]$Levels = '13..50',
+    [int]$Width = 640,
+    [int]$Height = 480,
     [string]$Baseline,
     [switch]$DiffOnly
 )
@@ -38,7 +40,7 @@ $levelList = @($Levels -split ',' | ForEach-Object {
 $root = Split-Path -Parent $PSScriptRoot
 $sweeps = Join-Path $root '.tmp/level-sweep'
 $out = Join-Path $sweeps $Tag
-$notable = '(?i)panic|error|blocked|fail|unsupported|not ported|crash|missing|stopped|unowned'
+$notable = '(?i)panic|error|blocked|fail|unsupported|not ported|crash|missing|stopped|unowned|overflow|dropped|not queued'
 # Numbers that differ between runs without meaning anything.
 $noise = '\b\d{3,}\b'
 
@@ -64,7 +66,7 @@ if (-not $DiffOnly) {
             -RedirectStandardError (Join-Path $out "err$name.txt") -ArgumentList @(
             '--data-dir', "`"$data`"", '--settings', "`"$(Join-Path $out 'settings')`"",
             '--start', "`"$state`"", '--hidden', '--renderer', $Renderer,
-            '--width', '640', '--height', '480', '--fixed-step-micros', '20000',
+            '--width', "$Width", '--height', "$Height", '--fixed-step-micros', '20000',
             '--frames', $Frames, '--snapshot', "`"$(Join-Path $out "end$name.png")`"",
             '--event-log', "`"$(Join-Path $out "events$name.jsonl")`"")
         $log = Join-Path $out "log$name.txt"

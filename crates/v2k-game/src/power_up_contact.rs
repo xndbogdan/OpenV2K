@@ -9,10 +9,10 @@
 //! deferred destruction required by `FUN_00411AD0` / `FUN_00425AF0`.
 
 use v2k_formats::models::{CollisionModelPool, ModelCollisionError};
-use v2k_render::orientation_from_ypr;
 
 use crate::entity::EntityManager;
 use crate::entity_collision_state::RetailRuntimeValue;
+use crate::native_model_frame::NativeModelFrame;
 use crate::player::{PlayerCraft, FUEL_FULL_RAW, FUEL_PICKUP_ACCEPT_BELOW_RAW};
 use crate::player_hull::PlayerHull;
 use crate::weapon_inventory::{
@@ -78,6 +78,9 @@ pub struct PlayerCampaignProgress {
     control_slot_state_bits: [u32; RETAIL_CONTROL_SLOT_COUNT],
     extra_lives: u8,
     trophy_count: u8,
+    /// Controller `+0x2B4`/`+0x2B8`: the slots of the last chosen route, for
+    /// the map's blinking link. Not saved.
+    last_route: Option<[usize; 2]>,
 }
 
 impl PlayerCampaignProgress {
@@ -96,6 +99,7 @@ impl PlayerCampaignProgress {
             control_slot_state_bits,
             extra_lives,
             trophy_count,
+            last_route: None,
         }
     }
 
@@ -105,7 +109,20 @@ impl PlayerCampaignProgress {
             control_slot_state_bits: [0; RETAIL_CONTROL_SLOT_COUNT],
             extra_lives: 0,
             trophy_count: 0,
+            last_route: None,
         }
+    }
+
+    /// `FUN_00453EE0` on a chosen route: remember the world left and the
+    /// destination, then select the destination (`FUN_0042E960`).
+    pub fn travel_to_control_slot(&mut self, slot: Option<usize>) {
+        let from = self.current_control_slot;
+        self.set_current_control_slot(slot);
+        self.last_route = from.zip(self.current_control_slot).map(|(a, b)| [a, b]);
+    }
+
+    pub const fn last_route(&self) -> Option<[usize; 2]> {
+        self.last_route
     }
 
     /// Select the current loaded world's retail control-state slot.
@@ -121,6 +138,17 @@ impl PlayerCampaignProgress {
 
     pub const fn extra_lives(&self) -> u8 {
         self.extra_lives
+    }
+
+    /// `FUN_00450980`'s `+0x158 = max(lives - 1, 0)` (rec +0x120 is the lives
+    /// byte `FUN_0044FFA0` tests at 0x44FFA0's respawn arm). Returns whether a
+    /// spare craft was spent: with none, the game returns to the frontend.
+    pub fn spend_extra_life(&mut self) -> bool {
+        if self.extra_lives == 0 {
+            return false;
+        }
+        self.extra_lives -= 1;
+        true
     }
 
     pub const fn trophy_count(&self) -> u8 {
@@ -208,6 +236,18 @@ impl PlayerCampaignProgress {
         self.current_control_slot
             .map(|slot| self.control_slot_state_bits[slot])
             .ok_or(CampaignControlSlotError::ControlSlotUnresolved)
+    }
+
+    /// `FUN_004561A0` once the entry snapshot's words are back: the world
+    /// is visited again (`FUN_0042EEE0(world, 1)`, bit 4) and no longer
+    /// finished (`FUN_0042EE70(world, 0)`, bit 0), so it loads as a first
+    /// visit; bit 1 (the hidden trophy) stays.
+    pub fn begin_replay_of_current_world(&mut self) {
+        if let Some(slot) = self.current_control_slot {
+            let state = &mut self.control_slot_state_bits[slot];
+            *state |= RETAIL_CONTROL_WORLD_VISITED_BIT;
+            *state &= !RETAIL_CONTROL_WORLD_SAVED_BIT;
+        }
     }
 
     pub(crate) fn mark_current_world_saved(&mut self) -> Result<bool, CampaignControlSlotError> {
@@ -564,13 +604,45 @@ impl EntityManager {
     /// Run the bounded player/type-61 pass at the caller's recovered pair-
     /// contact ordering point. Accepted allocations remain present until the
     /// next [`EntityManager::update`] or explicit deferred cleanup.
+    /// The pickups among `power_ups`, as one subject's pair walk visits them.
     pub fn resolve_player_power_up_contacts<P: CollisionModelPool + ?Sized>(
         &mut self,
         model_pool: &P,
         retail_tick: u32,
         recipient: PlayerPowerUpRecipient<'_>,
+        power_ups: &[u32],
     ) -> Result<PlayerPowerUpContactPass, PlayerPowerUpContactError> {
-        resolve_player_power_up_contacts(self, model_pool, retail_tick, recipient)
+        resolve_power_up_contacts_among(self, model_pool, retail_tick, recipient, Some(power_ups))
+    }
+
+    /// The Power-Ups whose pair with the craft `subject`'s `FUN_00411AD0`
+    /// visits, as that walk takes the bodies after its subject: every one
+    /// after the craft at the craft's place, a Power-Up before it at its own.
+    /// While `possessing` there are none to take: `445A90` fails `443AF0` for
+    /// the parked craft, and the general walk has their pairs.
+    pub fn power_up_pairs_visited_by(&self, subject: u32, possessing: bool) -> Vec<u32> {
+        let Some(craft) = self
+            .player()
+            .map(|player| player.id)
+            .filter(|_| !possessing)
+        else {
+            return Vec::new();
+        };
+        let order: Vec<u32> = self.retail_live_order_ids().collect();
+        let place = |id| order.iter().position(|&body| body == id);
+        let power_up = |id| {
+            self.iter_all()
+                .any(|entity| entity.id == id && entity.entity_type == POWER_UP_ENTITY_TYPE)
+        };
+        match (place(subject), place(craft)) {
+            (Some(at), Some(craft_at)) if at == craft_at => order[at + 1..]
+                .iter()
+                .copied()
+                .filter(|&id| power_up(id))
+                .collect(),
+            (Some(at), Some(craft_at)) if at < craft_at && power_up(subject) => vec![subject],
+            _ => Vec::new(),
+        }
     }
 }
 
@@ -586,6 +658,16 @@ pub fn resolve_player_power_up_contacts<P: CollisionModelPool + ?Sized>(
     model_pool: &P,
     retail_tick: u32,
     recipient: PlayerPowerUpRecipient<'_>,
+) -> Result<PlayerPowerUpContactPass, PlayerPowerUpContactError> {
+    resolve_power_up_contacts_among(entities, model_pool, retail_tick, recipient, None)
+}
+
+fn resolve_power_up_contacts_among<P: CollisionModelPool + ?Sized>(
+    entities: &mut EntityManager,
+    model_pool: &P,
+    retail_tick: u32,
+    recipient: PlayerPowerUpRecipient<'_>,
+    among: Option<&[u32]>,
 ) -> Result<PlayerPowerUpContactPass, PlayerPowerUpContactError> {
     let PlayerPowerUpRecipient {
         craft: player_craft,
@@ -616,13 +698,14 @@ pub fn resolve_player_power_up_contacts<P: CollisionModelPool + ?Sized>(
         },
     )?;
     let player_position_raw = player.position_raw();
-    let player_to_world = player_craft.model_orientation(player.heading);
+    let player_frame = NativeModelFrame::contact(player_craft.body_basis(player));
     let player_anim_vars = player_craft.anim_vars();
 
     let candidates = entities
         .iter_all()
         .filter(|candidate| {
             candidate.entity_type == POWER_UP_ENTITY_TYPE
+                && among.is_none_or(|ids| ids.contains(&candidate.id))
                 && candidate.active
                 && candidate.attached_to.is_none()
                 && !entities.is_power_up_destroy_pending(candidate.id)
@@ -631,7 +714,7 @@ pub fn resolve_player_power_up_contacts<P: CollisionModelPool + ?Sized>(
             (
                 candidate.id,
                 candidate.position_raw(),
-                candidate.heading,
+                candidate.stored_or_angle_basis(),
                 candidate.model_index.or(candidate.model_slots[0]),
                 candidate.power_up_payload_packed,
                 candidate.presentation_anim_vars(retail_tick),
@@ -657,8 +740,7 @@ pub fn resolve_player_power_up_contacts<P: CollisionModelPool + ?Sized>(
     let mut pass = PlayerPowerUpContactPass::default();
     let mut staged_hold = entities.controller_hold_admission();
 
-    for (entity_id, position_raw, heading, model_id, packed_payload, target_anim_vars) in candidates
-    {
+    for (entity_id, position_raw, basis, model_id, packed_payload, target_anim_vars) in candidates {
         let model_id =
             model_id.ok_or(PlayerPowerUpContactError::PowerUpActiveModelMissing { entity_id })?;
         let target_model = model_pool.collision_model(model_id).ok_or(
@@ -668,19 +750,15 @@ pub fn resolve_player_power_up_contacts<P: CollisionModelPool + ?Sized>(
             },
         )?;
 
-        let target_to_world = orientation_from_ypr(std::f32::consts::FRAC_PI_2 - heading, 0.0, 0.0);
-        let world_to_target = transpose_f64(target_to_world);
         let world_delta_raw = std::array::from_fn(|axis| {
             f64::from(player_position_raw[axis].wrapping_sub(position_raw[axis]))
         });
-        let player_origin_in_target = transform_vector(world_to_target, world_delta_raw);
-        let player_to_target = multiply_basis(world_to_target, player_to_world);
-
         let hit = player_model
-            .collide_model_raw_oriented(
+            .collide_model_raw_world(
                 target_model,
-                player_origin_in_target,
-                player_to_target,
+                world_delta_raw,
+                &player_frame,
+                &NativeModelFrame::contact(basis),
                 &player_anim_vars,
                 &target_anim_vars,
                 model_pool,
@@ -1048,28 +1126,21 @@ fn acquire_non_spawning_power_up(
     Ok(acquisition)
 }
 
-fn transpose_f64(matrix: [[f32; 3]; 3]) -> [[f64; 3]; 3] {
-    std::array::from_fn(|row| std::array::from_fn(|column| f64::from(matrix[column][row])))
-}
-
-fn transform_vector(matrix: [[f64; 3]; 3], vector: [f64; 3]) -> [f64; 3] {
-    std::array::from_fn(|row| {
-        matrix[row][0] * vector[0] + matrix[row][1] * vector[1] + matrix[row][2] * vector[2]
-    })
-}
-
-fn multiply_basis(left: [[f64; 3]; 3], right: [[f32; 3]; 3]) -> [[f64; 3]; 3] {
-    std::array::from_fn(|row| {
-        std::array::from_fn(|column| {
-            (0..3)
-                .map(|axis| left[row][axis] * f64::from(right[axis][column]))
-                .sum()
-        })
-    })
-}
-
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn replaying_a_finished_world_clears_only_its_finished_bit() {
+        // lab_confirmations6.md §1: 0x0D -> 0x0C; other worlds untouched.
+        let mut words = [0u32; RETAIL_CONTROL_SLOT_COUNT];
+        words[2] = 0x0f;
+        words[3] = 0x01;
+        let mut progress = PlayerCampaignProgress::from_native_snapshot(2, words, 0, 0);
+        progress.begin_replay_of_current_world();
+        assert_eq!(progress.control_slot_bits(2), Some(0x0e));
+        assert_eq!(progress.control_slot_bits(3), Some(0x01));
+        assert_eq!(progress.control_slot_world_saved(2), Some(false));
+    }
+
     use super::*;
 
     use crate::entity_collision_state::EntityTypeRuntimeMetadata;
@@ -1513,17 +1584,6 @@ mod tests {
             .all(|id| entities.iter_all().any(|entity| entity.id == *id)));
     }
 
-    #[test]
-    fn oriented_basis_conversion_uses_target_inverse() {
-        let target_to_world = orientation_from_ypr(std::f32::consts::FRAC_PI_2, 0.0, 0.0);
-        let world_to_target = transpose_f64(target_to_world);
-        let in_target = transform_vector(world_to_target, [100.0, -20.0, 30.0]);
-
-        assert!((in_target[0] + 30.0).abs() < 1.0e-5);
-        assert!((in_target[1] + 20.0).abs() < 1.0e-5);
-        assert!((in_target[2] - 100.0).abs() < 1.0e-5);
-    }
-
     #[v2k_test_support::retail_test]
     fn authored_trophy_is_contact_consumed_without_becoming_cargo() {
         use crate::entity::{BeamCommand, BeamOutcome};
@@ -1740,6 +1800,58 @@ mod tests {
                     ..
                 })
             ));
+        }
+    }
+
+    /// 11AD0 walks the bodies after its subject: the craft leading the list
+    /// visits every Power-Up's pair, a respawned craft at the tail none, and
+    /// each Power-Up before it visits its own.
+    #[v2k_test_support::retail_test]
+    fn each_power_up_pair_is_visited_from_its_earlier_body() {
+        let (session, mut entities, _) =
+            crate::native_type122::construction_tests::native_fixture_with_player(13);
+        let power_ups = |entities: &EntityManager| {
+            entities
+                .retail_live_order_ids()
+                .filter(|&id| {
+                    entities
+                        .iter_all()
+                        .any(|e| e.id == id && e.entity_type == POWER_UP_ENTITY_TYPE)
+                })
+                .collect::<Vec<_>>()
+        };
+        let all = power_ups(&entities);
+        assert!(all.len() > 1, "world 13 places Power-Ups");
+        let craft = entities.player().unwrap().id;
+        assert_eq!(entities.power_up_pairs_visited_by(craft, false), all);
+        assert!(all
+            .iter()
+            .all(|&id| entities.power_up_pairs_visited_by(id, false).is_empty()));
+        // A possession takes no Power-Up.
+        assert!(entities.power_up_pairs_visited_by(craft, true).is_empty());
+
+        let (position_raw, heading_raw) = {
+            let player = entities.player().unwrap();
+            (player.position_raw(), player.heading_raw())
+        };
+        entities.remove_player_and_attached_entities();
+        entities.place_or_spawn_player_at_campaign_arrival(
+            session
+                .cache
+                .global_entity_type(46)
+                .map(EntityTypeRuntimeMetadata::from_section12)
+                .as_ref(),
+            position_raw,
+            heading_raw,
+            session.cache.terrain(),
+            None,
+        );
+        let craft = entities.player().unwrap().id;
+        assert_eq!(entities.retail_live_order_ids().last(), Some(craft));
+        assert!(entities.power_up_pairs_visited_by(craft, false).is_empty());
+        for &id in &all {
+            assert_eq!(entities.power_up_pairs_visited_by(id, false), [id]);
+            assert!(entities.power_up_pairs_visited_by(id, true).is_empty());
         }
     }
 }

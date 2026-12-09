@@ -439,7 +439,6 @@ fn run_frame(
         )
         .map_err(|error| match error {
             TrashFurnitureError::Graph => Block::Graph,
-            TrashFurnitureError::UnresolvedTargetY => Block::Runtime("first furniture target Y"),
             TrashFurnitureError::Mover(error) => error,
         })?
         .requests_reselection()

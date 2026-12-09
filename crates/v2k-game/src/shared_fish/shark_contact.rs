@@ -129,6 +129,7 @@ pub(crate) fn resolve_shark_pair_hook(
             ratio_denominator: BITE_RATIO_DENOMINATOR,
         },
         crate::entity::PlayerCheckedDamageFrame {
+            tasks: frame.actor_tasks,
             hull: player.hull,
             resources: frame.resources,
             world_fx: frame.world_fx,
@@ -149,9 +150,16 @@ pub(crate) fn resolve_shark_pair_hook(
         .sea_level_raw();
     if touched[1] < sea {
         for _ in 0..bite_particle_count(global_elapsed) {
-            frame
-                .world_fx
-                .emit_shark_bite_particle_raw(touched, body.velocity_raw, id, state != 0);
+            frame.world_fx.emit_shark_bite_particle_raw(
+                touched,
+                body.velocity_raw,
+                id,
+                state != 0,
+                crate::world_fx::ParticleBirthContext::current_level(
+                    frame.resources,
+                    frame.retail_tick,
+                ),
+            );
         }
     }
     Ok(NativeDescriptorContactOutcome::Applied { rng_draws: 0 })

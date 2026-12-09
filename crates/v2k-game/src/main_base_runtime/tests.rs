@@ -309,9 +309,14 @@ fn ordinary_main_base_particle_hits_keep_fixed_pose_and_publish_real_death_task(
             source_owner_id: Some(35),
         }),
     };
-    let MainBaseImpactOutcome::Applied(nonlethal) =
-        apply_main_base_particle_hit(&mut manager, &mut fx, &mut scheduler, impact(2000), 251)
-    else {
+    let MainBaseImpactOutcome::Applied(nonlethal) = apply_main_base_particle_hit(
+        &mut manager,
+        &mut fx,
+        &mut scheduler,
+        &mut Default::default(),
+        impact(2000),
+        251,
+    ) else {
         panic!("native nonlethal hit")
     };
     assert_eq!(nonlethal.filtered_damage_raw, 1800);
@@ -342,8 +347,14 @@ fn ordinary_main_base_particle_hits_keep_fixed_pose_and_publish_real_death_task(
         38,
         "null hooks/fixed impulse use no RNG"
     );
-    let result =
-        apply_main_base_particle_hit(&mut manager, &mut fx, &mut scheduler, impact(100_000), 252);
+    let result = apply_main_base_particle_hit(
+        &mut manager,
+        &mut fx,
+        &mut scheduler,
+        &mut Default::default(),
+        impact(100_000),
+        252,
+    );
     let MainBaseImpactOutcome::Applied(lethal) = result else {
         panic!("{result:?}")
     };

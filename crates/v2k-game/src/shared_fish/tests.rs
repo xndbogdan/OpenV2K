@@ -67,7 +67,13 @@ fn native_fish_preserve_instance_identity_and_publish_all_authored_families() {
             let runtime = entity.shared_fish_runtime.as_ref().unwrap();
             let spawn = &session.cache.level_desc().unwrap().entities[runtime.spawn_index.unwrap()];
             assert_eq!(entity.position_raw(), spawn.position_raw());
-            assert_eq!(runtime.immutable_anchor_raw, spawn.position_raw());
+            assert_eq!(
+                [
+                    runtime.immutable_anchor_raw[0],
+                    runtime.immutable_anchor_raw[2]
+                ],
+                [spawn.position_raw()[0], spawn.position_raw()[2]]
+            );
             assert_eq!(
                 entity.rotation_heading_pitch_roll_raw(),
                 spawn.rotation.map(|w| w as i16)
@@ -86,6 +92,44 @@ fn native_fish_preserve_instance_identity_and_publish_all_authored_families() {
             ));
             assert!(entity.actor_task_state(ActorTaskSlot::Primary).is_some());
         }
+    }
+}
+
+#[v2k_test_support::retail_test]
+fn native_fish_wander_anchor_is_terrain_plus_sub_f_clearance() {
+    // Retail +90, authored +96 Y and Sub-F +34 of logical world 24's Type62
+    // fish at their first visit (labs row10-fish-anchor/-clearance).
+    let retail = [
+        ([20992, -574, -19968], 0, 66),
+        ([20736, -484, -20736], 0, 60),
+        ([15872, -94, -27648], 0, 66),
+        ([15616, -67, -28672], 0, 61),
+        ([15104, -66, -28160], 0, 62),
+        ([-24064, 58, 31488], 768, 58),
+        ([-22784, 85, -32512], 1024, 53),
+        ([25856, -4, -13312], 768, 60),
+        ([27648, 3, -13312], 768, 67),
+        ([27648, 51, -12032], 768, 51),
+        ([28672, 133, -12544], 768, 69),
+    ];
+    let (session, manager, _fx) = fixture(36);
+    let terrain = session.cache.terrain().unwrap();
+    for (anchor, y, clearance) in retail {
+        let [x, anchor_y, z] = anchor;
+        assert_eq!(terrain.bilinear_height_raw(x, z) + clearance, anchor_y);
+        let fish = manager
+            .iter_all()
+            .find(|e| e.entity_type == 62 && e.position_raw() == [x, y, z])
+            .unwrap_or_else(|| panic!("Type62 at {anchor:?}"));
+        let runtime = fish.shared_fish_runtime.as_ref().unwrap();
+        assert_eq!(
+            runtime.immutable_anchor_raw,
+            [
+                x,
+                terrain.bilinear_height_raw(x, z) + runtime.sub_f.clearance_raw as i16,
+                z
+            ]
+        );
     }
 }
 

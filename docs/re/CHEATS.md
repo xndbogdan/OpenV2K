@@ -102,7 +102,7 @@ with its fly transition and no sound.
 
 ## Skip to World
 
-The selector's value is the process-global `DAT_004D04E0`, 1 at startup and
+The selector's value is the process-global `0x004D04E0`, 1 at startup and
 kept across pause menus and sessions. Left and Right step it between 1 and
 the row's argument 36, passing over the arenas 13, 15, 16, 17, 29 and 32,
 with menu sound 1, or sound 0 at a limit. The row draws string 138 with the
@@ -116,14 +116,60 @@ writes the world to `+34` (over any route that frame chose) and raises
 event 2, which opens the campaign map as a route does. Space there loads
 the world.
 
-No route record stages an arrival (`42E270`), so the player keeps its
-position, velocity, heading, pitch, roll and health, and no exit or
-pair-link bit is written. A retail lab run from Level 1 shows it: the
-pause holds tick 791, tick 792 runs, the map holds the world, and Level 2's
-first visit has tick 792's position `(19708, -604, 13935)`, attitude
-`0x4000/251/-12`, velocity `(2, 10, -129)` and health 40000. The port
-reproduces the shape: one tick after the menu closes, then the map, then
-the destination with the source's last pose.
+No route record stages an arrival (`42E270`), so the player keeps the
+controller's copy, and no exit or pair-link bit is written. That copy is
+`FUN_00443260`'s, which `FUN_004292B0` makes at the start of each drawn
+frame's HUD (`FUN_004539D0`), the pause's frames and the selector's Return
+pass included. From the controller's body it takes `FUN_00443440`'s
+position, velocity, heading, pitch, roll and `+30` health, then the body's
+`+50` shield, the weapon pairs of `+2A8` with the selection, the hold's
+identities (`+19C`) and the owned objects of `+220` (`+1C0`);
+`FUN_00443560` rebuilds the destination from them. The `+199` slot count is
+the controller's own byte, not a copy. The frame of the menu exit raises
+event 2, which installs the closing leg at once, and draws the leg's list,
+the world without the HUD, so its tick changes the old body but not the
+copy (the infection motion advances on that pass in the lab). The map's
+exit and its save menu rows (`FUN_004556A0`, `FUN_004510C0`,
+`FUN_00450EF0`) also call `443260`, and the copy still comes through.
+An ordinary route does the same. In `g124-route-hit` Level 1's craft takes
+the route to world 2 at pass 1300 (its static-contact stamp written into
+the controller): the copy runs through that pass, the leg (passes 1301 to
+1354) makes none, and the map's exit finds the old body gone. A hit
+mid-leg (shield 4096, health 10000, a mini radar into the hold) reaches
+neither the copy nor world 2's player, which arrives with the route's
+health 40000, the copy's shield 12288 and an empty hold. The port's leg
+and map make no copy either; it arrives with the same values.
+
+Retail lab runs from Level 1 to world 31 show it. The pause holds tick 791
+at `(19708, -604, 13935)`, attitude `0x4000/251/-12`, velocity
+`(2, 10, -129)`; tick 792 (pass 1679) moves the body to Z 13932, velocity
+`(2, 11, -128)`, attitude `261/2`, while the controller keeps the first
+pose through the map. World 31's player record (pass 1792) and its first
+visit (pass 1811) have that first pose. In `g124-carry3` the pause leaves
+health 20000, shield 4096 and a weight in the hold; before the skip's tick
+the live craft is set to health 10000 and shield 12288 and given Larger
+Cargo Capacity and a mini radar. World 31 has 20000, 4096 and the weight
+alone, in five slots, and the same through S on the map and Continue.
+`g124-carry4` grants an Autobot (owned, `+220`) and `g124-carry5` two
+weapons on that tick: world 31 has neither, only weapon 1 with its 888
+rounds.
+
+The port copies at the end of each tick but the skip's, and again at the
+selector's Return for the pause's grants; both checkpoints build from the
+copy with the live slot count. Its world-31 player matches retail's in
+those runs, the save route included (before, it arrived with the skip
+tick's live values), and on every tick through pass 1898 of the plain one.
+With a possessed body the copy is that body's: its health and shield, its
+own hold (Sub-J), and the selection from its own runtime weapon state
+(component `+2C`, allocated for a type with Sub-E) when it has one. That
+state's `+14` index is written only on the craft's paths (the weapon keys,
+`FUN_00444FA0`'s reselection while no body waits at `+6C`, the rebuild),
+so it is 0. A body without one keeps the last copy's selection, the
+craft's. In `g124-poss17c` and `g124-poss47c` the craft holds a weight and
+has selection 1 when it takes over a Level 1 Type 17 (no `+2C`) or Type
+47: the copy drops the weight at once in both, the Type 47 gives selection
+0, and world 31 arrives with health 5000 or 3000, an empty hold, and
+selection 1 or 0. The port does the same.
 
 ## In-play keys
 
@@ -145,7 +191,10 @@ and F12 (debug panel) give way to these while cheat 2 is on in play.
 A native save keeps the word whole at state `+1B0` (session `+1C4`). New
 Game (`FUN_0044F650`) clears it; loading a save restores it, then
 `FUN_0044F830` passes each of the six bits back through `FUN_00450FC0`, so
-every cheat on plays its sound again. The retail settings (the 15
+every cheat on plays its sound again. Every death's `FUN_00450980` does the
+same when the wreck is gone, the last craft's included (the lab's world-22
+respawn with all six on draws six pitch words before the new body's), and a
+network game switches every cheat off there. The retail settings (the 15
 registry words) hold no cheat. A world change keeps the word, as does the
 Queen's closing scene.
 

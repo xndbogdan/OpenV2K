@@ -333,7 +333,6 @@ pub fn publish_constructor_sound_follow_position(entity: &mut Entity) {
     }
     entity.collision.constructor_sound_follow_position_raw =
         RetailRuntimeValue::Known(entity.position_raw());
-    entity.collision.constructor_sound_follow_published = true;
 }
 
 fn admitted_sources(entities: &EntityManager) -> Vec<EntityPositionalAudioSource> {

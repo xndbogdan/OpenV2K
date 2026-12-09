@@ -74,7 +74,7 @@ model 27, three levels down (24 -> 25 -> 26 -> 27, twice). They are selector
 so slot 16 is outside that node, but `FUN_00424FA0` still reads it.
 
 `FUN_00464E60` stores each node's data back to back in the 0x4000-byte
-scratch stack at `DAT_004F7428` (`FUN_0046D4B0`): the 20-byte slot cache, then
+scratch stack at `0x004F7428` (`FUN_0046D4B0`): the 20-byte slot cache, then
 the face-normal cache, then a saved stack word. So slot 16 is the start of the
 node's face-normal cache:
 
@@ -85,10 +85,26 @@ node's face-normal cache:
 
 With the valid bit set, those words are the point. With it clear, the vertex
 handler runs on "record 8", which is the first word of model 27's normal pool.
-The transform pass (`FUN_00413BE0`) evaluates no normals, so the valid byte
-is left over from earlier draws in the same stack. The port does not model
-that scratch stack, so an undrawn Type107's queued shots stay held with
-`TransformPass(Pass(Emitter(UnownedSourceSlot(16))))`.
+That handler then marks slots 16 and 17 valid (0x80), so the byte reads 0x80
+after every call.
+
+Normal 2 is the barrel axis. When the turret is drawn, `FUN_0046D3F0` lights it
+before the gun vertex resolves. Its shade is one of 16 light-ramp words picked
+by `(light . normal >> 19) & 15`, and the valid byte is that word's low byte.
+On world 31 the ramp runs `0x07000000, 0x0A121212, ... 0x1F808080`, then eight
+dark words. Its brightest word has bit 7 set. A drawn turret whose barrel
+points within about 29 degrees of the light therefore takes the bogus cached
+point; any other aim takes record 8.
+
+The transform pass (`FUN_00413BE0`, handler table `004D44E0`) lights no
+normals. There the valid byte is whatever last used that scratch byte: the
+previous frame's draw, or an earlier undrawn Type107's own call in the same
+pass. Every Type107 puts model 27 at the same stack depth, so that byte is
+always `004F8464`. The port does not model that scratch stack and always takes
+the bit-clear branch, drawn or not: the muzzle is record 8, model 27's first
+lighting normal `(0, 0x7FFF, 0)` used as a plain point, about 128 world units
+out along the gun. All 1,239 lab reads of `FUN_00424FA0` on world 31 found the
+bit clear.
 
 `FUN_0044E770` sends methods 13, 15 and 18 through `FUN_004410B0`: method 18's
 class2 and method 13's class56 bolts (class82 below the sea), and method 15's
@@ -105,6 +121,27 @@ a clearance (100) below where it was born.
 A primary hit on class29 calls nothing (`+28` is null); an infected or cured
 hit's `+20` reselects. The late static walk finds null hooks in class29 and in
 the finished class49 style `4C71E0`.
+
+## Cargo
+
+Capability `0x1000` makes both rows collectible. Search's styles `4C7A50`
+and `4C7A98` hold `FUN_0040CE70` at `+08`, so `FUN_00416700` ends in
+`FUN_0040CD70`'s no-cue arm (`0x1000` set, `0xC00` clear): clear `0x8000`,
+then `FUN_0040C6B0` switches to class7 variant2 (`4C7AE0`), keeping the
+context's target and choice list. Its `+34` 0x80 applies as written and
+`+38` 0x2 reversed; `FUN_0040ADB0` clears Tertiary then Secondary and
+installs the None task through the shared constructor suffix: one shared
+word, Sub-A only. Class29's `+08` is null: a turret is carried as it is.
+
+`FUN_00412DA0` still runs a carried body after its relation prelude. In
+`4C7AE0` the effective policy is `(0x8039 | 0x80) & !2`: the None task does
+nothing and the body runs the uncarried physics without `FUN_0040DF70`.
+
+Release (`FUN_00409030`, then `FUN_00416750` with `+C0` 0x8039) calls
+`4C7AE0`'s `FUN_0040CE90` (set `0x8000`; no Sub-I) or class29's
+`FUN_0040D1C0` (the terrain basis and `0x28`), then the weighted reselect
+over the type default choices. The port's owner is
+[`cargo`](../../crates/v2k-game/src/native_type38/cargo.rs).
 
 ## Death
 
@@ -125,3 +162,18 @@ Type107 stops and drops in the same tick on both sides and stays within one
 unit. The searching Type107 parts by a unit from tick 5, as the other ground
 hosts' searchers do without RNG lockstep; by tick 102 it brushes the Type121
 in retail, which drifts away from it, and not in the port.
+
+In the world 31 runs that continue from the progress map (labs g149-n,
+g149-return, g149-escape and g149-space), the same unit has a known cause:
+the searching Type107's first callback reads heap residue as mass. The body
+constructor leaves `+B2` as the heap left it, and the scheduler adds it to the
+mass at the first callback. In the lab it holds `0x2000`, the high half of a
+list link that the previous world's teardown wrote there (`00471C38`). A mass
+of 8292 rounds that visit's drag (`FUN_0044EC60`) to nothing. The port's zero
+gives mass 100, and the drag takes the z speed from -20 to -19 (lab
+g149-t107c). From then on the port's turret drifts from retail's, 3 units in
+z by pass 2191, and meets the Type121 one pass early. With zeroed allocations (the lab's
+fresh heap, the port's rule), retail's first visit also uses mass 100. All
+four runs then match the port's random stream through pass 2198, and the
+Space run, extended to pass 3400 (g149-space-long), matches through pass 3398:
+1,339 passes in the world.

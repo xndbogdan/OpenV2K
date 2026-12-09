@@ -911,6 +911,9 @@ fn apply_type17_common_dying_constructor_effect(
                 sub_a_target_speed_raw: target_speed_raw,
             });
         }
+        CommonDyingConstructorEffect::WriteSubATailTargetSpeed { target_speed_raw } => {
+            sub_a.apply_shared_initializer_target_speed_write(target_speed_raw);
+        }
         CommonDyingConstructorEffect::WriteOwnerVerticalVelocity { velocity_raw: y } => {
             velocity_raw[1] = y;
             *velocity = raw_position_world(*velocity_raw);
@@ -1656,10 +1659,8 @@ mod tests {
         let RetailRuntimeValue::Known(Some(sub_a)) = entity.sub_a_propulsion_runtime else {
             panic!("Sub-A runtime lost")
         };
-        assert_eq!(
-            sub_a.target_speed_raw(),
-            RetailRuntimeValue::Known(expected_target)
-        );
+        // FUN_00404120's tail overwrites the randomized speed with 1.
+        assert_eq!(sub_a.target_speed_raw(), RetailRuntimeValue::Known(1));
         assert_eq!(sub_a.direction_multiplier(), 1);
         assert_eq!(sub_a.drive_scale_percent(), 73);
         let RetailRuntimeValue::Known(Some(sub_h)) = &entity.sub_h_external_frame_runtime else {

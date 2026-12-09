@@ -26,6 +26,13 @@ struct PainterNode {
     position: [f32; 3],
     surface_resolution: ModelSurfaceResolution,
     depth_fade: Option<ModelDepthFade>,
+    /// The node's own integer frame, in a fixed native hierarchy.
+    native: Option<(
+        crate::native_model_frame::NativeModelFrame,
+        crate::native_model_frame::NativeWorldViewport,
+    )>,
+    /// Linked slots the native materialization resolved for its children.
+    child_links: Vec<Option<LinkedModelSlots>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -91,8 +98,18 @@ struct PainterTraversal<'a> {
     far_plane: Option<f32>,
     nodes: Vec<PainterNode>,
     groups: Vec<PainterGroup>,
-    prepared_root: Option<(MaterializedModel, ModelSurfaceResolution, ModelDepthFade)>,
+    prepared_root: Option<PreparedPainterNode>,
+    /// Children derive their frames from their parents' and materialize
+    /// through the tree's live native owner, as the root did.
+    native_children: bool,
 }
+
+type PreparedPainterNode = (
+    MaterializedModel,
+    Vec<Option<LinkedModelSlots>>,
+    ModelSurfaceResolution,
+    ModelDepthFade,
+);
 
 impl ModelTreeView {
     fn point_depth(
@@ -161,6 +178,7 @@ impl<'a> PainterTraversal<'a> {
             far_plane,
             nodes: Vec::new(),
             prepared_root: None,
+            native_children: false,
             groups: vec![PainterGroup {
                 key: 0,
                 sorting: ModelPainterSorting::Sorted,
@@ -172,6 +190,7 @@ impl<'a> PainterTraversal<'a> {
     #[allow(clippy::too_many_arguments)]
     fn visit(
         &mut self,
+        tree: &mut ModelTreeRenderer<'_>,
         model_id: usize,
         orientation: [[f32; 3]; 3],
         position: [f32; 3],
@@ -185,30 +204,59 @@ impl<'a> PainterTraversal<'a> {
             .cache
             .global_model(model_id)
             .ok_or(PainterError::MissingModel)?;
-        if self.prepared_root.is_none()
-            && !self.view.admits_model(
-                model.flags,
-                model.radius,
-                position,
-                self.scale,
-                self.far_plane,
-            )
-        {
-            return Ok(());
-        }
-        let prepared = self.prepared_root.take();
-        let depth_fade = prepared.as_ref().map(|(_, _, fade)| *fade);
-        let (geometry, surface_resolution) = prepared
-            .map(|(geometry, resolution, _)| (geometry, resolution))
-            .unwrap_or_else(|| {
-                (
-                    model.materialize_with_context(ModelMaterializationContext {
-                        view_selection: self.view.selection(orientation, position, self.scale),
-                        ..ModelMaterializationContext::intrinsic(vars, linked)
-                    }),
-                    ModelSurfaceResolution::Intrinsic,
-                )
-            });
+        let prepared = match self.prepared_root.take() {
+            Some(prepared) => Some(prepared),
+            None if self.native_children => {
+                model
+                    .native_painter_tree_preflight()
+                    .map_err(PainterError::NativeProgram)?;
+                // A child takes the same node admission and fade as the
+                // geometric native walk's (`draw_linked_node`).
+                let Some(depth_fade) = tree.node_depth_fade(model, position) else {
+                    return Ok(());
+                };
+                let (geometry, child_links, resolution) = tree.materialize_live_node(
+                    model_id,
+                    model,
+                    orientation,
+                    position,
+                    depth,
+                    linked,
+                    vars,
+                    root_link_policy,
+                );
+                Some((geometry, child_links, resolution, depth_fade))
+            }
+            None => {
+                if !self.view.admits_model(
+                    model.flags,
+                    model.radius,
+                    position,
+                    self.scale,
+                    self.far_plane,
+                ) {
+                    return Ok(());
+                }
+                None
+            }
+        };
+        let native = prepared
+            .as_ref()
+            .and_then(|_| tree.external_frame.native_context());
+        let (geometry, child_links, surface_resolution, depth_fade) = match prepared {
+            Some((geometry, child_links, resolution, fade)) => {
+                (geometry, child_links, resolution, Some(fade))
+            }
+            None => (
+                model.materialize_with_context(ModelMaterializationContext {
+                    view_selection: self.view.selection(orientation, position, self.scale),
+                    ..ModelMaterializationContext::intrinsic(vars, linked)
+                }),
+                Vec::new(),
+                ModelSurfaceResolution::Intrinsic,
+                None,
+            ),
+        };
         let program = geometry.painter_program.clone();
         let node = self.nodes.len();
         self.nodes.push(PainterNode {
@@ -219,6 +267,8 @@ impl<'a> PainterTraversal<'a> {
             position,
             surface_resolution,
             depth_fade,
+            native,
+            child_links,
         });
         for operation in program {
             match operation {
@@ -274,18 +324,42 @@ impl<'a> PainterTraversal<'a> {
                         instance.attach_pos.unwrap_or([0.0; 3]),
                         self.scale,
                     );
-                    let child_linked = build_child_linked_slots(
-                        model,
-                        linked,
-                        &instance,
-                        vars,
-                        root_link_policy,
-                        None,
-                    );
+                    let child_linked = match self.nodes[node].child_links.get(instance_index) {
+                        Some(Some(links)) if self.native_children => links.clone(),
+                        _ => build_child_linked_slots(
+                            model,
+                            linked,
+                            &instance,
+                            vars,
+                            root_link_policy,
+                            None,
+                        ),
+                    };
                     let child_vars = inherited_child_vars(vars, &instance);
+                    let native_parent = if self.native_children {
+                        let parent = tree.external_frame.begin_child(
+                            model,
+                            &instance,
+                            vars,
+                            child_transform.is_none_or(|hook| {
+                                hook.native_frame_policy(child_id, child_name)
+                                    == ModelTreeNativeChildPolicy::Authored
+                            }),
+                            tree.view_pin == ViewPinMode::WorldSurface,
+                            tree.world_surface.map(|surface| surface.terrain()),
+                        );
+                        if !tree.external_frame.native_child_is_owned(&parent) {
+                            tree.external_frame.end_child(parent);
+                            continue;
+                        }
+                        Some(parent)
+                    } else {
+                        None
+                    };
                     // 67410 shares the current queue context. There is no
                     // implicit scope at a model entry or return boundary.
-                    self.visit(
+                    let visited = self.visit(
+                        tree,
                         child_id,
                         mat3_mul(orientation, child_local),
                         child_position,
@@ -294,7 +368,11 @@ impl<'a> PainterTraversal<'a> {
                         &child_vars,
                         child_transform,
                         ModelTreeRootLinkPolicy::Authored,
-                    )?;
+                    );
+                    if let Some(parent) = native_parent {
+                        tree.external_frame.end_child(parent);
+                    }
+                    visited?;
                 }
                 ModelPainterOp::BeginGroup {
                     depth_key, sorting, ..
@@ -390,7 +468,9 @@ fn scene_depth_policy(
     match composition {
         ModelTreePainterComposition::Isolated => Ok(ModelDepthPolicy::Painter),
         ModelTreePainterComposition::OpaqueSceneGroup => match root.items.as_slice() {
-            [(key, PainterItem::Group(_))] if *key > 0 => Ok(ModelDepthPolicy::PainterGroup {
+            // Over a world Klaus's key point takes the world's slot
+            // handlers: retail queues his group at -2561 (lab pass 840).
+            [(key, PainterItem::Group(_))] => Ok(ModelDepthPolicy::PainterGroup {
                 view_depth_raw: *key,
             }),
             _ => Err(PainterError::ExpectedSingleOuterGroup),
@@ -492,13 +572,20 @@ impl ModelTreeRenderer<'_> {
             let Some(model) = self.cache.global_model(model_id) else {
                 return;
             };
-            if let Err(boundary) = model.native_painter_root_preflight() {
-                // The childless adapter cannot reorder parent callbacks around
-                // a live child. Reject every possible child path before H/E.
+            // A live H/E owner cannot reorder parent callbacks around a
+            // child, so that adapter rejects every possible child path
+            // before H/E. A fixed native hierarchy has no such owner: its
+            // children derive their frames as the geometric walk's do.
+            let preflight = if self.external_frame.is_native_fixed() {
+                model.native_painter_tree_preflight()
+            } else {
+                model.native_painter_root_preflight()
+            };
+            if let Err(boundary) = preflight {
                 report_painter_error(model_id, &PainterError::NativeProgram(boundary));
                 return;
             }
-            let (geometry, _, resolution) = self.materialize_live_node(
+            let (geometry, child_links, resolution) = self.materialize_live_node(
                 model_id,
                 model,
                 orientation,
@@ -508,7 +595,7 @@ impl ModelTreeRenderer<'_> {
                 vars,
                 self.root_link_policy,
             );
-            Some((geometry, resolution, depth_fade))
+            Some((geometry, child_links, resolution, depth_fade))
         } else {
             None
         };
@@ -518,9 +605,11 @@ impl ModelTreeRenderer<'_> {
             view,
             model_far_plane(self.depth_fade, self.world_fog_planes),
         );
+        traversal.native_children = native_painter && self.external_frame.is_native_fixed();
         traversal.prepared_root = prepared_root;
         let frame = traversal
             .visit(
+                self,
                 model_id,
                 orientation,
                 position,
@@ -580,6 +669,12 @@ impl ModelTreeRenderer<'_> {
                 node.model_flags,
                 node.radius_raw,
             );
+            // Each node submits through its own frame (its light, view words).
+            let root_frame =
+                (self.external_frame.is_native_fixed() && node.native.is_some()).then(|| {
+                    self.external_frame
+                        .replace_native_fixed_context(node.native.clone())
+                });
             match primitive {
                 PainterPrimitive::Face(face) => self.submit_node(
                     geometry.face_range(face.triangles),
@@ -614,6 +709,9 @@ impl ModelTreeRenderer<'_> {
                         model_node_depth_fade(node.model_flags, self.depth_fade)
                     }),
                 ),
+            }
+            if let Some(root_frame) = root_frame {
+                self.external_frame.replace_native_fixed_context(root_frame);
             }
         }
     }
@@ -662,6 +760,8 @@ mod tests {
     const VIEW: ModelTreeView = ModelTreeView {
         position: [0.0; 3],
         forward: [0.0, 0.0, -1.0],
+        right: [1.0, 0.0, 0.0],
+        up: [0.0, 1.0, 0.0],
     };
 
     fn face(index: usize) -> PainterItem {
@@ -672,7 +772,7 @@ mod tests {
     }
 
     #[test]
-    fn scene_group_keeps_the_outer_key_and_rejects_loose_or_multiple_groups() {
+    fn scene_group_keeps_the_signed_outer_key_and_rejects_loose_or_multiple_groups() {
         let group = |key| {
             (
                 key,
@@ -705,10 +805,12 @@ mod tests {
             scene_depth_policy(&root, policy),
             Err(PainterError::ExpectedSingleOuterGroup)
         );
-        root.items = vec![group(-2560)];
+        root.items = vec![group(-2561)];
         assert_eq!(
             scene_depth_policy(&root, policy),
-            Err(PainterError::ExpectedSingleOuterGroup)
+            Ok(ModelDepthPolicy::PainterGroup {
+                view_depth_raw: -2561
+            })
         );
         assert_eq!(
             scene_depth_policy(&root, ModelTreePainterComposition::Isolated),

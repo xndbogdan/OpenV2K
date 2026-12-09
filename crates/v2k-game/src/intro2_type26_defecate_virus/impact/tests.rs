@@ -128,6 +128,7 @@ fn native_type26_hits_reselect_both_births_and_keep_infected_prefix_distinct() {
                 &session.cache,
                 &mut fx,
                 &mut scheduler,
+                &mut Default::default(),
                 delivery,
                 251,
             );
@@ -223,6 +224,7 @@ fn native_type26_negative_primary_return_still_runs_sound_and_capability_suffix(
         &session.cache,
         &mut fx,
         &mut SpecializedActorTaskScheduler::new(),
+        &mut Default::default(),
         // Positive input passes the strict threshold; the signed Q8 product
         // wraps at 0x80000000 and therefore returns -0x00800000.
         impact(id, false, 1800 + 0x0080_0000),
@@ -266,6 +268,7 @@ fn native_type26_lethal_primary_transfers_class12_and_later_hits_keep_its_task()
         &session.cache,
         &mut fx,
         &mut scheduler,
+        &mut Default::default(),
         impact(id, false, 2000),
         251,
     );
@@ -295,6 +298,7 @@ fn native_type26_lethal_primary_transfers_class12_and_later_hits_keep_its_task()
         &session.cache,
         &mut fx,
         &mut scheduler,
+        &mut Default::default(),
         impact(id, false, 2000),
         252,
     );
@@ -340,6 +344,7 @@ fn native_type26_authored_fragment_filters_zero_after_the_primary_callback() {
         &session.cache,
         &mut fx,
         &mut SpecializedActorTaskScheduler::new(),
+        &mut Default::default(),
         fragment,
         91,
     );
@@ -390,6 +395,7 @@ fn native_type26_infected_unaudited_hook_preserves_only_11250_prefix() {
         &session.cache,
         &mut fx,
         &mut SpecializedActorTaskScheduler::new(),
+        &mut Default::default(),
         impact(id, true, 2000),
         251,
     );
@@ -440,6 +446,7 @@ fn native_type26_root_failure_keeps_committed_context_without_fabricating_fallba
         &session.cache,
         &mut fx,
         &mut scheduler,
+        &mut Default::default(),
         impact(id, false, 2000),
         251,
     );
@@ -567,6 +574,7 @@ fn native_type26_static_route_uses_11180_for_all_three_packets_without_primary_s
                 &session.cache,
                 &mut fx,
                 &mut scheduler,
+                &mut Default::default(),
                 static_route_hit(id, class),
                 2428,
             );
@@ -645,6 +653,7 @@ fn native_type26_static_route_impulse_has_eightfold_primary_force() {
             &session.cache,
             &mut fx,
             &mut scheduler,
+            &mut Default::default(),
             delivery,
             2428,
         );
@@ -691,6 +700,7 @@ fn native_type26_static_route_lethal_and_later_hits_retain_actual_class12() {
         &session.cache,
         &mut fx,
         &mut scheduler,
+        &mut Default::default(),
         static_route_hit(id, 68),
         2428,
     );
@@ -729,6 +739,7 @@ fn native_type26_static_route_lethal_and_later_hits_retain_actual_class12() {
         &session.cache,
         &mut fx,
         &mut scheduler,
+        &mut Default::default(),
         static_route_hit(id, 68),
         2429,
     );
@@ -775,6 +786,7 @@ fn native_type26_static_route_commits_cue_before_c690_failure_without_replay() {
         &resources,
         &mut fx,
         &mut scheduler,
+        &mut Default::default(),
         static_route_hit(id, 68),
         2428,
     );
@@ -818,6 +830,7 @@ fn native_type26_static_route_commits_cue_before_c690_failure_without_replay() {
         &session.cache,
         &mut fx,
         &mut scheduler,
+        &mut Default::default(),
         static_route_hit(id, 68),
         2429,
     );

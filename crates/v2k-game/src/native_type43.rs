@@ -27,6 +27,7 @@ mod tests;
 #[cfg(test)]
 mod type35_tests;
 
+pub(crate) use live::reselect;
 pub use live::{tick_type43, Type43Block, Type43Frame, Type43Outcome, Type43Owner, Type43Tick};
 pub use mover::Type43MoverBlock;
 pub(crate) use native::{

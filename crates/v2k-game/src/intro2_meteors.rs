@@ -30,6 +30,7 @@ use crate::entity_scheduler::{
     commit_common_scheduler_post_callback, commit_common_scheduler_prefix,
     common_scheduler_callback_mass, plan_common_scheduler_prefix, CommonSchedulerPrefixFlow,
 };
+use crate::native_model_frame::NativeModelFrame;
 use crate::radial_damage::RadialDamageTemplate;
 use crate::resource_cache::ResourceCache;
 use crate::terrain_contact::TerrainModelContact;
@@ -147,7 +148,7 @@ fn q31(lhs: i32, rhs: i32) -> i32 {
 }
 
 /// 457A90/457C30/457DD0 duplicate the unsigned table word into both halves.
-fn sine_q31(angle: i32) -> i32 {
+pub(crate) fn sine_q31(angle: i32) -> i32 {
     let sine = retail_sine_q15(angle as u32);
     let word = sine.unsigned_abs();
     let duplicated = (word | (word << 16)) as i32;
@@ -603,6 +604,7 @@ pub(crate) fn tick_intro2_meteor_with_random(
                 frame.resources,
                 frame.world_fx,
                 Some([dt, wind, drag]),
+                frame.retail_tick,
             );
             return Intro2MeteorTick {
                 outcome: Intro2MeteorOutcome::Terminal {
@@ -629,7 +631,18 @@ pub(crate) fn tick_intro2_meteor_with_random(
             sum.wrapping_add(i32::from(v).wrapping_mul(i32::from(v)))
         });
         if detailed && speed_squared > 0x77a10 {
-            attempts = emit_meteor_trail(frame.world_fx, id, position, velocity, dt, next_random);
+            attempts = emit_meteor_trail(
+                frame.world_fx,
+                id,
+                position,
+                velocity,
+                dt,
+                next_random,
+                crate::world_fx::ParticleBirthContext::current_level(
+                    frame.resources,
+                    frame.retail_tick,
+                ),
+            );
             let ActorTaskRuntime::TrailingFire(state) =
                 entity.actor_tasks.exact_callback_state_mut(visit).unwrap()
             else {
@@ -662,17 +675,34 @@ pub(crate) fn tick_intro2_meteor_with_random(
 pub(crate) fn emit_meteor_trail(
     fx: &mut WorldFx,
     id: u32,
-    mut position: [i16; 3],
+    position: [i16; 3],
     velocity: [i16; 3],
     dt: u32,
     random: &mut impl FnMut(&mut WorldFx) -> u32,
+    birth: crate::world_fx::ParticleBirthContext<'_>,
+) -> usize {
+    emit_4061a0_trail(fx, position, velocity, dt, 43, random, |fx, position| {
+        fx.emit_intro2_meteor_trail_raw(position, id, birth)
+    })
+}
+
+/// `FUN_004061A0`: one particle per 30 ms of `dt` along the body's velocity,
+/// whose vertical word loses `fall` before each.
+pub(crate) fn emit_4061a0_trail(
+    fx: &mut WorldFx,
+    mut position: [i16; 3],
+    velocity: [i16; 3],
+    dt: u32,
+    fall: i16,
+    random: &mut impl FnMut(&mut WorldFx) -> u32,
+    mut emit: impl FnMut(&mut WorldFx, [i16; 3]),
 ) -> usize {
     let mut remaining = dt as i32;
     let mut vertical = velocity[1];
     let mut attempts = 0;
     loop {
-        vertical = vertical.wrapping_sub(43);
-        fx.emit_intro2_meteor_trail_raw(position, id);
+        vertical = vertical.wrapping_sub(fall);
+        emit(fx, position);
         attempts += 1;
         remaining = remaining.wrapping_sub(30_000);
         for (axis, speed) in [
@@ -695,11 +725,12 @@ pub(crate) fn emit_meteor_trail(
     attempts
 }
 
-fn begin_meteor_death(
+pub(crate) fn begin_meteor_death(
     entity: &mut Entity,
     resources: &ResourceCache,
     fx: &mut WorldFx,
     callback_suffix: Option<[u32; 3]>,
+    retail_tick: u32,
 ) -> MeteorTerminalReceipt {
     let primary = entity
         .actor_tasks
@@ -729,6 +760,7 @@ fn begin_meteor_death(
         entity.id,
         resources.global_model(INTRO2_METEOR_MODEL).unwrap().radius,
         resources.level_terrain().map(|t| t.sea_level_raw()),
+        crate::world_fx::ParticleBirthContext::current_level(resources, retail_tick),
     );
     let header = &resources
         .global_entity_type(INTRO2_METEOR_TYPE as usize)
@@ -914,6 +946,7 @@ pub fn resolve_intro2_meteor_terrain_contact(
     entity_id: u32,
     resources: &ResourceCache,
     fx: &mut WorldFx,
+    retail_tick: u32,
 ) -> Result<Option<MeteorTerminalReceipt>, Intro2MeteorError> {
     let entity = manager
         .entity_mut(entity_id)
@@ -950,15 +983,11 @@ pub fn resolve_intro2_meteor_terrain_contact(
     let RetailRuntimeValue::Known(buffer) = entity.collision.pre_health_damage_buffer_raw else {
         return Err(Intro2MeteorError::RuntimeState);
     };
-    let axes = [basis.lateral, basis.up, basis.forward];
-    let matrix = std::array::from_fn(|world| {
-        std::array::from_fn(|local| f64::from(axes[local][world]) / 2147483648.0)
-    });
     let Some(hit) = model
         .collide_terrain_raw_oriented(
             context.terrain,
             entity.position_raw(),
-            matrix,
+            &NativeModelFrame::contact(basis),
             &AnimVars::default(),
         )
         .map_err(|_| Intro2MeteorError::CollisionProgram)?
@@ -992,6 +1021,7 @@ pub fn resolve_intro2_meteor_terrain_contact(
             entity.id,
             context.ground_response_selectors[usize::from(material)],
             response.particle_scale_raw,
+            crate::world_fx::ParticleBirthContext::current_level(resources, retail_tick),
         );
     }
     entity.set_velocity_raw(response.velocity_raw);
@@ -1011,7 +1041,13 @@ pub fn resolve_intro2_meteor_terrain_contact(
         entity.collision.pre_health_damage_buffer_raw =
             RetailRuntimeValue::Known(damage.pre_health_buffer_after_raw);
         if damage.stage == GenericEntityDamageStage::DeathDispatchRequired {
-            return Ok(Some(begin_meteor_death(entity, resources, fx, None)));
+            return Ok(Some(begin_meteor_death(
+                entity,
+                resources,
+                fx,
+                None,
+                retail_tick,
+            )));
         }
     }
     Ok(None)
@@ -1093,6 +1129,7 @@ mod tests {
                     draws += 1;
                     0
                 },
+                crate::world_fx::ParticleBirthContext::DRY,
             );
             assert_eq!(emitted, attempts);
             assert_eq!(draws, attempts * 3);

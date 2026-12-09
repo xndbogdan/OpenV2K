@@ -77,7 +77,7 @@ task graphs, descriptor contact, and detailed/coarse scheduling. Its
 [mover](../../crates/v2k-game/src/shared_fish/mover.rs) uses the common
 01430/018A0 frame machine and retains the incoming body basis throughout B/D/F.
 Sub-D smoothing uses the callback delta while yaw integration uses the
-independent `DAT_004D04E4` clock. Sub-F uses the callback delta. The outer
+independent `0x004D04E4` clock. Sub-F uses the callback delta. The outer
 callback publishes the next body basis and owns environment/master motion.
 
 ## Port and verification

@@ -492,3 +492,70 @@ fn a_lethal_blast_on_a_null_death_hook_peasant_publishes_class14() {
         )
     );
 }
+
+/// A blast that kills the lab's Hive runs `425F60`'s burst and the Hive's own
+/// radial inside that hit: the craft, past the blast's reach but inside the
+/// Hive's, is already hurt when the walk returns.
+#[v2k_test_support::retail_test]
+fn a_blast_that_kills_the_hive_runs_its_burst_and_radial_at_the_hit() {
+    use crate::player_hull::HullDamageProfile;
+    let mut f = Fixture::new();
+    let hive = f
+        .manager
+        .iter_all()
+        .find(|entity| entity.entity_type == crate::hive_controller::HIVE_ENTITY_TYPE)
+        .unwrap();
+    let (hive_id, at) = (hive.id, hive.position_raw());
+    f.manager.entity_mut(hive_id).unwrap().collision.health_raw = RetailRuntimeValue::Known(1);
+    let player = f.manager.player().unwrap().id;
+    f.manager
+        .entity_mut(player)
+        .unwrap()
+        .set_motion_raw([at[0].wrapping_add(0x300), at[1], at[2]], [0; 3]);
+    f.hull = PlayerHull::new(HullDamageProfile::from_type_record(
+        f.session.cache.global_entity_type(46).unwrap(),
+    ));
+    f.hull
+        .readback_entity_damage_state(&f.manager.player().unwrap().collision);
+    let hull_before = (f.hull.health_raw, f.hull.pre_health_damage_buffer_raw);
+    let particles_before = f.fx.particle_count();
+
+    let outcome = f.scheduler.apply_playing_radial_damage(PlayingRadialFrame {
+        resources: &mut f.session.cache,
+        static_damage: &mut f.static_damage,
+        active_terminal_calls: Vec::new(),
+        entities: &mut f.manager,
+        player_hull: &mut f.hull,
+        extra_lives: RetailRuntimeValue::Known(2),
+        origin_raw: at,
+        template: RadialDamageTemplate {
+            inner_radius_raw: 0x20,
+            outer_radius_raw: 0x40,
+            impulse_raw: 0,
+            packet: DamagePacket {
+                channels: [1, 0],
+                amounts_raw: [10_000, 0],
+            },
+            trailing_raw: [0, 0],
+        },
+        world_fx: &mut f.fx,
+        notifications: &mut f.notifications,
+        retail_tick: f.tick,
+    });
+
+    assert!(outcome.blocked.is_none(), "{outcome:?}");
+    assert!(
+        outcome.completed_target_ids.contains(&hive_id),
+        "{outcome:?}"
+    );
+    assert_eq!(
+        f.entity(hive_id).collision.health_raw,
+        RetailRuntimeValue::Known(0)
+    );
+    assert!(f.fx.particle_count() > particles_before, "no burst");
+    assert_ne!(
+        (f.hull.health_raw, f.hull.pre_health_damage_buffer_raw),
+        hull_before,
+        "the Hive's radial never reached the craft"
+    );
+}

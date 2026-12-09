@@ -76,6 +76,15 @@ pub(crate) fn activate(manager: &mut EntityManager, ids: &[u32]) {
 /// Production's ordinary adoption set: every native owner `main` adopts.
 pub(crate) fn adopt_world(manager: &mut EntityManager) -> SpecializedActorTaskScheduler {
     let mut tasks = SpecializedActorTaskScheduler::new();
+    adopt_world_into(&mut tasks, manager);
+    tasks
+}
+
+/// [`adopt_world`] after owners adopted earlier (Level 1's, in `main`).
+pub(crate) fn adopt_world_into(
+    tasks: &mut SpecializedActorTaskScheduler,
+    manager: &mut EntityManager,
+) {
     tasks.adopt_intro2_type13_search_attack(manager);
     tasks.adopt_intro2_type26(manager);
     tasks.adopt_intro2_type47_guards(manager);
@@ -111,7 +120,6 @@ pub(crate) fn adopt_world(manager: &mut EntityManager) -> SpecializedActorTaskSc
     tasks.adopt_native_type123(manager);
     tasks.adopt_native_type86(manager);
     tasks.adopt_intro2_meteors(manager);
-    tasks
 }
 
 /// 11AD0's pair walk over every subject in live order, as Playing runs it:
@@ -476,33 +484,48 @@ fn type28_worlds_run_a_minute_with_pairs() {
         }
         println!("world{level} classes {classes:?} captured-ticks {captures} drowned {drowned:?}");
         if level == 36 {
+            // This setup's own outcome, not a retail capture: it moves
+            // whenever the world's random stream does.
             assert!(drowned.contains(&(20, 50)), "world36 drowned {drowned:?}");
         }
     }
 }
 
-/// World 36's person 20 drowns in Type18 captor 50's grip. Its own E370 runs
-/// 16750 and CE90, then 10C10: the corpse lets go of the captor, whose row
-/// keeps it until 18640 compacts it. Neither owner parks afterwards.
-#[v2k_test_support::retail_test]
-fn a_carried_person_drowns_and_its_captor_drops_the_corpse() {
-    let (mut session, mut manager, mut fx) = fixture(36);
-    let ids = ids(&manager);
-    activate(&mut manager, &ids);
-    let mut tasks = adopt_world(&mut manager);
-    let mut static_damage = StaticDamageScheduler::new();
-    let mut notifications = GameplayNotifications::new();
-    let sea = session.cache.level_terrain().unwrap().sea_level_raw();
-    let mut drowned_at = None;
-    for t in 1..=3000u32 {
-        let carried = carried_people(&manager);
+/// One Type28-family world under the real scheduler: no Type86 or Type18
+/// owner blocks.
+struct Run {
+    session: GameSession,
+    manager: EntityManager,
+    fx: WorldFx,
+    tasks: SpecializedActorTaskScheduler,
+    static_damage: StaticDamageScheduler,
+    notifications: GameplayNotifications,
+}
+
+impl Run {
+    fn new(level: u32) -> Self {
+        let (session, mut manager, fx) = fixture(level);
+        let ids = ids(&manager);
+        activate(&mut manager, &ids);
+        let tasks = adopt_world(&mut manager);
+        Self {
+            session,
+            manager,
+            fx,
+            tasks,
+            static_damage: StaticDamageScheduler::new(),
+            notifications: GameplayNotifications::new(),
+        }
+    }
+
+    fn tick(&mut self, t: u32) {
         let pass = tick(
-            &mut tasks,
-            &mut manager,
-            &mut session,
-            &mut fx,
-            &mut static_damage,
-            &mut notifications,
+            &mut self.tasks,
+            &mut self.manager,
+            &mut self.session,
+            &mut self.fx,
+            &mut self.static_damage,
+            &mut self.notifications,
             t,
         );
         assert!(pass.block.is_none(), "tick{t}: {:?}", pass.block);
@@ -518,36 +541,132 @@ fn a_carried_person_drowns_and_its_captor_drops_the_corpse() {
                 panic!("tick{t}: {outcome:?}");
             }
         }
-        if drowned_at.is_none() && drowned_in_custody(&manager, &carried).contains(&(20, 50)) {
-            drowned_at = Some(t);
-            let person = entity(&manager, 20);
-            assert!(person.position_raw()[1] < sea, "under the sea");
-            assert_eq!(class(&manager, 20), 14, "class14 replaced CE90's graph");
-            assert_eq!(person.collision.health_raw, RetailRuntimeValue::Known(0));
-        }
+    }
+
+    fn pairs(&mut self, t: u32) {
         walk_pairs(
-            &mut manager,
-            &mut session,
-            &mut fx,
-            &mut static_damage,
-            &mut notifications,
-            &mut tasks,
+            &mut self.manager,
+            &mut self.session,
+            &mut self.fx,
+            &mut self.static_damage,
+            &mut self.notifications,
+            &mut self.tasks,
             t,
         );
-        if drowned_at.is_some_and(|drowned| t > drowned) {
-            // 18640 ran on the captor's tick after the drowning.
-            let RetailRuntimeValue::Known(Some(rows)) =
-                &entity(&manager, 50).sub_j_attachment_runtime
-            else {
-                panic!("captor Sub-J");
-            };
-            assert!(!rows.contains(20), "tick{t}: the corpse left the row");
-        }
-        if drowned_at.is_some_and(|drowned| t >= drowned + 250) {
-            return;
-        }
     }
-    panic!("person 20 never drowned in custody: {drowned_at:?}");
+
+    fn row_holds(&self, captor: u32, person: u32) -> bool {
+        let RetailRuntimeValue::Known(Some(rows)) =
+            &entity(&self.manager, captor).sub_j_attachment_runtime
+        else {
+            panic!("captor Sub-J");
+        };
+        rows.contains(person)
+    }
+}
+
+/// Run until `person`'s own E370 (162B0) releases it into death in
+/// `captor`'s grip (this setup's own outcome, not a retail capture). Returns
+/// the world after that tick's production, before its pair walk.
+fn die_in_custody(level: u32, person: u32, captor: u32) -> (Run, u32) {
+    let mut run = Run::new(level);
+    for t in 1..=3000u32 {
+        let carried = carried_people(&run.manager);
+        run.tick(t);
+        if drowned_in_custody(&run.manager, &carried).contains(&(person, captor)) {
+            assert_eq!(
+                class(&run.manager, person),
+                14,
+                "class14 replaced CE90's graph"
+            );
+            assert_eq!(
+                entity(&run.manager, person).collision.health_raw,
+                RetailRuntimeValue::Known(0)
+            );
+            return (run, t);
+        }
+        run.pairs(t);
+    }
+    panic!("person {person} never died in captor {captor}'s custody");
+}
+
+/// World 36's person 20 drowns in Type18 captor 50's grip. Its own E370 runs
+/// 16750 and CE90, then 10C10: the corpse lets go of the captor, whose row
+/// keeps it until 18640 compacts it. Neither owner parks afterwards.
+#[v2k_test_support::retail_test]
+fn a_carried_person_drowns_and_its_captor_drops_the_corpse() {
+    let (mut run, drowned) = die_in_custody(36, 20, 50);
+    let sea = run.session.cache.level_terrain().unwrap().sea_level_raw();
+    assert!(
+        entity(&run.manager, 20).position_raw()[1] < sea,
+        "under the sea"
+    );
+    run.pairs(drowned);
+    for t in drowned + 1..=drowned + 250 {
+        run.tick(t);
+        run.pairs(t);
+        // 18640 ran on the captor's tick after the drowning.
+        assert!(!run.row_holds(50, 20), "tick{t}: the corpse left the row");
+    }
+}
+
+/// World 21's captor 6 updates before person 14, whose own E370 (162B0)
+/// releases it into death in its grip: the row keeps the corpse past that
+/// tick's 18640. Swept then, the captor's 414990 -> 183D0 gives that row
+/// 443D10 too, so 16750 writes the corpse again under class14's null hook and
+/// 10B70 queues it with the captor.
+#[v2k_test_support::retail_test]
+fn a_swept_captor_releases_and_destroys_its_self_released_corpse() {
+    use crate::actor_task_owner::ActorTaskSlot;
+    let (mut run, t) = die_in_custody(21, 14, 6);
+    assert!(run.row_holds(6, 14), "18640 ran before the death");
+    let task = entity(&run.manager, 14)
+        .actor_tasks
+        .task_in_slot(ActorTaskSlot::Primary);
+    let manager = &mut run.manager;
+    manager
+        .entity_mut(6)
+        .unwrap()
+        .mark_actor_deferred_destroy_pending();
+    manager.queue_actor_deferred_destroy(6);
+    crate::native_actor_capture::release_swept_captor_rows(
+        manager,
+        &mut crate::native_actor_capture::CaptureContext {
+            resources: Some(&run.session.cache),
+            tasks: &mut run.tasks,
+            world_fx: &mut run.fx,
+            notifications: &mut run.notifications,
+            retail_tick: t,
+            result_screen: crate::main_base_type9_abort::MainBaseType9ResultScreenState::NotShown,
+            hive_dying: Default::default(),
+        },
+    )
+    .unwrap();
+    assert!(!run.row_holds(6, 14), "183D0 freed the row");
+    let person = entity(&run.manager, 14);
+    assert_eq!(person.attached_to, None);
+    assert_eq!(
+        person.collision.state_flags_at_0x08.masked(0x2000_1800),
+        RetailRuntimeValue::Known(0x800)
+    );
+    assert_eq!(
+        person.collision.default_state_flags_at_0xc8,
+        RetailRuntimeValue::Known(0x2f)
+    );
+    assert_eq!(
+        person.actor_tasks.task_in_slot(ActorTaskSlot::Primary),
+        task,
+        "class14 keeps its task"
+    );
+    assert!(run
+        .manager
+        .pending_actor_deferred_destroy_ids()
+        .contains(&14));
+    run.manager.cleanup_pending_actor_deferred_destroys();
+    assert!(!run
+        .manager
+        .iter_all()
+        .any(|entity| entity.id == 14 || entity.id == 6));
 }
 
 /// With a person beside it, PeopleNearby weighs Capture9 against Follow3.

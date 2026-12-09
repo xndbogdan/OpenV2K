@@ -144,4 +144,8 @@ fn the_winner_line_repeats_every_150_ticks() {
     );
     assert_eq!(scoring.host_announcement(310, &tables(), 0), None);
     assert!(scoring.host_announcement(450, &tables(), 0).is_some());
+    // The next session starts at this one's period.
+    let mut next = named();
+    next.winner = 1;
+    assert_eq!(next.host_announcement(460, &tables(), 0), None);
 }

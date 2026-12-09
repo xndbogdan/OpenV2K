@@ -378,6 +378,7 @@ impl Renderer for RecordingRenderer {
         _frames: Option<&TerrainFrames>,
         _lights: Option<&TerrainLightWindow>,
         _elapsed_micros: u32,
+        _random_u16: &mut dyn FnMut() -> u16,
     ) {
     }
     fn draw_model_body(&mut self, draw: ModelDraw<'_>) {
@@ -450,6 +451,8 @@ fn submit_spider_world_draw(
     .with_view(ModelTreeView {
         position: [draw_pos[0], draw_pos[1] + 8.0, draw_pos[2] - 15.0],
         forward: [0.0, -0.4, -1.0],
+        right: [1.0, 0.0, 0.0],
+        up: [0.0, 1.0, 0.0],
     });
     if let RetailRuntimeValue::Known(Some(runtime)) = &mut entity.sub_h_external_frame_runtime {
         tree = tree.with_sub_h_presentation(v2k_game::sub_h_external_frame::SubHPresentation {

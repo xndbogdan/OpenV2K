@@ -92,11 +92,10 @@ fn contact_at_marker(
                     model_pool: &session.cache,
                     tick: 100,
                     active_model: model,
-                    active_model_to_world_basis: [
-                        [1.0, 0.0, 0.0],
-                        [0.0, 1.0, 0.0],
-                        [0.0, 0.0, 1.0],
-                    ],
+                    active_model_basis:
+                        crate::common_mover::type9_attitude::Type9BodyBasis::from_angle_words(
+                            0, 0, 0,
+                        ),
                     active_anim_vars: &anim_vars,
                     position_raw,
                 })
@@ -161,6 +160,10 @@ fn native_hive_models_route_through_their_actual_static_marker_subtypes() {
             None
         );
         let emitter = hive.authored_radial_emitter.as_mut().unwrap();
+        assert!(!emitter.wreck_contact_enabled());
+        // The next walk's death branch clears the word and arms the suction.
+        emitter.enter_dead();
+        emitter.arm_wreck_suction();
         assert!(!emitter.wreck_suction_ready());
         emitter.advance_wreck_timer(6_000_001);
         assert!(emitter.wreck_suction_ready());

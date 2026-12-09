@@ -98,8 +98,9 @@ impl WorldProjection {
 /// Publish the source screen-stage inputs for an authenticated native view.
 ///
 /// The scene supplies the same selected display block used by `apply_to`.
-/// Only its exact authored logical size admits the raw retail lens; Free and
-/// the named resize/widescreen adapter keep their existing compatibility path.
+/// Its exact authored logical size admits the raw retail lens. A backend that
+/// `fits` takes it scaled to another size instead, widened or narrowed at the
+/// sides; otherwise that, like Free, keeps the compatibility path.
 /// A claimed native scene with missing lens or view custody remains explicit.
 pub fn scene_projection_authority(
     authored: Option<WorldProjection>,
@@ -107,6 +108,7 @@ pub fn scene_projection_authority(
     native_view_requested: bool,
     logical_viewport: (u32, u32),
     effect: ProjectionEffect,
+    fits: bool,
 ) -> SceneProjectionAuthority {
     if !native_view_requested {
         return SceneProjectionAuthority::Compatibility(ProjectionCompatibilityReason::Free);
@@ -114,9 +116,8 @@ pub fn scene_projection_authority(
     let Some(authored) = authored else {
         return SceneProjectionAuthority::Missing(ProjectionAuthorityMissing::NativeLens);
     };
-    if authored.viewport_pixels.map(|value| value as u32)
-        != [logical_viewport.0, logical_viewport.1]
-    {
+    let screen = [logical_viewport.0 as i32, logical_viewport.1 as i32];
+    if authored.viewport_pixels != screen && !fits {
         return SceneProjectionAuthority::Compatibility(
             ProjectionCompatibilityReason::LogicalViewportAdapter,
         );
@@ -130,7 +131,13 @@ pub fn scene_projection_authority(
         authored.viewport_pixels,
         effect,
     ) {
-        Some(projection) => SceneProjectionAuthority::Native(projection),
+        Some(projection) if authored.viewport_pixels == screen => {
+            SceneProjectionAuthority::Native(projection)
+        }
+        Some(projection) => {
+            let scale = (screen[1], authored.viewport_pixels[1]);
+            SceneProjectionAuthority::Native(projection.on_screen(screen, [scale; 2]))
+        }
         None => SceneProjectionAuthority::Missing(ProjectionAuthorityMissing::NativeLens),
     }
 }
@@ -264,6 +271,7 @@ mod tests {
                     true,
                     (words[2] as u32, words[3] as u32),
                     ProjectionEffect::None,
+                    false,
                 ),
                 SceneProjectionAuthority::Native(
                     NativeScreenProjection::new(
@@ -287,7 +295,7 @@ mod tests {
             ProjectionEffect::RetailUnderwater { tick: 137 },
         ] {
             let SceneProjectionAuthority::Native(projection) =
-                scene_projection_authority(Some(authored), true, true, (640, 480), effect)
+                scene_projection_authority(Some(authored), true, true, (640, 480), effect, false)
             else {
                 panic!("owned authored display must reach native screen stage");
             };
@@ -304,6 +312,7 @@ mod tests {
             true,
             (640, 480),
             ProjectionEffect::None,
+            false,
         ) else {
             panic!("source centers are signed scalars, not viewport validation bounds");
         };
@@ -322,6 +331,7 @@ mod tests {
                         true,
                         logical,
                         ProjectionEffect::None,
+                        false,
                     ),
                     SceneProjectionAuthority::Compatibility(
                         ProjectionCompatibilityReason::LogicalViewportAdapter,
@@ -329,6 +339,31 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_fitting_backend_takes_the_lens_scaled_and_widened() {
+        let authored = WorldProjection::from_words([512, 512, 640, 480, 320, 240]).unwrap();
+        let SceneProjectionAuthority::Native(lens) = scene_projection_authority(
+            Some(authored),
+            true,
+            true,
+            (1920, 1080),
+            ProjectionEffect::None,
+            true,
+        ) else {
+            panic!("a fitting backend keeps the native scene");
+        };
+        assert_eq!(lens.viewport_pixels(), [1920, 1080]);
+        assert_eq!(lens.focal_pixels(), [1152, 1152]);
+        assert_eq!(lens.centre_pixels(), [960, 540]);
+        assert_eq!(lens.fit().pixels(8), 18);
+        assert_eq!(lens.fit().rows(30), 40);
+        // A stretched output scales each axis and adds no rows.
+        let stretched = lens.on_screen([3840, 1080], [(3840, 1920), (1080, 1080)]);
+        assert_eq!(stretched.focal_pixels(), [2304, 1152]);
+        assert_eq!(stretched.centre_pixels(), [1920, 540]);
+        assert_eq!(stretched.fit(), lens.fit());
     }
 
     #[test]
@@ -353,7 +388,14 @@ mod tests {
     #[test]
     fn free_scene_does_not_claim_missing_native_inputs() {
         assert_eq!(
-            scene_projection_authority(None, false, false, (640, 480), ProjectionEffect::None,),
+            scene_projection_authority(
+                None,
+                false,
+                false,
+                (640, 480),
+                ProjectionEffect::None,
+                false,
+            ),
             SceneProjectionAuthority::Compatibility(ProjectionCompatibilityReason::Free)
         );
         let authored = WorldProjection::from_words([512, 512, 640, 480, 320, 240]).unwrap();
@@ -364,6 +406,7 @@ mod tests {
                 false,
                 (640, 480),
                 ProjectionEffect::None,
+                false,
             ),
             SceneProjectionAuthority::Compatibility(ProjectionCompatibilityReason::Free)
         );
@@ -372,7 +415,7 @@ mod tests {
     #[test]
     fn claimed_native_scene_reports_distinct_missing_lens_and_view_owners() {
         assert_eq!(
-            scene_projection_authority(None, true, true, (640, 480), ProjectionEffect::None,),
+            scene_projection_authority(None, true, true, (640, 480), ProjectionEffect::None, false,),
             SceneProjectionAuthority::Missing(ProjectionAuthorityMissing::NativeLens)
         );
         let authored = WorldProjection::from_words([512, 512, 640, 480, 320, 240]).unwrap();
@@ -383,6 +426,7 @@ mod tests {
                 true,
                 (640, 480),
                 ProjectionEffect::None,
+                false,
             ),
             SceneProjectionAuthority::Missing(ProjectionAuthorityMissing::NativeView)
         );

@@ -203,7 +203,10 @@ callback zero, and route rejection return pointer-distinct retail singletons
 `0x004BE118`, `0x004BE120`, `0x004BE128`, and `0x004BE130` with tags `0x9C01`,
 `0x9C01`, `0x9C00`, and `0x9C01`. A nonzero reached-callback result propagates
 unchanged from `403CE0` into the generic scheduler, not automatically out of
-the actor owner. A surviving wrapper reads result-object `+0x04`: `0x9C00`
+the actor owner. The reached callback is the task block's `+0x10`
+(`40D7A0`), which itself calls the style's `+04` (`C690` for `4C7B70`), so
+the behaviour reselects inside the callback (`403DF9`); `01120` then discards
+the retired task's result. A surviving wrapper reads result-object `+0x04`: `0x9C00`
 selects style `+0x04`, `0x9C01` selects style `+0x00`, and `0x9C02` is consumed;
 all other tags propagate the original object. Owner callback admission uses
 state bit `0x1000`, with the exact absent/suppressed fallthrough distinctions
@@ -551,7 +554,7 @@ the bulk decompilation defines that function; WinDbg disassembly gives:
 
 1. `43A580` resolves the actor, then `40BAF0` runs the shared scatter/radial death
    (the same BAF0 that class1 and class49 use).
-2. A zeroed `0x4C`-byte construction record receives `DAT_004DCA00` at `+00`,
+2. A zeroed `0x4C`-byte construction record receives `0x004DCA00` at `+00`,
    type `0x3D` (61, Power Up) at `+08`, the actor's position words `+96/+98/+9A`
    at `+0C..+11`, and the actor's own word `+88` at `+20`; `438080` builds it and
    `4575A0` dispatches the result.
@@ -574,7 +577,7 @@ have no native owner yet.
 
 The dying carrier's last visit is settled statically. Because `40BC90` never
 calls `A860`, the carrier keeps its task slots until removal. `413500` walks
-the whole live list (`414920` returns `DAT_004DB090` unfiltered) and sweeps
+the whole live list (`414920` returns `0x004DB090` unfiltered) and sweeps
 deferred removals only at the end of its walk (`414990`). So a carrier killed
 outside the walk (by a particle in `440120` or a contact in `411A80`) is visited
 once more by the next frame's walk, and `412DA0` has no dying test.
@@ -839,7 +842,7 @@ campaign extra lives to the synchronous shared player helper. Full-radius15040
 uses Checked; falloff14E10 uses Unchecked, and both retain255E0. The outer radial
 owner commits its zero/nonzero impulse before this entry; an already dying
 player consumes only its buffer. Complete packet provenance remains retained.
-Falloff14E10 passes DAT_F7378 as14E90's fourth argument; that word remains
+Falloff14E10 passes `0x004F7378` as14E90's fourth argument; that word remains
 unauthenticated for future owner-dependent consumers, which are preflight
 blocked on this null-modifier/null-hit local-death path. Retained actor routes
 keep their existing exact filter/modifier/impulse planner for each target.
@@ -1003,7 +1006,7 @@ descriptor ordinal for the shifted row.
 A valid child's velocity is zeroed and its position starts at the owner's
 post-callback, pre-master-motion position. Child bit `0x800` adds the authored
 offset through the owner's rebuilt Q31 basis with wrapping signed-word writes.
-`DAT_004F741C` gates backlink repair and wrong-backlink rejection, so this
+`0x004F741C` gates backlink repair and wrong-backlink rejection, so this
 authenticated single-player adapter deliberately ignores `attached_to` during
 the direct tail. The tail invokes neither of the two row callbacks. Those
 callbacks belong to LIFO pop/destruction, while multiplayer repair/network

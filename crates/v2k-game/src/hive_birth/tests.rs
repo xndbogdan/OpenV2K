@@ -721,7 +721,7 @@ fn actual_level_one_animation_runs_abort_row_and_retains_three_success_cap() {
 }
 
 #[test]
-fn a_mouth_body_sees_the_slots_this_visit_restored_and_ages_its_launch() {
+fn a_mouth_body_meets_the_held_slots_and_the_visits_1ca90_ages_its_launch() {
     let mut runtime = runtime(&[]);
     let mut host = Host {
         random: (1..=12).collect(),
@@ -732,39 +732,34 @@ fn a_mouth_body_sees_the_slots_this_visit_restored_and_ages_its_launch() {
     }
     runtime.eject_child(request(100), &mut host).unwrap();
     runtime.eject_child(request(101), &mut host).unwrap();
-    // The visit's 1CA90 restores both; retail's walk ran before it.
-    assert!(runtime.advance_ejections(500_000, &mut host).is_empty());
-    assert_eq!(runtime.ejection_slots(), &[HiveEjectionSlot::default(); 2]);
-    let restored = runtime.take_restored_this_visit();
-    assert_eq!(restored, [Some(100), Some(101)]);
-    assert_eq!(runtime.take_restored_this_visit(), [None; 2]);
+    // The walk runs before the visit's 1CA90, so both slots still hold.
     assert_eq!(
-        runtime.eject_mouth_body(request(100), 20_000, restored, &mut host),
+        runtime.eject_child(request(100), &mut host),
         Ok(HiveEjectionOutcome::AlreadyRecorded)
     );
     assert_eq!(
-        runtime.eject_mouth_body(request(7), 20_000, restored, &mut host),
+        runtime.eject_child(request(7), &mut host),
         Ok(HiveEjectionOutcome::SlotsOccupied)
     );
     // A held body gone frees its slot, as 3A580's miss does.
     host.states.remove(&100);
     assert_eq!(
-        runtime.eject_mouth_body(request(7), 20_000, restored, &mut host),
+        runtime.eject_child(request(7), &mut host),
         Ok(HiveEjectionOutcome::Launched { slot_index: 0 })
     );
-    // The trailing 1CA90 ages the launch in the same visit.
+    // The visit's 1CA90 then ages the new launch with the older one.
+    assert!(runtime.advance_ejections(20_000, &mut host).is_empty());
     assert_eq!(
-        runtime.ejection_slots()[0],
-        HiveEjectionSlot {
-            child_handle: Some(7),
-            timer_us: 480_000
-        }
+        runtime.ejection_slots(),
+        &[
+            HiveEjectionSlot {
+                child_handle: Some(7),
+                timer_us: 480_000
+            },
+            HiveEjectionSlot {
+                child_handle: Some(101),
+                timer_us: 480_000
+            }
+        ]
     );
-    // A visit as long as the delay restores it at once.
-    assert_eq!(
-        runtime.eject_mouth_body(request(101), 500_000, [None; 2], &mut host),
-        Ok(HiveEjectionOutcome::Launched { slot_index: 1 })
-    );
-    assert_eq!(runtime.ejection_slots()[1], HiveEjectionSlot::default());
-    assert_eq!(host.events().last(), Some(&Event::Restore(101)));
 }

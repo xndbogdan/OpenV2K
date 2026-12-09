@@ -351,6 +351,10 @@ impl MainBaseAbortAlternateCleanupEffects for MainBaseAbortWorldEffects<'_> {
 }
 
 impl MainBaseType61StaticRadialEffects for MainBaseAbortWorldEffects<'_> {
+    fn particle_environment(&self) -> crate::world_fx::ParticleEnvironment<'_> {
+        crate::world_fx::ParticleEnvironment::current_level(self.cache)
+    }
+
     type Prepared = MainBaseType61StaticRadialPlan;
 
     fn preflight_static_radial(
@@ -411,7 +415,12 @@ impl MainBaseType61StaticRadialEffects for MainBaseAbortWorldEffects<'_> {
         self.cache.global_model(model_id).map(|model| model.radius)
     }
 
-    fn commit_static_radial(&mut self, world_fx: &mut WorldFx, prepared: Self::Prepared) {
+    fn commit_static_radial(
+        &mut self,
+        world_fx: &mut WorldFx,
+        prepared: Self::Prepared,
+        retail_tick: u32,
+    ) {
         for hit in prepared.hits {
             let outcome = self
                 .static_damage
@@ -421,7 +430,10 @@ impl MainBaseType61StaticRadialEffects for MainBaseAbortWorldEffects<'_> {
             let immediate_terrain_transition_applied = match outcome {
                 StaticDamageOutcome::ImmediateBurn { cell, .. } => {
                     let result = crate::static_terrain_burn::apply_immediate_static_burn(
-                        cell, self.cache, world_fx,
+                        cell,
+                        self.cache,
+                        world_fx,
+                        retail_tick,
                     );
                     let outcome = result.unwrap_or_else(|error| {
                         eprintln!("Main Base static burn callback blocked: {error:?}");
@@ -781,7 +793,7 @@ mod tests {
                 .expect("the live kind-0 target has a complete admitted closure");
             assert_eq!(plan.hits().len(), 1);
             assert_eq!(plan.hits()[0].target.cell, cell);
-            effects.commit_static_radial(&mut world_fx, plan);
+            effects.commit_static_radial(&mut world_fx, plan, 0);
             effects.finish()
         };
 
@@ -886,6 +898,7 @@ mod tests {
             effects.commit_static_radial(
                 &mut world_fx,
                 MainBaseType61StaticRadialPlan { hits: vec![hit] },
+                0,
             );
             let next_actor_plan = effects
                 .preflight_static_radial(
@@ -952,13 +965,13 @@ mod tests {
             .preflight_static_radial(origin, TYPE61_RADIAL_DAMAGE_BASE)
             .expect("kind4 has an authenticated damage descriptor");
         assert_eq!(first.hits().len(), 1);
-        effects.commit_static_radial(&mut world_fx, first);
+        effects.commit_static_radial(&mut world_fx, first, 0);
         let second = effects
             .preflight_static_radial(origin, TYPE61_RADIAL_DAMAGE_BASE)
             .unwrap();
         assert_eq!(second.hits().len(), 1);
         assert_eq!(second.hits()[0].target.state.terrain_type, 0x18);
-        effects.commit_static_radial(&mut world_fx, second);
+        effects.commit_static_radial(&mut world_fx, second, 0);
         let report = effects.finish();
         assert!(
             matches!(report.static_radial_outcomes()[0].outcome, StaticDamageOutcome::ImmediateBurn { cell: actual, .. } if actual == cell)
@@ -1024,6 +1037,7 @@ mod tests {
                 MainBaseType61StaticRadialPlan {
                     hits: hits.to_vec(),
                 },
+                0,
             );
             effects.finish()
         };

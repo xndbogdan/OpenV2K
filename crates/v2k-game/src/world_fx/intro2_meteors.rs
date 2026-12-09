@@ -13,6 +13,7 @@ impl WorldFx {
         source_handle: u32,
         extent_raw: u16,
         sea_level_raw: Option<i16>,
+        birth: ParticleBirthContext<'_>,
     ) {
         self.emit_direction_table_scatter_raw(
             position_raw,
@@ -25,6 +26,7 @@ impl WorldFx {
                 source_entity_type_at_birth: Some(10),
                 suppresses_impact_damage: false,
             },
+            birth,
         );
         self.emit_scatter_surface_sound_tail_raw(
             position_raw,
@@ -32,6 +34,7 @@ impl WorldFx {
             Some(source_handle),
             Some(10),
             false,
+            birth,
         );
     }
 
@@ -43,6 +46,7 @@ impl WorldFx {
         source_handle: u32,
         extent_raw: u16,
         sea_level_raw: Option<i16>,
+        birth: ParticleBirthContext<'_>,
     ) {
         self.emit_direction_table_scatter_raw(
             position_raw,
@@ -55,6 +59,7 @@ impl WorldFx {
                 source_entity_type_at_birth: Some(57),
                 suppresses_impact_damage: false,
             },
+            birth,
         );
         self.emit_scatter_surface_sound_tail_raw(
             position_raw,
@@ -62,6 +67,7 @@ impl WorldFx {
             Some(source_handle),
             Some(57),
             false,
+            birth,
         );
     }
 
@@ -71,6 +77,7 @@ impl WorldFx {
         &mut self,
         position_raw: [i16; 3],
         source_handle: u32,
+        birth: ParticleBirthContext<'_>,
     ) {
         self.materialize_owned_descriptor_particle_raw(
             position_raw,
@@ -78,6 +85,7 @@ impl WorldFx {
             [0; 3],
             source_handle,
             Some(crate::intro2_meteors::INTRO2_METEOR_TYPE as u8),
+            birth,
         );
     }
 
@@ -90,6 +98,7 @@ impl WorldFx {
         source_handle: u32,
         extent_raw: u16,
         sea_level_raw: Option<i16>,
+        birth: ParticleBirthContext<'_>,
     ) {
         self.emit_direction_table_scatter_raw(
             position_raw,
@@ -102,6 +111,7 @@ impl WorldFx {
                 source_entity_type_at_birth: Some(34),
                 suppresses_impact_damage: false,
             },
+            birth,
         );
         self.emit_scatter_surface_sound_tail_raw(
             position_raw,
@@ -109,6 +119,7 @@ impl WorldFx {
             Some(source_handle),
             Some(34),
             false,
+            birth,
         );
     }
 
@@ -120,6 +131,7 @@ impl WorldFx {
         source_handle: u32,
         response_selector: u8,
         scale_raw: u32,
+        birth: ParticleBirthContext<'_>,
     ) {
         const GROUND_CLASSES: [u8; 13] = [7, 8, 9, 10, 7, 11, 13, 12, 59, 10, 10, 10, 7];
         let particle_class = GROUND_CLASSES[usize::from(response_selector)];
@@ -129,6 +141,7 @@ impl WorldFx {
             scale_raw,
             source_handle,
             false,
+            birth,
         );
     }
 }

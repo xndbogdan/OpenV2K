@@ -13,23 +13,30 @@ contributes to "doesn't feel like the original".
 > Ring: exact `(800·sinθ, −320·cosθ, 3500−1200·cosθ)` math, shared prop
 > spin 3.436 s/rev, uniform scale, no title/hint. Text: Section-4 sprite
 > fonts (green/yellow swap), list layout via layout points, spinner glyph
-> bars with discrete cell breaks. Background: 940 ms flame billboard.
+> bars drawn as ordinary text (solid, as retail). Background: 940 ms flame billboard.
 > Verified on-screen (OpenGL).
 > Remaining/deferred are marked **[deferred]** below. ✅ = done.
 >
-> **In-game pause update (2026-07-17):** normal single-player Escape now opens
+> **In-game pause update (2026-07-17; world redraw corrected 2026-12-06):**
+> normal single-player Escape now opens
 > the authored full pause screen `0x4D1190` with visibility mask
 > `VIS_INGAME | VIS_INGAME_SP`. Pause owns only its menu shell: the current
 > level/cache, entities, world effects, renderer resources, CD track, and sound
-> pool stay resident while world input and animation time are frozen. Continue
+> pool stay resident while world input is frozen. Every paused pass draws
+> the world, HUD and radar live, with that pass's frame time and random words
+> (`FUN_0044FE20`, the head of every world task list, runs in the pause and
+> writes the frame-time word, so the infection motion advances and the draws
+> roll their random points), as retail's pause
+> list `0x4D0768` does; the world under the menu is not a captured frame
+> (OpenV2K `67a2d8fe`). Continue
 > plays sound 3 and keeps the pause active through its authored 0x7000
 > (~626.4 ms) fly-out, resuming only at the switch-away boundary; confirmed
-> Quit alone enters the shared frontend teardown. A
-> captured last-presented world frame remains beneath `optionsh` and the pause
-> rows; Klaus, the flame billboard, and frontend branding are excluded.
+> Quit alone enters the shared frontend teardown. Klaus, the flame billboard,
+> and frontend branding are excluded from the paused draw.
 > Display changes (renderer, scaling, resolution, fullscreen and
-> window resize) rebuild that underlay immediately from isolated pause-entry
-> world owners with zero elapsed time. Retained particle, shield and HUD/radar/text commands are
+> window resize) rebuild the displayed frame immediately from isolated
+> pause-entry world owners with zero elapsed time; retained particle, shield
+> and HUD/radar/text commands are
 > reprojected without re-running their RNG, sound or cadence producers. Native
 > scaling recomputes the world lens; Classic off restores full colour precision.
 > The disposable redraw never commits actor/effect writes to the live world.
@@ -139,7 +146,7 @@ by leverage:
    the same model-local fade as endpoint bytes instead of bypassing it.
    ✅ Blend/phase and outer-group depth: the shipped software material
    flag `0x10` composites source + destination; alternate callback
-   `LAB_0048BA20` corroborates it with D3D ONE/ONE. Model 1 encloses all of
+   `0x0048BA20` corroborates it with D3D ONE/ONE. Model 1 encloses all of
    Klaus in one sorted group, keyed at `0x1400` at idle. The emblem's `0xC00`
    key puts it in front of the whole creature; the former head/torso masking
    claim confused surface depth with group order. The frontend now preserves
@@ -174,8 +181,13 @@ by leverage:
 4. ✅ **Extra keybindings** (gap 12) *(DONE 2026-07-06)* — Shift+Esc instant
    quit, Alt+Enter fullscreen toggle (now the Display row's rebuild), keys
    1–3 direct quick-load of save slots. Verified on-screen.
-5. **Attract-mode demo** (gap 15) — 60 s idle → demo; needs the gameplay/AI
-   path. Low priority, forward-looking.
+5. ✅ **Attract-mode demo** (gap 15) — 60 s idle → demo; the phase-4 demo
+   world and its class-7 craft (row table `0x4D0CC8`, `FUN_00451AF0`) are live
+   in `attract_demo.rs`, including the
+   empty-search handoff (OpenV2K `80611adf`), the Power-Up refusal
+   (`ec8b8199`) and the attract glide, camera and particle fixes
+   (`a1716c70`, `3e6975ed`). See
+   [the attract demo](MENU_SYSTEM.md#the-attract-demo-in-the-port).
 
 ## Critical (immediately obvious)
 
@@ -210,7 +222,7 @@ by leverage:
    angular step 9200/65536 (≈50.5°, i.e. spacing for count=7, not TAU/n of a
    full circle — the seven props occupy ≈354°, effectively a full ring);
    **all props spin continuously about one axis at 3.436 s/rev**
-   (`DAT_004DCEB0`), the selected one is NOT scaled up. Port
+   (`0x004DCEB0`), the selected one is NOT scaled up. Port
    (`render_ring_3d`): flat ellipse (y = 0), only the selected prop spins,
    selected scaled ×1.3, per-prop size normalization (original uses fixed
    instance scale 800 for all).
@@ -346,8 +358,9 @@ by leverage:
     release; 10 s after a timeout) → pop one screen per timeout; at the ring:
     prop cmd 5 (bg zoom-out 524 ms) then game start with mode code 4 (or 1,
     p=1/8). Ported, with the demo player of the worlds that have one: its
-    flight is retail's, its shots are held whenever their muzzle needs the
-    transform-only pass
+    flight is retail's, and a shot whose muzzle needs the transform-only pass
+    now takes `FUN_0040A9F0`'s relation/self suffix (`FUN_0040A980`) instead of
+    being held (OpenV2K `3a341025`, `d8f9b642`)
     ([the attract demo](MENU_SYSTEM.md#the-attract-demo-in-the-port)).
 
 16. ✅ **Backdrop prop screens.** Screens with flag 0x10 draw model 73

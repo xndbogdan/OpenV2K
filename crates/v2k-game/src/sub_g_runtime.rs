@@ -19,7 +19,7 @@ use crate::entity_collision_state::RetailRuntimeValue;
 use crate::hover::q31_mul;
 use crate::vtol::{
     plan_vtol_terrain_derived_attitude_raw, vtol_terrain_projected_probe_raw,
-    VtolTerrainDerivedAttitudeRequest,
+    VtolTerrainDerivedAttitudeOutcome, VtolTerrainDerivedAttitudeRequest,
 };
 use v2k_formats::fixed_math::retail_sine_q15;
 use v2k_formats::terrain::{wave_surface_raw, TerrainGrid};
@@ -198,6 +198,86 @@ impl SubG06070RuntimeState {
         self.angle_raw_at_0x1e = RetailRuntimeValue::Known(angle_raw);
     }
 
+    /// `FUN_00445310`'s writes on a bound Sub-G before `FUN_0041A690`: the
+    /// rate, no saved pitch target and the manual pitch step.
+    pub(crate) fn apply_possessed_flight_words(&mut self, rate_raw: i32, pitch_step_raw: i16) {
+        self.rate_raw_at_0x34 = RetailRuntimeValue::Known(rate_raw);
+        self.word_at_0x1c = RetailRuntimeValue::Known(0);
+        self.angle_raw_at_0x1e = RetailRuntimeValue::Known(pitch_step_raw);
+    }
+
+    /// The record as a lab capture logs it: `+1C`, `+1E`, `+20`, `+24`, the
+    /// five phases, `+30`, `+34`, `+38` and bytes `+3C..+43`.
+    #[cfg(test)]
+    pub(crate) fn set_retail_record(&mut self, g: &[i32]) {
+        use RetailRuntimeValue::Known;
+        let byte = |at: usize| g[at] as u8;
+        self.source_raw_at_0x20 = Known(g[2] as u32);
+        self.accumulator_raw_at_0x24 = Known(g[3] as u32);
+        self.table_bytes_at_0x28 = Known(std::array::from_fn(|at| byte(4 + at)));
+        self.decaying_output_raw_at_0x30 = Known(g[9]);
+        self.rate_raw_at_0x34 = Known(g[10]);
+        self.randomized_target_raw_at_0x38 = Known(g[11]);
+        self.invert_target_at_0x3c = Known(byte(12));
+        self.clearance_flag_at_0x3d = Known(byte(13));
+        self.audio_gate_at_0x3e = Known(byte(14));
+        self.mode_at_0x3f = Known(byte(15));
+        self.mode_at_0x40 = Known(byte(16));
+        self.byte_at_0x41 = Known(byte(17));
+        self.terrain_attitude_mode_at_0x42 = Known(byte(18));
+        self.alternate_basis_mode_at_0x43 = Known(byte(19));
+        if matches!(self.animation_outputs_raw, RetailRuntimeValue::Unresolved) {
+            self.animation_outputs_raw = Known([0; 7]);
+        }
+    }
+
+    /// The words [`Self::set_retail_record`] takes that a visit leaves for
+    /// the next one: `+20`, `+24`, the phases, `+30`, `+38` and `+3C..+41`.
+    #[cfg(test)]
+    pub(crate) fn retail_record(&self) -> Vec<i32> {
+        use RetailRuntimeValue::Known;
+        let (
+            Known(source),
+            Known(accumulator),
+            Known(phases),
+            Known(decaying),
+            Known(target),
+            Known(invert),
+            Known(clearance),
+            Known(gate),
+            Known(tumble),
+            Known(dive),
+            Known(righting),
+        ) = (
+            self.source_raw_at_0x20,
+            self.accumulator_raw_at_0x24,
+            self.table_bytes_at_0x28,
+            self.decaying_output_raw_at_0x30,
+            self.randomized_target_raw_at_0x38,
+            self.invert_target_at_0x3c,
+            self.clearance_flag_at_0x3d,
+            self.audio_gate_at_0x3e,
+            self.mode_at_0x3f,
+            self.mode_at_0x40,
+            self.byte_at_0x41,
+        )
+        else {
+            return Vec::new();
+        };
+        let mut words = vec![source as i32, accumulator as i32];
+        words.extend(phases.map(i32::from));
+        words.extend([decaying, target]);
+        words.extend([invert, clearance, gate, tumble, dive, righting].map(i32::from));
+        words
+    }
+
+    /// `FUN_0041B9B0(G, 1)`: Player Control's install sets `+42`, which
+    /// nothing clears on the released body, so `FUN_0041A690` takes no
+    /// terrain pitch target and no `FUN_0041AC40` from then on.
+    pub(crate) fn turn_terrain_attitude_off(&mut self) {
+        self.terrain_attitude_mode_at_0x42 = RetailRuntimeValue::Known(1);
+    }
+
     pub const fn angle_raw_at_0x1e(self) -> RetailRuntimeValue<i16> {
         self.angle_raw_at_0x1e
     }
@@ -290,6 +370,8 @@ pub struct Type13SubGFrameRequest<'a> {
     /// attenuation; only a body with capability bit 1 reads it.
     pub height_policy: crate::vtol::VtolHeightPolicy,
     pub terrain: &'a TerrainGrid,
+    /// Level descriptor `+0x84` (retail's wave flag at `[0x4FECE4]`).
+    pub waves_enabled: bool,
     pub retail_tick: u32,
     pub elapsed_micros: u32,
 }
@@ -368,6 +450,7 @@ pub(crate) fn plan_sub_g_frame_with_prefix(
             capability_flags,
             height_policy,
             terrain,
+            waves_enabled,
             retail_tick,
             elapsed_micros,
         } = request;
@@ -437,11 +520,7 @@ pub(crate) fn plan_sub_g_frame_with_prefix(
         else {
             return Err(Type13SubGFrameBlock::RuntimeUnavailable);
         };
-        if mode_at_0x3f != 0
-            || mode_at_0x40 != 0
-            || terrain_attitude_mode != 0
-            || alternate_basis_mode != 0
-        {
+        if mode_at_0x3f != 0 || mode_at_0x40 != 0 || alternate_basis_mode != 0 {
             return Err(Type13SubGFrameBlock::UnsupportedMode);
         }
         if let Some(reverse) = reverse_write {
@@ -478,6 +557,7 @@ pub(crate) fn plan_sub_g_frame_with_prefix(
             position_raw[0],
             position_raw[2],
             surface_mode,
+            waves_enabled,
             retail_tick,
         );
         let projected_surface_raw = sub_g_surface_raw(
@@ -485,9 +565,10 @@ pub(crate) fn plan_sub_g_frame_with_prefix(
             projected_raw[0],
             projected_raw[2],
             surface_mode,
+            waves_enabled,
             retail_tick,
         );
-        let attitude = plan_vtol_terrain_derived_attitude_raw(VtolTerrainDerivedAttitudeRequest {
+        let terrain_request = VtolTerrainDerivedAttitudeRequest {
             current_pitch_raw: pitch_raw,
             saved_target_raw: saved_target_word as i16,
             target_limit_raw: read_i32(descriptor, 0x1c),
@@ -504,8 +585,13 @@ pub(crate) fn plan_sub_g_frame_with_prefix(
             max_linear_velocity_raw: read_i32(descriptor, 0x20),
             prior_clearance_flag: prior_clearance_flag_raw != 0,
             velocity_raw,
-        })
-        .ok_or(Type13SubGFrameBlock::MalformedDescriptor)?;
+        };
+        let attitude = if terrain_attitude_mode == 0 {
+            plan_vtol_terrain_derived_attitude_raw(terrain_request)
+                .ok_or(Type13SubGFrameBlock::MalformedDescriptor)?
+        } else {
+            saved_target_attitude(terrain_request, prior_rate_raw)
+        };
         velocity_raw = attitude.velocity_raw;
         runtime.rate_raw_at_0x34 = RetailRuntimeValue::Known(attitude.rate_raw);
         runtime.clearance_flag_at_0x3d =
@@ -524,7 +610,12 @@ pub(crate) fn plan_sub_g_frame_with_prefix(
             .wrapping_mul(attitude.rate_raw)
             .wrapping_mul(attitude.rate_raw)
             / rate_denominator;
-        let manual_force_raw = if bindings[0] == 0 {
+        let manual_force_raw = if bindings[0] == 0 && terrain_attitude_mode != 0 {
+            let RetailRuntimeValue::Known(source_raw) = runtime.source_raw_at_0x20 else {
+                return Err(Type13SubGFrameBlock::RuntimeUnavailable);
+            };
+            source_raw as i32
+        } else if bindings[0] == 0 {
             // The null-pointer branch uses one quarter of the derived force.
             // Type-13 binds selector one and therefore never takes this branch.
             derived_force_raw / 4
@@ -556,10 +647,12 @@ pub(crate) fn plan_sub_g_frame_with_prefix(
             assist_force_raw: accumulator_raw as i32,
             rate_raw: attitude.rate_raw,
             clearance_flag: attitude.clearance_flag,
+            terrain_attitude_off: terrain_attitude_mode != 0,
             surface_mode,
             capability_flags,
             height_policy,
             terrain,
+            waves_enabled,
             retail_tick,
             elapsed_micros,
         })?;
@@ -676,6 +769,29 @@ fn advance_1aa60(
     (animation_outputs_raw, sound)
 }
 
+/// `FUN_0041A690` with `+42` set: the saved word alone eases the pitch, then
+/// the manual step; the rate, velocity and clearance flag stay.
+fn saved_target_attitude(
+    request: VtolTerrainDerivedAttitudeRequest,
+    rate_raw: i32,
+) -> VtolTerrainDerivedAttitudeOutcome {
+    let saved = i32::from(request.saved_target_raw);
+    let target_pitch_raw = if request.invert_target { -saved } else { saved };
+    let mut pitch_raw = request.current_pitch_raw;
+    if target_pitch_raw != 0 {
+        let correction = i32::from(pitch_raw).wrapping_sub(target_pitch_raw) >> 4;
+        pitch_raw = pitch_raw.wrapping_sub(correction as i16);
+    }
+    VtolTerrainDerivedAttitudeOutcome {
+        target_pitch_raw,
+        pitch_raw: pitch_raw.wrapping_add(request.manual_pitch_delta_raw),
+        clearance_raw: 0,
+        rate_raw,
+        clearance_flag: request.prior_clearance_flag,
+        velocity_raw: request.velocity_raw,
+    }
+}
+
 /// `41A9CB`'s nonzero-`+40` branch (class21's dive, `1B980(..., 1)`): the
 /// rate climbs 10 a frame to descriptor `+18`, `1AA60` runs at that rate, the
 /// pitch falls toward `-0x3000`, vertical speed stops at -1000, then `B210`.
@@ -699,6 +815,7 @@ fn plan_1a690_override_mode(
         capability_flags,
         height_policy,
         terrain,
+        waves_enabled,
         retail_tick,
         elapsed_micros,
     } = request;
@@ -727,9 +844,6 @@ fn plan_1a690_override_mode(
     // B210's +42 clause and the player's probe policy stay explicit gates.
     if capability_flags & 1 != 0 {
         return Err(Type13SubGFrameBlock::PlayerProjectionUnsupported);
-    }
-    if terrain_attitude_mode != 0 {
-        return Err(Type13SubGFrameBlock::UnsupportedMode);
     }
     if let Some(reverse) = reverse_write {
         runtime.invert_target_at_0x3c = RetailRuntimeValue::Known(u8::from(reverse));
@@ -773,10 +887,12 @@ fn plan_1a690_override_mode(
         assist_force_raw: accumulator_raw as i32,
         rate_raw,
         clearance_flag: clearance_flag_raw != 0,
+        terrain_attitude_off: terrain_attitude_mode != 0,
         surface_mode: descriptor[0x2b],
         capability_flags,
         height_policy,
         terrain,
+        waves_enabled,
         retail_tick,
         elapsed_micros,
     })?;
@@ -800,10 +916,13 @@ struct Type13B210ProjectionRequest<'a> {
     assist_force_raw: i32,
     rate_raw: i32,
     clearance_flag: bool,
+    /// `+42`.
+    terrain_attitude_off: bool,
     surface_mode: u8,
     capability_flags: u32,
     height_policy: crate::vtol::VtolHeightPolicy,
     terrain: &'a TerrainGrid,
+    waves_enabled: bool,
     retail_tick: u32,
     elapsed_micros: u32,
 }
@@ -811,11 +930,10 @@ struct Type13B210ProjectionRequest<'a> {
 fn apply_type13_b210_projection(
     request: Type13B210ProjectionRequest<'_>,
 ) -> Result<(), Type13SubGFrameBlock> {
-    // 41B271..41B291: the manual force projects only while +3D is clear or
-    // the rate is below 200 (the +42 clause is zero here); otherwise only
-    // the +24 assist remains.
-    let manual_gate =
-        request.manual_force_raw != 0 && (!request.clearance_flag || request.rate_raw < 200);
+    // 41B271..41B291: the manual force projects only while +3D is clear, the
+    // rate is below 200 or +42 is set; otherwise only the +24 assist remains.
+    let manual_gate = request.manual_force_raw != 0
+        && (!request.clearance_flag || request.rate_raw < 200 || request.terrain_attitude_off);
     let mut vertical_force_raw = 0;
     let underside_raw = i32::from(request.position_raw[1])
         .wrapping_sub(i32::from(request.active_model_extent_raw >> 1));
@@ -825,6 +943,7 @@ fn apply_type13_b210_projection(
             request.position_raw[0],
             request.position_raw[2],
             request.surface_mode,
+            request.waves_enabled,
             request.retail_tick,
         );
         if underside_raw.wrapping_sub(i32::from(surface_raw)) < 0x800 {
@@ -843,6 +962,7 @@ fn apply_type13_b210_projection(
                     x,
                     z,
                     0,
+                    request.waves_enabled,
                     request.retail_tick,
                 ))
             };
@@ -923,16 +1043,21 @@ fn coarse_surface_raw(
     }
 }
 
-/// Retail `FUN_0041B020`: bilinear ground height, or the waved sea above it.
+/// Retail `FUN_0041B020` (reached only for descriptor `+0x2B == 0`): the
+/// bilinear ground height, never below the static sea, with the waved sea on
+/// top while the level wave flag is set.
 fn sub_g_surface_raw(
     terrain: &TerrainGrid,
     x_raw: i16,
     z_raw: i16,
     surface_mode: u8,
+    waves_enabled: bool,
     retail_tick: u32,
 ) -> i16 {
     let terrain_raw = terrain.bilinear_height_raw(x_raw, z_raw);
-    if surface_mode == 0 && terrain.water_enabled() {
+    if surface_mode != 0 {
+        terrain_raw
+    } else if waves_enabled {
         wave_surface_raw(
             x_raw,
             z_raw,
@@ -941,7 +1066,7 @@ fn sub_g_surface_raw(
             terrain_raw,
         )
     } else {
-        terrain_raw
+        terrain_raw.max(terrain.sea_level_raw())
     }
 }
 
@@ -1101,14 +1226,49 @@ mod tests {
             assist_force_raw: 0,
             rate_raw,
             clearance_flag,
+            terrain_attitude_off: false,
             surface_mode: 0,
             capability_flags,
             height_policy,
             terrain: &terrain,
+            waves_enabled: terrain.water_enabled(),
             retail_tick: 0,
             elapsed_micros: 20_000,
         })
         .unwrap();
+    }
+
+    #[test]
+    fn surface_probe_floors_at_the_static_sea_when_the_wave_flag_is_clear() {
+        // 41B020: with [4FECE4] clear the probe returns max(ground, sea); only
+        // the wave flag, not the sea height, selects the waved surface.
+        let terrain = TerrainGrid {
+            header: [0x0010_0000, 0, 0, 0, 0],
+            cells: vec![
+                v2k_formats::terrain::TerrainCell {
+                    height: 0xEC,
+                    attribute: 0,
+                    terrain_type: 0,
+                };
+                256 * 256
+            ],
+        };
+        let sea = terrain.sea_level_raw();
+        assert!(sea > terrain.bilinear_height_raw(0x1234, 0x2345));
+        assert_eq!(
+            sub_g_surface_raw(&terrain, 0x1234, 0x2345, 0, false, 77),
+            sea
+        );
+        // Waves on: the waved surface (never below the ground).
+        assert_ne!(
+            sub_g_surface_raw(&terrain, 0x1234, 0x2345, 0, true, 77),
+            terrain.bilinear_height_raw(0x1234, 0x2345)
+        );
+        // A non-zero descriptor mode is not routed through 41B020.
+        assert_eq!(
+            sub_g_surface_raw(&terrain, 0x1234, 0x2345, 1, false, 77),
+            terrain.bilinear_height_raw(0x1234, 0x2345)
+        );
     }
 
     #[test]
@@ -1172,6 +1332,7 @@ mod tests {
             capability_flags: 1,
             height_policy: crate::vtol::VtolHeightPolicy::RetailAttenuation,
             terrain: &terrain,
+            waves_enabled: terrain.water_enabled(),
             retail_tick: u32::MAX,
             elapsed_micros: u32::MAX,
         })

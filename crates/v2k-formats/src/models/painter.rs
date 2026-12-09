@@ -86,6 +86,8 @@ pub(super) fn signed_offset(low: u16, high: u16) -> i32 {
 pub(super) struct PainterSlotCache {
     points: FxHashMap<u16, Option<ResolvedModelSlot>>,
     busy: FxHashSet<u16>,
+    /// Set by 0x10; register writes drop the points, not the published mount.
+    pub(super) published: Option<[[f64; 3]; 3]>,
 }
 
 impl PainterSlotCache {
@@ -109,6 +111,7 @@ impl PainterSlotCache {
             cache: std::mem::take(&mut self.points),
             busy: std::mem::take(&mut self.busy),
             command_visit: true,
+            published: self.published,
         };
         let output = resolve(&mut resolver);
         self.points = resolver.cache;

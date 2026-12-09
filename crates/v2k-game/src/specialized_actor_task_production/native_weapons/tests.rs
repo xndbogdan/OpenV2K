@@ -107,6 +107,20 @@ fn expiring_grenade(
     owner
 }
 
+/// Every body but `weapons` in full view: their own 12DA0 prefixes draw
+/// nothing, so the stream shows the weapons' draws alone.
+fn hold_bystanders_in_view(manager: &mut EntityManager, weapons: &[u32]) {
+    for id in manager.retail_live_order_ids().collect::<Vec<_>>() {
+        if !weapons.contains(&id) {
+            manager
+                .entity_mut(id)
+                .unwrap()
+                .collision
+                .zero_scheduler_words_in_view();
+        }
+    }
+}
+
 fn isolate_blast(manager: &mut EntityManager, weapons: &[u32]) {
     let player = manager.player().unwrap().id;
     for id in manager.retail_live_order_ids().collect::<Vec<_>>() {
@@ -164,6 +178,7 @@ fn native_weapon_visits_follow_manager_order_and_use_the_shared_stream() {
             },
         );
     }
+    hold_bystanders_in_view(&mut manager, &[first.entity_id(), second.entity_id()]);
     let mut scheduler = SpecializedActorTaskScheduler::new();
     scheduler.register_native_weapon(&manager, second).unwrap();
     scheduler.register_native_weapon(&manager, first).unwrap();
@@ -337,6 +352,7 @@ fn blocked_inline_terminal_keeps_the_claimed_prefix_and_never_replays_it() {
     let mut fx = WorldFx::new();
     let grenade = expiring_grenade(&mut manager, &session, &mut fx);
     isolate_blast(&mut manager, &[grenade.entity_id()]);
+    hold_bystanders_in_view(&mut manager, &[grenade.entity_id()]);
     let mut scheduler = SpecializedActorTaskScheduler::new();
     scheduler.register_native_weapon(&manager, grenade).unwrap();
     let mut damage = StaticDamageScheduler::new();

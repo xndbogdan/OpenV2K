@@ -227,9 +227,7 @@ fn find_overlap(
                     model_pool: &session.cache,
                     tick: 4793,
                     active_model: model,
-                    active_model_to_world_basis: basis
-                        .orientation_world_from_model()
-                        .map(|row| row.map(f64::from)),
+                    active_model_basis: basis,
                     active_anim_vars: &entity.presentation_anim_vars(4793),
                     position_raw: position,
                 })

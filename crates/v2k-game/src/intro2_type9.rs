@@ -221,7 +221,7 @@ pub(crate) fn publish_intro2_type9(
     }
     if preceding
         .iter()
-        .any(|e| e.authored_spawn_index.is_none_or(|index| index >= spawn))
+        .any(|e| e.authored_spawn_index.is_some_and(|index| index >= spawn))
     {
         return Err(Intro2Type9Error::Prefix);
     }

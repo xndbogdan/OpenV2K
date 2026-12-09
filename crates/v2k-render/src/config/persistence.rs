@@ -10,8 +10,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    ControllerLayout, Difficulty, GameConfig, GraphicsDetail, PortFixes, RendererChoice,
-    ScalingMode, WindowMode,
+    ControllerLayout, Difficulty, GameConfig, GraphicsDetail, PortExtras, PortFixes,
+    RendererChoice, ScalingMode, WindowMode,
 };
 
 #[cfg(windows)]
@@ -185,6 +185,8 @@ struct PortPreferences {
     /// Missing fixes load on, as a fresh configuration has them.
     #[serde(default)]
     fixes: PortFixes,
+    #[serde(default)]
+    extras: PortExtras,
 }
 
 impl PortPreferences {
@@ -199,6 +201,7 @@ impl PortPreferences {
             difficulty: config.difficulty,
             controller_layout: config.controller_layout,
             fixes: config.fixes,
+            extras: config.extras,
         }
     }
     fn apply(self, config: &mut GameConfig) {
@@ -213,6 +216,7 @@ impl PortPreferences {
         config.difficulty = self.difficulty;
         config.controller_layout = self.controller_layout;
         config.fixes = self.fixes;
+        config.extras = self.extras;
     }
 }
 
@@ -239,6 +243,17 @@ pub(super) fn retail_save_directory() -> Option<std::path::PathBuf> {
     #[cfg(not(windows))]
     {
         None
+    }
+}
+
+pub(super) fn retail_profile() -> [Option<String>; 2] {
+    #[cfg(windows)]
+    {
+        registry::read_profile()
+    }
+    #[cfg(not(windows))]
+    {
+        [None, None]
     }
 }
 

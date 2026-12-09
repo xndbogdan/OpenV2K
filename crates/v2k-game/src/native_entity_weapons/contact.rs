@@ -10,6 +10,7 @@ use super::{
     authenticate_weapon_metadata, grenade::*, EntityWeaponBlock, EntityWeaponKind,
     NativeEntityWeaponOwner,
 };
+use crate::native_model_frame::NativeModelFrame;
 use crate::{
     class49_terminal::{
         run_class49_standard_death, Class49TerminalBlock, Class49TerminalFrame, Class49WorldContext,
@@ -243,11 +244,6 @@ fn run<E>(
         .ok_or(Owned(EntityWeaponBlock::Metadata))?;
     let solid_sound = u16::from_le_bytes(record.raw_header[0x86..0x88].try_into().unwrap());
     let water_sound = u16::from_le_bytes(record.raw_header[0x88..0x8a].try_into().unwrap());
-    if solid_sound != 0 {
-        return Err(Owned(EntityWeaponBlock::Runtime(
-            "weapon solid impact cue must be null",
-        )));
-    }
     let context = TerrainCollisionContext::from_current_level_cache(frame.resources)
         .ok_or(Owned(EntityWeaponBlock::Terrain))?;
     let RetailRuntimeValue::Known(basis) = entity.physical_body_basis_q31() else {
@@ -259,9 +255,7 @@ fn run<E>(
         .collide_terrain_raw_oriented(
             context.terrain,
             entity.position_raw(),
-            basis
-                .orientation_world_from_model()
-                .map(|row| row.map(f64::from)),
+            &NativeModelFrame::contact(basis),
             &entity.presentation_anim_vars(frame.retail_tick),
         )
         .map_err(EntityWeaponSurfaceBlock::Collision)?;
@@ -287,11 +281,12 @@ fn run<E>(
         let original = entity.position_raw();
         let velocity_before = entity.velocity_raw();
         let material = nearest_cell_material_code(context.terrain, original[0], original[2]);
+        let normal_q12 = hit.normal.map(|n| (n * 4096.0).round() as i16);
         let response = plan_grenade_terrain_contact(GrenadeTerrainContactRequest {
             position_raw: original,
             velocity_raw: velocity_before,
             contact: crate::terrain_contact::TerrainModelContact {
-                normal_q12: hit.normal.map(|n| (n * 4096.0).round() as i16),
+                normal_q12,
                 penetration_raw: hit.penetration_raw as i32,
             },
         });
@@ -309,6 +304,12 @@ fn run<E>(
             .overwrite(0x800000, 0x800000);
         entity.set_position_raw(response.position_after_raw);
         *committed = true;
+        frame.world_fx.queue_ground_contact_sound_raw(
+            solid_sound,
+            response.position_after_raw,
+            normal_q12,
+            velocity_before,
+        );
         if let Some(combined) = response.motion.combined_response_raw {
             let selector = context.ground_response_selectors[usize::from(material)];
             let class = *[7, 8, 9, 10, 7, 11, 13, 12, 59, 10, 10, 10, 7]

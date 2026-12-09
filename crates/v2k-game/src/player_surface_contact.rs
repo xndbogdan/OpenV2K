@@ -4,8 +4,10 @@
 //! style. A material or physical packet can publish 447280 synchronously before
 //! the following suffix, without borrowing the allocation across that callback.
 
+use crate::damage::DamageDeliveryRecord;
 use crate::entity::{
-    EntityManager, PlayerCheckedDamageFrame, PlayerDyingContactRuntime,
+    EntityManager, PlayerCheckedDamageFrame, PlayerCheckedDamageOutcome,
+    PlayerCheckedDamageRequest, PlayerDamageEntry, PlayerDyingContactRuntime,
     PlayerSurfaceContactDispatch, PlayerSurfaceContactPhase,
 };
 use crate::entity_collision_state::{RetailRuntimeValue, TERRAIN_CONTACT_RESPONSE_STATE_BIT};
@@ -20,7 +22,7 @@ use crate::player_hull::PlayerHull;
 use crate::resource_cache::ResourceCache;
 use crate::terrain_contact::{
     begin_player_terrain_contact, PlayerTerrainContactOutcome, PlayerTerrainStyleCallback,
-    PlayerTerrainStyleCallbackRequest, TerrainContactError,
+    PlayerTerrainStyleCallbackOutcome, PlayerTerrainStyleCallbackRequest, TerrainContactError,
 };
 use crate::world_fx::WorldFx;
 use v2k_formats::models::{AnimVars, ModelEntry};
@@ -41,6 +43,7 @@ pub struct PlayerSurfaceContactRequest<'a> {
 
 pub struct PlayerSurfaceContactFrame<'a> {
     pub request: PlayerSurfaceContactRequest<'a>,
+    pub tasks: &'a mut crate::specialized_actor_task_production::SpecializedActorTaskScheduler,
     pub hull: &'a mut PlayerHull,
     pub world_fx: &'a mut WorldFx,
     pub notifications: &'a mut GameplayNotifications,
@@ -90,6 +93,7 @@ impl PlayerSurfaceContactFrame<'_> {
         manager.sync_player_hull_collision_state(self.hull);
         manager
             .begin_player_dying(PlayerCheckedDamageFrame {
+                tasks: self.tasks,
                 hull: self.hull,
                 resources: self.request.resources,
                 world_fx: self.world_fx,
@@ -100,6 +104,43 @@ impl PlayerSurfaceContactFrame<'_> {
             .map_err(TerrainContactError::NativeDeath)?;
         self.dying_runtime = manager.player_dying_contact_runtime();
         Ok(())
+    }
+
+    /// `FUN_00415040(player, packet, 0, 0)`: 4484A0's walk and cue, then 14E90.
+    fn deliver(
+        &mut self,
+        manager: &mut EntityManager,
+        delivery: DamageDeliveryRecord,
+    ) -> Result<(), TerrainContactError> {
+        let target_id = manager
+            .player()
+            .ok_or(TerrainContactError::NativeRuntime("terrain damage target"))?
+            .id;
+        manager.sync_player_hull_collision_state(self.hull);
+        let outcome = manager.apply_player_checked_damage(
+            PlayerCheckedDamageRequest {
+                entry: PlayerDamageEntry::Checked,
+                target_id,
+                delivery,
+                ratio_numerator: 0,
+                ratio_denominator: 0,
+            },
+            PlayerCheckedDamageFrame {
+                tasks: self.tasks,
+                hull: self.hull,
+                resources: self.request.resources,
+                world_fx: self.world_fx,
+                retail_tick: self.request.retail_tick,
+                notifications: self.notifications,
+                extra_lives: self.request.extra_lives,
+            },
+        );
+        match outcome {
+            PlayerCheckedDamageOutcome::Blocked(block) => {
+                Err(TerrainContactError::NativeDeath(block))
+            }
+            _ => Ok(()),
+        }
     }
 
     fn terrain(
@@ -136,6 +177,9 @@ impl PlayerSurfaceContactFrame<'_> {
                 source_extent_raw: extent,
                 sea_level_raw: Some(self.request.terrain.sea_level_raw()),
                 retail_tick: self.request.retail_tick,
+                environment: crate::world_fx::ParticleEnvironment::current_level(
+                    self.request.resources,
+                ),
             })
         } else {
             PlayerTerrainStyleCallback::PlayerControl(PlayerTerrainStyleCallbackRequest {
@@ -150,9 +194,7 @@ impl PlayerSurfaceContactFrame<'_> {
         let Some(continuation) = begin_player_terrain_contact(
             self.request.terrain,
             model,
-            basis
-                .orientation_world_from_model()
-                .map(|row| row.map(f64::from)),
+            basis,
             self.request.entry_anim_vars,
             style,
             &mut position,
@@ -166,7 +208,14 @@ impl PlayerSurfaceContactFrame<'_> {
             .player_mut()
             .ok_or(TerrainContactError::NativeRuntime("terrain style survivor"))?
             .set_motion_raw(position, velocity);
-        // 448280's material 411760 call finishes before D7F0 re-resolves XYZ.
+        // 448280's material 15040 call finishes before D7F0 re-resolves XYZ.
+        if let PlayerTerrainStyleCallbackOutcome::PlayerControl(style) =
+            continuation.style_callback()
+        {
+            if let Some(delivery) = style.damage_delivery {
+                self.deliver(manager, delivery)?;
+            }
+        }
         self.begin_death(manager)?;
         let player = manager
             .player()
@@ -184,6 +233,9 @@ impl PlayerSurfaceContactFrame<'_> {
             TERRAIN_CONTACT_RESPONSE_STATE_BIT,
         );
         player.set_motion_raw(position, velocity);
+        if let Some(delivery) = outcome.collision_delivery() {
+            self.deliver(manager, delivery)?;
+        }
         self.begin_death(manager)?;
         Ok(Some(outcome))
     }
@@ -250,6 +302,9 @@ impl PlayerSurfaceContactFrame<'_> {
                 source_extent_raw: model.radius >> 1,
                 sea_level_raw: Some(self.request.terrain.sea_level_raw()),
                 retail_tick: self.request.retail_tick,
+                environment: crate::world_fx::ParticleEnvironment::current_level(
+                    self.request.resources,
+                ),
             },
             position,
             // 129B0 authors 0x7fff, not a normalized Q12 unit normal.

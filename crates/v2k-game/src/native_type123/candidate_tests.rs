@@ -115,3 +115,70 @@ fn type123_candidate_self_retirement_readopts_target_graph_without_ticking_new_p
     }
     panic!("bounded real RNG visits never accepted the nearby player");
 }
+
+/// 0A800 reads each slot afresh: when the 1000ms local wander Primary expires
+/// and AC60 chooses Attract again, the new graph's candidate and cue tick in
+/// that same visit (the cue starts at one frame, not zero).
+#[v2k_test_support::retail_test]
+fn type123_primary_reselect_ticks_the_new_secondary_and_tertiary_in_the_same_visit() {
+    let mut reselected_into_attract = 0;
+    for burn in 0..24 {
+        let (session, mut manager, mut fx) = native_fixture_with_player(49);
+        manager.cleanup_pending_actor_deferred_destroys();
+        let id = manager
+            .iter_all()
+            .find(|entity| {
+                entity.entity_type == 123
+                    && matches!(
+                        entity.actor_task_state(ActorTaskSlot::Tertiary),
+                        Some(ActorTaskRuntime::AttractAttentionCue(_))
+                    )
+            })
+            .expect("world49 attract-acquiring birth")
+            .id;
+        let position = manager.entity_mut(id).unwrap().position_raw();
+        let player = manager.player().unwrap().id;
+        manager.entity_mut(player).unwrap().set_position_raw([
+            position[0].wrapping_add(16000),
+            position[1],
+            position[2].wrapping_add(16000),
+        ]);
+        let mut owner = Type123Owner::take_birth(manager.entity_mut(id).unwrap()).unwrap();
+        assert_eq!(owner.kind, TaskKind::AttractAcquiring);
+        let metadata = manager.type_runtime_metadata(123).unwrap().clone();
+        for _ in 0..burn {
+            fx.next_shared_retail_random_u16();
+        }
+        let birth_primary = owner.task_id;
+        for _ in 0..80 {
+            assert!(!task::run_task(
+                &mut manager,
+                &mut owner,
+                &task::TaskFrame {
+                    metadata: &metadata,
+                    terrain: session.cache.terrain().unwrap(),
+                    elapsed_micros: 20_000,
+                    global_elapsed_micros: 20_000,
+                    scheduler_mode: 0,
+                },
+                &mut fx
+            )
+            .unwrap());
+            if owner.task_id != birth_primary {
+                break;
+            }
+        }
+        assert_ne!(owner.task_id, birth_primary, "the local wander expired");
+        if owner.kind == TaskKind::AttractAcquiring {
+            let actor = manager.entity_mut(id).unwrap();
+            let Some(ActorTaskRuntime::AttractAttentionCue(cue)) =
+                actor.actor_task_state(ActorTaskSlot::Tertiary)
+            else {
+                panic!("burn {burn}: attract graph cue")
+            };
+            assert_eq!(cue.elapsed_ms(), 20, "burn {burn}");
+            reselected_into_attract += 1;
+        }
+    }
+    assert!(reselected_into_attract > 0);
+}

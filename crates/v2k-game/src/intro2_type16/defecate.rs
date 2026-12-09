@@ -22,6 +22,7 @@ pub(super) fn tick_intro2_type16_defecate(
     world_fx: &mut WorldFx,
     mode: CommonMoverDispatchMode,
     elapsed_micros: u32,
+    retail_tick: u32,
 ) -> Result<(), Block> {
     let entity = manager.entity_mut(id).ok_or(Block::Allocation)?;
     if !intro2_type16_allocation_authenticates(entity)
@@ -59,12 +60,20 @@ pub(super) fn tick_intro2_type16_defecate(
                 Err(Block::Runtime("Defecate model extent"))
             }
             DefecateVirusCallbackPlan::DetailedParticle(emission) => {
-                world_fx.emit_defecate_virus_particle_raw(emission);
+                world_fx.emit_defecate_virus_particle_raw(
+                    emission,
+                    crate::world_fx::ParticleBirthContext::current_level(resources, retail_tick),
+                );
                 Ok(())
             }
             DefecateVirusCallbackPlan::CoarseTerrainMutation(write) => {
-                crate::infection_listeners::write_infection(resources, world_fx, write)
-                    .map_err(Block::Runtime)?;
+                crate::infection_listeners::write_infection(
+                    resources,
+                    world_fx,
+                    write,
+                    retail_tick,
+                )
+                .map_err(Block::Runtime)?;
                 Ok(())
             }
         }

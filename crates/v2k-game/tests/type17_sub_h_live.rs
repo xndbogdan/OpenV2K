@@ -171,12 +171,13 @@ fn first_world_type17_birth_publishes_weighted_context_tasks_and_components() {
         assert_eq!(sub_a.drive_scale_percent(), 100);
     }
 
-    // Cold New-Game order is Type-9 9/10, Type-47 11--13, Type-9 14--16,
-    // Type-17 17--20, Type-9 22. Five Wander births use two words each, the
-    // later Run Away uses three, three Guard births use three each, and the
-    // four Type-17 births use three each: 13 + 9 + 12 = 34.
+    // Cold New-Game order is the Hive's selector word (lab), Type-9 9/10,
+    // Type-47 11--13, Type-9 14--16, Type-17 17--20, Type-9 22. Five Wander
+    // births use two words each, the later Run Away uses three, three Guard
+    // births use three each, and the four Type-17 births use three each:
+    // 1 + 13 + 9 + 12 = 35.
     let mut expected_rng_state = 0;
-    for _ in 0..34 {
+    for _ in 0..35 {
         retail_random_u16(&mut expected_rng_state);
     }
     assert_eq!(

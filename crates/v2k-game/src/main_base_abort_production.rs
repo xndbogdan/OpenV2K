@@ -322,6 +322,8 @@ pub enum MainBaseAbortProductionDiagnostic {
         entity_id: u32,
     },
     ControllerHandoff(MainBaseAbortControllerLeaseMismatch),
+    /// `FUN_00433E30`'s burn listeners or radar redraw lacked an input.
+    TerrainTransform(&'static str),
     SubmittedFrameMismatch {
         expected: MainBaseAbortFrameRequest,
         actual: MainBaseAbortFrameRequest,
@@ -549,8 +551,23 @@ fn execute_campaign_abort_body(
 
     // FUN_00433E30's null/zero return is explicitly nonblocking: retail
     // continues to the player handoff in both cases.
-    let terrain = resources
-        .apply_main_base_abort_terrain_transform(|| world_fx.next_shared_retail_random_u16());
+    let terrain = match crate::static_terrain_burn::apply_abort_terrain_transform(
+        resources,
+        entities,
+        world_fx,
+        static_damage,
+        gameplay.retail_tick,
+    ) {
+        Ok(terrain) => terrain,
+        Err(error) => {
+            return Err(production_failure(
+                None,
+                MainBaseAbortProductionDiagnostic::TerrainTransform(error.phase),
+                progress,
+                None,
+            ))
+        }
+    };
     progress.terrain = terrain;
     if let Err(failure) = machine.resume(
         terrain_receipt,
@@ -940,6 +957,7 @@ pub fn apply_type54_abort_with_scheduler(
     world_fx: &mut WorldFx,
     specialized_tasks: &mut SpecializedActorTaskScheduler,
     publications: &mut MainBaseAbortPublicationCounts,
+    birth: crate::world_fx::ParticleBirthContext<'_>,
 ) -> Result<(), MainBaseAbortProductionDiagnostic> {
     let actor = entities
         .main_base_abort_actor_observation(lease.entity_id)
@@ -961,6 +979,7 @@ pub fn apply_type54_abort_with_scheduler(
         publications,
         LEVEL_ONE_TYPE54_MODEL_EXTENT_RAW,
         None,
+        birth,
     )
     .map(|_| ())
     .map_err(|error| {
@@ -984,6 +1003,7 @@ fn dispatch_type54_death(
     publications: &mut MainBaseAbortPublicationCounts,
     active_model_extent_raw: u16,
     world: Option<crate::entity::Class38DeathWorld<'_>>,
+    birth: crate::world_fx::ParticleBirthContext<'_>,
 ) -> Result<DispatchSuccess, DispatchFailure> {
     let id = actor.lease.entity_id;
     let had_class0 = specialized_tasks.take_class0_actor_external_mutation(entities, id);
@@ -1002,6 +1022,7 @@ fn dispatch_type54_death(
             active_model_extent_raw,
             MainBaseType54NetworkSession::SoloNetworkingDisabled,
             world_fx,
+            birth,
         ),
     }
     .map_err(|error| callback_error(MainBaseAbortActorCallbackBlock::Type54(error)))?;
@@ -1455,6 +1476,10 @@ fn dispatch_ordinary_actor(
                     resources: effects.cache(),
                     retail_tick: gameplay.retail_tick,
                 }),
+                crate::world_fx::ParticleBirthContext::current_level(
+                    effects.cache(),
+                    gameplay.retail_tick,
+                ),
             )
         }
         crate::main_base_type54_abort::TYPE36_ENTITY_TYPE
@@ -1619,6 +1644,7 @@ fn dispatch_ordinary_actor(
                     player_hull,
                     world_fx,
                     effects,
+                    gameplay.retail_tick,
                 )
                 .map_err(|error| callback_error(MainBaseAbortActorCallbackBlock::Type61(error)))?;
             let (outcome, successor, successor_available) = match advance {
@@ -1735,10 +1761,11 @@ fn type61_request(
         entity_id: entity.id,
         entity_type: entity.entity_type,
     };
-    let logical_owner = if generic_no_op {
+    let logical_owner = if generic_no_op || entity.capability_flags & 0x40 == 0 {
         // The generic-death prefix returns before consulting this request.
         // Source ownership is the exact null/dangling relation fallback and
         // avoids requiring irrelevant relation evidence on that no-op path.
+        // FUN_00416F90 reads +60 only under capability bit 0x40.
         source_owner
     } else {
         match entity.collision.recent_relation_id_at_0x60 {
@@ -2084,6 +2111,16 @@ mod tests {
             .register_ordinary_type9_run_away(owner)
             .expect("isolated scheduler has no cross-family conflict")
             .is_none());
+        // Every other body would take 12DA0's own draws: park them.
+        let player = manager.player().map(|entity| entity.id);
+        let others: Vec<_> = manager
+            .iter_all()
+            .map(|entity| entity.id)
+            .filter(|&id| id != entity_id && Some(id) != player)
+            .collect();
+        for id in others {
+            manager.entity_mut(id).unwrap().active = false;
+        }
         (manager, scheduler, actor)
     }
 

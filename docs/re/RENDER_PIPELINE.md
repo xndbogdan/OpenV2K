@@ -19,12 +19,12 @@ The following properties describe the audited **software filler** path:
 | Property | Audited software contract | Port today | Match? |
 |----------|----------------|------------|--------|
 | Texture mapping | **Affine** (NOT perspective-correct) | Affine projective varyings | ✓ |
-| Texture filtering | **Point sampling** (1 texel/pixel) | NEAREST (sprites) | ✓ |
-| **"Bilinear Filtering" menu toggle** | No setting read in the audited software filler path; alternate filtering state unretained | n/a | n/a |
+| Texture filtering | **Point sampling** (1 texel/pixel) | Software: point. OpenGL: retail Hardware textures | ✓ |
+| **"Bilinear Filtering" menu toggle** | Software reads no setting; the Hardware renderer filters (default on) | OpenGL filters Direct3D textures when on | ✓ |
 | Shading | Separate unlit, uniformly lit and Gouraud face families | Authored normals and solid near/far composition; RGB565 Gouraud packing after affine interpolation | Implemented; matched visual acceptance open |
-| Hidden surface | **Painter's algorithm** — depth-sorted queue, NO z-buffer | Geometric GL depth with explicit painter groups in selected paths | Partial; opaque geometry is not universally equivalent |
+| Hidden surface | **Painter's algorithm** — depth-sorted queue, NO z-buffer | Both renderers drain retail's queue in its order; the OpenGL Depth buffer extra (on by default) adds a depth test | ✓ |
 | Backface cull | Authored anchor/normal plane, strict negative camera dot | Exact world-space equivalent | ✓ |
-| Color depth | 16 bpp RGB565 | Software renderer: RGB565 through the retail fill slots. OpenGL: RGBA8 composition | Software exact on receipts; OpenGL approximation |
+| Color depth | 16 bpp RGB565 | Software renderer: RGB565 through the retail fill slots. OpenGL: RGBA8, or an RGB565 target with `fixes.full_colour` off | Software exact on receipts; OpenGL follows retail Hardware |
 
 ## Colour depth and resolution
 
@@ -110,11 +110,11 @@ shared authored-canvas submission and live layout-refresh contract.
 renderer still composites into RGBA8, then preserves R5/G6/B5 high bits in each
 logical pixel before the single bilinear enlargement. Presented-frame readback
 applies the same idempotent conversion; current-scene readback preserves RGBA8.
-Pause display changes redraw isolated world owners with frozen clocks, retain
-their admitted particles, shield decisions and HUD/radar/text commands, and capture current-scene colour
-before the menu overlay and swap. This restores full precision when Classic is
-disabled and recomputes projection when switching to Native scaling without
-advancing live simulation, render caches, effect RNG or audio. Authored RGB555 colours remain unchanged;
+A display change in the pause lays out the retained HUD and radar commands
+anew; each paused pass draws the world live, as retail's pause list does, and
+captures current-scene colour before the menu overlay and swap. This restores
+full precision when Classic is disabled and recomputes projection when
+switching to Native scaling without advancing the simulation or audio. Authored RGB555 colours remain unchanged;
 RGB565 green retains its sixth bit. A shader failure disables the feature with
 the existing diagnostic instead of silently claiming a quantized display.
 No global extra dither or palette reduction is invented. Renderer ownership
@@ -153,10 +153,8 @@ until then:
 - `Camera::view_matrix` / `Camera::right`
 - `glFrontFace` in the GL backend
 - free-fly mouse yaw
-- cylindrical camera-facing people (`man2`, `lev1sci2`, …): `Ry(atan2)`
-  alone puts implicit sprite U on screen-left and 8-dir walk cycles moonwalk
-  once heading matches motion. Reflect local +X at that submission when
-  `left_handed` is set.
+- the camera axes handed to model op `0x0F`/`0x10` (screen right comes from
+  the reflected view matrix, so sprite people keep U on screen-right)
 
 ### Authored world projection
 
@@ -252,7 +250,7 @@ from the actor draw `FUN_004138F0`; static objects have the same test in
 only if its sphere meets the frame: with `c = z + radius` (header `+0x08`),
 `c` must pass 0x3F, and `-radius·c <= cx·c + x·focal_x < (width + radius)·c`
 and `-radius·c <= cy·c - y·focal_y < (height + radius)·c` over the display
-block `DAT_004FEED0`. A rejected model runs none of its callbacks: no
+block `0x004FEED0`. A rejected model runs none of its callbacks: no
 emitter or Queen muzzle stamps, no Sub-M product marker, no fallback or tf3
 random words. `FUN_004138F0`'s tail after the walk (the health smoothing and
 the wreck draw `FUN_004136C0`) runs either way. The port applies the test to
@@ -284,20 +282,196 @@ actor way (16-bit delta plus the viewport origin, e.g. `40982E-40986D`,
 `41CC84-41CCA2`, `42150B-421542`) before the call, so the port's wrapped
 VIEW point plus the header radius is the faithful gate for each.
 The port applies it to the MindBall (whole draw), the Hive rings, the
-reticle instances, the Targetter ring and crosshair, the shield aura and
-the two sky copies in the authored frame alongside the actor bodies and
-the static objects. Two roots keep their own dispositions. The particle
-models (`FUN_00442BA0`/`FUN_00442CB0`) are not presented in the port at
-all (attached class 83/84/86 models stop with a logged line); gating them
-belongs to that feature. The HUD models draw in a dedicated HUD context:
-`FUN_004292B0` installs a HUD lens into `DAT_004FEED0`, and the port
-submits each model centered in an aim-at-point camera
-(`menu_camera_for_authored_point`) at a positive Section-8 depth (cargo
-4000, weapons 2560 and up) with its Section-8 radius, so the frame test
-operates on centered geometry from which no reject can arise and the
-near test always clears `0x3F`; the port intentionally runs them
-unfiltered. `FUN_0042A6F0`'s selected-item depth policy is ported as
-`retail_weapon_depth_raw` with its branch tests.
+reticle instances, the Targetter ring and crosshair, the shield aura, the
+two sky copies and the attached particle models (`FUN_00442CB0`) in the
+authored frame alongside the actor bodies and the static objects.
+`FUN_00442BA0` (classes 91/92) has no producer retail reaches.
+
+Each of those draws also hands the model tree its record's integer frame,
+as `FUN_00465870` forms it: the wrapped origin less the viewport origin and
+the record's three Q31 rows, each turned by the viewport rows. The node
+transforms, the VIEW points and the `FUN_00466160` light then come from
+integers (`NativeModelFrame`, `with_native_external_frame`). The records'
+rows are retail's own: the MindBall's turned basis, the Hive ring's
+`FUN_00457C30` turn, the shield aura's body rows turned by
+`FUN_00457C30` then `FUN_00457DD0`, the Targetter ring's two turns of the
+target's rows, the terrain crosshair's `FUN_0044DF00` basis sampled from
+the two cells ahead and to the right, the sky copies' identity at
+`camera_x - camera_x/2` (and `- 0x8000`) unwrapped, and the particle
+model's owner rows; a Type60 ring takes its Type60 body's frame. The
+crosshair's third row keeps retail's low product
+words; models 235 to 239 have zero Z everywhere, so it cannot show.
+
+The model tree keeps the port's floating scene pose where no record frame
+is owned: an actor whose body basis is unresolved, and the Free camera and
+widescreen adapter, which have no retail frame at all. (The frontend's V2000 emblem is
+no model: `FUN_0042D030` queues a screen quad whose corners are integer
+words from the display block's focal Y and the pose, which
+`MenuBillboardLayout` reproduces, and the scan converter stretches the
+frame's own texels over those corners. The port once pre-scaled the frame
+to the quad's size and mapped it one texel per pixel, which put the whole
+emblem one pixel right and down at the 2x tiers.)
+
+Klaus is a frontend-world actor. Each frontend tick `FUN_0042B5D0` runs
+`FUN_0040ED10` over the type-1 anchor with no terrain context; from pass
+10 on, the lab's springs hold eye `(0, 0, -0x800)` and focus
+`(0, 0, 249)` (`0xFA` along the anchor's forward row), so the camera rows
+at `0x004DAEE0` are `0x7FFDFFC7`, `0x7FEFBD9A`, `0x7FF1BD9A` on the
+diagonal, as `native_viewport_from_spring_points` builds them (up's Y is
+forward Z times right X in Q31), and the eye at `0x004DAF10` is
+`(0, 0, -2048)`. `FUN_0042C090` writes his private view pose (`+0x96`:
+`m18`, `m1a + 0x40`, `m1c`) and names him through `FUN_0040F9C0`; ED10
+then gives him the camera's rows as his basis and the eye plus those rows
+over the private pose as his origin, and the world draw turns both back
+through the same rows. The lab's record is `(0, 63, 510)` at rest and
+`(0, 1347, 3069)` in a submenu (`m1a` 1284, `m1c` `0x1400`), his rows
+equal to the camera's.
+
+The port runs that camera: each frontend tick after the class-1 proxy
+moves, `MenuShell::step_frontend_camera` updates springs that start afresh
+with every frontend entry (`FUN_0042B230`'s `FUN_0040F390`), and
+`MenuShell::klaus_world_frame` turns his private pose into his record with
+`NativeWorldViewport::view_point_to_world`; the test
+`frontend_camera_gives_klaus_the_lab_record` holds the springs, rows and
+both records above. His draw is the world path's: the actor root test, his
+record's integer frame (VIEW origin `(0, 62, 2556)` at rest, one short of
+the private pose after the two roundings), integer VIEW vertices, the
+display block's lens with its own centre words, the frontend light, and
+his painter program with all of its children. His outer group's key is
+slot 12 through those rows, `0x13F9`.
+
+Over a loaded world (Intro2's close, a world's opening and closing iris,
+the final card) Klaus is a world actor in the world context `0x004D04E8`.
+`FUN_00453760` walks the actors through `FUN_00411720`; `FUN_00411400`'s
+window test admits him (flag `0x800`), and his class draw `FUN_004138F0`
+queues his record (wrapped position, the actor rows at `+0x0C`, the light
+table shifted by the terrain light grid less the underwater darkness) to
+`FUN_00465840`/`FUN_00465870`. He is the first record of each pass. ED10
+still names him (`0x004DAF94` through `FUN_0040F9C0`), so his origin is
+the world camera's eye plus its rows over his private pose
+`(0, Y + 0x40, Z)`, and his rows are the camera's. His group's key point
+goes through the world's slot handlers: the lab's queue at pass 840 holds
+it at `-2561`, which the sorted drain takes last. On the black final card
+`FUN_004113E0` draws him alone through the same camera and context.
+
+The port does the same. `MenuShell::klaus_origin_in` gives his record from
+the world viewport, and `submit_world_klaus` applies the world's view
+detail and window tests, the terrain light shift, his integer frame and
+his painter program, into the world's submission queue ahead of the live
+actors; `OpaqueSceneGroup` takes the negative key. The final card draws
+him alone over black. In software against the lab, the close at passes
+816 to 850, Intro2's first frames at 440 to 480 and the final card at
+4440, 4600 and 4735 match exactly (passes 806 and 812 differ by 28 and 15
+world pixels at the top). In Level 1's opening (872 to 890) Klaus matches
+and the rest is the world's own difference after he has gone (the HUD
+orbs and a particle patch).
+
+A world load's card (`FUN_0042AF00`) ticks Klaus (`FUN_00412D80`), resets
+the eye's springs (`FUN_0040F390`), runs ED10 over the card's anchor (the
+class-1 proxy, with no terrain, on the card's delta), copies the eye into
+the context (`FUN_0040F350`), sets the context's fade planes
+(`FUN_00470A10`) and draws him alone with `FUN_004113E0`, before the
+card's text. It does not run `FUN_00453570`, so the light and projectors
+are the ones the context last held: after the frontend, the frontend's
+`(-100, 50, -50)` (the lab reads it in the context's `+3C` words on the
+card before Intro2, while `0x004FEC90` already holds Intro2's
+`(-18, 73, -18)`); after a world, that world's. The progress map and its
+save menu draw him through `FUN_00453570` and `FUN_00453760` as a world
+frame. The map's tick (`FUN_004555A0`) resets the springs and runs ED10
+with the world's terrain on its delta clamped to 125,000 us; the save
+menu's (`FUN_004558A0`) runs ED10 on without a reset. The save menu's
+entry (`FUN_004557D0`) raises the fade planes to at least `0x1900/0x2300`
+and narrows the terrain scan to 52 by 30 (`FUN_004330D0(0x1E, 0x1E)`)
+until the next load. The exit leg's update (`FUN_00453E00`) clears the
+light grid (`FUN_004383D0`) every call, and the leg's world callback
+(`FUN_00450C00`) runs once more on the map's first pass, before the map's
+entry (`FUN_00454EE0`) selects the map's own.
+
+The port draws all three as Klaus alone in the world context
+(`draw_world_klaus_alone`): the card with the light the context last held,
+the map and save menu with the world's. Software frames against the lab:
+the Level 1 card at pass 853 matches exactly, and so does the frontend's
+card once the lab's missing banner movies are removed from the port's
+data. The card before Intro2 (pass 432) differs by 11,143 pixels, each a
+single colour step on Klaus (held). On the map and save menu the rest is
+Level 1's own run, which has parted from retail by then (its eye from pass
+1011), and the save menu's panel colour.
+
+The frontend's props draw in the same kind of context. `FUN_0043B410`'s
+record sits at its integer VIEW point (`ring_prop_view_point`: 800,
+0x140 and 0x4B0 along the item's angle, from the row's input) in the
+frontend's local template `0x004CB460` (view-relative, identity, light
+`(0x49, 0x49, -0x49)`). A labelled item takes `FUN_0042A2E0`'s rows over
+the spin words `0x004DCEB0/B4/B8`; only B0 is ever written, B4 and B8 lie
+in `.bss` and stay zero. `FUN_0043B130`'s optionsh panel passes no label
+and keeps identity rows, which turn its decorated -Z side to the eye.
+`FUN_0043AA40` gives every prop group (row flag 2) the input `0xDAC` plus
+the fly offsets, the decoration prop of a list screen included, and
+publishes the display block with the row's layout point as its centre to
+`0x004FEED0`; B130 centres its panel on layout point 5. The port draws
+each prop through its record's frame and that lens: native canvases
+place it as their text is, the fitted modes at the drawable's full
+height, centred across it, and at the authored size the lens is the
+display block's own words. A decoration prop now sits at depth 2301, its
+record's, not 2500. B410's context keeps the default slot table, whose
+tf13 puts VIEW Y at `-0x7FFF`, and its record names `FUN_0042A560`, the
+world origin, as the tf14 callback; the port's props take both
+(`ViewPinMode::CameraFacing`, `ExternalFrameMode::WorldPoint`). Every node
+drawn through an integer frame resolves its vertices through that frame,
+and its face planes take `FUN_0046D3F0`'s test on the raw anchor words
+and the node's origin from the camera in its own axes
+(`ModelFaceCullPlane::native_visible`), in the software queue as in the
+frame path.
+
+The HUD models draw in a dedicated context. `FUN_004292B0` copies the
+template at `0x004CA628`: origin zero, the view-relative word (`+0x10`)
+and the identity word (`+0x38`) set, identity rows, light
+`(0x49, 0x49, -0x49)`. Its lens is the selected tier's display words
+(focal X/Y, width, height; 512, 512, 640, 480 at 640x480) with the
+item's authored point as the centre, which each draw publishes to
+`0x004FEED0`. The record sits at `(0, 0, depth)` (cargo 4000, the
+trophy 2000, weapons 3000 plus 260 per carousel row, or 16 per pixel
+above 640 wide; `retail_weapon_depth_raw`) with identity word zero, its
+basis `FUN_0042A2E0`'s, fed by `0x004CA5E0`/`0x004CA5E4` (0x9000,
+0x0C00, read nowhere else) and the spin `0x004DB1B4`. In that context
+`FUN_00465870` takes the record's origin and rows as they stand, and
+`FUN_00466160` turns the context light into the model's axes. A centered
+model at those depths always meets the frame and clears `0x3F`, so the
+root test cannot reject one. The port draws each the same way: the
+record's integer frame (`NativeModelFrame` in an identity context) gives
+the VIEW points and the light, and the scene takes that lens as its
+native projection, mapped as the HUD's sprites are on other screens (the
+trophy's high-art lens above the original outputs uses the 640 tier's
+focal lengths). The port's floating pose beside it looks down -Z, so the
+record's rows take a Z reflection there (`hud_camera_orientation`), and
+the scene's fallback words map that camera back to retail's VIEW.
+
+`FUN_00429240`, called once per tick from `FUN_0044FFA0` (`004500C0`),
+Intro2's included, with the tick's delta clamped to 125,000 us, adds
+`delta * 58000 >> 20` to the weapon spin `0x004DB1B4` and
+`delta * 20000 >> 20` to the cargo spin. Nothing resets either. At pass
+6000 (tick 5497) retail drew `0xC4C2` = 5497 x 1106, every tick since the
+process started counted, and the port draws the same.
+
+In the lab's New Game at Level 1 pass 6000, the port's frame then matches
+retail's but for the foam and radar cells (the process random stream),
+one-pixel blends on the orb's outer and inner rims, and 73 pixels in the
+gun's box: edge pixels and single shade steps on a few faces.
+
+In the lab's frontend (one Right, then Return into the Load screen;
+port frame = lab pass + 400), the software frame's differing pixels drop
+with the props' frames: the optionsh panel band from 22,317 to 7,106 (the
+rest is mostly the save rows the lab's empty save folder lacks), the
+floppy decoration from 1,529 to 367, the ring's computer from 1,059 to
+582 and its monitor from 421 to 110 at pass 400. With Klaus on the world
+path his pixels match and the frame drops from 38,091 to 23,441 at pass
+400 (21,818 to 18,608 at pass 900); what remained was the emblem, one
+pixel right and down. With the frame stretched by the scan converter the
+counts are 1,860 at pass 400, 1,124 at 470, 1,099 at 560, 7,622 at 700
+and 7,493 at 900, the last two mostly the save rows again. With the
+frame's vertices, face test and B410's tf13 and tf14 above, passes 400,
+470 and 560 match exactly, and at 700 and 900 only the save rows differ
+(5,675 pixels).
 
 The later model entry `FUN_00464E60` separately compares signed view Z with
 the unsigned radius at model header `+0x08`. It rejects
@@ -312,7 +486,14 @@ It reads the active scene's logical world fog planes; menu scene entry
 suppresses inherited world planes, while explicit submission planes
 override them, with frontend raw planes converted by `/100`. Disabled fog and
 header `0x20` bypass that node's rejection. Children of admitted parents repeat
-the test using their own origin, radius and header. Intrinsic diagnostics
+the test using their own origin, radius and header. Under a world view
+(the context's view word 0 set), `FUN_00467410` also walks no child whose
+sphere misses the frame: its VIEW attach point plus its radius must pass
+`0x3F`, and its projection, with radius pixels to spare, must meet the display
+block `0x004FEED0`, `FUN_00465870`'s root test. A child it skips runs none
+of its callbacks, so a gun flame off the frame's edge draws no `40A980`
+words (world 31's Type107 guns from tick 794). Actor draws apply it when the
+frame shown is the authored one. Intrinsic diagnostics
 without a scene view retain their unculled inspection path. The camera and
 radius adapters still use the port's floating scene transforms.
 
@@ -332,27 +513,20 @@ do not invent a second copy.
 | **View-X** | `FUN_0040F3A0` `right = up × forward`; authored +X is screen-right | `Camera.left_handed` negates view X and sets `glFrontFace` CW. Menu cameras stay right-handed. | World/cinematic left-right mirror; chase detach remirrors | Flip overlay bytes, reverse parsed UVs, 180° heading/Sub-I patch |
 | **World lens** | System-2 focal lengths/centre and session 16.16 zoom | `WorldProjection` applies selected-tier lens to the logical viewport | World appears too distant; resize restores generic FOV | Fit a chase offset to unmatched screenshots |
 | **Menu local-X** | Frontend model +X opposite the world basis | `MENU_MODEL_LOCAL_X_BASIS` at the two menu hierarchy roots | Save reads `200V`; Exit arrow on the wrong jamb; Klaus wing masks leave the joints | Reverse every quad's U |
-| **Camera-facing local-X** | Cylindrical people; implicit sprite U tracks screen-right | Reflect local +X at that submission when `left_handed` | 8-dir cycles moonwalk once heading matches motion | Flip sprite UVs in the parser |
 | **Dual vertex space** | Software near-table is already screen pixels + 8.8 depth | Inside a model draw: **raw-local**. Helpers (project, edge-quad select): **world**. `0x02`/`0x22` fill: **pixel ortho** (`Vertex3f(sx,sy,ortho_fill_z)`). Convert at every boundary. | Legs vanish (`projected ≈ 0`) or smear across the frame; headless fixtures still pass | Feed locals to a world projector; unproject fill pixels back into view space |
 | **Torus draw image** | i16 overflow is the wrap | Owned native type-14 raw words use `viewport_origin_dword + (short)(endpoint_word - viewport_origin_word)` on all three axes before Q31 projection. Free/intrinsic compatibility retains `draw_origin + (short)(endpoint - actor_origin) / 256`; neither path uses absolute `i16/256` or a full i32 difference. Level-1 newants spawn at `+0x9A = 0x7F00` (world Z 127), so a +4 world foot wraps the stored word. | Hip-to-foot `0x02` lines span one world period (sky slivers, moving shadow, missing body) once heading rotates a foot across the signed-8.8 seam | Mix wrapped `[0,256)` with the unwrapped draw image in one primitive |
 | **Sub-H / draw basis** | Type-14 callbacks run in the same object basis the body uses. `FUN_0046ECF0` then **bypasses** the model transform and projects that world point. | Selector world points feed the edge gate directly. Do not invert type-14 into raw-local and back through `O` for `0x02`/`0x22`. Newant authors six type-13 `0x22` ribbons whose source slots are type-14 primary feet; resolve that callback before terrain projection. The visible legs are twelve type-14 `0x22` plus fourteen `0x02`. | Type-13 blobs on the ground with no insect (newant); spider legs still work because their 40 edges are type-14 | Invert type-14 through the body matrix to "fix" one insect |
 | **Edge width domain** | `FUN_004594C0` divides by 8.8 raw depth (world × 256) | Edge path keeps raw 8.8 end-to-end, `0x3F` near guard, `0x2000` cap | Legs 256× too wide, ribbons across the viewport | Divide by float world depth |
 | **Implicit UVs** | Textured tri `(0,0)/(Umax,0)/(Umax,Vmax)`; quad full rectangle; mirror opcodes keep corner order | Parser stores authored UVs. Handedness lives in the scene basis above. | Purple hut-roof wedges; Klaus masks off the bone | Reverse UVs because one prop looked mirrored |
-| **Overlay depth** | No z-buffer; painter overwrites coplanar terrain | `--overlay-depth-policy terrain-recede` is a window-Z bias | `player4` shadow / Targetter crosshair lose fragments on dry ground | World-Y nudge, global polygon offset, depth-test off |
 | **World alias dependencies** | World tf12/tf13 callbacks run before generators and linked imports | Recursive slots carry raw-local coordinates, optional authoritative callback world points, semantic clip and surface provenance; intrinsic/collision decoding stays separate | Tall fence endpoint or dark dragon quads stretch from wing height to ground | Scale assets, clamp shadow length or project only final draw corners |
 | **Model painter groups** | Signed camera-Z queue keys; sorted/unsorted nested lists | `MaterializedModel.painter_program` → tree queue; isolated `Painter` or validated `OpaqueSceneGroup` → `PainterGroup` depth | Handoff mattes hide Klaus's body; frontend body clips the emblem | Move vertices in Z, draw every black face first, or flatten descendant Z into the enclosing queue |
 | **Klaus matte extent** | Logical aspect expands only outer linked supports in Native | `ModelTreeRootLinkPolicy::KlausMatte`, root slots 2–5 | World leaks at widescreen edges while Klaus is closed | Zoom the camera or stretch the body |
 
-Intro2 may mix **live entity pose** (types whose visit already commits
-`FUN_00401430`) with **presentation proxies** (`intro_actor_pose`) for
-everyone else. Mixed ownership looks chaotic; it is not a GL convention
-bug. Type-13 B6C0 now commits its normal Sub-G component, angle, velocity,
-sound, and Entity animation-selector state. The current Intro2 presentation
-controller may overwrite those selector outputs. The post-task DCA0/E870
-basis refresh is live, with same-pass Aim using the retained pre-refresh
-matrix. Normal Intro2 scheduler/environment/master-motion integration and
-detailed Sub-K/Sub-L outputs are now live. It stays on the proxy until
-selector presentation ownership and matched visual acceptance close.
+Intro2 draws every actor from its live entity pose, model and basis, as
+retail does. The scripted presentation proxies are gone: over the whole
+86-second Intro2 (New Game, no skip) every drawn actor already had its
+native owner except the four meteors (spawns 31, 33, 34 and 35), each for
+the one frame on which its death finishes, already at its live position.
 
 The dual-space formulas, fill-space dump (`V2000_EDGE_FILL_DIAG`), and
 ground-overlay policy are expanded below.
@@ -370,7 +544,7 @@ in the original and allows fog/blend/depth state to leak between modes.
 
 Face handlers (`cmd_stream_handlers.c`) don't draw — they **append a primitive
 record** to a per-frame queue at `ctx[0x15]`. Each record: `+0x00` next ptr,
-`+0x04` **callback thunk** (`LAB_0047a7e0` tri / `LAB_0047a960` quad/billboard),
+`+0x04` **callback thunk** (`0x0047A7E0` tri / `0x0047A960` quad/billboard),
 `+0x08` packed payload (screen-space corners + material/color). Push helpers:
 `FUN_00459D10` (plain append), `FUN_0045B220` / `FUN_0045B280` (append **with a
 depth sort key**, supplied by the 0x06/0x46/0xA6/0xC6 depth opcodes).
@@ -383,11 +557,35 @@ Flush is two stages in `bulk/game_logic.c`:
   **device fill-pointer table** (`device+0x1018..0x10C4`, set up in
   `FUN_00480D10`) — e.g. `call [eax+0x1080]` at 0x47A960.
 
+Because ties go to the lower arena address, each world producer has to
+allocate where retail's runs. The world frame (`0x004D07A8`) queues
+`FUN_00453760`'s actors (bodies, ring suffixes, shot FIFOs), then
+`FUN_00453A60`'s particle sprites and shadows, then `FUN_004536A0`'s terrain
+draw `FUN_0042F270`: the sky copies, the static objects (`FUN_0042F530`), the
+ground (`FUN_0042F960`) and the sea (`FUN_00431A40`); `FUN_00453710`'s
+Targetter follows. The lab's Intro2 pass 750 shows it: a smoke sprite and the
+nearest ground quad both carry key 1412, the sprite's record (`0x2823EEB0`)
+precedes the quad's (`0x28244BEC`), so the ground paints over the smoke along
+the screen's bottom right. The port queues in that order in Intro2 and in
+gameplay (564 differing pixels at that pass before, 7 after).
+
+The particle walk also queues the attached models: `FUN_00442CB0` draws its
+record's model through `FUN_00465840` at the record's place in the walk, so
+the model's faces sit between the sprites queued before and after it (in the
+lab's world 24 at pass 2288, a class 84 record's model is call 190 of the
+walk's 191). The descriptor's `+4` word picks the model from `0x004FE640`
+(22 for class 84: the record's model pointer is that slot's), and the view's
+light table during the walk is the base one (`0x004DC638`; lab: every
+particle draw in Intro2, Level 1 and world 24), so the model shades without
+the cell's light or underwater step. The port queues each attached model
+where its record stands in the walk, from the base table, with that model.
+
 **Port:** there is no z-buffer in the original. Hardware depth is not generally
 equivalent even for opaque faces: Klaus's black cover polygons are physically
 nearer than parts of his body but belong to deferred groups behind it. Ordinary
-world submissions retain the existing geometric-depth path; Klaus's isolated
-handoff explicitly uses the authored nested painter program below. Billboards
+world submissions retain the existing geometric-depth path; Klaus explicitly
+uses the authored nested painter program below, in the frontend and over a
+world. Billboards
 and translucency also require their recovered keys rather than geometric
 depth alone.
 
@@ -516,7 +714,11 @@ scene colour/depth composition is not established by this adapter.
 
 Before invoking live callbacks, a conservative instruction-path preflight
 rejects any possible child instance, malformed/unknown instruction or native
-13/14 distance branch. A reached-instance visitor and the native distance
+13/14 distance branch. A fixed external frame (a record frame with no live
+H/E owner, as the frontend Klaus's) admits the whole hierarchy instead:
+`native_painter_tree_preflight` accepts instances (`FUN_00467410`'s operand
+three counts the bytes after it), and each child takes its link's slots and
+the parent's native context, so its faces take integer VIEW words too. A reached-instance visitor and the native distance
 input are separate owners. Diagnostics deduplicate by model and exact typed
 boundary, so one unsupported model cannot suppress a different failure.
 Explicit Free/resize compatibility retains float key preparation; claimed
@@ -560,8 +762,9 @@ measurements, not a matched retail frame. Frontend model state 1 reaches no
 palette-32 matte faces, so this clipping was not the handoff matte defect.
 
 The frontend now requests `ModelTreePainterComposition::OpaqueSceneGroup`.
-Before submission, traversal requires exactly one positive outer group and
-checks all reached materials are `Masked`. The normal-tier Klaus hierarchy
+Before submission, traversal requires exactly one outer group, of either
+sign (over a world its key is negative), and checks all reached materials
+are `Masked`. The normal-tier Klaus hierarchy
 uses only sprite flags `0x04`/`0x05`, with no additive or half-additive faces;
 handoff state 0 additionally reaches opaque palette 32. Nested groups drain
 in authored order, while `ModelDepthPolicy::PainterGroup` writes the outer
@@ -569,10 +772,11 @@ key as constant GL depth for every covered pixel. Keyed holes retain prior
 depth; geometry, projection and fade coordinates remain unchanged. The GL
 boundary restores depth range, function, test and write state afterward.
 This is a bounded opaque-group adapter: ring submissions retain their current
-geometric depth approximation, not a full retail shared-scene queue. The
-isolated handoff is unchanged. Unsupported group shapes, translucent materials,
-billboards or edges are rejected before visible submission. Code and port GL
-clipping are corrected; matched retail visual acceptance remains pending.
+geometric depth approximation, not a full retail shared-scene queue. Over a
+world Klaus takes the same composition in the world's queue. Unsupported
+group shapes, translucent materials, billboards or edges are rejected before
+visible submission. The lab's
+frontend frames match it in software (the measurement above).
 
 ### Klaus widescreen matte
 
@@ -585,7 +789,11 @@ through the body and head to head/jaw palette-32 cover polygons only.
 widescreen policy; source records, child attachments, mouth aperture, textured
 body, camera and model size remain authored. Descendants use ordinary link
 exports. FourThree/Stretched logical viewports remain 4:3, including Classic
-Framebuffer, so their supports are unchanged.
+Framebuffer, so their supports are unchanged. Through an integer frame (Klaus
+over a world) a widened support also moves its VIEW point by the same amount
+along the node's X row, so the black cover alone widens
+(`klaus_matte_widens_native_view_points_of_the_black_cover_only`). Hidden
+probes snapshot a 4:3 frame, so this is checked by that test, not a frame.
 The local corpus confirms identical Klaus models 1–12 (records, normals,
 command words and render headers) across system tiers 0–3; this nonvisual
 linkage policy therefore applies to every selected presentation tier.
@@ -698,7 +906,7 @@ retail/demo C and Section-13 bytes, not the accepted trace's mistakenly
 labelled `+0x27C` controller window; the request owner is session `+0x25C`.
 
 At the start of `FUN_0042F270`, before terrain and water, the low half indexes the system-level-2
-master Section-7 palette through `DAT_004FE63C`. The selected RGB555 word is
+master Section-7 palette through `0x004FE63C`. The selected RGB555 word is
 queued as a complete-frame primitive using thunk `0x47A7C0`; the installed
 16-bpp callback is `FUN_0047B9F0`, which fills every pixel with that word. This
 is a solid authored background colour, not a stretched sprite or generated
@@ -906,80 +1114,22 @@ program is described in [FORMAT_DOCUMENTATION](FORMAT_DOCUMENTATION.md); neither
 render correction nor the user's corrected shooting observation changes
 weapon damage admission.
 
-#### Open ground-surface overlay depth gap
+#### Ground-surface overlays
 
-A port observation on 2026-08-09 reports position-dependent missing
-fragments in both the `player4` ground shadow and the acquired Targetter's
-terrain crosshair. Both remain visually complete over water. This is strongly
-consistent with the known hidden-surface mismatch: retail queues primitives
-through its painter sorter without a z-buffer, while the GL port depth-tests
-these surface presentations against terrain as ordinary geometry.
+The `player4` ground shadow and the Targetter's terrain crosshair lie on the
+ground and paint over it because retail has no z-buffer: view-space Z is only
+the painter sort key (`FUN_00494930` stable merge sort, then the
+`FUN_00494A50` drain), world type-13 callbacks put overlay corners on the
+sampled surface without a world-Y bias, and `FUN_0044DF00` writes the
+crosshair's terrain-facing basis without raising it. Hills in front have
+nearer keys and still occlude. OpenGL drains the same queue, so it needs no
+overlay depth policy (the depth-buffered OpenGL path, which lost fragments of
+both on dry ground, is gone). Under the Depth buffer extra, ground shadows and
+the covering water and infection layers are biased instead.
 
-Check source custody before diagnosing raster depth: missing native tf5 VIEW
-midpoints can reject `player4`'s entire main footprint before submission. That
-separate failure is repaired in [model draw custody](MODEL_DRAW_CUSTODY.md);
-`overlay-always` cannot recover geometry that was never submitted.
-
-The two paths reach that mismatch differently:
-
-- `player4` owns six type-13 source records feeding eight authored footprint
-  triangles. Their corners use the recovered bilinear world-surface callback,
-  while the visible terrain is rasterized as hardware triangles. The surfaces
-  can cross between sampled corners. Commit `40d5ba45` added `LEQUAL` plus
-  `PolygonOffset(-1, -1)` for all-type-13 world-surface faces; that resolves
-  small depth ties but does not guarantee visibility where the two geometric
-  surfaces genuinely cross.
-- Global model 236 is level-3 local model 223, `crosshair1`: a flat
-  twelve-vertex/eight-triangle model with no type-13 records. The Targetter
-  draw path places it directly at the recovered signed-8.8 terrain hit and
-  applies `FUN_0044DF00`'s terrain-facing basis. That draw now opts into
-  `ModelOverlayKind::TerrainSurface` so it shares the type-13 decal depth
-  policy instead of remaining an ordinary world mesh that can lose fragments
-  against terrain. Entity-locked and near-entity crosshairs stay untagged.
-
-Treat this as a shared renderer-policy gap, not an asset-parser correction or
-permission for a global height nudge. Retail evidence, not a guessed lift:
-
-- the software rasterizer has **no z-buffer**. View-space Z is only the
-  painter sort key (`FUN_00494930` stable merge-sort, then `FUN_00494A50`
-  drain). A later primitive overwrites earlier pixels.
-- world type-13 callbacks plant overlay corners **on** the sampled surface
-  (`endpoint Y` is the second terrain/wave/seabed sample). They do not add a
-  world-Y bias.
-- `FUN_0044DF00` builds the Targetter terrain-facing basis from cell-height
-  deltas at the recovered hit. It writes a 3×3; it does not raise the
-  crosshair.
-- therefore retail never "clips into" coplanar ground: the overlay paints
-  after terrain at the same sort depth. Hills in front have nearer keys and
-  still occlude.
-
-The GL depth buffer is a strict occlusion improvement, but testing overlay
-triangles against the hardware terrain mesh reintroduces a test the filler
-never ran (bilinear type-13 / cell-hit Y ≠ terrain-triangle interpolation;
-the Targetter mesh is a rigid `FUN_0044DF00` plane and extends below those
-triangles). `PolygonOffset(1, 1)` is one depth-buffer ULP and does not cover
-that cell-scale mismatch (~one Section-10 height byte is hundreds of ULPs at
-typical gameplay depth). Live default is `terrain-recede`: the opaque terrain
-fill recedes by `PolygonOffset(1, 512)` and classified overlays pull toward
-the eye by `PolygonOffset(-1, -512)`. That is a window-Z bias, not a world-Y
-lift. Foreground geometry and water stay unoffset. `--overlay-depth-policy
-<terrain-recede|decal-offset|overlay-always>`
-(`v2k_render::OverlayDepthPolicy`, GL backend only; presentation-only):
-
-- `terrain-recede` (omitted) is the live policy described above.
-- `decal-offset` recedes nothing on terrain and only pulls classified overlay
-  faces. Use it if a large terrain recede makes hull or feet poke through.
-- `overlay-always` is diagnosis only: overlay faces skip the depth test
-  (foreground hills can no longer occlude them). Missing fragments under this
-  policy would rule out depth as the cause.
-
-Acceptance requires complete, stable `player4` shadow and terrain-crosshair
-coverage across slopes and terrain-cell boundaries, unchanged water behavior,
-and preserved occlusion by foreground terrain and world geometry. Validate
-other authored type-13 footprints as a regression set. Do not use blanket
-depth-test suppression, a global polygon offset, or a model/world Y offset;
-`terrain-recede` is scoped to the opaque terrain fill precisely so it does not
-become that forbidden global offset.
+A missing footprint can also be a custody failure before any rasterizing:
+missing native tf5 VIEW midpoints can reject `player4`'s main footprint (see
+[model draw custody](MODEL_DRAW_CUSTODY.md)).
 
 The Level-1 cargo weight illustrates the distinction between projected model
 geometry and baked terrain lighting. Model 81 includes a type-13 quad textured
@@ -1051,14 +1201,13 @@ queued primitive per stream record. The near-pass constructor `FUN_00459000`
    the record.
 4. `FUN_004594C0(widthOperand, midDepth)` projects the authored width into
    two integer screen half-width shorts: overflow-guarded
-   `(value * DAT_004feed0|feed4) / depth` (operand order swaps when
+   `(value * 0x004FEED0 / 0x004FEED4) / depth` (operand order swaps when
    `|value>>12| > |depth|`), then both components halve while their OR
    reaches `0x2000`. For opcode `0x22`, `widthOperand` is the **raw stream
-   short** at `param_2[1]` (`(int)(short)size`); unlike billboard size/angle
+   short** at the second argument's word 1 (`+0x04`, read as `(int)(short)size`); unlike billboard size/angle
    this is not `FUN_00470840` packed-decoded. factory6 authors 45 — packed
-   decode explodes that to 2048 and paints sky-high roof ribbons. Retail writes those two shorts only; Ghidra's
-   `extraout_var` / `CONCAT22` around the call is 16-bit screen-coord
-   reconstruction, not a shade byte. Live first-world draw now uses the same
+   decode explodes that to 2048 and paints sky-high roof ribbons. Retail writes those two shorts only; the decompiler's extra 16-bit return word
+   around the call reconstructs a screen coordinate, not a shade byte. Live first-world draw now uses the same
    `with_sub_h_presentation` writeback as Intro2 (`6ECF0 → D350 → A9F0 →
    1D360`). A read-only `resolve_selector_world_points` copy leaves constructor
    flags 0, so `FUN_0041D0A0` never starts a phase: `12DA0` still translates
@@ -1074,11 +1223,11 @@ queued primitive per stream record. The near-pass constructor `FUN_00459000`
    depth keys the native sorted queue record. When that midpoint is
    `<= 0x3F` the width projection is skipped and the `perp == 0 → 1`
    hairline guards still produce a 2px ribbon.
-5. Four corners are truncated to i16 and outcoded against `DAT_004feed8`
-   (logical scene width) / `DAT_004feedc` (height). Per-axis bits are X: 1
+5. Four corners are truncated to i16 and outcoded against `0x004FEED8`
+   (logical scene width) / `0x004FEEDC` (height). Per-axis bits are X: 1
    left, 2 inside (`(uint)(int)(short)x < width`), 4 right; Y: 8 top, `0x10`
    inside, `0x20` bottom. The four corner codes are OR'd and looked up in
-   `DAT_004c5268` (VA `0x004C5268`, 256 bytes). **Non-zero queues** the
+   `0x004C5268` (VA `0x004C5268`, 256 bytes). **Non-zero queues** the
    primitive — fully inside (`0x12`) and straddling records submit;
    unanimous left/right/top/bottom drop; bit `0x40` is always reject and
    bit `0x80` duplicates the low 128. Software fill clips partial records.
@@ -1090,7 +1239,7 @@ stabilization for native, intrinsic and Free projection. It latches signed
 `abs(X)|abs(Y)` once, then arithmetic-halves both screen coordinates while
 that control is above 8191. Underwater displacement follows the one cap;
 all underwater compatibility paths retain it to match the GL vertex shader.
-Completed pixel-ortho ribbons and hairlines bypass that shader projector,
+Completed pixel-ortho ribbons bypass that shader projector,
 with the scene setting restored afterward. Free retains its supplied float
 camera/lens and never receives a manufactured Q31 viewport. Source-owned
 world model endpoints use the raw path below.
@@ -1155,7 +1304,7 @@ The palette B:02 handler `FUN_00458e20` carries the same two endpoint bytes
 but has no both-`0xFF` rejection; a fully faded hairline still rasterizes in
 the terminal color.
 
-The port implements the construction and `DAT_004c5268` clip in
+The port implements the construction and `0x004C5268` clip in
 `v2k-render::edge_quads`. Live GL fill paints the constructor's screen-space
 corners in a HUD-style pixel ortho with window Z matched to the 3D
 perspective pass: implicit UVs, A-C-D / A-D-B split, Section-3 blend.
@@ -1163,11 +1312,11 @@ Feeding those corners back through the entity modelview as world triangles
 stretched the ribbons; inverting them into view space and drawing under the
 camera projection is still a 3D fill, not `FUN_0047EF10`. `V2000_EDGE_DIAG`
 still accounts the selector. Palette-style `0x02` hairlines use A-pass
-`FUN_00458c60`: two near-table endpoints, the same `DAT_004c5268` LUT on
-their combined outcode, and `LAB_0047a740` which thunks to device `+0x1024`
-(`LAB_0047b360` on the 16-bpp table). Live GL draws those as pixel-ortho
-`GL_LINES`; 3D view-space lines produced full-width cables (a 3D segment
-between two depths is not the constructed screen segment).
+`FUN_00458c60`: two near-table endpoints, the same `0x004C5268` LUT on
+their combined outcode, and `0x0047A740` which thunks to device `+0x1024`
+(`0x0047B360` on the 16-bpp table). That is the software table. The
+Direct3D table's line slots draw nothing, so OpenGL submits no hairlines; the
+software renderer draws them.
 `V2000_EDGE_FILL_DIAG` / `V2000_EDGE_DIAG` helpers remain in
 `edge_quads`; the live GL path no longer prints per-quad or per-vertex
 fill dumps.
@@ -1283,7 +1432,7 @@ envelope; do not alter the proven pitch lead.
 #### Native near row and bottom cap
 
 Opaque terrain `2F980` walks X columns outward in both directions while
-`2FCC0` builds an axis-aligned +Z row. For N=`DAT_004CAB74` projected
+`2FCC0` builds an axis-aligned +Z row. For N=`0x004CAB74` projected
 vertices, its first `30140` receives `floor(cameraZ + lead)` plus the raw
 fraction f; interior records use whole-cell Z. The final `30140` receives
 `base + (N-1)*0x100` with offset `f-0x100`, so the last point is
@@ -1292,7 +1441,7 @@ height; `30430` also interpolates the first/last strip's UVs. Full-cell
 centre admission is not this boundary geometry.
 
 Every first-row X pair also reaches `31970` before the detailed terrain
-primitive. If `DAT_004C5268[(clip0 | clip1) | 0x20]` is nonzero, it queues
+primitive. If `0x004C5268[(clip0 | clip1) | 0x20]` is nonzero, it queues
 `[x0,screenHeight], [x1,screenHeight], [x1,y1], [x0,y0]` at signed key0,
 with the first dword of system-2 Section-7 entry11 as its flat colour.
 `47A960` dispatches device slot+1080, installed as the solid `47E150`
@@ -1459,14 +1608,20 @@ The local menu-prop context (`FUN_0043AA40`) and ordinary world context
 [0, 1, 2, 3, 4, 5, 6, 7, 0, 0, 0, 0, 0, 0, 0, 0]
 ```
 
+The HUD context (`FUN_004292B0`, from the list at `0x004CA5E8`) builds the
+same table, and Section 6 exists only in system level 2, so every context
+shades from the same entries. Face colours are where contexts part: the HUD
+and frontend-prop templates (`0x004CA628`, `0x004CB460`) resolve a face's
+Section-7 colour through `FUN_004291E0`, `0x004FE63C` by global id.
+
 Their light vectors differ, and every one is a VIEW-space vector. The local
 contexts use `(0x49, 0x49, -0x49)`. The world context's vector is world
 descriptor `+0x50/+0x54/+0x58`, which `FUN_0042EA30` fills from the Section-10
 direction with X and Z divided by four, rounding toward zero: Level 1's
 `(-73,73,-73)` becomes `(-18,73,-18)`. `FUN_00433BD0` copies the descriptor
-to `DAT_004FEC40`, and `FUN_00433FA0` installs `DAT_004FEC90..98`,
+to `0x004FEC40`, and `FUN_00433FA0` installs `0x004FEC90..98`,
 unrotated, as the view context's `+0x3C..+0x44` every frame. The frontend
-Klaus world descriptor `DAT_004CA838` supplies `(-100, 50, -50)` through the
+Klaus world descriptor `0x004CA838` supplies `(-100, 50, -50)` through the
 same path; it must not be conflated with the local ring-prop context.
 
 `FUN_00466160` forms the model-space light as the node's VIEW axes times the
@@ -1490,9 +1645,11 @@ context copies the vector), the dot uses the raw pool normal (X negated for
 an odd reference) in wrapping 32-bit arithmetic, and the slot is the dot's
 low four bits after the shift, not a clamped bin. Both the software raster
 and the OpenGL model path shade that way whenever the node's integer frame is
-owned ([SOFTWARE_RASTER.md](SOFTWARE_RASTER.md#model-constructors)); producers
-without an owned frame keep the floating VIEW-normal fallback, which can land
-some faces on a neighbouring bin.
+owned ([SOFTWARE_RASTER.md](SOFTWARE_RASTER.md#model-constructors)). A draw
+of an actor without its body rows (`+0x0C`), which no world census reaches,
+stops with a logged hold through the game's view. Only the free camera, a
+port tool with no retail frame, keeps the floating VIEW-normal path, which
+can land some faces on a neighbouring bin.
 
 `FUN_0046D5A0` initializes reserved normal-cache references 0/1 from the
 current table's slot 0. A stored zero normal also resolves slot 0 through
@@ -1502,13 +1659,19 @@ orientation; substituting an upward normal incorrectly selects a brighter bin.
 World model draws shift that table contextually. `FUN_004136C0` and
 `FUN_004138F0` sample the signed scrolling 32×32 terrain-light byte at the
 entity cell and, when terrain is active, subtract `FUN_004336E0`'s exact 0..8
-underwater-darkness step. `FUN_0042F650` performs the corresponding darkness
-shift for static terrain-object models. For each conceptual signed slot -8..7,
+underwater-darkness step. `FUN_0042F650` builds the same shifted table for
+each static terrain object and writes it to the view's `+0x48`, but no static
+model reads it: `FUN_00464F90` copied the view's table into the traversal's
+one context (`+0x50`) before the walk, and `FUN_00465390` places every object
+on that context. In the lab's Intro2 every placement reads the base table
+`0x004DC638`, the hut at cell (143,129) on pass 722 included, while
+`FUN_0042F650` had shifted its table by +7; the port with no static shift
+matches that frame exactly. For each conceptual signed slot -8..7,
 retail then selects `clamp(slot + shift, -8, 7)` from the base table. This
 changes both uniformly lit and Gouraud Section-6 lookup, including slot 0;
 only the explicit unlit families ignore it. The port carries the same signed
-shift on each world `ModelMesh`, while
-menu and viewer submissions retain zero.
+shift on each actor's `ModelMesh`, while static objects, menu and viewer
+submissions retain zero.
 
 ### Terrain shade input
 
@@ -1544,9 +1707,20 @@ The port must evaluate the destructive particle gate once after the actor
 FIFO suffix, accumulate into the existing positioned field without another
 clear, and share those owned survivors with later sprite submission. A
 second preparation would repeat copied D300/442240 samples and lifetime
-decisions. Final-card `world+28A` suppresses both ordinary actor and particle
+decisions. The gate's cull marks a record for deletion (`+1D` bit `0x80`,
+freed by the next `40120` visit) when its centre is behind the near plane,
+past the far word, or more than a screen beyond the screen's middle, so its
+projection is the game's: D410 projects the record's words minus the eye
+words through the world projector (context `+0xB4`, the wet one underwater).
+A floating camera put four class-9 centres at y 720 at Intro2 pass 779, one
+pixel inside the margin, where retail deletes the records; every later slot
+moved with them. Final-card `world+28A` suppresses both ordinary actor and particle
 presentation through the native `53760/00453A60` guards. `FUN_00441420` and
-`FUN_00441610` provide the other signed saturated writers. Underwater
+`FUN_00441610` provide the other signed saturated writers. Retail calls
+`FUN_00441420` only through `FUN_00441200`, from the model effect walk
+`FUN_00419D90` and the static programs `FUN_004281A0`; both run in the world
+tick `FUN_0044FFA0`, before the frame's clear, so explosion light never shows.
+The port shows it (`fixes.explosion_ground_light`). Underwater
 darkness uses the Section 10 words at terrain context `+0x36/+0x38`,
 subtracting up to eight before the clamp. This is independent of the
 low-three-bit corner material code and disproves the port's former
@@ -1627,8 +1801,12 @@ The mode pump calls simulation `493FA0` before presentation `493F50`.
 Descriptor `4D0918` uses presentation array `4D07A8`, whose first callbacks
 are `42AA40,53570,53410,53760`. A simulation setter can therefore supply
 the first entry in that same frame. The command carries signed queue key
-zero: positive-depth world effects and Klaus's enclosing model group drain
-first, then this full-viewport material, with captions and HUD in later passes.
+zero: positive-depth world effects drain first, then this full-viewport
+material, with captions and HUD in later passes. Klaus's enclosing group over
+a world has a negative key (`-2561` at lab pass 840), so it drains after the
+material, and it paints over the flash. The two do share frames: in the lab's
+Intro2 skip at pass 800 the flash's last entry meets Klaus's first cover
+polygons at pass 807, which stay black (OpenV2K `b84cd5dd`).
 Intro2 stages after contact/follow and before actor presentation, then draws
 above world/Klaus and below its overlays. The legacy Playing adapter still
 stages before simulation, delaying its producers by one frame; correcting
@@ -1721,9 +1899,13 @@ post-suffix, root-relative bands; and `optionsh` uses its fixed equal step. The
 draw restores the scene fog enable, planes, and colour before later geometry,
 leaving the separately sorted additive frontend billboard and 2-D overlays
 untouched. Gameplay-pause overlays do not run frontend initializer
-`FUN_0042B230`; the port therefore retains their neutral terminal color and a
-capped non-pulsing prop-row band until that outer world context is recovered
-independently.
+`FUN_0042B230`: their props fade to world context `+0x7C`, the colour the
+world's models fade to. Under the lab's progress-map save menu `FUN_0043B130`
+reads `0x0414` there (and in `0x004D04E8`), the RGB565 form of the master
+palette entry the port's world fog carries, `(0, 128, 160)`. `FUN_0043B410`
+then leaves `0x2955` in both of the panel's planes: `0x1E00` plus the root's
+depth 2901 (`0x1004` less the Q31 cosine's `0x4AF`). Their prop-row band stays
+capped: any world near plane from `0xB00` up gives the same `0x200` step.
 
 Three 20-second passive captures from the supported retail executable
 (`20260714-202113-fog-distance`, `20260714-202201-fog-over-water`, and
@@ -1866,7 +2048,7 @@ validation do not substitute for matched retail screenshots.
 ### Gouraud solid colour composition
 
 The former `base_rgb * section6_rgb / 128` modulation is removed from
-Gouraud solids. Near solid `23` runs `FUN_00460CC0 → LAB_0047A860 →
+Gouraud solids. Near solid `23` runs `FUN_00460CC0 → 0x0047A860 →
 FUN_0047C150 → FUN_00474220`; the corresponding quad setup is `0047E930`.
 Each Section-6 RGB byte `S` initializes an accumulator `(S << 16) + 0x8000`,
 independent of the Section-7 base. A black base must not extinguish it.
@@ -1957,7 +2139,7 @@ model bodies. The former fixed-row RGBA upload, conventional masked RGB fog,
 and unfogged additive attachment paths are removed for indexed sprites.
 
 Retail B78/B8/F8 `FUN_00468520` rejects centre fade 255, copies the centre's
-fade into all four corners, and queues `LAB_0047AA40 → FUN_0047F060`. That
+fade into all four corners, and queues `0x0047AA40 → FUN_0047F060`. That
 uses the far palette/composition rules above. The Level-13 plus normal-tier
 system-2/3/5 census found 117 additive and 37 masked textured billboards,
 including powerup models
@@ -2053,7 +2235,7 @@ references therefore remain projection dependencies. Type 5 is an ordinary
 closed. Formats retain this intrinsic distinction without selecting a scene.
 Billboard-only nodes preserve their resolved anchors rather than replacing
 them with the plain-point fallback. Extra projector source vertices do not
-change named muzzle tips, diagnostic bounds or camera-facing classification:
+change named muzzle tips or diagnostic bounds:
 those consumers measure submitted primitive references, retaining all points
 only for nodes without primitives.
 
@@ -2176,10 +2358,10 @@ alignment with retail's world-arrival frames, which also run `FUN_0042D9B0`
 Worlds: `+6C` (flakes, plus the shadow pattern at a clock that never moves)
 WindyIce and Reactor; `+70` Alien2, Alien3 and Arena6; `+74` Volcano, Alien2
 and Alien3; `+78` Water, world 23, world 30, Pchannel, DarkReef and Arena6.
-A frozen (paused) redraw repeats the patterns at the unchanged clock but
-births no flakes and rolls no lightning.
+Paused passes draw the weather live too, as retail's pause list
+(`0x4D0768`) does.
 
-The births are `(DAT_004F72CC >> 10) - survivors` when over four, a quarter
+The births are `(0x004F72CC >> 10) - survivors` when over four, a quarter
 of it, each from six shared random words: X `camera ± 0x1000`, Y
 `camera - 1000 .. + 3095`, Z `camera + 2000 .. + 6095`, velocity
 `-0x100 .. -0x81` in X and Z and `-0x100 .. -0xC1` in Y, until the pool

@@ -39,6 +39,7 @@ fn die(
     manager.sync_player_hull_collision_state(hull);
     manager
         .begin_player_dying(PlayerCheckedDamageFrame {
+            tasks: &mut Default::default(),
             hull,
             resources: cache,
             world_fx: fx,
@@ -83,9 +84,10 @@ fn level1_dying_terrain_uses_real_entry_model_and_hook_velocity_for_the_physical
     let continuation = begin_player_terrain_contact(
         &ground,
         entry_model,
-        [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+        crate::common_mover::type9_attitude::Type9BodyBasis::from_angle_words(0, 0, 0),
         &Default::default(),
         PlayerTerrainStyleCallback::DyingBounce(PlayerDyingSurfaceContactFrame {
+            environment: crate::world_fx::ParticleEnvironment::Dry,
             request: style(&manager),
             runtime: &mut runtime,
             world_fx: &mut fx,
@@ -143,6 +145,7 @@ fn dying_surface_strict_latch_reseed_controller_mismatch_and_blocked_prefix() {
     let before = rng(&mut fx);
     let first = apply_player_dying_surface_contact(
         PlayerDyingSurfaceContactFrame {
+            environment: crate::world_fx::ParticleEnvironment::Dry,
             request,
             runtime: &mut runtime,
             world_fx: &mut fx,
@@ -162,6 +165,7 @@ fn dying_surface_strict_latch_reseed_controller_mismatch_and_blocked_prefix() {
     let after = rng(&mut fx);
     let second = apply_player_dying_surface_contact(
         PlayerDyingSurfaceContactFrame {
+            environment: crate::world_fx::ParticleEnvironment::Dry,
             request,
             runtime: &mut runtime,
             world_fx: &mut fx,
@@ -181,6 +185,7 @@ fn dying_surface_strict_latch_reseed_controller_mismatch_and_blocked_prefix() {
     velocity = [7, -1000, 9];
     let mismatch = apply_player_dying_surface_contact(
         PlayerDyingSurfaceContactFrame {
+            environment: crate::world_fx::ParticleEnvironment::Dry,
             request: mismatch,
             runtime: &mut None,
             world_fx: &mut fx,
@@ -202,6 +207,7 @@ fn dying_surface_strict_latch_reseed_controller_mismatch_and_blocked_prefix() {
     assert_eq!(
         apply_player_dying_surface_contact(
             PlayerDyingSurfaceContactFrame {
+                environment: crate::world_fx::ParticleEnvironment::Dry,
                 request,
                 runtime: &mut missing,
                 world_fx: &mut fx,
@@ -249,10 +255,13 @@ fn lethal_material_constructor_is_visible_before_retained_terrain_tail_and_water
         session.cache.global_model(67).unwrap().radius >> 1,
         Some(ground.sea_level_raw()),
         player_id,
+        46,
+        crate::world_fx::ParticleBirthContext::current_level(&session.cache, 4793),
     );
     let expected_latch =
         4793 + i32::from(expected_constructor.next_shared_retail_random_u16() >> 13);
     let mut contacts = PlayerSurfaceContactFrame {
+        tasks: &mut Default::default(),
         request: PlayerSurfaceContactRequest {
             resources: &session.cache,
             terrain: &ground,
@@ -309,10 +318,14 @@ fn lethal_material_constructor_is_visible_before_retained_terrain_tail_and_water
     );
     assert_eq!(order, ["terrain", "water"]);
     let completed = result.unwrap().unwrap().unwrap().unwrap();
-    let PlayerTerrainStyleCallbackOutcome::PlayerControl(style) = completed.style_callback else {
-        panic!("retained living style packet")
-    };
-    assert!(style.hull_damage.destroyed_now);
+    assert!(
+        matches!(
+            completed.style_callback,
+            PlayerTerrainStyleCallbackOutcome::PlayerControl(_)
+        ),
+        "retained living style packet"
+    );
+    assert!(contacts.hull.dying);
     assert_eq!(completed.velocity_before_raw, [0, -2000, 0]);
     assert!(
         completed.position_after_raw[1] > completed.position_before_raw[1],
@@ -362,6 +375,71 @@ fn lethal_material_constructor_is_visible_before_retained_terrain_tail_and_water
         rng(contacts.world_fx),
         rng(&mut expected_constructor),
         "same-frame AF0 consumes no extra wreck or latch RNG"
+    );
+}
+
+/// 4141D0 hands the player's ground impact to 15040 as source -2, owner 0,
+/// so 14E90 reports it (to a network game, which names no killer for it).
+#[v2k_test_support::retail_test]
+fn ground_impact_reaches_checked_damage_as_source_minus_two() {
+    let session = session(13);
+    let mut fx = WorldFx::new();
+    let mut manager = native(&session, 13, &mut fx);
+    manager.set_network_player_hits(true);
+    let mut notifications = GameplayNotifications::new();
+    let mut hull = PlayerHull::default();
+    manager.sync_player_hull_collision_state(&hull);
+    let model = manager.player().unwrap().model_index.unwrap();
+    let entry = session.cache.global_model(model).unwrap();
+    let ground = terrain(-128);
+    manager
+        .player_mut()
+        .unwrap()
+        .set_motion_raw([0, -4096, 0], [0, -4096, 0]);
+    let vars = Default::default();
+    let player_id = manager.player().unwrap().id;
+    let mut contacts = PlayerSurfaceContactFrame {
+        tasks: &mut Default::default(),
+        request: PlayerSurfaceContactRequest {
+            resources: &session.cache,
+            terrain: &ground,
+            entry_model: Some(entry),
+            entry_anim_vars: &vars,
+            vehicle_mode: crate::player::VehicleMode::Hover,
+            controlled_entity_handle: Some(player_id),
+            ground_response_selectors: [0; 8],
+            haptic_scale_raw: 15,
+            retail_tick: 4793,
+            extra_lives: 3,
+        },
+        hull: &mut hull,
+        world_fx: &mut fx,
+        notifications: &mut notifications,
+        dying_runtime: None,
+        water_style_outcome: None,
+    };
+    let (_, result) = manager.update_with_player_surface_contacts(
+        PlayerUpdateRequest {
+            elapsed_micros: 0,
+            active_model_collision_radius_raw: entry.collision_radius_raw,
+            ..request(&ground, false)
+        },
+        true,
+        |manager, phase| contacts.dispatch(manager, phase),
+    );
+    let completed = result.unwrap().unwrap().unwrap().unwrap();
+    assert!(completed.collision_damage_raw > 0);
+    assert_eq!(
+        contacts.hull.health_raw,
+        40_000 - completed.collision_damage_raw
+    );
+    assert_eq!(
+        manager.take_network_player_hits(),
+        [super::network_body::PlayerHitReport {
+            lethal: false,
+            attacker_type: 0xFFFF_FFFE,
+            attacker_slot: None,
+        }]
     );
 }
 
@@ -426,6 +504,7 @@ fn native_dying_water_hook_precedes_selector7_suppression_and_common_surface_bur
         let mut notifications = GameplayNotifications::new();
         let before = rng(&mut fx);
         let mut contacts = PlayerSurfaceContactFrame {
+            tasks: &mut Default::default(),
             request: PlayerSurfaceContactRequest {
                 resources: &session.cache,
                 terrain: &ground,

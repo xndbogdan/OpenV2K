@@ -43,6 +43,8 @@ const VIRUS_WARNING_TICKS_PER_POINT: i32 = 20;
 pub enum CampaignCasualtyText {
     OneMoreLoss,
     WorldLost,
+    /// `0xDE`, queued by 10C10's epilogue when a `capability & 0x20` body dies.
+    MainBaseDestroyed,
     /// `Warning: Virus level critical`.
     VirusCritical,
     /// `The virus went critical. World lost.`
@@ -54,6 +56,7 @@ impl CampaignCasualtyText {
         match self {
             Self::OneMoreLoss => 0xc7,
             Self::WorldLost => 0xd4,
+            Self::MainBaseDestroyed => 0xde,
             Self::VirusCritical => 0xcb,
             Self::VirusWorldLost => 0xd5,
         }
@@ -72,6 +75,32 @@ pub enum CampaignCasualtyAction {
     AbortWorld {
         record_index: usize,
     },
+}
+
+/// What 10C10's capability-0x20 epilogue does for the campaign: text `0xDE`
+/// unless the world is already aborting (`00456CB0`) or saved (`00456CD0`),
+/// then `00456DB0` -> `0042F160` raising the loss flag only where the world
+/// record's `+0x60` bit 0 is set. `record_flags` is `None` with no level.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeathEpilogueEffects {
+    pub queue_text: bool,
+    pub request_loss: bool,
+}
+
+pub const fn death_epilogue_effects(
+    ran: bool,
+    abort_active: bool,
+    world_saved: bool,
+    record_flags: Option<u32>,
+) -> DeathEpilogueEffects {
+    DeathEpilogueEffects {
+        queue_text: ran && !abort_active && !world_saved,
+        request_loss: ran
+            && match record_flags {
+                Some(flags) => flags & 1 != 0,
+                None => true,
+            },
+    }
 }
 
 /// The selector's entry snapshot. Completion is `0042ED80`'s saved-world bit;

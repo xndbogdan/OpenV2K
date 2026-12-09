@@ -1,12 +1,17 @@
 //! Shared CD50/CE70 -> CD70 attachment suffix for authenticated native ABDI
 //! people/workers (FUN_0040CD50 selects carrying variant 1 through CD70).
 //! Profile owners prove their metadata and current graph first.
-//! ADB0 publishes carrying None; Class14's variant1 instead runs C470/A860
-//! and 410B70 immediately. Neither path owns removal of the parent's Sub-J row.
+//! ADB0 publishes carrying None through 403230's 06070 suffix (one Sub-A
+//! word); Class14's variant1 instead runs C470/A860 and 410B70 immediately.
+//! Neither path owns removal of the parent's Sub-J row.
 
 use crate::{
     actor_animation::ActorAnimationController,
-    actor_task_dispatcher::ActorTaskRuntime,
+    actor_task_dispatcher::{
+        prepare_shared_generic_constructor_suffix, ActorTaskRuntime,
+        PreparedSharedGenericRuntimeTask, SharedGenericConstructorEffect,
+        SharedGenericConstructorTopology,
+    },
     actor_task_owner::{ActorTaskId, ActorTaskSlot, PreparedActorTask},
     entity::EntityManager,
     entity_behavior::BehaviorContextRuntime,
@@ -37,6 +42,8 @@ pub(crate) struct NativeActorAttachmentPlan {
     context: BehaviorContextRuntime,
     animation: ActorAnimationController,
     outcome: NativeActorAttachOutcome,
+    /// ADB0's None, still owing 06070's Sub-A word (RetainedGraph only).
+    none_task: Option<PreparedSharedGenericRuntimeTask>,
 }
 
 impl NativeActorAttachmentPlan {
@@ -95,6 +102,29 @@ impl NativeActorAttachmentPlan {
         {
             return Err("attachment terminal context");
         }
+        let none_task = match outcome {
+            NativeActorAttachOutcome::RetainedGraph => {
+                if !matches!(
+                    entity.sub_a_propulsion_runtime,
+                    RetailRuntimeValue::Known(Some(_))
+                ) {
+                    return Err("attachment Sub-A");
+                }
+                let metadata = manager
+                    .type_runtime_metadata(entity.entity_type)
+                    .ok_or("attachment metadata")?;
+                let prepared = prepare_shared_generic_constructor_suffix(
+                    PreparedActorTask::new(ActorTaskRuntime::None),
+                    metadata,
+                )
+                .map_err(|_| "attachment None constructor")?;
+                if prepared.topology() != SharedGenericConstructorTopology::SubAOnly {
+                    return Err("attachment None topology");
+                }
+                Some(prepared)
+            }
+            NativeActorAttachOutcome::DeferredDestroy => None,
+        };
         Ok(Self {
             allocation: manager
                 .main_base_abort_actor_observation(id)
@@ -116,6 +146,7 @@ impl NativeActorAttachmentPlan {
             context,
             animation,
             outcome,
+            none_task,
         })
     }
 
@@ -207,9 +238,29 @@ impl NativeActorAttachmentPlan {
                         .actor_tasks
                         .clear_slot_with_retirement(slot, |task| task.retire_animation(animation));
                 }
+                // 403230 builds the None through 06070 before ADB0 installs it.
+                let RetailRuntimeValue::Known(Some(sub_a)) = &mut entity.sub_a_propulsion_runtime
+                else {
+                    unreachable!("prepared Sub-A");
+                };
+                let none_task = self.none_task.expect("prepared None").apply_suffix(
+                    || u32::from(fx.next_shared_retail_random_u16()),
+                    |effect| match effect {
+                        SharedGenericConstructorEffect::WriteSubADirection {
+                            direction_multiplier,
+                        } => sub_a.set_direction_multiplier(direction_multiplier),
+                        SharedGenericConstructorEffect::WriteSubATargetSpeed {
+                            target_speed_raw,
+                            ..
+                        } => sub_a.apply_shared_initializer_target_speed_write(target_speed_raw),
+                        SharedGenericConstructorEffect::WriteSubHState08 { .. } => {
+                            unreachable!("Sub-A-only topology")
+                        }
+                    },
+                );
                 entity.actor_tasks.replace_prepared_with_retirement(
                     ActorTaskSlot::Primary,
-                    PreparedActorTask::new(ActorTaskRuntime::None),
+                    none_task,
                     |task| task.retire_animation(animation),
                 );
             }

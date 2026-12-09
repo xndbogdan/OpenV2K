@@ -649,7 +649,7 @@ mod tests {
             .collision
             .state_flags_at_0x08
             .overwrite(0x1000, 0x1000);
-        let owner = commit_attach(entity, actor, plan).unwrap();
+        let owner = commit_attach(entity, actor, plan, || 0).unwrap();
         // Dry position deliberately above terrain, with nonzero Y speed:
         // a mistaken ordinary-Wander DF70 tail would snap/zero it.
         entity.set_motion_raw([1_000, 2_000, 3_000], [1_000, 400, 0]);

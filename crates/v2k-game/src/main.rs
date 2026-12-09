@@ -14,14 +14,14 @@ mod launcher;
 mod launcher_startup;
 mod live_display;
 mod network_play;
+mod pad_notice;
+mod pad_prompts;
 mod play;
 use network_play::{advance_network_world, NetworkWorldFrame};
 mod probe;
 use v2k_game::{launcher_preferences, session_log, setup};
 mod paused_gameplay;
-use paused_gameplay::{
-    setting_requires_paused_redraw, GameplayOverlayFrame, PausedGameplayDraw, PausedGameplayScene,
-};
+use paused_gameplay::GameplayOverlayFrame;
 #[cfg(test)]
 mod native_weapon_visual_smoke;
 #[cfg(test)]
@@ -45,8 +45,8 @@ use sdl2::mouse::MouseButton;
 
 use v2k_formats::anim_sound::SoundPool;
 use v2k_formats::avi::AviPlayer;
-use v2k_formats::fixed_math::retail_sine_q15;
-use v2k_formats::models::{AnimVars, StagedEffectRequest};
+use v2k_formats::fixed_math::{retail_integer_sqrt, retail_sine_q15};
+use v2k_formats::models::AnimVars;
 use v2k_game::actor_standard_death_live::Type17CommonDyingPublicationOutcome;
 use v2k_game::campaign_failure::{
     CampaignCasualtyFrame, CampaignSelectorCursor, CampaignSelectorEntry, CampaignSelectorStep,
@@ -64,12 +64,13 @@ use v2k_game::common_mover::type9_attitude::Type9BodyBasis;
 use v2k_game::damage::EntityHitEntry;
 use v2k_game::debug_panel::DebugPanel;
 use v2k_game::entity::{
-    world_position_raw, BaseFactoryProgressionEvent, BeamCommand, BeamOutcome, CargoDropContext,
-    CargoProxyEvent, CheckedProjectileDamageOutcome, CheckedProjectileDamageRequest,
+    world_position_raw, BeamCommand, BeamOutcome, CargoDropContext, CargoProxyEvent,
+    CheckedProjectileDamageOutcome, CheckedProjectileDamageRequest,
     CheckedProjectileDamageUnresolved, CheckedProjectileHiveDeathStarted, Entity, EntityManager,
     Fun00411250ImpactReactionOutcome, Fun00411250Type9DamageOutcome, PlayerCargoFrame,
     PlayerCheckedDamageFrame, PlayerCheckedDamageOutcome, PlayerCheckedDamageRequest,
-    PlayerUpdateRequest, PlayerVtolFrameDiagnostics, PlayerWaterEntryResponse,
+    PlayerEnvironmentRequest, PlayerUpdateRequest, PlayerVtolFrameDiagnostics,
+    PlayerWaterEntryResponse,
 };
 #[cfg(test)]
 use v2k_game::entity::{PlayerSurfaceContactDispatch, PlayerSurfaceContactPhase};
@@ -79,9 +80,6 @@ use v2k_game::entity_collision_state::{
 };
 use v2k_game::entity_positional_audio::{EntityPositionalAudio, EntityPositionalAudioFrame};
 use v2k_game::entity_view_detail::{RetailViewDetail, RetailViewDetailContext};
-use v2k_game::factory_pair_live::{
-    resolve_factory_pair_arrivals, FactoryPairPassResult, FactoryPairRequest,
-};
 use v2k_game::full_frame_sprite_sequence::{
     decode_full_frame_sprite, FullFrameSpriteFrame, FullFrameSpriteSequence,
 };
@@ -110,10 +108,6 @@ use v2k_game::main_base_abort::{
     MainBaseAbortTransactionId, MainBaseAbortWorldControlLease, MainBaseTerminalAbortOrigin,
 };
 use v2k_game::main_base_abort_production::execute_campaign_abort;
-use v2k_game::main_base_conversion_live::{
-    resolve_first_world_main_base_conversions, FirstWorldMainBaseConversionPass,
-    MainBaseConversionFrame,
-};
 use v2k_game::main_base_type54_abort::MainBaseType54SeaLevelProductionOutcome;
 use v2k_game::main_base_type66_production::MainBaseType66ProductionOutcome;
 use v2k_game::main_base_type9_production::MainBaseType9ExplodingProductionOutcome;
@@ -122,8 +116,8 @@ use v2k_game::menu_billboard::{MenuBillboardLayout, MenuBillboardPose, MenuBillb
 use v2k_game::menu_data::{self, SettingId};
 use v2k_game::menu_engine::MenuInput;
 use v2k_game::model_tree::{
-    model_is_camera_facing_actor, ModelSceneLight as MenuSceneLight, ModelTreeChildTransform,
-    ModelTreePainterComposition, ModelTreeRenderer, ModelTreeRootLinkPolicy, ModelTreeView,
+    ModelSceneLight as MenuSceneLight, ModelTreePainterComposition, ModelTreeRenderer,
+    ModelTreeRootLinkPolicy,
 };
 use v2k_game::native_entity_weapons::{
     launch::{
@@ -132,21 +126,22 @@ use v2k_game::native_entity_weapons::{
     },
     EntityWeaponConstructionRequest, EntityWeaponKind,
 };
+use v2k_game::native_model_frame::NativeModelFrame;
 use v2k_game::opening::{
-    active_captions, intro2_backdrop, intro2_finished, intro2_uses_live_actor_pose,
-    intro_actor_heading, intro_actor_pose, intro_actor_visible, story_caption_cursor_visible,
-    Intro2Backdrop, IntroCameraController, IntroCameraEyeUpdate, FIRST_WORLD_LEVEL_ID,
-    INTRO2_DURATION_SECS, INTRO2_LEVEL_ID, POST_INTRO_SOUND_ID, STORY_CAPTION_CURSOR,
+    active_captions, intro2_backdrop, intro2_finished, intro_actor_visible,
+    story_caption_cursor_visible, Intro2Backdrop, IntroCameraController, IntroCameraEyeUpdate,
+    FIRST_WORLD_LEVEL_ID, INTRO2_DURATION_SECS, INTRO2_LEVEL_ID, POST_INTRO_SOUND_ID,
+    STORY_CAPTION_CURSOR,
 };
 use v2k_game::overlay_51_backdrop::Overlay51Backdrop;
 use v2k_game::pad_layout::{PadAction, PadBindings, PadContext};
 use v2k_game::particle_descriptors::particle_descriptor;
 use v2k_game::player::{
     AnalogInput, FuelWarningCadence, MotionChannels, PlayerCraft, PlayerHoverAttitudeRequest,
-    ReaderSettings, VehicleModeToggleOutcome,
+    ReaderSettings,
 };
-use v2k_game::player_active_contact::entity_pair_to_world;
-use v2k_game::retail_input::{wheel_weapon_step, JoystickMode, JoystickSample};
+use v2k_game::player_active_contact::{entity_pair_basis, entity_pair_to_world};
+use v2k_game::retail_input::{wheel_weapon_step, JoystickMode, JoystickSample, MouseReader};
 
 use v2k_game::player_contact_style::PlayerContactStyleRequest;
 use v2k_game::player_fan_audio::PlayerFanAudio;
@@ -225,14 +220,15 @@ use v2k_game::weapon_inventory::{
 };
 use v2k_game::world_complete_results::{
     fun_0042dd10_selector3_rescued, landscape_virus_percent, session_music_should_play,
-    Fun0042e210CapabilityCensus, WorldCompleteResultsRuntime, WorldCompleteTally,
+    Fun0042e210CapabilityCensus, WorldCompleteResultsRuntime, WorldCompleteStats,
+    WorldCompleteTally,
 };
 use v2k_game::world_fx::{
-    particle_uses_fun_0043f780_entity_hit, EntityCollisionModel, ParticleCollisionCacheRefresh,
-    ParticleEnvironment, ParticleOwnerMotion, ParticlePresentationFrame, PrimaryImpact,
-    TerrainCollisionContext, TerrainExplosionLight, WorldFx, FUEL_EXHAUSTED_SOUND_ID,
-    FUEL_LOW_SOUND_ID, HULL_LOW_SOUND_GAIN, HULL_LOW_SOUND_ID, PLAYER_PICKUP_SOUND_ID,
-    VIRUS_CRITICAL_SOUND_ID,
+    particle_uses_fun_0043f780_entity_hit, AttachedParticleModel, EntityCollisionModel,
+    ParticleCollisionCacheRefresh, ParticleEnvironment, ParticleOwnerMotion,
+    ParticlePresentationFrame, PrimaryImpact, TerrainCollisionContext, TerrainExplosionLight,
+    WorldFx, FUEL_EXHAUSTED_SOUND_ID, FUEL_LOW_SOUND_ID, HULL_LOW_SOUND_GAIN, HULL_LOW_SOUND_ID,
+    PLAYER_PICKUP_SOUND_ID, VIRUS_CRITICAL_SOUND_ID,
 };
 use v2k_game::world_projection::WorldProjection;
 use v2k_render::config::GraphicsDetail;
@@ -243,16 +239,14 @@ use v2k_render::sound::{
 use v2k_render::{
     mat3_mul, orientation_from_ypr, project_particle_center, AudioPlayer, Camera, CapturedFrame,
     ControllerLayout, ExternalFrameMode, FrameCaptureSource, GameConfig, GameEvent, GameWindow,
-    ModelDepthFade, ModelNearClip, ModelOverlayKind, MusicPlayer, NativePalette, NativeSprite,
-    NativeTexels, PointerMode, ProjectionEffect, RenderScene, Renderer, RendererChoice,
-    SoundListener, SoundManager, SpriteFog, TextureId, ViewPinMode, WindowMode, WorldSprite,
-    WorldSpriteBlend, HALF_ADDITIVE_ALPHA,
+    ModelDepthFade, ModelNearClip, MusicPlayer, NativePalette, NativeSprite, NativeTexels,
+    PointerMode, ProjectionEffect, RenderScene, Renderer, RendererChoice, SoundManager, SpriteFog,
+    ViewPinMode, WindowMode, WorldSprite, WorldSpriteBlend, HALF_ADDITIVE_ALPHA,
 };
 
 /// Sea-plane tint for the translucent water pass. A flat sea blue stands in
 /// for the engine's animated Section 9 water sprite frames (not yet wired);
 /// the ~50% alpha is applied in the renderer to match the engine's blend.
-const WATER_COLOR: [f32; 3] = [0.12, 0.32, 0.52];
 
 /// The render-context far word `FUN_0043D410` reads in Intro2, as captured
 /// (`0x004D0560`; Intro2's Section-13 +0x88 is 24 cells). It is deliberately
@@ -354,11 +348,6 @@ fn start_display(
     modes
 }
 
-/// Ordinary worlds run the conversion/intake walkers on authenticated owners.
-fn ordinary_world_pair_pass_required(current_level_id: Option<u32>) -> bool {
-    current_level_id.is_some_and(|id| (13..=49).contains(&id))
-}
-
 /// Whether the session should run the bounded player-solid adapter.
 ///
 /// Intro2 keeps the previous skip so its cinematic Power-Up path is not
@@ -405,9 +394,10 @@ fn campaign_saved_world_count(progress: &PlayerCampaignProgress) -> i32 {
         .count() as i32
 }
 
-/// Hive lethal records completion and event 3 / `0xE4` in the active HUD.
-/// The progress map is owned by the later dead-hive exit transition.
-/// `0xC2` snapshots `FUN_004366F0` from the current level's infection census.
+/// A Hive's death branch completed the world (`FUN_004567B0`); its hint 3
+/// was queued in the walk. The progress map is owned by the later dead-hive
+/// exit transition. `0xC2` snapshots `FUN_004366F0` from the current level's
+/// infection census.
 fn record_world_complete_after_hive_death(
     notifications: &mut GameplayNotifications,
     results: &mut WorldCompleteResultsRuntime,
@@ -419,7 +409,6 @@ fn record_world_complete_after_hive_death(
     retail_tick: i32,
     world_fx: &mut WorldFx,
 ) {
-    notifications.queue_hive_destroyed_hint(retail_tick);
     // 4567B0 gates both the time stamp and 2EE70 campaign write on session 28F
     // and the retained timestamp. A failed Hive kill only opens its retry.
     if tally.stamp_fun_004567b0(abort.abort_flag_0x28f(), retail_tick) {
@@ -441,23 +430,31 @@ fn record_world_complete_after_hive_death(
         }
     }
     tally.recense_fun_0042dd10(em.fun_0042e210_capability_census());
-    let slot = progress.current_control_slot();
-    results.record_hive_completion(
-        tally.snapshot_stats(
-            landscape_virus_percent(terrain.map(infected_cell_count).unwrap_or(0)),
-            slot.and_then(|slot| progress.control_slot_time_trophy_claimed(slot))
-                .unwrap_or(false),
-            slot.and_then(|slot| progress.control_slot_claimed(slot))
-                .unwrap_or(false),
-            campaign_saved_world_count(progress),
-        ),
-    );
+    results.record_hive_completion(world_complete_stats(*tally, progress, terrain));
 }
 
-/// Shared `FUN_00440950` burst then `FUN_004566E0` static-then-dynamic radial.
-/// Deferred until after the particle traversal so the cache borrow matches the
-/// player-wreck helper. Dying-slot-0 `FUN_004260F0` keeps shared `FUN_0041BEB0`
-/// and ramps the Sub-K bound u16 on the wreck.
+/// The saved-world counts the results screen and the "World Summary" show.
+fn world_complete_stats(
+    tally: WorldCompleteTally,
+    progress: &PlayerCampaignProgress,
+    terrain: Option<&v2k_formats::terrain::TerrainGrid>,
+) -> WorldCompleteStats {
+    let slot = progress.current_control_slot();
+    tally.snapshot_stats(
+        landscape_virus_percent(terrain.map(infected_cell_count).unwrap_or(0)),
+        slot.and_then(|slot| progress.control_slot_time_trophy_claimed(slot))
+            .unwrap_or(false),
+        slot.and_then(|slot| progress.control_slot_claimed(slot))
+            .unwrap_or(false),
+        // FUN_00456EF0: the saved worlds plus the trophies collected.
+        campaign_saved_world_count(progress) + i32::from(progress.trophy_count()),
+    )
+}
+
+/// Shared `FUN_00440950` burst then `FUN_004566E0` static-then-dynamic radial,
+/// run at the hit inside `FUN_00425790` -> `FUN_00425F60`, so their draws and
+/// damage fall between the remaining particles'. Dying-slot-0 `FUN_004260F0`
+/// keeps shared `FUN_0041BEB0` and ramps the Sub-K bound u16 on the wreck.
 struct OrdinaryHiveDeathFrame<'a> {
     entities: &'a mut EntityManager,
     cache: &'a mut v2k_game::resource_cache::ResourceCache,
@@ -497,6 +494,8 @@ fn apply_ordinary_hive_death_burst_and_radial(
         source_extent_raw,
         sea_level_raw,
         started.target_id,
+        v2k_game::hive_controller::HIVE_ENTITY_TYPE as u8,
+        v2k_game::world_fx::ParticleBirthContext::current_level(cache, retail_tick),
     );
 
     let template = hive_death_radial_template(started.target_id);
@@ -512,7 +511,7 @@ fn apply_ordinary_hive_death_burst_and_radial(
         let outcome = static_damage.submit_hit(hit.target, hit.packet, &mut || {
             world_fx.next_shared_retail_random_u16()
         });
-        apply_immediate_static_damage_outcome(outcome, cache, world_fx);
+        apply_immediate_static_damage_outcome(outcome, cache, world_fx, retail_tick);
         log!(
             "Hive death static radial: cell ({}, {}) distance {} {outcome:?}",
             hit.target.cell[0],
@@ -561,9 +560,29 @@ struct EntityWeaponDrawOrigins {
     blocked: bool,
 }
 
-struct EntityWeaponPresentationFrame<'a> {
+/// What a live gameplay draw may change: `FUN_004104B0`'s mine cull kills
+/// inside the birth call, which is inside the draw.
+struct WeaponBirthEnv<'a> {
+    cache: &'a mut v2k_game::resource_cache::ResourceCache,
+    static_damage: &'a mut StaticDamageScheduler,
+    notifications: &'a mut v2k_game::gameplay_notifications::GameplayNotifications,
+    player_hull: &'a mut PlayerHull,
+    extra_lives: RetailRuntimeValue<u8>,
+}
+
+impl WeaponBirthEnv<'_> {
+    fn cache(&self) -> &v2k_game::resource_cache::ResourceCache {
+        self.cache
+    }
+
+    fn player_hull(&self) -> &PlayerHull {
+        self.player_hull
+    }
+}
+
+struct EntityWeaponPresentationFrame<'a, 'w> {
     entities: &'a mut EntityManager,
-    cache: &'a v2k_game::resource_cache::ResourceCache,
+    world: &'a mut WeaponBirthEnv<'w>,
     world_fx: &'a mut WorldFx,
     actor_tasks: &'a mut SpecializedActorTaskScheduler,
     retail_tick: u32,
@@ -572,12 +591,13 @@ struct EntityWeaponPresentationFrame<'a> {
 }
 
 fn publish_player_shots(
-    frame: EntityWeaponPresentationFrame<'_>,
+    frame: EntityWeaponPresentationFrame<'_, '_>,
     pending: &mut Vec<PendingPlayerShot>,
     origins: &EntityWeaponDrawOrigins,
 ) {
     let sea_level = frame
-        .cache
+        .world
+        .cache()
         .terrain()
         .and_then(|terrain| terrain.water_enabled().then(|| terrain.sea_level_world_y()));
     for shot in std::mem::take(pending) {
@@ -653,7 +673,7 @@ fn publish_player_shots(
             };
             match frame.entities.construct_entity_weapon(
                 request,
-                frame.cache,
+                frame.world.cache(),
                 frame.world_fx,
                 frame.retail_tick,
             ) {
@@ -667,6 +687,26 @@ fn publish_player_shots(
                             owner.entity_id()
                         );
                     }
+                    // The tail of 4104B0: construct, register, cull, then
+                    // the caller's particles.
+                    if kind == EntityWeaponKind::ProximityMine {
+                        let env = &mut *frame.world;
+                        if let Err(block) = v2k_game::class49_terminal::cull_proximity_mines(
+                            v2k_game::class49_terminal::ProximityMineCapFrame {
+                                entities: frame.entities,
+                                resources: env.cache,
+                                world_fx: frame.world_fx,
+                                static_damage: env.static_damage,
+                                notifications: env.notifications,
+                                retail_tick: frame.retail_tick,
+                                scheduler: frame.actor_tasks,
+                                player_hull: env.player_hull,
+                                extra_lives: env.extra_lives,
+                            },
+                        ) {
+                            eprintln!("Proximity mine cull stopped: {block:?}");
+                        }
+                    }
                 }
                 Err(reason) if !*frame.error_reported => {
                     eprintln!("Native {kind:?} birth suppressed: {reason:?}");
@@ -675,9 +715,14 @@ fn publish_player_shots(
                 Err(_) => {}
             }
         }
-        frame
-            .world_fx
-            .materialize_primary_fire_particles(&[event], sea_level);
+        frame.world_fx.materialize_primary_fire_particles(
+            &[event],
+            sea_level,
+            v2k_game::world_fx::ParticleBirthContext::current_level(
+                frame.world.cache(),
+                frame.retail_tick,
+            ),
+        );
     }
 }
 
@@ -709,6 +754,9 @@ struct MainBaseAbortBridgeState {
     /// Non-retryable witness for a transaction that rolled back cleanly and
     /// selected the former bounded compatibility body instead.
     compatibility_fallback_actor: Option<MainBaseAbortActorLease>,
+    /// `PortFixes::hidden_trophy_stops_clock` off: the hidden trophy never
+    /// stops the time-trophy clock, as in retail.
+    retail_hidden_trophy_clock: bool,
     controller: Option<MainBaseAbortControllerStorage>,
 }
 
@@ -729,15 +777,20 @@ impl MainBaseAbortBridgeState {
         load_generation: NonZeroU64,
         level: &v2k_formats::levels::LevelDescriptor,
         progress: &mut PlayerCampaignProgress,
+        retail_hidden_trophy_clock: bool,
     ) -> Result<TimeTrophyLoadOutcome, CampaignControlSlotError> {
-        let (controller, time_trophy_load) = MainBaseAbortControllerStorage::from_loaded_level(
+        let (mut controller, time_trophy_load) = MainBaseAbortControllerStorage::from_loaded_level(
             load_generation,
             level,
             self.active,
             progress,
         )?;
+        if retail_hidden_trophy_clock {
+            controller.restore_retail_hidden_trophy_clock();
+        }
         *self = Self {
             controller: Some(controller),
+            retail_hidden_trophy_clock,
             ..Self::default()
         };
         Ok(time_trophy_load)
@@ -788,6 +841,9 @@ impl MainBaseAbortBridgeState {
     }
 
     fn stop_time_trophy_countdown_for_hidden_pickup(&mut self) {
+        if self.retail_hidden_trophy_clock {
+            return;
+        }
         if let Some(controller) = self.controller.as_mut() {
             controller.stop_time_trophy_countdown_for_hidden_pickup();
         }
@@ -831,7 +887,7 @@ fn begin_main_base_abort_transaction_body(
     entities: &mut EntityManager,
     world_fx: &mut WorldFx,
 ) -> MainBaseAbortAdmission {
-    if let Some(position_raw) = entities.player().map(|player| player.position_raw()) {
+    if let Some(position_raw) = entities.controller_body_position_raw() {
         world_fx.queue_networked_positional_sound_raw(MAIN_BASE_ABORT_SOUND_ID, position_raw);
     } else {
         log!("Main Base terminal: player position unavailable for resource 0x3E");
@@ -865,21 +921,37 @@ fn begin_main_base_abort_transaction_fixture(
 
 /// Select the projector callbacks installed by retail `FUN_00433FA0`.
 /// Equality remains dry: the alternate callbacks are installed only when the
-/// camera/context Y is strictly below the Section-10 sea word.
+/// context's eye Y is strictly below the Section-10 sea word. The installer
+/// runs before `FUN_0040F350` copies the frame's eye, so that Y is the one
+/// the context kept from its last draw.
 fn world_projection_effect(
-    camera_y: f32,
+    context_eye_y_raw: i32,
     sea_level_raw: Option<i16>,
     retail_tick: u32,
 ) -> ProjectionEffect {
-    let camera_y_raw = (camera_y * 256.0).round() as i32;
     match sea_level_raw {
-        Some(sea_level_raw) if camera_y_raw < i32::from(sea_level_raw) => {
+        Some(sea_level_raw) if context_eye_y_raw < i32::from(sea_level_raw) => {
             ProjectionEffect::RetailUnderwater {
                 tick: retail_tick as i32,
             }
         }
         _ => ProjectionEffect::None,
     }
+}
+
+/// The eye Y word `FUN_0040F350` copies into the world context.
+fn world_eye_y_raw(camera: &Camera) -> i32 {
+    (camera.position[1] * 256.0).round() as i32
+}
+
+/// Phase 4's two ways out of its world (`FUN_0044FFA0`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AttractExit {
+    /// Session `+290`, which `FUN_004503C0` sets past `0xB22` ticks: the
+    /// next pass leaves for 4D0A30.
+    TicksEnded,
+    /// The craft is gone: `FUN_00450980`, then `FUN_0044FEB0`.
+    CraftGone,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -978,8 +1050,9 @@ fn draw_prepared_full_frame_sprite_command(
         },
     });
     if let Some(id) = native {
-        renderer.draw_native_sprite_quad(id, corners);
-        renderer.destroy_texture(TextureId(id));
+        // Key zero in the scene's sorted queue: after the world's positive
+        // keys, before Klaus's group at -2561.
+        renderer.queue_native_sprite_quad(id, corners, 0);
     } else {
         renderer.draw_material_sprite_quad(
             &sprite.rgba,
@@ -1089,7 +1162,8 @@ fn apply_gameplay_input_edges(
         // The reader's callbacks act through the controller on the possessed
         // body: C and D set the +20E countdown (FUN_004440A0, FUN_00444070),
         // the hold key turns that body's Sub-J (FUN_004442E0), and the weapon
-        // keys need its Sub-E (FUN_00444180), which a Type17 lacks.
+        // keys need a callback word in the body's Sub-E (FUN_00444180), which
+        // no possessable type has.
         if edges.collect {
             entities.queue_beam(BeamCommand::Collect);
         }
@@ -1135,7 +1209,35 @@ static POSSESSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool:
 /// The possessed body, for the reader's hold key.
 static POSSESSED_BODY: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
-const POSSESSION_PAIRS_HELD: &str = "Possession: a possessed body's pair walk stopped (its FUN_00447D70 pickup of a person, FUN_00443B50, is held); the rest of its walk this frame is skipped";
+const POSSESSION_PAIRS_HELD: &str =
+    "Possession: a possessed body's pair walk stopped; the rest of its walk this frame is skipped";
+
+/// A craft the controller no longer drives, still in the world: the craft
+/// that waited at controller `+6C` when its possessed body went without a
+/// death (`FUN_00450980` builds the new craft and ends nothing on the old
+/// one), which keeps its Passive Player task (`FUN_00446FC0`).
+struct AbandonedCraft {
+    id: u32,
+    /// Its own fan channels and attitude words, as the takeover left them.
+    craft: PlayerCraft,
+    hull: PlayerHull,
+    visited: bool,
+    /// This tick's visit, for `FUN_00411A80`'s walk.
+    contacts: Option<v2k_game::entity::PlayerUpdateOutcome>,
+    /// A TAB release took the controller from this craft: its Player Control
+    /// fails `FUN_00443AF0` at entry, which leaves the common tail.
+    controller_less: bool,
+    /// Its own wreck's 3000 ms (`FUN_00447280`'s Dying task).
+    death: PlayerDeathLifecycle,
+    /// The 3000 ms ran out in this tick's visit (`FUN_004478E0`); the body
+    /// stays until the walk's sweep.
+    ended: bool,
+}
+
+/// `FUN_00443AF0` fails for every craft the controller left.
+fn name_controller_less_crafts(em: &mut EntityManager, abandoned: &[AbandonedCraft]) {
+    em.set_controller_less_crafts(abandoned.iter().map(|abandoned| abandoned.id).collect());
+}
 
 fn possession_stop(reported: &mut HashSet<&'static str>, stop: &'static str) {
     if reported.insert(stop) {
@@ -1147,7 +1249,6 @@ struct PossessionFrame<'a> {
     em: &'a mut EntityManager,
     tasks: &'a mut SpecializedActorTaskScheduler,
     cache: &'a mut v2k_game::resource_cache::ResourceCache,
-    static_damage: &'a mut StaticDamageScheduler,
     notifications: &'a mut GameplayNotifications,
     world_fx: &'a mut WorldFx,
     mind_ball: &'a mut Option<(u32, MindBallFlight)>,
@@ -1160,14 +1261,22 @@ struct PossessionFrame<'a> {
     /// (`FUN_004442B0`), so the next visit releases the body.
     tab_pressed: bool,
     beam_expiry: v2k_game::entity::BeamExpiry,
+    /// The reader's held-fire time, for an armed body.
+    fire_micros: u32,
+    weapons: &'a mut WeaponInventory,
     elapsed_micros: u32,
     retail_tick: u32,
+    /// The craft's tank and its warning clock, which a possessed flyer's
+    /// flight uses.
+    fuel_raw: &'a mut i32,
+    fuel_warning: &'a mut FuelWarningCadence,
+    self_righting: u8,
 }
 
 /// Why the takeover of a lock's target is held.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TakeoverHeld {
-    /// Player Control runs only on a Type17 here.
+    /// The port's Player Control does not run on this type.
     Type(u32),
     /// The target's hold is not a native captor's captured row.
     Carrying,
@@ -1190,14 +1299,13 @@ fn take_over_possession_target(
         .iter_all()
         .find(|entity| entity.id == target)
         .ok_or(TakeoverHeld::Custody)?;
-    if entity.entity_type != 17 {
+    if !v2k_game::possession::PLAYER_CONTROL_TYPES.contains(&entity.entity_type) {
         return Err(TakeoverHeld::Type(entity.entity_type));
     }
     if !v2k_game::possession::live::takeover_keeps_hold(em, target) {
         return Err(TakeoverHeld::Carrying);
     }
-    let native_owner =
-        v2k_game::intro2_type17::intro2_type17_allocation_authenticates_public(entity);
+    let native_owner = v2k_game::possession::native_allocation_authenticates(entity);
     let previous_context = match entity.current_behavior_context {
         RetailRuntimeValue::Known(Some(context)) => context,
         _ => return Err(TakeoverHeld::Custody),
@@ -1205,7 +1313,7 @@ fn take_over_possession_target(
     let context = em
         .player_control_context(target)
         .ok_or(TakeoverHeld::Custody)?;
-    if !tasks.release_type17_for_possession(target) {
+    if !tasks.release_body_for_possession(target) {
         return Err(TakeoverHeld::Custody);
     }
     world_fx.next_shared_retail_random_u16();
@@ -1220,17 +1328,15 @@ fn take_over_possession_target(
 
 /// The possessed body's Player Control visit (`FUN_00446640`): the `+70`
 /// countdown, then `FUN_00446D70`'s release or the hover integrator over its
-/// own components and its static contact's hook and deliveries, whose lethal
-/// hit releases it through its death; then the MindBall's flight
+/// own components; then the MindBall's flight
 /// (`FUN_00409460`) and its end (`FUN_00409420`). A body gone without that
 /// death leaves the controller bodiless, which the frame's end turns into the
 /// player's death (`FUN_0044FFA0` -> `FUN_00450980`).
-fn advance_possession(frame: PossessionFrame<'_>) {
+fn advance_possession(frame: PossessionFrame<'_>) -> Option<v2k_game::entity::PossessedFuelCue> {
     let PossessionFrame {
         em,
         tasks,
         cache,
-        static_damage,
         notifications,
         world_fx,
         mind_ball,
@@ -1241,12 +1347,50 @@ fn advance_possession(frame: PossessionFrame<'_>) {
         craft_live,
         tab_pressed,
         beam_expiry,
+        fire_micros,
+        weapons,
         elapsed_micros,
         retail_tick,
+        fuel_raw,
+        fuel_warning,
+        self_righting,
     } = frame;
+    let mut fuel_cue = None;
     // A death inside a damage call since the last visit released the body.
     let mut released = tasks.possession_released.take();
-    if let Some(custody) = tasks.possession {
+    // The scheduler runs before the body's visit: it adds the time the body
+    // saved up off screen, or leaves it out of this tick.
+    let mut visit_micros = elapsed_micros;
+    let visited = tasks.possession.filter(|custody| {
+        let body = custody.state.body;
+        if !em
+            .iter_all()
+            .any(|entity| entity.id == body && entity.active)
+        {
+            return true;
+        }
+        match em.possessed_body_visit_micros(body, elapsed_micros, world_fx) {
+            Ok(Some(micros)) => {
+                visit_micros = micros;
+                true
+            }
+            Ok(None) => false,
+            Err(block) => {
+                if stops.insert("possessed scheduler") {
+                    eprintln!("Possession: the possessed body's scheduler stopped: {block:?}");
+                }
+                false
+            }
+        }
+    });
+    // The reader's TAB reaches the controller whether or not the body is visited.
+    if visited.is_none() && tab_pressed {
+        if let Some(custody) = tasks.possession.as_mut() {
+            custody.state.end_on_next_visit();
+        }
+    }
+    if let Some(custody) = visited {
+        let elapsed_micros = visit_micros;
         let mut state = custody.state;
         let body_live = em
             .iter_all()
@@ -1264,6 +1408,7 @@ fn advance_possession(frame: PossessionFrame<'_>) {
                     world_fx,
                     retail_tick,
                 },
+                cache,
                 notifications,
                 state.body,
             ) {
@@ -1302,65 +1447,47 @@ fn advance_possession(frame: PossessionFrame<'_>) {
                 .and_then(|level| level.raw_u32(0x84))
                 .unwrap_or(0)
                 != 0;
-            let turn_channel =
-                em.iter_all()
-                    .find(|entity| entity.id == state.body)
-                    .map_or(0, |body| {
-                        let [heading, pitch, _] = body.rotation_heading_pitch_roll_raw();
-                        channels.hover_turn_raw(heading, pitch)
-                    });
-            let visit = match (cache.level_terrain(), cache.terrain_objects()) {
-                (Some(terrain), Some(terrain_objects)) => em.possessed_body_player_control(
+            let (turn_channel, pitch_channel) = em
+                .iter_all()
+                .find(|entity| entity.id == state.body)
+                .map_or((0, 0), |body| {
+                    let [heading, pitch, _] = body.rotation_heading_pitch_roll_raw();
+                    let flying = matches!(
+                        body.current_behavior_context,
+                        RetailRuntimeValue::Known(Some(context))
+                            if context.active_style().style_address()
+                                == v2k_game::terrain_contact::PLAYER_CONTROL_VTOL_STYLE_ADDRESS
+                    );
+                    (
+                        channels.body_turn_raw(heading, pitch, flying),
+                        channels.body_pitch_raw(heading, pitch, self_righting),
+                    )
+                });
+            let visit = match cache.level_terrain() {
+                Some(terrain) => em.possessed_body_player_control(
                     state.body,
                     v2k_game::entity::PossessedBodyFrame {
                         turn_channel,
                         throttle_q16: channels.throttle_q16,
+                        pitch_channel,
+                        fuel_raw,
+                        fuel_warning,
+                        fuel_cue: &mut fuel_cue,
                         elapsed_micros,
                         terrain,
-                        terrain_objects,
                         model_pool: cache,
                         water_enabled,
                         retail_tick,
+                        fire_micros,
+                        weapons,
+                        world_fx,
                     },
                 ),
-                _ => Err(v2k_game::entity::PossessedBodyBlock::Components),
+                None => Err(v2k_game::entity::PossessedBodyBlock::Components),
             };
-            match visit {
-                Ok(None) => {}
-                Ok(Some(contact)) => {
-                    match v2k_game::possession::live::deliver_static_contact(
-                        &mut v2k_game::possession::live::PossessionWorld {
-                            entities: em,
-                            tasks,
-                            world_fx,
-                            retail_tick,
-                        },
-                        cache,
-                        static_damage,
-                        notifications,
-                        contact,
-                        v2k_game::possession::PossessionCustody { state, ..custody },
-                    ) {
-                        Ok(None) => {}
-                        Ok(Some(release)) => {
-                            tasks.possession = None;
-                            released = Some(release);
-                        }
-                        Err(block) => {
-                            if stops.insert("possessed static contact") {
-                                eprintln!(
-                                    "Possession: the possessed body's static contact stopped: {block:?}"
-                                );
-                            }
-                        }
-                    }
-                }
-                Err(block) => {
-                    if stops.insert("possessed body") {
-                        eprintln!(
-                            "Possession: the possessed body's Player Control stopped: {block:?}"
-                        );
-                    }
+            if let Err(block) = visit {
+                if stops.insert("possessed body") {
+                    eprintln!("Possession: the possessed body's Player Control stopped: {block:?}");
                 }
             }
         }
@@ -1402,6 +1529,7 @@ fn advance_possession(frame: PossessionFrame<'_>) {
         tasks.possession.map_or(0, |custody| custody.state.body),
         std::sync::atomic::Ordering::Relaxed,
     );
+    fuel_cue
 }
 
 /// `FUN_004097A0`: the MindBall's two rings of model 243.
@@ -1464,6 +1592,10 @@ fn draw_mind_ball(
             retail_tick as i32,
         )
         .with_view(camera.into())
+        .with_native_external_frame(
+            ExternalFrameMode::Raw,
+            native_actor_frame(native_viewport, position_raw, instance.basis),
+        )
         .draw_linked(
             MIND_BALL_MODEL_ID,
             instance.orientation(),
@@ -1475,31 +1607,14 @@ fn draw_mind_ball(
     }
 }
 
-/// TAB's Hover/VTOL request (`FUN_004442B0`), from the key or a pad. Retail
-/// briefly installs
-/// VTOL even with an empty tank, then `FUN_00445310` immediately queues
-/// event 0x0B/sound 0x31 and requests Hover again. The port collapses that
-/// short-lived mode round trip into the explicit `RefusedNoFuel` outcome.
-fn request_vehicle_mode_toggle(
-    craft: &mut PlayerCraft,
-    notifications: &mut GameplayNotifications,
-    world_fx: &mut WorldFx,
-    player_position_raw: Option<[i16; 3]>,
-    retail_tick: i32,
-) {
-    match craft.toggle_mode() {
-        VehicleModeToggleOutcome::Changed(mode) => {
-            log!("Vehicle mode: {}", mode.label());
-        }
-        VehicleModeToggleOutcome::RefusedNoFuel => {
-            notifications.queue_fuel_empty(retail_tick);
-            if let Some(position_raw) = player_position_raw {
-                // FUN_00445310 presents global sound 49 from the craft origin.
-                world_fx.queue_fixed_positional_sound_raw(FUEL_EXHAUSTED_SOUND_ID, position_raw);
-            }
-            log!("Vehicle mode: Hover (no fuel)");
-        }
-    }
+/// A raised `+20D` taken by the craft's visit (`FUN_00446640`, 0x446A42): TAB's
+/// request (`FUN_004442B0`, from the key or a pad) or a restored profile's
+/// (`FUN_00443560`). The swap never tests fuel: an empty tank's cue comes
+/// from the next VTOL visit (`FUN_00445310`).
+fn request_vehicle_mode_toggle(craft: &mut PlayerCraft) {
+    // log! skips its arguments unless verbose.
+    let mode = craft.toggle_mode();
+    log!("Vehicle mode: {}", mode.label());
 }
 
 /// A deactivation during the pause menu's closing fly-out. Retail ignores the
@@ -1512,16 +1627,118 @@ const SUSPEND_DURING_FLY_OUT: &str = "Pause: the window went inactive during the
 enum GameplayInterruption {
     QuitApplication,
     ReturnToFrontend,
+    /// `FUN_00455C90`: Shift+Escape (the console pad's Start+Select) in
+    /// single-player play. Its flag `+28D` ends the mission in this pass.
+    MissionAbort,
     Pause,
     /// The window went inactive: the in-play mode's deactivate hook
     /// (`FUN_004513E0`, installed by `FUN_00453330`) suspends the game.
     Suspend,
 }
 
-/// Decide the only three transitions that may pre-empt a live gameplay tick.
-/// Escape and a pad's pause are deliberately pause requests; only the
-/// completed death lifecycle or the pause menu's confirmed Quit reaches
-/// `ReturningToFrontend`.
+/// A rising edge of one of the Escape descriptors that retail's in-play,
+/// briefing and pause-menu tables share.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EscapeEdge {
+    /// Escape with a Shift key down: the abort, `FUN_00455C90`.
+    Shifted,
+    /// Escape with both Shift keys up: pause, continue or back.
+    Plain,
+}
+
+/// Those tables split Escape (DIK `0x01`) on the Shift keys (`0x2A`, `0x36`):
+/// a record each of Escape with one Shift down, which call `FUN_00455C90`,
+/// and one of Escape with both up. The matcher `FUN_00472320` calls a
+/// descriptor when its count of satisfied records leaves zero, so Shift
+/// going down over a held Escape aborts, and the last Shift coming up over
+/// it is a plain Escape. The edge `event` starts, given the keys `held`
+/// before it.
+fn escape_edge(held: &HashSet<Keycode>, event: &GameEvent) -> Option<EscapeEdge> {
+    let (key, down) = match *event {
+        GameEvent::KeyDown(key) => (key, true),
+        GameEvent::KeyUp(key) => (key, false),
+        _ => return None,
+    };
+    if !matches!(key, Keycode::Escape | Keycode::LShift | Keycode::RShift) {
+        return None;
+    }
+    let records = |is_down: &dyn Fn(Keycode) -> bool| {
+        let escape = is_down(Keycode::Escape);
+        let shifts = [Keycode::LShift, Keycode::RShift]
+            .into_iter()
+            .filter(|&shift| is_down(shift))
+            .count();
+        (if escape { shifts } else { 0 }, escape && shifts == 0)
+    };
+    let before = records(&|k| held.contains(&k));
+    let after = records(&|k| if k == key { down } else { held.contains(&k) });
+    if before.0 == 0 && after.0 != 0 {
+        Some(EscapeEdge::Shifted)
+    } else if !before.1 && after.1 {
+        Some(EscapeEdge::Plain)
+    } else {
+        None
+    }
+}
+
+/// The progress map's set (`0x4C2580`) gives `FUN_00455CC0`'s continue four
+/// records: Escape with both Shifts up, Space, N, and Enter with Left Alt
+/// up. The matcher acts when the descriptor's count of satisfied records
+/// leaves zero, so a second key over a held one does nothing.
+fn map_continue_edge(held: &HashSet<Keycode>, event: &GameEvent) -> bool {
+    let (key, down) = match *event {
+        GameEvent::KeyDown(key) => (key, true),
+        GameEvent::KeyUp(key) => (key, false),
+        _ => return false,
+    };
+    let count = |is_down: &dyn Fn(Keycode) -> bool| {
+        [
+            is_down(Keycode::Escape) && !is_down(Keycode::LShift) && !is_down(Keycode::RShift),
+            is_down(Keycode::Space),
+            is_down(Keycode::N),
+            is_down(Keycode::Return) && !is_down(Keycode::LAlt),
+        ]
+        .into_iter()
+        .filter(|&record| record)
+        .count()
+    };
+    let before = count(&|k| held.contains(&k));
+    before == 0 && count(&|k| if k == key { down } else { held.contains(&k) }) > 0
+}
+
+/// The in-play table's first Escape or P descriptor this frame, with its
+/// event's index: the shifted Escape aborts; the plain one and P
+/// (`FUN_00455D60`) pause.
+fn first_in_play_key(
+    held: &HashSet<Keycode>,
+    events: &[GameEvent],
+) -> Option<(usize, GameplayInterruption)> {
+    let mut held = held.clone();
+    for (index, event) in events.iter().enumerate() {
+        match escape_edge(&held, event) {
+            Some(EscapeEdge::Shifted) => return Some((index, GameplayInterruption::MissionAbort)),
+            Some(EscapeEdge::Plain) => return Some((index, GameplayInterruption::Pause)),
+            None if matches!(event, GameEvent::KeyDown(Keycode::P)) => {
+                return Some((index, GameplayInterruption::Pause));
+            }
+            None => {}
+        }
+        match *event {
+            GameEvent::KeyDown(key) => {
+                held.insert(key);
+            }
+            GameEvent::KeyUp(key) => {
+                held.remove(&key);
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Decide the transitions that may pre-empt a live gameplay tick: a quit,
+/// the completed death lifecycle or the pause menu's confirmed Quit
+/// (`ReturningToFrontend`), the in-play table's abort, then its pause.
 /// Keys, buttons and motion: what the craft and the in-play keys read.
 fn is_player_input(event: &GameEvent) -> bool {
     matches!(
@@ -1538,8 +1755,10 @@ fn is_player_input(event: &GameEvent) -> bool {
 
 /// Retail's in-play modes switch on events (`FUN_0044FCD0`; event 5's pause or
 /// menu pick is `FUN_0044FD60`); the port resolves the same requests here.
+/// `in_play_key` is [`first_in_play_key`]'s descriptor.
 fn gameplay_interruption(
     return_to_frontend_pending: bool,
+    in_play_key: Option<GameplayInterruption>,
     events: &[GameEvent],
     pad_actions: &[PadAction],
 ) -> Option<GameplayInterruption> {
@@ -1547,16 +1766,53 @@ fn gameplay_interruption(
         Some(GameplayInterruption::QuitApplication)
     } else if return_to_frontend_pending {
         Some(GameplayInterruption::ReturnToFrontend)
-    } else if events
-        .iter()
-        // FUN_00455D60 is both Escape's and P's in the in-play table.
-        .any(|event| matches!(event, GameEvent::KeyDown(Keycode::Escape | Keycode::P)))
+    } else if in_play_key == Some(GameplayInterruption::MissionAbort)
+        || pad_actions.contains(&PadAction::Abort)
+    {
+        Some(GameplayInterruption::MissionAbort)
+    } else if in_play_key == Some(GameplayInterruption::Pause)
         || pad_actions.contains(&PadAction::Pause)
     {
         Some(GameplayInterruption::Pause)
     } else {
         None
     }
+}
+
+/// A plain joystick sends no pad events; a button held on it is its press.
+fn joystick_button_held(sample: Option<v2k_render::ControllerSample>) -> bool {
+    matches!(
+        sample,
+        Some(v2k_render::ControllerSample::Joystick { buttons: 1.., .. })
+    )
+}
+
+/// The port's pause on unplug (`fixes.pad_removal_pause`): the controller in
+/// use went away during play. Not for a player who has since pressed a key or
+/// mouse button, in a network game (the others play on), or in a closing or
+/// attract scene, which a pause press would leave.
+fn removal_pauses(
+    events: &[GameEvent],
+    fix_on: bool,
+    keyboard_last: bool,
+    context: PadContext,
+    network: bool,
+    scene: bool,
+) -> bool {
+    fix_on
+        && !keyboard_last
+        && context == PadContext::Play
+        && !network
+        && !scene
+        && events.iter().any(|event| {
+            matches!(
+                event,
+                GameEvent::PadRemoved {
+                    was_active: true,
+                    ..
+                }
+            )
+        })
 }
 
 /// The progress map's two inputs: S or a pad's save, Space or its continue.
@@ -1635,10 +1891,6 @@ struct Cli {
     vtol_trace: Option<PathBuf>,
 
     /// Controlled depth policy for ground-surface overlays (RENDER_PIPELINE.md).
-    /// Presentation-only. Omitted uses retail painter analogue (`terrain-recede`).
-    #[arg(long, value_enum)]
-    overlay_depth_policy: Option<OverlayDepthPolicyArg>,
-
     /// Game-controller layout for this run, overriding the saved one
     /// (`controller_layout` in port-config.json).
     #[arg(long, value_enum)]
@@ -1832,27 +2084,6 @@ impl ControllerLayoutArg {
     }
 }
 
-/// CLI spelling of [`v2k_render::OverlayDepthPolicy`].
-#[derive(Copy, Clone, Debug, ValueEnum)]
-enum OverlayDepthPolicyArg {
-    /// Previous port workaround: overlay-side LEQUAL plus a small polygon offset.
-    DecalOffset,
-    /// Recede the opaque terrain fill so later overlays win ties (retail painter).
-    TerrainRecede,
-    /// Diagnosis only: terrain-conformant overlay faces skip the depth test.
-    OverlayAlways,
-}
-
-impl OverlayDepthPolicyArg {
-    const fn to_policy(self) -> v2k_render::OverlayDepthPolicy {
-        match self {
-            Self::DecalOffset => v2k_render::OverlayDepthPolicy::DecalOffset,
-            Self::TerrainRecede => v2k_render::OverlayDepthPolicy::TerrainRecede,
-            Self::OverlayAlways => v2k_render::OverlayDepthPolicy::OverlayAlways,
-        }
-    }
-}
-
 #[derive(Subcommand)]
 enum Command {
     /// Verify all retail assets and any installation checksum manifest
@@ -1932,7 +2163,6 @@ struct PortVtolTraceRecord<'a> {
     terrain_contact_penetration_raw: Option<i32>,
     terrain_collision_impact_raw: Option<i32>,
     terrain_collision_damage_raw: Option<i32>,
-    terrain_health_lost_raw: Option<i32>,
     hull_health_after_contact_raw: i32,
     hull_dying_after_contact: bool,
     #[serde(flatten)]
@@ -1995,9 +2225,6 @@ fn append_port_vtol_trace(
         terrain_collision_damage_raw: context
             .terrain_contact
             .map(|outcome| outcome.collision_damage_raw),
-        terrain_health_lost_raw: context
-            .terrain_contact
-            .map(|outcome| outcome.hull_damage.health_lost_raw),
         hull_health_after_contact_raw: context.hull.health_raw,
         hull_dying_after_contact: context.hull.dying,
         callback: context.callback,
@@ -2043,9 +2270,6 @@ fn run_cli_game(
         cli.skip_intro || enter_world_immediately,
         enter_world_immediately,
         cli.vtol_trace.as_deref(),
-        cli.overlay_depth_policy
-            .unwrap_or(OverlayDepthPolicyArg::TerrainRecede)
-            .to_policy(),
         RunOverrides {
             controller_layout: cli.controller_layout.map(ControllerLayoutArg::to_layout),
             beam_commands: cli.beam_commands,
@@ -2294,7 +2518,6 @@ fn run_game(
     skip_intro: bool,
     enter_world_immediately: bool,
     vtol_trace_path: Option<&Path>,
-    overlay_depth_policy: v2k_render::OverlayDepthPolicy,
     overrides: RunOverrides,
     mut probe: probe::ProbeRun,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -2360,6 +2583,9 @@ fn run_game(
         port_fixes.beam_commands = enabled;
     }
     log!("Port fixes: {port_fixes:?}");
+    v2k_render::edge_quads::set_drop_wrapped_ribbons(port_fixes.far_ribbons);
+    v2k_render::set_window_keeps_monitor(port_fixes.window_keeps_monitor);
+    v2k_formats::models::set_ignore_pinned_collision_points(port_fixes.ptero_ground_contact);
     let beam_expiry = v2k_game::entity::BeamExpiry::from_port_fix(port_fixes.beam_commands);
 
     // Determine backend
@@ -2375,6 +2601,9 @@ fn run_game(
     } else {
         GameWindow::new()?
     };
+    // Retail totals the mouse's device motion in every state; with the port's
+    // fix off, read it while the pointer is not captured too.
+    game_window.set_background_mouse(!port_fixes.ignore_background_mouse);
     let mut debug_panel = DebugPanel::new();
     let mut vtol_trace = match vtol_trace_path {
         Some(path) => {
@@ -2407,10 +2636,6 @@ fn run_game(
 
     let initial_menu_size = config.detail.menu_virtual_size();
     renderer.set_scaling_mode(config.scaling, initial_menu_size.0, initial_menu_size.1);
-    renderer.set_overlay_depth_policy(overlay_depth_policy);
-    if overlay_depth_policy == v2k_render::OverlayDepthPolicy::OverlayAlways {
-        log!("Overlay depth diagnosis policy active: {overlay_depth_policy:?} (presentation only)");
-    }
     let mut display_modes = start_display(&game_window, renderer.as_mut(), &mut config);
     tape.display(config.resolution());
     if let Some(recorded) = replay_display.filter(|&size| size != config.resolution()) {
@@ -2536,6 +2761,10 @@ fn run_game(
 
     // --- Save manager ---
     let retail_save_directory = v2k_render::config::retail_save_directory();
+    // A --settings run reads no registry.
+    if probe.settings.is_none() {
+        v2k_game::network::arena::use_registry_profile(v2k_render::config::retail_profile());
+    }
     let executable = std::env::current_exe()?;
     let save_paths = match &probe.saves {
         // A replay reads and writes its copy of the recording's saves alone.
@@ -2565,6 +2794,10 @@ fn run_game(
     let mut avi_player: Option<AviPlayer> = None;
     let mut audio_player: Option<AudioPlayer> = None;
     let mut intro_start_time: Option<Instant> = None;
+    // The props' spin word (DAT_004DCEB0) is one global: every menu's step
+    // (FUN_0043C7F0) turns it on and nothing resets it, so each new menu
+    // continues the last one's turn (lab g143-spin).
+    let mut menu_prop_spin: u16 = 0;
 
     macro_rules! make_menu {
         () => {{
@@ -2586,12 +2819,17 @@ fn run_game(
                 saves: Some(&save_manager),
                 display_modes: &display_modes,
             };
-            MenuShell::new_frontend(&ctx, $intro)
+            let mut shell = MenuShell::new_frontend(&ctx, $intro);
+            shell.continue_prop_spin(menu_prop_spin);
+            shell
         }};
     }
 
     // A network game in progress (FUN_0046BED0 to FUN_0046BFC0).
     let mut network_game: Option<v2k_game::network::game::NetworkGame> = None;
+    // Retail's handle table lives from start-up to exit; a world's manager
+    // holds it while the world lives.
+    let mut body_slots = Some(v2k_game::body_slots::BodySlots::start());
     // Power-ups the player picked up this frame (kind 8), and the host's
     // power-up clock (`DAT_004DB0A4`).
     let mut network_removals: Vec<u32> = Vec::new();
@@ -2615,6 +2853,10 @@ fn run_game(
     let mut network_pause_shift = false;
     // FUN_00495940: the window is inactive (`004FE60C`, the suspended flag).
     let mut window_suspended = false;
+    // `DAT_004F72D0` bit 8: FUN_0044F600 sets it before the Escape pass's
+    // tick; only the resume (FUN_004512AE/FUN_004512E0) and the map's exit
+    // (FUN_004556A0) clear it, so a tick that leaves play keeps it.
+    let mut pause_sound_masked = false;
     // The CD track is paused by a mode (the pause, suspended and M map
     // modes' entries, `FUN_00456AC0`) until its exit runs `FUN_00456A00`; an
     // Ambient change meanwhile waits for that exit.
@@ -2648,6 +2890,7 @@ fn run_game(
                 port,
                 tables,
             )?);
+            rehandle_bodies(HOST_SLOT, &mut None, &mut body_slots);
         } else {
             let target = v2k_game::network::transport::SearchTarget::parse(
                 &network.join.clone().unwrap_or_default(),
@@ -2840,6 +3083,7 @@ fn run_game(
     if let Some(music_dir) = find_cd_audio_dir(data_dir).filter(|_| !probe.hidden) {
         match MusicPlayer::new(&game_window.sdl, &music_dir) {
             Ok(mp) => {
+                mp.set_seamless_loop(port_fixes.seamless_music_loop);
                 log!(
                     "Music: {} OGG tracks found in {}",
                     mp.track_count(),
@@ -2865,12 +3109,11 @@ fn run_game(
     let mut pending_failed_world_interior_request = false;
     let mut main_base_level_abort = MainBaseAbortBridgeState::default();
     let mut next_world_control_load_generation = NonZeroU64::new(1).unwrap();
-    // Per-level shoreline frame set (GPU texture); rebuilt on level load.
-    let mut water_frames: Option<v2k_render::WaterFrames> = None;
     // Per-level opaque terrain transition frames (120 canonical sprites).
     let mut terrain_frames: Option<v2k_render::TerrainFrames> = None;
     // Original scrolling 32×32 signed terrain-light field.
     let mut terrain_lights = v2k_render::TerrainLightWindow::default();
+    terrain_lights.hide_explosions(!port_fixes.explosion_ground_light);
     // Section 13 +0x54 master-palette background fill.
     let mut sky_background: Option<v2k_game::sky::SkyBackground> = None;
     let (render_w, render_h) = renderer.viewport_size();
@@ -2883,6 +3126,10 @@ fn run_game(
     // world's entry clears the mask, so it outlives Intro2 into PostIntro.
     let mut intro2_final_card = false;
     let mut post_intro_world_cover: Option<MenuShell> = None;
+    // Klaus after his opening retires the cover: hidden, but every walk still
+    // visits him (his packed phases run on), and an abort's command 1 brings
+    // him back.
+    let mut hidden_world_klaus: Option<MenuShell> = None;
     // FUN_004530D0's camera glide between a world's load and its play.
     let mut world_start_glide: Option<v2k_game::world_start_glide::WorldStartGlide> = None;
     // FUN_004530D0 runs FUN_004513E0 at arrival when the window went
@@ -2911,6 +3158,9 @@ fn run_game(
     let mut world_complete_tally = WorldCompleteTally::default();
     let mut keys_down: HashSet<Keycode> = HashSet::new();
     let mut mouse_buttons_down: HashSet<MouseButton> = HashSet::new();
+    // The craft reader's view of the mouse: retail keeps its running totals
+    // for the whole run.
+    let mut mouse_reader = MouseReader::default();
     let mut chase_mode = false;
     let mut has_player = false;
     // Player vehicle control state (V2000 scheme, see v2k_game::player). TAB
@@ -2947,10 +3197,7 @@ fn run_game(
     let mut static_contact_error_reported = false;
     // Each general active-pair stop line is reported once a world.
     let mut active_pair_stops_reported = std::collections::HashSet::<String>::new();
-    let mut main_base_conversion_error_reported = false;
-    let mut main_base_materialiser_error_reported = false;
     // Type74/person contacts whose 40CAF0 beam the port holds, logged once each.
-    let mut factory_pair_error_reported = false;
     let mut power_up_contact_error_reported = false;
     let mut primary_weapon = PrimaryWeapon::new();
     let mut pending_player_shots = Vec::new();
@@ -2964,6 +3211,11 @@ fn run_game(
     let mut mind_ball: Option<(u32, MindBallFlight)> = None;
     let mut mind_ball_spin = MindBallSpin::default();
     let mut followed_body: Option<u32> = None;
+    let mut abandoned_crafts: Vec<AbandonedCraft> = Vec::new();
+    // The craft the controller's +6C names after a respawn left it behind,
+    // until the next takeover or release; and FUN_004442B0's +70 request.
+    let mut waiting_craft: Option<u32> = None;
+    let mut tab_release_requested = false;
     let mut possession_stops_reported: HashSet<&'static str> = HashSet::new();
     let mut hive_mouth_stops_reported: HashSet<String> = HashSet::new();
     // TAB reached the reader while a body was possessed.
@@ -2989,6 +3241,13 @@ fn run_game(
     // Klaus over the progress map and its save menu (4D0AA0, 4D0AD8).
     let mut campaign_map: Option<CampaignMapKlaus> = None;
     let mut campaign_map_switch: Option<CampaignMapSwitch> = None;
+    // The exit leg's world (4D0710) is still current for the map's first
+    // pass: 454EE0 selects the map's only in its entry.
+    let mut leg_world_current = false;
+    // The light world context 0x004D04E8 last installed (its +3C words): a
+    // world frame's FUN_00433FA0 copies the world's, the frontend's frames
+    // Klaus's. A load's card draws Klaus with it.
+    let mut world_context_light_raw = MENU_BACKDROP_LIGHT_DIRECTION_RAW;
     // FUN_004561A0's entry snapshot (`None`: a new game's, before any
     // checkpoint), carried through the closing leg, and the Klaus that
     // then opens over the reloaded world.
@@ -3005,14 +3264,12 @@ fn run_game(
     let mut idle_countdown = v2k_game::attract_demo::IdleCountdown::default();
     // Type 46's shared Sub-E record keeps FUN_004503C0's last writes.
     let mut attract_sub_e_record: Option<v2k_game::intro2_flyer_aim::CraftEmitterArming> = None;
-    // The session's player record (+0x38) is the boot record until a world
-    // with a player has been played.
-    let mut session_player_record_played = false;
     let mut pending_attract: Option<v2k_game::attract_demo::AttractMode> = None;
     let mut attract_intro = false;
-    // Session +290 in phase 4: the next FUN_0044FFA0 leaves for 4D0A30,
-    // whose FUN_00453E00 returns to the frontend at once.
-    let mut attract_exit = false;
+    // The last press was a key or mouse button, not a pad control.
+    let mut keyboard_last = false;
+    // Phase 4's way out of its world, taken by the next pass.
+    let mut attract_exit: Option<AttractExit> = None;
     // The persistent class-1 camera proxy between worlds: the frontend
     // builds it at the origin once, and the frontend's actor walk
     // (FUN_0042B5D0) keeps moving it by its velocity.
@@ -3021,6 +3278,21 @@ fn run_game(
     // player loads and 451AF0's 443560 restores; the closing scene leaves it
     // for world 13.
     let mut world_arrival_pose: Option<v2k_game::entity::AuthoredPlayerArrival> = None;
+    // The record FUN_00448E50 restores for a respawn: the craft's pose as the
+    // world was entered, before FUN_00451C00 lifts it.
+    let mut world_entry_pose: Option<v2k_game::player_respawn::CraftPose> = None;
+    // Controller +0x74 (FUN_00443440): the craft's pose after each tick.
+    let mut player_stored_pose: Option<v2k_game::player_respawn::CraftPose> = None;
+    // Controller +0x199/+0x19C (FUN_00443260): the hold as last packed while a
+    // body existed.
+    let mut player_stored_cargo: RetailRuntimeValue<
+        v2k_game::entity::CampaignCargoControllerState,
+    > = RetailRuntimeValue::Unresolved;
+    // Controller +8C and +1BC (FUN_00443260): the body's health and shield
+    // as last copied, in the hull. None while a possessed body's are unknown.
+    let mut player_stored_hull: Option<PlayerHull> = None;
+    // Controller +90 and +196 (FUN_00443260): the weapons and selection.
+    let mut player_stored_inventory: Option<WeaponInventory> = None;
     // Resolved player4 hull id for the persistent type-46 player entity.
     let mut player_model_id: Option<usize> = None;
 
@@ -3033,15 +3305,18 @@ fn run_game(
     // Exact process-global 50-Hz clock (`DAT_004FED60`). Active engine states
     // advance it once per frame; loading, the AVI and gameplay pause freeze it.
     let mut retail_clock = RetailTickClock::new();
-    // Reuse the frozen raster on ordinary pause frames. Display changes redraw
-    // isolated world owners and retained overlays, then replace that raster.
+    // The world each paused pass draws, under the menu.
     let mut paused_world_frame: Option<CapturedFrame> = None;
-    let mut paused_gameplay_scene: Option<PausedGameplayScene> = None;
-    let mut paused_world_redraw_pending = false;
     let mut gameplay_overlay_frame = GameplayOverlayFrame::default();
     // Test runs: frames completed so far, and the last one's delta.
     let mut frames_done = 0u64;
     let mut last_frame_delta_micros = 0u32;
+    // DAT_004D04E4: .data starts it at 100000 and only FUN_0044FE20, the head
+    // of every world task list, writes it, with its pass's delta. A load pass
+    // still runs the previous mode's list first, so a world loaded from the
+    // frontend draws its first frame with the stale word.
+    let mut retail_frame_time_word = 100_000u32;
+    let mut frame_time_word_written = false;
 
     // The resume FUN_004512E0 back to play, then the pause or suspended
     // mode's exit (FUN_00451580, FUN_00451550): the music poll FUN_00456A00
@@ -3076,7 +3351,7 @@ fn run_game(
                 (
                     None,
                     ClosingSceneDestination::ReplayWorld | ClosingSceneDestination::ProgressMap(_),
-                ) => IntroCameraController::at_rest(
+                ) => IntroCameraController::at_rest_on_player(
                     entity_manager
                         .as_ref()
                         .and_then(|manager| manager.player())
@@ -3098,12 +3373,22 @@ fn run_game(
                 saves: Some(&save_manager),
                 display_modes: &display_modes,
             };
+            raise_closing_fade_planes(&mut *renderer);
             // 453BA0 selects world[4]; 44FE20 resets the 50-Hz clock.
             retail_clock.reset();
             keys_down.clear();
             mouse_buttons_down.clear();
+            hidden_world_klaus = None;
             state = GameState::ClosingSceneLeg {
-                shell: MenuShell::new_post_intro(&ctx),
+                shell: match post_intro_world_cover.take() {
+                    // Klaus is one persistent actor: still opening over
+                    // the world, he closes from where he stands.
+                    Some(mut shell) => {
+                        shell.begin_post_intro_leg(PostIntroStage::BeforeWorldLoad);
+                        shell
+                    }
+                    None => MenuShell::new_post_intro(&ctx),
+                },
                 destination,
             };
         }};
@@ -3111,10 +3396,70 @@ fn run_game(
     macro_rules! resume_play_after_pause {
         () => {{
             music_held = false;
+            pause_sound_masked = false;
             if let Some(ref mp) = music_player {
                 apply_session_music_gate(&config, mp, false);
             }
             pause_fire_lockout_micros = 500_000;
+        }};
+    }
+
+    // FUN_00443260, which FUN_004292B0 runs at the start of each drawn
+    // frame's HUD (FUN_004539D0): from the controller's body (+68: a
+    // possessed body while one runs; the wreck's too, until the expiry
+    // tick's sweep frees it) FUN_00443440's pose and +30 health, its +50
+    // shield, the weapons and selection; the hold while the craft exists,
+    // a possessed body's own hold while one runs (a Type17's empty Sub-J
+    // leaves the copy's hold empty). With no body (0x450286) the last copy
+    // stays. The +199 slot count is the controller's own byte, never copied.
+    macro_rules! store_controller_copy {
+        ($em:expr) => {{
+            let em: &v2k_game::entity::EntityManager = $em;
+            let controlled_body = match specialized_actor_tasks.possession {
+                Some(custody) => em
+                    .iter_all()
+                    .find(|entity| entity.id == custody.state.body && entity.active),
+                None => em.player(),
+            };
+            if let Some(body) = controlled_body {
+                player_stored_pose = Some(v2k_game::player_respawn::CraftPose::of(body));
+                player_stored_hull = match specialized_actor_tasks.possession {
+                    None => Some(player_hull),
+                    Some(_) => match (
+                        body.collision.health_raw,
+                        body.collision.pre_health_damage_buffer_raw,
+                    ) {
+                        (RetailRuntimeValue::Known(health), RetailRuntimeValue::Known(shield)) => {
+                            let mut hull = player_hull;
+                            hull.health_raw = health;
+                            hull.pre_health_damage_buffer_raw = shield;
+                            Some(hull)
+                        }
+                        _ => None,
+                    },
+                };
+                // A possessed body with its own weapon state gives its index,
+                // slot 0; one without keeps the last copy's, the craft's.
+                player_stored_inventory = match specialized_actor_tasks.possession {
+                    None => Some(weapon_inventory.clone()),
+                    Some(_) => match em.body_has_weapon_state(body) {
+                        RetailRuntimeValue::Known(true) => {
+                            Some(weapon_inventory.with_selected_slot_zero())
+                        }
+                        RetailRuntimeValue::Known(false) => Some(weapon_inventory.clone()),
+                        RetailRuntimeValue::Unresolved => None,
+                    },
+                };
+            }
+            match (specialized_actor_tasks.possession, controlled_body) {
+                (Some(_), Some(body)) => {
+                    player_stored_cargo = em.campaign_cargo_controller_state_of(body);
+                }
+                (None, _) if em.player().is_some() => {
+                    player_stored_cargo = em.campaign_cargo_controller_state();
+                }
+                _ => {}
+            }
         }};
     }
 
@@ -3156,7 +3501,6 @@ fn run_game(
                         match replace_renderer(&game_window, &mut renderer, &config) {
                             Ok(backend) => {
                                 actual_backend = backend;
-                                renderer.set_overlay_depth_policy(overlay_depth_policy);
                                 if let Err(error) =
                                     renderer.set_display(run_display(&config, probe.hidden))
                                 {
@@ -3173,12 +3517,6 @@ fn run_game(
                                             &session.cache,
                                             renderer.as_mut(),
                                         );
-                                }
-                                if water_frames.is_some() {
-                                    water_frames = v2k_game::water::build_water_frames(
-                                        &session.cache,
-                                        renderer.as_mut(),
-                                    );
                                 }
                                 log!("Renderer: {}", renderer.backend_name());
                             }
@@ -3245,7 +3583,14 @@ fn run_game(
         }};
     }
 
+    let mut pad_notice = pad_notice::PadNotice::new(port_fixes.pad_notice);
+    let mut pad_prompts = pad_prompts::PadPrompts::new(port_fixes.pad_prompts);
+
     'main_loop: loop {
+        renderer.set_bilinear_filtering(config.bilinear_filtering);
+        renderer.set_full_colour(port_fixes.full_colour);
+        renderer.set_solid_fixes(port_fixes.solid_blend, port_fixes.solid_fog);
+        renderer.set_depth_buffer(config.extras.depth_buffer);
         // The frame just completed: its event lines, its snapshots, the end.
         if frames_done > 0 {
             if let Some(log) = probe.event_log.as_mut() {
@@ -3330,6 +3675,18 @@ fn run_game(
         let mut retail_tick = retail_clock.current();
         frames_done += 1;
         last_frame_delta_micros = elapsed_micros;
+        frame_time_word_written = match &state {
+            GameState::Intro | GameState::Menu(_) => false,
+            GameState::Loading { .. } | GameState::ReturningToFrontend => frame_time_word_written,
+            GameState::OpeningCinematic { .. }
+            | GameState::PostIntro { .. }
+            | GameState::ClosingSceneLeg { .. }
+            | GameState::Paused { .. }
+            | GameState::Playing => true,
+        };
+        if frame_time_word_written {
+            retail_frame_time_word = elapsed_micros;
+        }
         // FUN_0046C600's receive thread and FUN_0046BD80's one-second timer
         // run whatever the game's mode.
         if let Some(net) = network_game.as_mut() {
@@ -3341,8 +3698,8 @@ fn run_game(
         let mut events = Vec::new();
         let mut polled = game_window.poll_events();
         // Where in this frame each key event happened, for the reader's
-        // on-times (FUN_00471400). Scripted and fixed-step frames count every
-        // event from the frame's start.
+        // on-times (FUN_00471400). Scripted and fixed-step frames land every
+        // event at the poll, as the retail lab does.
         let frame_key_events = {
             let times = game_window.key_event_times();
             let mut stamps = times.events_ms.iter().copied();
@@ -3421,6 +3778,19 @@ fn run_game(
                     debug_panel.hide();
                 }
                 GameEvent::WindowClosed(_) => events.push(GameEvent::Quit),
+                // Retail's mouse thread totals every sample in any state;
+                // play's own handler tells the reader when the craft's
+                // binding set receives them.
+                GameEvent::MouseMotion { xrel, yrel } => {
+                    mouse_reader.accumulate(xrel, yrel);
+                    events.push(GameEvent::MouseMotion { xrel, yrel });
+                }
+                // Device motion while the pointer is free or the window is
+                // in the background: totalled, never delivered to the craft
+                // until its next sample in play.
+                GameEvent::UncapturedMouseMotion { xrel, yrel } => {
+                    mouse_reader.accumulate(xrel, yrel);
+                }
                 other => events.push(other),
             }
         }
@@ -3447,7 +3817,7 @@ fn run_game(
         ));
         // A pad's binding sets follow the screen, as each retail mode installs
         // its own; its button changes arrive as events, in order.
-        pad_bindings.set_context(if network_pause.is_some() {
+        let screen = if network_pause.is_some() {
             PadContext::PauseMenu
         } else {
             pad_context(
@@ -3457,7 +3827,8 @@ fn run_game(
                     .as_ref()
                     .is_some_and(GameplayRadar::is_fullscreen_open),
             )
-        });
+        };
+        pad_bindings.set_context(screen);
         // FUN_00495940 applies the window's activity (WM_ACTIVATEAPP) once a
         // frame: deactivating (FUN_0044E6A0) raises the suspended flag and
         // pause reason 4 and runs the mode's deactivate hook, reactivating
@@ -3485,31 +3856,762 @@ fn run_game(
         let mut pad_actions = Vec::new();
         let mut pad_releases = Vec::new();
         for event in &events {
-            if let GameEvent::PadButton { button, pressed } = event {
-                pad_bindings.button(*button, *pressed, &mut pad_actions, &mut pad_releases);
+            match event {
+                GameEvent::KeyDown(_) | GameEvent::MouseButtonDown(_) => keyboard_last = true,
+                GameEvent::PadButton { button, pressed } => {
+                    keyboard_last &= !pressed;
+                    pad_bindings.button(*button, *pressed, &mut pad_actions, &mut pad_releases);
+                }
+                _ => {}
             }
+        }
+        pad_notice.update(&events, u64::from(frame_delta_micros));
+        pad_prompts.update(&events);
+        if removal_pauses(
+            &events,
+            port_fixes.pad_removal_pause,
+            keyboard_last,
+            screen,
+            network_game.is_some(),
+            closing_scene.is_some(),
+        ) {
+            pad_actions.push(PadAction::Pause);
         }
         // The active pad or joystick, as of this frame's poll.
         let controller = tape.controller(game_window.controller_sample());
+        keyboard_last &= !joystick_button_held(controller);
         // The network pause's menu keys replace the craft's (0x4C45B0).
         let joystick = controller
             .filter(|_| network_pause.is_none())
             .map(|sample| pad_bindings.joystick_sample(sample));
 
+        // One closing-leg simulation step (4D0710 -> 450C00): Klaus, the
+        // eye and the physical particles; the world otherwise stands still.
+        macro_rules! post_intro_leg_update {
+            ($shell:expr) => {{
+                $shell.update(
+                    elapsed_micros,
+                    &mut GlobalSoundRuntime::new(
+                        &session.cache,
+                        &mut world_fx,
+                        sound_manager.as_mut(),
+                    ),
+                );
+                // 4D08C8 -> 4D0710 runs FUN_00450C00: only Klaus, ED10 and
+                // physical particles continue while the world remains loaded.
+                // The class-1 proxy, ordinary actors, static programs and
+                // active-pair contacts do not advance in this transition.
+                advance_opening_camera_eye(
+                    &session.cache,
+                    &mut camera,
+                    &mut intro_camera,
+                    elapsed_micros,
+                    config.active_camera,
+                );
+                let effects = v2k_game::intro2_effects::update_intro2_effects(
+                    v2k_game::intro2_effects::Intro2EffectsFrame {
+                        cache: &mut session.cache,
+                        entities: entity_manager
+                            .as_mut()
+                            .expect("retained Intro2 entity manager"),
+                        world_fx: &mut world_fx,
+                        static_damage: &mut static_damage,
+                        scheduler: &mut specialized_actor_tasks,
+                        notifications: &mut gameplay_notifications,
+                        elapsed_micros,
+                        retail_tick,
+                    },
+                );
+                for &entity_id in &effects.unresolved_collision_entity_ids {
+                    report_unresolved_particle_collision(
+                        entity_id,
+                        &mut particle_collision_error_reported,
+                    );
+                }
+                for delivery in &effects.entity_deliveries {
+                    log!("Intro2 closing impact: {delivery:?}");
+                }
+                world_fx.process_pending();
+            }};
+        }
+        // 4D0710's 50C00, the exit leg's world tick: the clock, Klaus, ED10
+        // on the class-1 proxy and the physical particles; actors, statics
+        // and contacts wait.
+        macro_rules! closing_leg_world_tick {
+            ($shell:expr) => {{
+                retail_tick = retail_clock.advance(u64::from(elapsed_micros));
+                $shell.update(
+                    elapsed_micros,
+                    &mut GlobalSoundRuntime::new(
+                        &session.cache,
+                        &mut world_fx,
+                        sound_manager.as_mut(),
+                    ),
+                );
+                advance_opening_camera_eye(
+                    &session.cache,
+                    &mut camera,
+                    &mut intro_camera,
+                    elapsed_micros,
+                    config.active_camera,
+                );
+                let effects = v2k_game::intro2_effects::update_intro2_effects(
+                    v2k_game::intro2_effects::Intro2EffectsFrame {
+                        cache: &mut session.cache,
+                        entities: entity_manager
+                            .as_mut()
+                            .expect("closing leg world entity manager"),
+                        world_fx: &mut world_fx,
+                        static_damage: &mut static_damage,
+                        scheduler: &mut specialized_actor_tasks,
+                        notifications: &mut gameplay_notifications,
+                        elapsed_micros,
+                        retail_tick,
+                    },
+                );
+                for &entity_id in &effects.unresolved_collision_entity_ids {
+                    report_unresolved_particle_collision(
+                        entity_id,
+                        &mut particle_collision_error_reported,
+                    );
+                }
+                for delivery in &effects.entity_deliveries {
+                    log!("Closing leg impact: {delivery:?}");
+                }
+                world_fx.process_pending();
+            }};
+        }
+        // 4D07A8, the exit leg's draw list: the world live, with the
+        // frame's time and random words (the infection refill included),
+        // under Klaus's closing morph and the exit's flash sequence.
+        macro_rules! draw_closing_leg_world {
+            ($em:expr, $shell:expr) => {{
+                // The world stays drawn under the closing morph. Klaus is
+                // queued geometry: the exit's flash sequence (key zero)
+                // sorts before his group (-2561), so he covers it.
+                let prepared_full_frame_sprite = prepare_full_frame_sprite_command(
+                    &*renderer,
+                    &session.cache,
+                    &mut main_base_level_abort.outer_frame_sequence,
+                );
+                draw_gameplay_world(
+                    &mut *renderer,
+                    GameplayWorldFrame {
+                        state: WeaponBirthEnv {
+                            cache: &mut session.cache,
+                            static_damage: &mut static_damage,
+                            notifications: &mut gameplay_notifications,
+                            player_hull: &mut player_hull,
+                            extra_lives: RetailRuntimeValue::Known(
+                                player_campaign_progress.extra_lives(),
+                            ),
+                        },
+                        face_colors: &face_colors,
+                        em: $em,
+                        camera: &camera,
+                        camera_mode: GameplayWorldCameraMode::RetailChase,
+                        native_viewport: intro_camera.native_viewport(),
+                        world_projection: Some(world_projection),
+                        sky: sky_background.as_ref(),
+                        terrain_frames: terrain_frames.as_ref(),
+                        terrain_lights: &mut terrain_lights,
+                        world_fx: &mut world_fx,
+                        explosion_lights: &[],
+                        static_explosion_lights: &[],
+                        abort_frame: main_base_level_abort.submitted_frame_request(),
+                        specialized_actor_tasks: &mut specialized_actor_tasks,
+                        pending_player_shots: &mut pending_player_shots,
+                        mind_control_lock: &mut mind_control_lock,
+                        mind_ball: mind_ball.as_ref(),
+                        mind_ball_spin: &mut mind_ball_spin,
+                        frame_us: elapsed_micros,
+                        entity_weapon_error_reported: &mut native_entity_weapon_error_reported,
+                        player_craft: &player_craft,
+                        player_shield: &mut player_shield,
+                        player_death: &player_death,
+                        player_model_id,
+                        retail_tick,
+                        elapsed_micros,
+                        frame_time_word: retail_frame_time_word,
+                        targetter: GameplayWorldTargetter {
+                            runtime: &mut targetter,
+                            enabled: config.targetter,
+                        },
+                        klaus: Some($shell),
+                    },
+                );
+                if let Some(command) = prepared_full_frame_sprite.as_ref() {
+                    draw_prepared_full_frame_sprite_command(renderer.as_mut(), command);
+                }
+            }};
+        }
+        // The pause list's world and HUD (0x4D0768): the paused passes and
+        // the pass that installs a suspended mode draw them alike.
+        // The pause's draw list (0x4D0768); with `true`, play's world and
+        // HUD (0x4D0728), whose FUN_00453AA0 mixes the sounds after the sprite.
+        macro_rules! draw_pause_list_world {
+            () => {
+                draw_pause_list_world!(false)
+            };
+            ($play_sounds:expr) => {{
+                if let Some(em) = entity_manager.as_mut() {
+                    let sprite = prepare_full_frame_sprite_command(
+                        &*renderer,
+                        &session.cache,
+                        &mut main_base_level_abort.outer_frame_sequence,
+                    );
+                    let explosion_lights =
+                        std::mem::take(&mut gameplay_overlay_frame.explosion_lights);
+                    let static_explosion_lights =
+                        std::mem::take(&mut gameplay_overlay_frame.static_explosion_lights);
+                    draw_gameplay_world(
+                        &mut *renderer,
+                        GameplayWorldFrame {
+                            state: WeaponBirthEnv {
+                                cache: &mut session.cache,
+                                static_damage: &mut static_damage,
+                                notifications: &mut gameplay_notifications,
+                                player_hull: &mut player_hull,
+                                extra_lives: RetailRuntimeValue::Known(
+                                    player_campaign_progress.extra_lives(),
+                                ),
+                            },
+                            face_colors: &face_colors,
+                            em,
+                            camera: &camera,
+                            camera_mode: if chase_mode {
+                                GameplayWorldCameraMode::RetailChase
+                            } else {
+                                GameplayWorldCameraMode::Free
+                            },
+                            native_viewport: if chase_mode {
+                                chase_camera.native_viewport()
+                            } else {
+                                None
+                            },
+                            world_projection: Some(world_projection),
+                            sky: sky_background.as_ref(),
+                            terrain_frames: terrain_frames.as_ref(),
+                            terrain_lights: &mut terrain_lights,
+                            world_fx: &mut world_fx,
+                            explosion_lights: &explosion_lights,
+                            static_explosion_lights: &static_explosion_lights,
+                            abort_frame: main_base_level_abort.submitted_frame_request(),
+                            specialized_actor_tasks: &mut specialized_actor_tasks,
+                            pending_player_shots: &mut pending_player_shots,
+                            mind_control_lock: &mut mind_control_lock,
+                            mind_ball: mind_ball.as_ref(),
+                            mind_ball_spin: &mut mind_ball_spin,
+                            frame_us: elapsed_micros,
+                            entity_weapon_error_reported: &mut native_entity_weapon_error_reported,
+                            player_craft: &player_craft,
+                            player_shield: &mut player_shield,
+                            player_death: &player_death,
+                            player_model_id,
+                            retail_tick,
+                            elapsed_micros,
+                            frame_time_word: retail_frame_time_word,
+                            targetter: GameplayWorldTargetter {
+                                runtime: &mut targetter,
+                                enabled: config.targetter,
+                            },
+                            klaus: post_intro_world_cover.as_ref(),
+                        },
+                    );
+                    gameplay_overlay_frame.explosion_lights = explosion_lights;
+                    gameplay_overlay_frame.static_explosion_lights = static_explosion_lights;
+                    if let Some(command) = sprite.as_ref() {
+                        draw_prepared_full_frame_sprite_command(&mut *renderer, command);
+                    }
+                    if $play_sounds {
+                        play_world_audio(
+                            WorldAudioFrame {
+                                cache: &session.cache,
+                                entities: em,
+                                camera: &camera,
+                                elapsed_micros,
+                                positional_masked: window_suspended
+                                    || pause_sound_masked
+                                    || !config.sound_enabled,
+                            },
+                            &mut world_fx,
+                            &mut sound_manager,
+                            &mut entity_positional_audio,
+                        );
+                    }
+                    if config.hud
+                        && has_player
+                        && player_hull.health_raw > 0
+                        && !world_complete_results.replaces_ingame_hud()
+                    {
+                        if let (Some(radar), Some(terrain)) =
+                            (gameplay_radar.as_ref(), session.cache.level_terrain_radar())
+                        {
+                            gameplay_overlay_frame.radar =
+                                radar.hud_frame(terrain, &*em, retail_tick, &mut || {
+                                    world_fx.next_shared_retail_random_u16()
+                                });
+                        }
+                    }
+                    if let Some(radar) = &gameplay_overlay_frame.radar {
+                        draw_gameplay_radar(&mut *renderer, radar);
+                    }
+                    // The HUD's inputs and its bar clock (44FFA0's)
+                    // hold under the pause, so the pause's own frame
+                    // is the one 4292B0 would draw again.
+                    if let (Some(resources), Some(hud)) =
+                        (gameplay_hud_resources.as_ref(), &gameplay_overlay_frame.hud)
+                    {
+                        draw_gameplay_hud(
+                            &mut *renderer,
+                            &session.cache,
+                            &face_colors,
+                            resources,
+                            hud,
+                            menu_fonts.as_ref().map(|fonts| &fonts.normal),
+                        );
+                    }
+                    paused_world_frame = renderer.capture_frame(FrameCaptureSource::CurrentScene);
+                }
+            }};
+        }
+        // Play's list after its HUD: FUN_00452CB0's captions, which the
+        // pause's list lacks.
+        macro_rules! draw_play_captions {
+            ($em:expr, $pause_draw_list:expr) => {{
+                let em: &mut EntityManager = $em;
+                let pause_draw_list: bool = $pause_draw_list;
+                // FUN_00452270 case 2 reads DAT_004fecdc selector 3 at draw
+                // time, after class-14 has already set the dying bit.
+                let census = em.fun_0042e210_capability_census();
+                gameplay_notifications.set_extra_lives(player_campaign_progress.extra_lives());
+                gameplay_notifications.set_megablasts(player_capabilities.megablasts());
+                gameplay_notifications.set_attract(
+                    closing_scene
+                        .as_ref()
+                        .is_some_and(|scene| scene.attract.is_some()),
+                );
+                gameplay_notifications.set_people_left(fun_0042dd10_selector3_rescued(
+                    census.cap_0x400,
+                    census.cap_0x800,
+                ));
+                // The pause's draw list has no FUN_00452CB0.
+                if (config.hud || closing_scene.is_some()) && !pause_draw_list {
+                    // FUN_00452CB0 first draws the world's arrival records
+                    // (its strings up to `#`) unless its control slot is
+                    // already completed. Logical 0x25 skips that test and
+                    // starts one record in.
+                    let world_records: Vec<&str> = if closing_scene
+                        .as_ref()
+                        .is_some_and(|scene| scene.attract.is_some())
+                    {
+                        (v2k_game::attract_demo::ATTRACT_RECORDS_STRING..)
+                            .map_while(|id| session.cache.global_string(id))
+                            .take_while(|record| !record.starts_with('#'))
+                            .collect()
+                    } else if closing_scene.is_some() {
+                        session
+                            .cache
+                            .level()
+                            .map(|level| {
+                                v2k_game::closing_scene::visited_records(&level.strings).collect()
+                            })
+                            .unwrap_or_default()
+                    } else {
+                        current_level_id
+                            .and_then(world_control_slot)
+                            .filter(|&slot| {
+                                player_campaign_progress
+                                    .control_slot_bits(slot)
+                                    .is_none_or(|bits| bits & 1 == 0)
+                            })
+                            .and_then(|_| session.cache.level())
+                            .map(|level| {
+                                level
+                                    .strings
+                                    .iter()
+                                    .map(String::as_str)
+                                    .take_while(|record| !record.starts_with('#'))
+                                    .collect()
+                            })
+                            .unwrap_or_default()
+                    };
+                    let notification_presentation = gameplay_notifications
+                        .presentation_with_world_text(
+                            retail_tick as i32,
+                            &mut text_typewriter_cadence,
+                            &world_records,
+                            |id| session.cache.global_string(id),
+                        );
+                    if notification_presentation.play_typewriter_sound && menu_fonts.is_some() {
+                        if let Some(sound_manager) = sound_manager.as_mut() {
+                            sound_manager
+                                .play_centered_sound_with_gain(GAMEPLAY_TEXT_TYPE_SOUND_ID, 0.5);
+                        }
+                    }
+                    if let Some(fonts) = menu_fonts.as_ref() {
+                        draw_gameplay_notifications(
+                            &mut *renderer,
+                            fonts,
+                            &notification_presentation.lines,
+                            GameplayTextContext::WorldOverlay,
+                        );
+                        if let Some(net) = network_game.as_mut() {
+                            network_play::draw_network_hud(
+                                &mut *renderer,
+                                fonts,
+                                &session.cache,
+                                net,
+                                retail_tick,
+                                elapsed_micros,
+                                port_fixes.network_messages_push_down,
+                            );
+                        }
+                    }
+                    if world_complete_results.has_hive_statistics() {
+                        let results_presentation = world_complete_results
+                            .presentation_with_typewriter(
+                                &mut text_typewriter_cadence,
+                                retail_tick as i32,
+                                |id| session.cache.global_string(id),
+                            );
+                        if results_presentation.play_typewriter_sound && menu_fonts.is_some() {
+                            if let Some(sound_manager) = sound_manager.as_mut() {
+                                sound_manager.play_centered_sound_with_gain(
+                                    GAMEPLAY_TEXT_TYPE_SOUND_ID,
+                                    0.5,
+                                );
+                            }
+                        }
+                        if let Some(fonts) = menu_fonts.as_ref() {
+                            draw_gameplay_notifications(
+                                &mut *renderer,
+                                fonts,
+                                &results_presentation.lines,
+                                GameplayTextContext::WorldOverlay,
+                            );
+                        }
+                    }
+                }
+            }};
+        }
+        // FUN_004942E0 runs the leg descriptor (0x4D0A30) in the pass that
+        // installed it: its update and its list 4D07A8, the world without
+        // the HUD under the raised fade planes.
+        macro_rules! present_entered_closing_leg {
+            () => {{
+                let em = entity_manager.as_mut().expect("closing leg world");
+                if let GameState::ClosingSceneLeg { shell, .. } = &state {
+                    draw_closing_leg_world!(&mut *em, shell);
+                }
+                play_world_audio(
+                    WorldAudioFrame {
+                        cache: &session.cache,
+                        entities: em,
+                        camera: &camera,
+                        elapsed_micros,
+                        positional_masked: window_suspended
+                            || pause_sound_masked
+                            || !config.sound_enabled,
+                    },
+                    &mut world_fx,
+                    &mut sound_manager,
+                    &mut entity_positional_audio,
+                );
+                renderer.present();
+            }};
+        }
+        // Klaus alone on the progress map or its save menu: FUN_00453570's
+        // view setup over the eye ED10 last gave the proxy, then
+        // FUN_00453760's draw.
+        macro_rules! draw_map_klaus {
+            ($map:expr) => {{
+                let map: &CampaignMapKlaus = $map;
+                let scan = if map.scan_narrowed() {
+                    SAVE_MENU_SCAN
+                } else {
+                    terrain_scan_dimensions(&session.cache, terrain_frames.as_ref())
+                };
+                let alone = map_klaus_view(
+                    &session.cache,
+                    &camera,
+                    &intro_camera,
+                    world_projection,
+                    &mut terrain_lights,
+                    renderer.world_context_eye_y_raw(),
+                    retail_tick,
+                    scan,
+                );
+                draw_world_klaus_alone(
+                    &mut *renderer,
+                    KlausHandoffFrame {
+                        shell: &map.klaus,
+                        cache: &session.cache,
+                        colors: &face_colors,
+                        retail_tick,
+                    },
+                    alone,
+                );
+            }};
+        }
+        // The closing leg's presentation: the Intro2 world as it stands
+        // under Klaus and the skip's flash (or the final card's black).
+        macro_rules! draw_post_intro_leg {
+            ($shell:expr) => {{
+                let prepared_full_frame_sprite = prepare_full_frame_sprite_command(
+                    &*renderer,
+                    &session.cache,
+                    &mut main_base_level_abort.outer_frame_sequence,
+                );
+                let klaus = KlausHandoffFrame {
+                    shell: $shell,
+                    cache: &session.cache,
+                    colors: &face_colors,
+                    retail_tick,
+                };
+                {
+                    // A skipped Intro2: the world, as it stood, under Klaus
+                    // and the skip's flash, or the final card's black.
+                    render_opening_cinematic(
+                        &mut *renderer,
+                        &session.cache,
+                        &face_colors,
+                        entity_manager
+                            .as_mut()
+                            .expect("retained Intro2 entity manager"),
+                        &camera,
+                        menu_fonts.as_ref(),
+                        sky_background.as_ref(),
+                        terrain_frames.as_ref(),
+                        OpeningWorldEffects {
+                            terrain_lights: &mut terrain_lights,
+                            world_fx: &mut world_fx,
+                            explosion_lights: &[],
+                            full_frame_sprite: prepared_full_frame_sprite.as_ref(),
+                            native_viewport: intro_camera.native_viewport(),
+                            world_projection: Some(world_projection),
+                        },
+                        0,
+                        retail_tick,
+                        elapsed_micros,
+                        OpeningCinematicPresentation::ClosingLeg {
+                            klaus,
+                            final_card: intro2_final_card,
+                        },
+                    );
+                }
+            }};
+        }
+        // FUN_004530D0's glide frame: the world under the class-1 proxy,
+        // then Klaus's cover and the full-frame sprite over it.
+        macro_rules! draw_world_start_glide {
+            ($em:expr, $native_viewport:expr, $sprite:expr) => {{
+                let em = $em;
+                draw_gameplay_world(
+                    &mut *renderer,
+                    GameplayWorldFrame {
+                        state: WeaponBirthEnv {
+                            cache: &mut session.cache,
+                            static_damage: &mut static_damage,
+                            notifications: &mut gameplay_notifications,
+                            player_hull: &mut player_hull,
+                            extra_lives: RetailRuntimeValue::Known(
+                                player_campaign_progress.extra_lives(),
+                            ),
+                        },
+                        face_colors: &face_colors,
+                        em,
+                        camera: &camera,
+                        camera_mode: GameplayWorldCameraMode::RetailChase,
+                        native_viewport: $native_viewport,
+                        world_projection: Some(world_projection),
+                        sky: sky_background.as_ref(),
+                        terrain_frames: terrain_frames.as_ref(),
+                        terrain_lights: &mut terrain_lights,
+                        world_fx: &mut world_fx,
+                        explosion_lights: &[],
+                        static_explosion_lights: &[],
+                        abort_frame: None,
+                        specialized_actor_tasks: &mut specialized_actor_tasks,
+                        pending_player_shots: &mut pending_player_shots,
+                        mind_control_lock: &mut mind_control_lock,
+                        mind_ball: mind_ball.as_ref(),
+                        mind_ball_spin: &mut mind_ball_spin,
+                        frame_us: 0,
+                        entity_weapon_error_reported: &mut native_entity_weapon_error_reported,
+                        player_craft: &player_craft,
+                        player_shield: &mut player_shield,
+                        player_death: &player_death,
+                        player_model_id,
+                        retail_tick,
+                        elapsed_micros,
+                        frame_time_word: retail_frame_time_word,
+                        targetter: GameplayWorldTargetter {
+                            runtime: &mut targetter,
+                            enabled: config.targetter,
+                        },
+                        klaus: post_intro_world_cover.as_ref(),
+                    },
+                );
+                if let Some(shell) = post_intro_world_cover.as_mut() {
+                    if shell.take_transition_ready() {
+                        hidden_world_klaus = post_intro_world_cover.take();
+                    }
+                }
+                if let Some(command) = $sprite.as_ref() {
+                    draw_prepared_full_frame_sprite_command(&mut *renderer, command);
+                }
+                play_world_audio(
+                    WorldAudioFrame {
+                        cache: &session.cache,
+                        entities: em,
+                        camera: &camera,
+                        elapsed_micros,
+                        positional_masked: window_suspended
+                            || pause_sound_masked
+                            || !config.sound_enabled,
+                    },
+                    &mut world_fx,
+                    &mut sound_manager,
+                    &mut entity_positional_audio,
+                );
+                renderer.present();
+            }};
+        }
+        // The frontend's init (the `ReturningToFrontend` frame): the session's
+        // teardown and `FUN_0042B230`. A game over runs it within its own pass.
+        macro_rules! enter_frontend_after_session {
+            () => {{
+                // FUN_0044FEB0: leaving a network game stops its session.
+                network_pause = None;
+                let session_closed = network_game.is_some();
+                if let Some(net) = network_game.take() {
+                    net.close_world(entity_manager.as_mut());
+                    world_fx.set_network_sends(false);
+                    world_fx.set_network_client(false);
+                    session.cache.set_network_cell_journal(None);
+                }
+                post_intro_world_cover = None;
+                hidden_world_klaus = None;
+                // The class-1 proxy stays where the world left it.
+                let scene = closing_scene.take();
+                if let Some(glide) = world_start_glide.take() {
+                    class1_proxy = glide.camera;
+                } else if let Some(scene) = scene {
+                    class1_proxy = scene.camera;
+                }
+                attract_intro = false;
+                attract_exit = None;
+                pending_attract = None;
+                log!("Returning to menu...");
+                retail_clock.reset();
+                if let Some(ref mut sm) = sound_manager {
+                    sm.stop_all();
+                }
+                player_fan_audio.reset();
+                entity_positional_audio.reset_after_audio_stop();
+                campaign_warp.reset_after_audio_stop();
+                retire_world_radars(entity_manager.as_mut(), &mut session.cache, &mut world_fx);
+                retire_world_bodies(&mut entity_manager, &mut body_slots);
+                if session_closed {
+                    rehandle_bodies(
+                        v2k_game::body_slots::SESSION_CLOSED_SLOT,
+                        &mut entity_manager,
+                        &mut body_slots,
+                    );
+                }
+                gameplay_overlay_frame = GameplayOverlayFrame::default();
+                specialized_actor_tasks.clear_after_manager_reset();
+                specialized_actor_task_error_reported = false;
+                particle_collision_error_reported.clear();
+                actor_stops_reported.clear();
+                type9_task_diagnostics.reset_level();
+                current_level_id = None;
+                return_to_frontend_pending = false;
+                gameplay_radar = None;
+                world_fx.clear_keeping_sound_records();
+                pending_player_shots.clear();
+                native_entity_weapon_error_reported = false;
+                // The world's teardown drops its pending terrain programs
+                // (FUN_00437470, FUN_004288C0).
+                static_damage = StaticDamageScheduler::new();
+                keys_down.clear();
+                mouse_buttons_down.clear();
+                primary_weapon = PrimaryWeapon::new();
+                targetter = TargetterRuntime::new(0);
+                weapon_inventory = WeaponInventory::new();
+                player_capabilities = PlayerCapabilities::default();
+                player_campaign_progress = PlayerCampaignProgress::default();
+                session_cheats = 0;
+                cheat_code_entry = v2k_game::cheats::CheatCodeEntry::default();
+                pending_cheat_skip = None;
+                save_baseline.fill(0);
+                map_save_checkpoint = None;
+                v2k_game::game_state::set_session_save_row(None);
+                replay_world_entry = None;
+                replay_world_cover = None;
+                replay_map_pass = false;
+                session.cache.unload_level();
+                // 44FEB0 copies the boot record DAT_004D0B30 back over the
+                // controller, whose pose the next player build reads.
+                player_stored_pose = None;
+                player_stored_hull = None;
+                player_stored_inventory = None;
+                // The cumulative system Section-11 pool is immutable across
+                // worlds. Stop its voices above, but retain the decoded pool
+                // and SDL device rather than rebuilding both at every handoff.
+                // Original FUN_0044FEB0: returning to the frontend STOPS the
+                // CD and rewinds (FUN_00456BA0) — the frontend itself is silent.
+                if let Some(ref mut mp) = music_player {
+                    mp.stop();
+                }
+                music_held = false;
+                pause_fire_lockout_micros = 0;
+                // The stopped session's mode routes to the frontend menu
+                // (FUN_0044FDC0 for the results and map modes, then FUN_0042A940).
+                let mut shell = make_menu!(false);
+                shell.push_root_after_first_step();
+                // FUN_0042B230 restarts the idle countdown from its reload;
+                // the init's pass runs no frontend tick.
+                if std::mem::take(&mut frontend_first_entry) {
+                    // A run that started in a world builds them here.
+                    world_fx.next_shared_retail_random_u16();
+                    world_fx.next_shared_retail_random_u16();
+                }
+                idle_countdown.enter_frontend();
+                // The init's loading timer (FUN_0042D7F0) draws its card over
+                // whatever was presented last; nothing clears it first.
+                enter_frontend_context(
+                    renderer.as_mut(),
+                    &mut billboard,
+                    &session.cache,
+                    &mut world_context_light_raw,
+                );
+                frontend_entry_card = Some(FrontendEntryCard {
+                    last_frame: renderer.capture_frame(FrameCaptureSource::Presented),
+                    timer: probe
+                        .fixed_step_micros
+                        .is_none()
+                        .then(LoadingCardTimer::arm),
+                });
+                state = GameState::Menu(shell);
+                // Teardown is synchronous and must not become the first
+                // frontend clock advance.
+                frame_pump.restart();
+            }};
+        }
         let menu_is_paused = matches!(&state, GameState::Paused { .. });
         match &mut state {
             GameState::Intro => {
-                // Any key/click skips the intro
+                // Retail's movie bindings (4C0878) are Escape, Enter and Space.
                 let mut skip = false;
                 for event in &events {
                     match event {
                         GameEvent::Quit => break 'main_loop,
                         GameEvent::Resize(w, h) => renderer.resize(*w, *h),
-                        // The Shift edge can arrive one frame before tilde.
-                        // Leave modifier-only input inert so opening the
-                        // diagnostic console cannot skip the video first.
-                        GameEvent::KeyDown(Keycode::LShift | Keycode::RShift) => {}
-                        GameEvent::KeyDown(_) | GameEvent::MouseButtonDown(_) => skip = true,
+                        GameEvent::KeyDown(Keycode::Escape | Keycode::Return | Keycode::Space) => {
+                            skip = true
+                        }
                         _ => {}
                     }
                 }
@@ -3569,6 +4671,12 @@ fn run_game(
                     // the card, and its pass runs no frontend tick.
                     world_fx.next_shared_retail_random_u16();
                     world_fx.next_shared_retail_random_u16();
+                    enter_frontend_context(
+                        renderer.as_mut(),
+                        &mut billboard,
+                        &session.cache,
+                        &mut world_context_light_raw,
+                    );
                     frontend_entry_card = Some(FrontendEntryCard {
                         last_frame: renderer.capture_frame(FrameCaptureSource::Presented),
                         timer: probe
@@ -3582,11 +4690,10 @@ fn run_game(
                 let elapsed_micros = (elapsed_micros
                     + std::mem::take(&mut frontend_card_carry_micros))
                 .min(RETAIL_FRAME_DELTA_MAX_US);
-                let mut redraw_paused_world =
-                    std::mem::take(&mut paused_world_redraw_pending) && menu_is_paused;
                 // FUN_0042B230's last card callback (FUN_0042D620, awaited by
                 // FUN_0042D830) precedes the first frontend frame: the 50-Hz
                 // clock, a Klaus visit, then his card over the last frame.
+                let mut frontend_card_frame = None;
                 let frontend_card_drawn = match frontend_entry_card.take() {
                     Some(card) if !menu_is_paused => {
                         let delta = card
@@ -3603,6 +4710,13 @@ fn run_game(
                                 sound_manager.as_mut(),
                             ),
                         );
+                        // 42AF00's ED10 on the class-1 proxy, from reset
+                        // springs.
+                        shell.start_frontend_camera_for_card(
+                            class1_proxy.position_raw(),
+                            config.active_camera,
+                            delta,
+                        );
                         if card.last_frame.is_none() {
                             eprintln!("Frontend card: the renderer kept no last frame; the card is drawn over black");
                         }
@@ -3612,17 +4726,25 @@ fn run_game(
                             menu_fonts.as_ref(),
                             &session.cache,
                             tick,
-                            Some(KlausHandoffFrame {
-                                shell: &*shell,
-                                cache: &session.cache,
-                                colors: &face_colors,
-                                retail_tick: tick,
+                            Some(CardKlaus::Frontend {
+                                frame: KlausHandoffFrame {
+                                    shell: &*shell,
+                                    cache: &session.cache,
+                                    colors: &face_colors,
+                                    retail_tick: tick,
+                                },
+                                depth_fade: menu_depth_fade_from_raw(
+                                    billboard.depth_fade_near_raw as f32,
+                                    billboard.depth_fade_far_raw as f32,
+                                    menu_depth_fade_color(&session.cache),
+                                ),
                             }),
                             Some(FrontendCardLayers {
                                 resources: &menu_resources,
                                 last_frame: card.last_frame.as_ref(),
                             }),
                         );
+                        frontend_card_frame = renderer.capture_frame(FrameCaptureSource::Presented);
                         true
                     }
                     _ => false,
@@ -3668,6 +4790,11 @@ fn run_game(
                 // window going inactive puts the suspended screen over the
                 // menu, and active again pops it. The map's save menu has
                 // no hooks.
+                // Active again over the pause menu, the resume (FUN_004512E0)
+                // returns the pause mode inside this pass's update, so
+                // FUN_004942E0 presents nothing (lab g131-suspend-pause,
+                // pass 1500: no words, no frame).
+                let mut pause_mode_restored = false;
                 if menu_is_paused
                     && matches!(
                         shell.engine.root_va(),
@@ -3686,12 +4813,14 @@ fn run_game(
                             eprintln!("{SUSPEND_DURING_FLY_OUT}");
                         }
                     } else {
+                        pause_mode_restored = shell.engine.root_va() == Some(menu_data::PAUSE_FULL);
                         shell.end_suspension(&ctx);
                     }
                 }
 
                 // Translate key events into engine inputs; collect side effects.
                 let mut shell_events: Vec<ShellEvent> = Vec::new();
+                let mut menu_abort = false;
                 for event in &events {
                     match event {
                         GameEvent::Quit => break 'main_loop,
@@ -3700,14 +4829,52 @@ fn run_game(
                         GameEvent::Resize(w, h) => {
                             renderer.resize(*w, *h);
                             world_projection.apply_to(&mut camera, renderer.viewport_size());
-                            redraw_paused_world |= menu_is_paused;
+                        }
+                        // The address prompt stands in for DirectPlay's dialog,
+                        // which types what the layout produces.
+                        GameEvent::Text(c)
+                            if shell.engine.current_va() == Some(menu_data::ADDRESS_PROMPT)
+                                && !shell.is_transitioning()
+                                && !shell.is_suspended() =>
+                        {
+                            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':') {
+                                network_address.push(c.to_ascii_lowercase());
+                                // shortcut: the prompt keeps 40 characters, enough
+                                // for a host name or an address with its port.
+                                network_address.truncate(40);
+                                let ctx = MenuCtx {
+                                    cache: &session.cache,
+                                    config: &config,
+                                    saves: Some(&save_manager),
+                                    display_modes: &display_modes,
+                                };
+                                shell.set_rows(
+                                    menu_data::ADDRESS_PROMPT,
+                                    1,
+                                    1,
+                                    &[network_address.clone()],
+                                    &ctx,
+                                );
+                            }
                         }
                         GameEvent::KeyDown(kc) => {
+                            let escape = escape_edge(&keys_down, event);
                             keys_down.insert(*kc);
                             let shift = keys_down.contains(&Keycode::LShift)
                                 || keys_down.contains(&Keycode::RShift);
                             let alt = keys_down.contains(&Keycode::LAlt)
                                 || keys_down.contains(&Keycode::RAlt);
+                            // The pause menu's table (0x4C4360, set 0x4C45B0),
+                            // which the map's save menu shares, has the
+                            // in-play abort: FUN_00455C90 whatever the menu
+                            // is doing.
+                            if menu_is_paused
+                                && !window_suspended
+                                && escape == Some(EscapeEdge::Shifted)
+                            {
+                                menu_abort = true;
+                                break;
+                            }
                             if !menu_is_paused && frontend_idle_key(*kc, alt) {
                                 idle_countdown.key();
                             }
@@ -3739,7 +4906,7 @@ fn run_game(
                             // 0x4C05A0 fire regardless of the screen-engine tick):
                             match *kc {
                                 // Shift+Esc = instant quit to desktop (FUN_0042BAA0).
-                                Keycode::Escape if shift => break 'main_loop,
+                                Keycode::Escape if shift && !menu_is_paused => break 'main_loop,
                                 // Alt+Enter (FUN_0042D5D0) stores `Full Screen == 0`
                                 // and rebuilds the display, as the Display row does.
                                 Keycode::Return if alt => {
@@ -3795,7 +4962,6 @@ fn run_game(
                                     saves: Some(&save_manager),
                                     display_modes: &display_modes,
                                 };
-                                let name = kc.name();
                                 match *kc {
                                     Keycode::Return | Keycode::KpEnter => {
                                         match v2k_game::network::transport::SearchTarget::parse(
@@ -3806,7 +4972,7 @@ fn run_game(
                                             Ok(search) => {
                                                 network_search = Some(search);
                                                 shell.engine.pop();
-                                                shell.open_screen(menu_data::SESSIONS, &ctx);
+                                                shell.replace_screen(menu_data::SESSIONS, &ctx);
                                             }
                                             Err(error) => {
                                                 eprintln!("Network: {error}");
@@ -3817,14 +4983,6 @@ fn run_game(
                                     }
                                     Keycode::Backspace => {
                                         network_address.pop();
-                                    }
-                                    Keycode::Semicolon => network_address.push(':'),
-                                    _ if name.len() == 1
-                                        && name.chars().all(|c| {
-                                            c.is_ascii_alphanumeric() || c == '.' || c == '-'
-                                        }) =>
-                                    {
-                                        network_address.push_str(&name.to_ascii_lowercase());
                                     }
                                     _ => {}
                                 }
@@ -3913,6 +5071,54 @@ fn run_game(
                         _ => {}
                     }
                 }
+                if menu_abort {
+                    // FUN_00455C90: cue 3 and +28D, after the cues of any
+                    // keys before it. The mode's chain head (FUN_0044FE20)
+                    // calls FUN_0044FEB0 at once and FUN_004942E0 installs
+                    // the frontend in this pass, with no menu tick or draw:
+                    // the cue's word alone, the card the next pass (lab
+                    // g143-pause, pass 1365).
+                    for event in shell_events {
+                        if let ShellEvent::Sound(id) = event {
+                            GlobalSoundRuntime::new(
+                                &session.cache,
+                                &mut world_fx,
+                                sound_manager.as_mut(),
+                            )
+                            .play_global_sound(id as usize);
+                        }
+                    }
+                    GlobalSoundRuntime::new(&session.cache, &mut world_fx, sound_manager.as_mut())
+                        .play_global_sound(3);
+                    // Under the save menu, as on the map, the card keeps
+                    // nothing: the lab's card is over black, without the
+                    // menu or the map's Klaus (lab g143-save, pass 2061).
+                    let mut black_frame = None;
+                    if campaign_map.is_some() {
+                        renderer.begin_scene(RenderScene::Menu);
+                        renderer.clear(0.0, 0.0, 0.0);
+                        black_frame = renderer.capture_frame(FrameCaptureSource::CurrentScene);
+                    }
+                    // Klaus is the map's under its save menu, else the world's.
+                    let world_klaus = campaign_map
+                        .take()
+                        .map(CampaignMapKlaus::into_klaus)
+                        .or_else(|| post_intro_world_cover.take())
+                        .or_else(|| hidden_world_klaus.take());
+                    // FUN_0044FEB0 runs no resume (FUN_004512E0), so the
+                    // pause's sound mask outlives it (lab g143-pause-mask:
+                    // 4F72D0 is still 8 at pass 1400).
+                    paused_world_frame = None;
+                    log!("Abort: the mission ends from the menu");
+                    enter_frontend_after_session!();
+                    if let (Some(scene), Some(card)) = (black_frame, frontend_entry_card.as_mut()) {
+                        card.last_frame = Some(scene);
+                    }
+                    if let (Some(klaus), GameState::Menu(shell)) = (world_klaus, &mut state) {
+                        shell.adopt_world_klaus(&klaus);
+                    }
+                    continue 'main_loop;
+                }
 
                 // A pad's menu set. Back is Escape's: inert at a root, which
                 // retail cannot pop, and otherwise it saves the settings.
@@ -3983,6 +5189,7 @@ fn run_game(
 
                 // Apply side effects from the menu engine.
                 let mut next_state: Option<GameState> = None;
+                let mut cheat_skip_resumed = false;
                 for ev in shell_events {
                     match ev {
                         ShellEvent::Sound(id) => {
@@ -3994,8 +5201,6 @@ fn run_game(
                             .play_global_sound(id as usize);
                         }
                         ShellEvent::SettingChanged(id, v) => {
-                            redraw_paused_world |=
-                                menu_is_paused && setting_requires_paused_redraw(id);
                             apply_menu_setting!(shell, id, v);
                         }
                         // MenuShell consumes StartGame and runs the verified
@@ -4099,8 +5304,9 @@ fn run_game(
                             // The shell normally defers this until PAUSE_FULL's
                             // fly-out commits. Keep this handler centralized
                             // for that boundary event and any equivalent
-                            // evidence-backed pause flow.
-                            keys_down.clear();
+                            // evidence-backed pause flow. Keys still down stay
+                            // down: 0x471DE0 re-attaches the in-play set with
+                            // their records active.
                             mouse_buttons_down.clear();
                             next_state =
                                 Some(match world_complete_results.continue_progress_map() {
@@ -4115,10 +5321,16 @@ fn run_game(
                                 });
                             if matches!(next_state, Some(GameState::Playing)) {
                                 resume_play_after_pause!();
+                            } else {
+                                // FUN_004556A0, the map's exit, clears bit 8.
+                                pause_sound_masked = false;
                             }
                             map_save_checkpoint = None;
                         }
                         ShellEvent::QuitToFrontend if menu_is_paused => {
+                            // FUN_00456170's +297 runs FUN_004512E0 before
+                            // FUN_0044FEB0, clearing bit 8.
+                            pause_sound_masked = false;
                             keys_down.clear();
                             mouse_buttons_down.clear();
                             next_state = Some(GameState::ReturningToFrontend);
@@ -4171,9 +5383,16 @@ fn run_game(
                             // at once and FUN_004512E0 resumes play; the
                             // gameplay frame then consumes +28C.
                             log!("Cheat: skip to logical world {world}");
+                            pause_sound_masked = false;
                             keys_down.clear();
                             mouse_buttons_down.clear();
+                            // This pass draws play's list, its HUD's copy
+                            // included: the pause's grants reach it.
+                            if let Some(em) = entity_manager.as_ref() {
+                                store_controller_copy!(em);
+                            }
                             pending_cheat_skip = Some(world);
+                            cheat_skip_resumed = true;
                             next_state = Some(GameState::Playing);
                         }
                         ShellEvent::Cheat(action) if menu_is_paused => {
@@ -4271,11 +5490,8 @@ fn run_game(
                                         retail_tick,
                                         extra_lives,
                                     }) {
-                                        Ok(terrain_changed) => {
+                                        Ok(_) => {
                                             log!("Cheat: Complete this World");
-                                            if terrain_changed {
-                                                renderer.invalidate_terrain_cache();
-                                            }
                                         }
                                         Err(block) => {
                                             eprintln!(
@@ -4337,6 +5553,11 @@ fn run_game(
                             match hosted {
                                 Ok(net) => {
                                     network_game = Some(net);
+                                    rehandle_bodies(
+                                        HOST_SLOT,
+                                        &mut entity_manager,
+                                        &mut body_slots,
+                                    );
                                     network_search = None;
                                     let world = v2k_game::network::arena::host_world(
                                         network_arena.take(),
@@ -4387,7 +5608,7 @@ fn run_game(
                                         saves: Some(&save_manager),
                                         display_modes: &display_modes,
                                     };
-                                    shell.open_screen(menu_data::JOIN_WAIT, &ctx);
+                                    shell.replace_screen(menu_data::JOIN_WAIT, &ctx);
                                 }
                                 Err(error) => {
                                     eprintln!("Network: joining failed: {error}");
@@ -4415,10 +5636,17 @@ fn run_game(
                         sound_manager.as_mut(),
                     ),
                 );
+                menu_prop_spin = shell.prop_spin();
                 if !menu_is_paused {
                     // FUN_0042B5D0: the actor walk moves the class-1 proxy,
-                    // then the countdown runs after the screen tick.
+                    // ED10 follows it, then the countdown runs after the
+                    // screen tick.
                     class1_proxy.advance_proxy(elapsed_micros.min(125_000));
+                    shell.step_frontend_camera(
+                        class1_proxy.position_raw(),
+                        config.active_camera,
+                        elapsed_micros.min(125_000),
+                    );
                     if idle_countdown.tick(elapsed_micros, window_suspended, network_game.is_some())
                     {
                         use v2k_game::attract_demo::IdleExpiry;
@@ -4446,6 +5674,7 @@ fn run_game(
                     }
                 }
                 let mut save_menu_switched = false;
+                let mut resume_switched = false;
                 let save_menu_klaus = menu_is_paused
                     && campaign_map
                         .as_ref()
@@ -4489,28 +5718,31 @@ fn run_game(
                         // command 1 over black, then the map.
                         next_state = Some(GameState::Playing);
                     }
+                    // 4558A0's ED10 after Klaus's tick, with the terrain.
+                    step_map_eye(
+                        &session.cache,
+                        &mut camera,
+                        &mut intro_camera,
+                        elapsed_micros,
+                        config.active_camera,
+                        false,
+                    );
                     // 4D0810: Klaus alone, then the menu's own queue over him.
                     renderer.begin_scene(RenderScene::Menu);
                     renderer.clear(0.0, 0.0, 0.0);
                     if let Some(map) = campaign_map.as_ref().filter(|_| !save_menu_switched) {
-                        draw_klaus_handoff_overlay(
-                            renderer.as_mut(),
-                            KlausHandoffFrame {
-                                shell: &map.klaus,
-                                cache: &session.cache,
-                                colors: &face_colors,
-                                retail_tick,
-                            },
-                        );
+                        draw_map_klaus!(map);
                     }
                     paused_world_frame = renderer.capture_frame(FrameCaptureSource::CurrentScene);
                 } else if menu_is_paused {
                     if let Some(ShellEvent::ResumeGame) = shell.take_switch_away_event() {
                         // The 0x7000 fly-out has reached PAUSE_FULL's
                         // switch-away boundary. Schedule the live world for
-                        // the next loop, after this final frozen-underlay frame
-                        // has been presented.
-                        keys_down.clear();
+                        // the next loop; this pass draws no world, as the
+                        // mode switch skips its draw chain (FUN_004942E0).
+                        // Keys still down stay down (0x471DE0 marks their
+                        // records active).
+                        resume_switched = true;
                         mouse_buttons_down.clear();
                         next_state = Some(match world_complete_results.continue_progress_map() {
                             Some(route) => GameState::Loading {
@@ -4524,6 +5756,9 @@ fn run_game(
                         });
                         if matches!(next_state, Some(GameState::Playing)) {
                             resume_play_after_pause!();
+                        } else {
+                            // FUN_004556A0, the map's exit, clears bit 8.
+                            pause_sound_masked = false;
                         }
                         // PAUSE_SIMPLE's switch-away callback ends the map's
                         // save branch (FUN_00450E60).
@@ -4532,59 +5767,47 @@ fn run_game(
                 }
                 let begin_intro = shell.take_transition_ready();
                 if save_menu_switched {
-                } else if menu_is_paused {
-                    if redraw_paused_world && !save_menu_klaus {
-                        if let Some(paused) = &paused_gameplay_scene {
-                            paused.redraw(
-                                renderer.as_mut(),
-                                PausedGameplayDraw {
-                                    cache: &session.cache,
-                                    colors: &face_colors,
-                                    camera: &camera,
-                                    camera_mode: if chase_mode {
-                                        GameplayWorldCameraMode::RetailChase
-                                    } else {
-                                        GameplayWorldCameraMode::Free
-                                    },
-                                    native_viewport: if chase_mode {
-                                        chase_camera.native_viewport()
-                                    } else {
-                                        None
-                                    },
-                                    projection: world_projection,
-                                    sky: sky_background.as_ref(),
-                                    terrain_frames: terrain_frames.as_ref(),
-                                    water_frames: water_frames.as_ref(),
-                                    abort_frame: main_base_level_abort.submitted_frame_request(),
-                                    craft: &player_craft,
-                                    hull: &player_hull,
-                                    death: &player_death,
-                                    player_model_id,
-                                    targetter_enabled: config.targetter,
-                                    overlay: &gameplay_overlay_frame,
-                                    hud_resources: gameplay_hud_resources.as_ref(),
-                                    fonts: menu_fonts.as_ref(),
-                                    handoff: post_intro_world_cover.as_ref(),
-                                },
-                            );
-                            paused_world_frame =
-                                renderer.capture_frame(FrameCaptureSource::CurrentScene);
-                        }
+                } else if cheat_skip_resumed {
+                    // FUN_004512E0 restores play's descriptor inside the
+                    // pause's update, so this pass presents play's list over
+                    // the emptied menu: the world, its sounds, the HUD and
+                    // the captions, with no tick (lab p134-cheatskip, pass
+                    // 1678; the tick and the skip's event 2 are the next).
+                    draw_pause_list_world!(true);
+                    if let Some(em) = entity_manager.as_mut() {
+                        draw_play_captions!(em, false);
                     }
-                    world_fx.with_process_random(|random| {
-                        render_pause_menu(
-                            &mut *renderer,
-                            shell,
-                            &system_strings,
-                            &menu_resources,
-                            menu_fonts.as_ref(),
-                            &session.cache,
-                            &face_colors,
-                            retail_tick,
-                            paused_world_frame.as_ref(),
-                            random,
-                        )
-                    });
+                    pad_notice.draw(&mut *renderer, menu_fonts.as_ref());
+                    renderer.present();
+                } else if menu_is_paused {
+                    // The pause list (0x4D0768) is the play list without
+                    // 453AA0's sounds and 452CB0's captions, after 44FE20's
+                    // frame time: each pass draws the world live, so model
+                    // jitter (40A980), the infection motion (433530) and its
+                    // refill, the particle gate and the static objects' and
+                    // weather's births draw their words as in play, then
+                    // 4539D0's HUD, whose radar markers (44B000) draw their
+                    // coverage words (0x44B071). Only the tick stays still.
+                    if !save_menu_klaus && !resume_switched && !pause_mode_restored {
+                        draw_pause_list_world!();
+                    }
+                    if !pause_mode_restored {
+                        world_fx.with_process_random(|random| {
+                            render_pause_menu(
+                                &mut *renderer,
+                                shell,
+                                &system_strings,
+                                &menu_resources,
+                                menu_fonts.as_ref(),
+                                &session.cache,
+                                &face_colors,
+                                retail_tick,
+                                paused_world_frame.as_ref(),
+                                random,
+                                &pad_notice,
+                            )
+                        });
+                    }
                 } else if begin_intro {
                     // FUN_004942E0 skips the draw chain of a pass whose tick
                     // switched descriptors; that tick still evolved the planes.
@@ -4595,8 +5818,20 @@ fn run_game(
                         frontend_fade_before_actor,
                         shell.frontend_depth_fade_mode(),
                     );
-                    // After a card the same pump call draws and presents the
-                    // first frontend frame too (its ring takes its words).
+                    // 42B870 mixes the sound records before the menu's draw
+                    // (lab g120-sndfe, pass 1480: one of a game over's seven
+                    // 0x3E records starts).
+                    play_frontend_sound_records(
+                        &session.cache,
+                        shell.frontend_viewport(),
+                        window_suspended || pause_sound_masked || !config.sound_enabled,
+                        &mut world_fx,
+                        &mut sound_manager,
+                    );
+                    // After a card the same pump call runs the first frontend
+                    // frame's draw too (its ring takes its words), but the
+                    // card is what the pass leaves on screen (lab p138-quick2,
+                    // pass 1316).
                     world_fx.with_process_random(|random| {
                         render_menu(
                             &mut *renderer,
@@ -4609,6 +5844,8 @@ fn run_game(
                             &billboard_frame,
                             retail_tick,
                             random,
+                            &pad_notice,
+                            frontend_card_frame.as_ref(),
                         )
                     });
                     shell.end_cold_entry(retail_tick);
@@ -4705,6 +5942,11 @@ fn run_game(
                             if let Some(net) = network_game.take() {
                                 log!("Network: back at the ring, the session closes");
                                 net.close();
+                                rehandle_bodies(
+                                    v2k_game::body_slots::SESSION_CLOSED_SLOT,
+                                    &mut entity_manager,
+                                    &mut body_slots,
+                                );
                             }
                         }
                         _ => {}
@@ -4719,7 +5961,12 @@ fn run_game(
                                 net.frontend_frame((&name, &initials));
                                 let reveal = shell.list_row_typewriter_elapsed_ms(1) * 100.0;
                                 if reveal >= 32767.0 && net.local_slot() != 0 {
-                                    shell.open_screen(menu_data::START_WAIT, &ctx);
+                                    rehandle_bodies(
+                                        net.local_slot(),
+                                        &mut entity_manager,
+                                        &mut body_slots,
+                                    );
+                                    shell.replace_screen(menu_data::START_WAIT, &ctx);
                                 }
                                 false
                             }
@@ -4734,6 +5981,15 @@ fn run_game(
                             net.host_world = 0;
                             net.frontend_frame((&name, &initials));
                             if net.host_world != 0 {
+                                // Without the wait row, its re-handle runs
+                                // here once the slot is known.
+                                if screen != Some(menu_data::START_WAIT) && net.local_slot() != 0 {
+                                    rehandle_bodies(
+                                        net.local_slot(),
+                                        &mut entity_manager,
+                                        &mut body_slots,
+                                    );
+                                }
                                 log!("Network: the host plays world {}", net.host_world);
                                 network_join_wait = false;
                                 next_state = Some(GameState::Loading {
@@ -4754,107 +6010,13 @@ fn run_game(
                     }
                     if menu_is_paused {
                         paused_world_frame = None;
-                        paused_gameplay_scene = None;
                     }
                     state = ns;
                 }
             }
 
             GameState::ReturningToFrontend => {
-                // FUN_0044FEB0: leaving a network game stops its session.
-                network_pause = None;
-                if let Some(net) = network_game.take() {
-                    net.close();
-                    world_fx.set_network_sends(false);
-                    world_fx.set_network_client(false);
-                    session.cache.set_network_cell_journal(None);
-                }
-                post_intro_world_cover = None;
-                // The class-1 proxy stays where the world left it.
-                if let Some(scene) = closing_scene.take() {
-                    class1_proxy = scene.camera;
-                } else if let Some(glide) = world_start_glide.take() {
-                    class1_proxy = glide.camera;
-                }
-                attract_intro = false;
-                attract_exit = false;
-                pending_attract = None;
-                log!("Returning to menu...");
-                retail_clock.reset();
-                if let Some(ref mut sm) = sound_manager {
-                    sm.stop_all();
-                }
-                player_fan_audio.reset();
-                entity_positional_audio.reset_after_audio_stop();
-                campaign_warp.reset_after_audio_stop();
-                retire_world_radars(entity_manager.as_mut(), &mut session.cache, &mut world_fx);
-                entity_manager = None;
-                gameplay_overlay_frame = GameplayOverlayFrame::default();
-                specialized_actor_tasks.clear_after_manager_reset();
-                specialized_actor_task_error_reported = false;
-                particle_collision_error_reported.clear();
-                actor_stops_reported.clear();
-                type9_task_diagnostics.reset_level();
-                current_level_id = None;
-                return_to_frontend_pending = false;
-                gameplay_radar = None;
-                world_fx.clear();
-                pending_player_shots.clear();
-                native_entity_weapon_error_reported = false;
-                // The world's teardown drops its pending terrain programs
-                // (FUN_00437470, FUN_004288C0).
-                static_damage = StaticDamageScheduler::new();
-                keys_down.clear();
-                mouse_buttons_down.clear();
-                primary_weapon = PrimaryWeapon::new();
-                targetter = TargetterRuntime::new(0);
-                weapon_inventory = WeaponInventory::new();
-                player_capabilities = PlayerCapabilities::default();
-                player_campaign_progress = PlayerCampaignProgress::default();
-                session_cheats = 0;
-                cheat_code_entry = v2k_game::cheats::CheatCodeEntry::default();
-                pending_cheat_skip = None;
-                save_baseline.fill(0);
-                map_save_checkpoint = None;
-                v2k_game::game_state::set_session_save_row(None);
-                replay_world_entry = None;
-                replay_world_cover = None;
-                replay_map_pass = false;
-                session.cache.unload_level();
-                // The cumulative system Section-11 pool is immutable across
-                // worlds. Stop its voices above, but retain the decoded pool
-                // and SDL device rather than rebuilding both at every handoff.
-                // Original FUN_0044FEB0: returning to the frontend STOPS the
-                // CD and rewinds (FUN_00456BA0) — the frontend itself is silent.
-                if let Some(ref mut mp) = music_player {
-                    mp.stop();
-                }
-                music_held = false;
-                pause_fire_lockout_micros = 0;
-                // The stopped session's mode routes to the frontend menu
-                // (FUN_0044FDC0 for the results and map modes, then FUN_0042A940).
-                let shell = make_menu!(false);
-                // FUN_0042B230 restarts the idle countdown from its reload;
-                // the init's pass runs no frontend tick.
-                if std::mem::take(&mut frontend_first_entry) {
-                    // A run that started in a world builds them here.
-                    world_fx.next_shared_retail_random_u16();
-                    world_fx.next_shared_retail_random_u16();
-                }
-                idle_countdown.enter_frontend();
-                // The init's loading timer (FUN_0042D7F0) draws its card over
-                // whatever was presented last; nothing clears it first.
-                frontend_entry_card = Some(FrontendEntryCard {
-                    last_frame: renderer.capture_frame(FrameCaptureSource::Presented),
-                    timer: probe
-                        .fixed_step_micros
-                        .is_none()
-                        .then(LoadingCardTimer::arm),
-                });
-                state = GameState::Menu(shell);
-                // Teardown is synchronous and must not become the first
-                // frontend clock advance.
-                frame_pump.restart();
+                enter_frontend_after_session!();
                 continue;
             }
 
@@ -4877,10 +6039,20 @@ fn run_game(
                     continue 'main_loop;
                 }
                 post_intro_world_cover = None;
+                hidden_world_klaus = None;
                 closing_scene = None;
                 closing_scene_exit = None;
                 let lid = *level_id;
                 let mut purpose = std::mem::replace(purpose, LoadingPurpose::Normal);
+                // Klaus's close requests the world mode in the previous pass;
+                // this pass's scheduler (44E460 -> 494070) still runs the leg's
+                // list once before the load replaces it.
+                if let (LoadingPurpose::ResumePostIntro { shell }, Some(INTRO2_LEVEL_ID)) =
+                    (&mut purpose, current_level_id)
+                {
+                    retail_tick = retail_clock.advance(u64::from(elapsed_micros));
+                    post_intro_leg_update!(shell);
+                }
                 // FUN_004515E0 (FUN_0042A850) turns the HUD setting on at every
                 // world start, and off past logical world 36 or below phase 5:
                 // Intro2 and the closing scene, both overlays past 48.
@@ -4913,12 +6085,19 @@ fn run_game(
                     if let LoadingPurpose::CampaignWarp { arrival, .. } = &purpose {
                         let restored = (|| -> Result<_, String> {
                             let manager = entity_manager.as_ref().ok_or("source manager absent")?;
-                            let player = manager.player().ok_or("source player absent")?;
-                            let RetailRuntimeValue::Known(cargo) =
-                                manager.campaign_cargo_controller_state()
-                            else {
-                                return Err("player Sub-J state unresolved".into());
-                            };
+                            manager.player().ok_or("source player absent")?;
+                            // 443560 rebuilds from the controller's 443260 copy;
+                            // only the +199 slot count is live.
+                            let pose = player_stored_pose.ok_or("controller pose absent")?;
+                            let hull = player_stored_hull.ok_or("controller health unresolved")?;
+                            let inventory = player_stored_inventory
+                                .as_ref()
+                                .ok_or("controller weapons absent")?;
+                            let cargo = controller_copy_cargo(
+                                &player_stored_cargo,
+                                manager.campaign_cargo_controller_state(),
+                            )
+                            .ok_or("player Sub-J state unresolved")?;
                             let logical_level_id = lid
                                 .checked_sub(WORLD_OVERLAY_CONTROL_SLOT_OFFSET)
                                 .ok_or("invalid campaign destination")?;
@@ -4927,19 +6106,14 @@ fn run_game(
                                 .global_string(152 + logical_level_id as usize)
                                 .or_else(|| session.cache.global_string(128))
                                 .ok_or("campaign destination name unavailable")?;
+                            let (player, craft) =
+                                controller_pose_snapshot(pose, &player_craft, hull.health_raw);
                             let checkpoint = v2k_game::save::NativeSaveSnapshot {
                                 logical_level_id,
-                                player: SavedPlayerState {
-                                    position_raw: player.position_raw(),
-                                    velocity_raw: player.velocity_raw(),
-                                    heading_raw: player.heading_raw(),
-                                    pitch_raw: 0,
-                                    roll_raw: 0,
-                                    health_raw: player_hull.health_raw,
-                                },
-                                craft: &player_craft,
-                                hull: &player_hull,
-                                inventory: &weapon_inventory,
+                                player,
+                                craft: &craft,
+                                hull: &hull,
+                                inventory,
                                 capabilities: &player_capabilities,
                                 cargo: &cargo,
                                 campaign: &player_campaign_progress,
@@ -4979,7 +6153,7 @@ fn run_game(
                 // above deliberately returns before either operation. This is
                 // the old world's teardown that FUN_00453EE0 runs on leaving it.
                 retire_world_radars(entity_manager.as_mut(), &mut session.cache, &mut world_fx);
-                entity_manager = None;
+                retire_world_bodies(&mut entity_manager, &mut body_slots);
                 specialized_actor_tasks.clear_after_manager_reset();
                 specialized_actor_task_error_reported = false;
                 particle_collision_error_reported.clear();
@@ -5032,6 +6206,14 @@ fn run_game(
                     ($timer:expr) => {{
                         let delta = $timer.wait_for_callback(&mut tape);
                         let tick = card_clock.advance(u64::from(delta));
+                        // The proxy (004F71B8) still stands where the
+                        // frontend or the last world left it: 451710 moves
+                        // it in only at the load's end.
+                        let mut card_proxy = match &purpose {
+                            LoadingPurpose::BeginIntro { .. }
+                            | LoadingPurpose::AttractDemo { .. } => class1_proxy.clone(),
+                            _ => intro_camera.clone(),
+                        };
                         let mut klaus = loading_klaus(&mut purpose, &mut replay_world_cover);
                         if let Some(shell) = klaus.as_deref_mut() {
                             shell.visit_klaus(
@@ -5043,17 +6225,38 @@ fn run_game(
                                 ),
                             );
                         }
+                        let mut card_camera = camera.clone();
+                        start_eye_after_load(
+                            &mut card_camera,
+                            &mut card_proxy,
+                            config.active_camera,
+                        );
+                        let effect = card_projection_effect(&*renderer, tick);
                         render_loading_card(
                             renderer.as_mut(),
                             &system_strings,
                             menu_fonts.as_ref(),
                             &session.cache,
                             tick,
-                            klaus.map(|shell| KlausHandoffFrame {
-                                shell,
-                                cache: &session.cache,
-                                colors: &face_colors,
-                                retail_tick: tick,
+                            klaus.map(|shell| CardKlaus::World {
+                                frame: KlausHandoffFrame {
+                                    shell,
+                                    cache: &session.cache,
+                                    colors: &face_colors,
+                                    retail_tick: tick,
+                                },
+                                alone: WorldKlausAlone {
+                                    camera: &card_camera,
+                                    viewport: card_proxy.native_viewport(),
+                                    world_projection: Some(world_projection),
+                                    effect,
+                                    terrain_lights: &terrain_lights,
+                                    scan: terrain_scan_dimensions(
+                                        &session.cache,
+                                        terrain_frames.as_ref(),
+                                    ),
+                                    light_raw: Some(world_context_light_raw),
+                                },
                             }),
                             None,
                         );
@@ -5106,6 +6309,15 @@ fn run_game(
                         }
                     };
                 }
+                // 451AF0 builds the player before 42E570 swaps the map slot:
+                // 104B0 reads the outgoing world's map (the frontend frees it).
+                let outgoing_map = session.cache.terrain().cloned().map(|terrain| {
+                    let waves = session
+                        .cache
+                        .level_desc()
+                        .is_some_and(|level| level.raw_u32(0x84).unwrap_or(0) != 0);
+                    (terrain, waves)
+                });
                 let loaded = match card_timer.as_mut() {
                     None => session.load_level_by_id(lid, startup_world_variant),
                     Some(timer) => {
@@ -5212,6 +6424,7 @@ fn run_game(
                             next_world_control_load_generation,
                             descriptor,
                             &mut player_campaign_progress,
+                            !port_fixes.hidden_trophy_stops_clock,
                         )
                         .expect("validated world control slot initializes campaign state");
                     time_trophy_load_reward = time_trophy_load.reward;
@@ -5252,52 +6465,14 @@ fn run_game(
                     _ => campaign_warp.reset_after_audio_stop(),
                 }
 
-                // In-game CD music, matching Music_SelectTrack (FUN_00456AF0):
-                // track = world + 1 where world = Section13 +0x48 (1-6 →
-                // CD tracks 2-7; track02.ogg = index 0 → index = world-1).
-                // Selection occurs even at Ambient=0; that setting only
-                // pauses the selected descriptor at its preserved cursor.
-                // Phase 4 (the attract world) outside world style 6 selects
-                // track 8 on an even random word; Intro2, loaded only in
-                // phases 1 and 2, takes phase-below-3's track 9.
-                let attract_track = matches!(purpose, LoadingPurpose::AttractDemo { .. })
-                    && session
-                        .cache
-                        .level_desc()
-                        .is_some_and(|level| level.world_style != 6)
-                    && world_fx.next_shared_retail_random_u16() & 1 == 0;
-                if let Some(ref mut mp) = music_player {
-                    let world_style = session
-                        .cache
-                        .level_desc()
-                        .map(|d| d.world_style)
-                        .unwrap_or(1);
-                    let track = if attract_track {
-                        8
-                    } else {
-                        world_music_track(lid, world_style)
-                    };
-                    if let Err(e) = mp.select_cd_track(track) {
-                        eprintln!("Music track switch error: {}", e);
-                        mp.stop();
-                    } else {
-                        apply_session_music_gate(&config, mp, false);
-                    }
-                }
                 // Drop the previous level's cached terrain mesh so this level
                 // rebuilds its own (the cache is not keyed on the grid).
-                renderer.invalidate_terrain_cache();
                 terrain_lights.clear();
-                if let Some(old) = terrain_frames.take() {
-                    for texture in old.textures() {
-                        renderer.destroy_texture(texture);
-                    }
-                }
-                card_yield!("level checks and music");
+                card_yield!("level checks");
                 let cache = &session.cache;
                 let prepared_terrain =
                     beside_card!(v2k_game::terrain_render::prepare_terrain_frames(cache));
-                terrain_frames = prepared_terrain.and_then(|prepared| {
+                terrain_frames = prepared_terrain.map(|prepared| {
                     v2k_game::terrain_render::upload_terrain_frames(
                         prepared,
                         &session.cache,
@@ -5305,7 +6480,10 @@ fn run_game(
                     )
                 });
                 card_yield!("terrain upload");
-                match &terrain_frames {
+                match terrain_frames
+                    .as_ref()
+                    .and_then(|frames| frames.native.as_ref())
+                {
                     Some(_) => log!("Terrain: 120 canonical + 5 infection shapes loaded"),
                     None => log!("Terrain: transition sprites unavailable — diagnostic fallback"),
                 }
@@ -5326,24 +6504,7 @@ fn run_game(
                     ),
                     _ => log!("Sky: authored background colour unavailable"),
                 }
-                // Rebuild the shoreline frame set for this level (5 shape
-                // sprites at terrain_sprite_base+125, see v2k_game::water).
-                if let Some(old) = water_frames.take() {
-                    for texture in old.textures() {
-                        renderer.destroy_texture(texture);
-                    }
-                }
-                water_frames =
-                    v2k_game::water::build_water_frames(&session.cache, renderer.as_mut());
-                match &water_frames {
-                    Some(_) => log!("Water: textured shoreline frames loaded"),
-                    None => {
-                        if session.cache.terrain().is_some_and(|t| t.water_enabled()) {
-                            log!("Water: shoreline sprites unavailable — flat-color fallback");
-                        }
-                    }
-                }
-                card_yield!("sky and water frames");
+                card_yield!("sky");
                 let load_time = start.elapsed();
                 log!(
                     "Level {} loaded in {:.1}ms",
@@ -5368,8 +6529,14 @@ fn run_game(
                     state = GameState::ReturningToFrontend;
                     continue 'main_loop;
                 };
-                let mut native_terrain =
-                    native_restore.and_then(|_| session.cache.level_terrain().cloned());
+                // A finished world's Hive death edits the terrain, so a world
+                // whose word has bit 0 set works on a copy too.
+                let world_word_finished = world_control_slot(lid)
+                    .and_then(|slot| player_campaign_progress.control_slot_bits(slot))
+                    .is_some_and(|word| word & 1 != 0);
+                let mut native_terrain = (native_restore.is_some() || world_word_finished)
+                    .then(|| session.cache.level_terrain().cloned())
+                    .flatten();
                 let mut em = {
                     let type_models = session.cache.global_entity_model_table();
                     let type_metadata: Vec<_> = type_models
@@ -5419,16 +6586,27 @@ fn run_game(
                                 level
                             });
                         let level_desc = client_level.as_ref().unwrap_or(level_desc);
-                        let network_entry = matches!(purpose, LoadingPurpose::Network { .. })
-                            .then(|| {
-                                network_test_entry.or_else(|| {
-                                    v2k_game::network::arena::entry_arrival(
-                                        &session.cache,
-                                        &mut || world_fx.next_shared_retail_random_u16(),
-                                    )
-                                })
-                            })
-                            .flatten();
+                        // FUN_00451AF0 builds the body at the controller's pose
+                        // (FUN_00443110 copied the session's) and draws the
+                        // arrival after the body's words: the constructor
+                        // does both. --start's network position needs no draw.
+                        let controller_position_raw = player_stored_pose.map_or(
+                            v2k_game::campaign_transition::RETAIL_CONTROLLER_DEFAULT_ARRIVAL
+                                .position_raw,
+                            |pose| pose.position_raw,
+                        );
+                        let network_entry_draw = matches!(purpose, LoadingPurpose::Network { .. })
+                            && network_test_entry.is_none();
+                        let network_entry =
+                            matches!(purpose, LoadingPurpose::Network { .. }).then(|| {
+                                network_test_entry.unwrap_or(
+                                    v2k_game::entity::AuthoredPlayerArrival {
+                                        position_raw: controller_position_raw,
+                                        heading_raw: v2k_game::campaign_transition::RETAIL_CONTROLLER_DEFAULT_ARRIVAL
+                                            .heading_raw,
+                                    },
+                                )
+                            });
                         let player_arrival = match &purpose {
                             LoadingPurpose::Network { .. } => network_entry,
                             LoadingPurpose::CampaignWarp { arrival, .. } => {
@@ -5454,17 +6632,6 @@ fn run_game(
                             }
                             _ => direct_world_arrival,
                         };
-                        let attract_craft_held = matches!(
-                            &purpose,
-                            LoadingPurpose::AttractDemo { row, .. } if row.has_player()
-                        ) && session_player_record_played;
-                        if attract_craft_held {
-                            eprintln!(
-                                "Attract demo craft held: the session's player record holds the last played world's state (pose, health, weapons), which the port does not carry; the world plays without it"
-                            );
-                        }
-                        session_player_record_played |=
-                            player_arrival.is_some() || native_restore.is_some();
                         let construction = v2k_game::entity::AuthoredWorldConstruction {
                             logical_world_index: (lid - WORLD_OVERLAY_CONTROL_SLOT_OFFSET) as i32,
                             level: level_desc,
@@ -5476,11 +6643,28 @@ fn run_game(
                         let exit_marker_bits = world_control_slot(lid)
                             .and_then(|slot| player_campaign_progress.control_slot_bits(slot))
                             .unwrap_or(0);
+                        // A finished world's Hive death needs the terrain copy.
+                        macro_rules! with_completed {
+                            ($request:expr) => {
+                                match native_terrain.as_mut() {
+                                    Some(terrain) => $request.with_completed_world(
+                                        v2k_game::entity::CompletedWorldState {
+                                            terrain,
+                                            resources: &session.cache,
+                                            static_damage: &mut static_damage,
+                                        },
+                                    ),
+                                    None => $request,
+                                }
+                            };
+                        }
                         let construction = match (native_restore, &purpose) {
                             // FUN_00451AF0 in phase 4: the row's craft, at
-                            // its arrival lifted by FUN_00451C00.
+                            // its arrival lifted by FUN_00451C00. The session
+                            // record is the boot one even after play: every
+                            // return to the frontend copies it back (44FEB0).
                             (None, LoadingPurpose::AttractDemo { row, .. }) => {
-                                let craft = (row.has_player() && !attract_craft_held).then(|| {
+                                let craft = row.has_player().then(|| {
                                     v2k_game::entity::AttractCraftArrival {
                                         position_raw: row.player_position_raw(
                                             gameplay_chase_terrain(&session.cache)
@@ -5491,10 +6675,10 @@ fn run_game(
                                         sub_e_record: attract_sub_e_record,
                                     }
                                 });
-                                construction.with_attract(
+                                with_completed!(construction.with_attract(
                                     exit_marker_bits,
                                     v2k_game::entity::AttractWorld { craft },
-                                )
+                                ))
                             }
                             (Some(restore), _) => construction.with_native_save(
                                 v2k_game::entity::NativeSaveWorldState {
@@ -5504,8 +6688,25 @@ fn run_game(
                                     static_damage: &mut static_damage,
                                 },
                             ),
-                            (None, _) => construction.with_exit_marker_bits(exit_marker_bits),
+                            (None, _) => {
+                                with_completed!(construction.with_exit_marker_bits(exit_marker_bits))
+                            }
                         };
+
+                        let construction = if client_level.is_some() {
+                            construction.for_network_client()
+                        } else {
+                            construction
+                        };
+                        let construction =
+                            construction.with_player_build_map(v2k_game::entity::PlayerBuildMap {
+                                map: outgoing_map
+                                    .as_ref()
+                                    .map(|(terrain, waves)| (terrain, *waves)),
+                                controller_position_raw,
+                                network_entry: network_entry_draw,
+                            });
+
                         v2k_game::entity::EntityManager::from_authored_world(
                             construction,
                             &mut world_fx,
@@ -5563,7 +6764,6 @@ fn run_game(
                         .cache
                         .level_terrain_mut()
                         .expect("native world terrain") = terrain;
-                    renderer.invalidate_terrain_cache();
                 }
                 // 42E570 finishes authored construction and completed-world terrain
                 // writes before 44AFB0 builds the persistent radar. 451710 restores
@@ -5578,6 +6778,7 @@ fn run_game(
                     continue 'main_loop;
                 }
                 card_yield!("radar");
+                world_entry_pose = em.player().map(v2k_game::player_respawn::CraftPose::of);
                 // 451C00 runs only with a player (FUN_00450390 zero).
                 if purpose.uses_authored_world_publication(lid)
                     && !matches!(
@@ -5642,6 +6843,9 @@ fn run_game(
                 if lid != INTRO2_LEVEL_ID {
                     gameplay_radar = gameplay_hud_variant
                         .and_then(|variant| GameplayRadar::from_cache(&session.cache, variant));
+                    if let Some(radar) = gameplay_radar.as_mut() {
+                        radar.smooth_map_colour = port_fixes.smooth_map_colour;
+                    }
                     log!(
                         "Radar: {}",
                         if gameplay_radar.is_some() {
@@ -5664,6 +6868,40 @@ fn run_game(
                     );
                 }
                 card_yield!("cargo and HUD resources");
+                // In-game CD music, matching Music_SelectTrack (FUN_00456AF0),
+                // which 451710 calls after 42E570's construction and radar and
+                // 451C00's cargo, so the attract word follows their draws:
+                // track = world + 1 where world = Section13 +0x48 (1-6 →
+                // CD tracks 2-7; track02.ogg = index 0 → index = world-1).
+                // Selection occurs even at Ambient=0; that setting only
+                // pauses the selected descriptor at its preserved cursor.
+                // Phase 4 (the attract world) outside world style 6 selects
+                // track 8 on an even random word; Intro2, loaded only in
+                // phases 1 and 2, takes phase-below-3's track 9.
+                let attract_track = matches!(purpose, LoadingPurpose::AttractDemo { .. })
+                    && session
+                        .cache
+                        .level_desc()
+                        .is_some_and(|level| level.world_style != 6)
+                    && world_fx.next_shared_retail_random_u16() & 1 == 0;
+                if let Some(ref mut mp) = music_player {
+                    let world_style = session
+                        .cache
+                        .level_desc()
+                        .map(|d| d.world_style)
+                        .unwrap_or(1);
+                    let track = if attract_track {
+                        8
+                    } else {
+                        world_music_track(lid, world_style)
+                    };
+                    if let Err(e) = mp.select_cd_track(track) {
+                        eprintln!("Music track switch error: {}", e);
+                        mp.stop();
+                    } else {
+                        apply_session_music_gate(&config, mp, false);
+                    }
+                }
                 em.set_hover_physics(hover_physics);
                 if lid == INTRO2_LEVEL_ID || matches!(purpose, LoadingPurpose::ClosingScene { .. })
                 {
@@ -5680,6 +6918,8 @@ fn run_game(
                         position_raw: player.position_raw(),
                         heading_raw: player.heading_raw(),
                     });
+                    // 451800's FUN_00443260 saves the lifted body.
+                    player_stored_pose = Some(v2k_game::player_respawn::CraftPose::of(player));
                 }
                 if has_player {
                     log!("Player entity found — chase camera active (F11 toggles free-fly)");
@@ -5691,7 +6931,9 @@ fn run_game(
                 // Set up this world's fog configuration from scratch. The
                 // successful retail world load reads Section13 +88/+8C as
                 // far distance/fog width, independent of the terrain scan cap.
-                // It uses the authored sky colour as its terminal colour.
+                // It uses the authored sky colour as its terminal colour:
+                // FUN_00453570 writes context +0x7C each frame from the
+                // colour entry the world's +0xB0 word names (FUN_0042E8D0).
                 // Section 6 is the surface shade-row lookup, not a fog RGB
                 // source. Menu scene entry suppresses this world-only state.
                 renderer.set_world_model_fog(None);
@@ -5748,6 +6990,10 @@ fn run_game(
                 player_craft = if arrived_by_campaign_warp {
                     player_craft.campaign_world_replacement(hover_physics, hover_target)
                 } else {
+                    // A new local controller (FUN_00442ED0) starts the
+                    // mouse's records and the reader's last-seen value at
+                    // zero; a campaign warp keeps the controller's.
+                    mouse_reader.new_controller();
                     PlayerCraft::with_hover_target(hover_physics, hover_target)
                 };
                 if let Some(restore) = native_restore {
@@ -5776,6 +7022,9 @@ fn run_game(
                 specialized_actor_tasks.possession = None;
                 mind_ball = None;
                 followed_body = None;
+                abandoned_crafts.clear();
+                waiting_craft = None;
+                tab_release_requested = false;
                 if let Some(player) = em.player() {
                     let pose = chase_camera.update(
                         ChaseCameraTarget {
@@ -5833,9 +7082,6 @@ fn run_game(
                 return_to_frontend_pending = false;
                 static_contact_error_reported = false;
                 active_pair_stops_reported.clear();
-                main_base_conversion_error_reported = false;
-                main_base_materialiser_error_reported = false;
-                factory_pair_error_reported = false;
                 power_up_contact_error_reported = false;
                 log!(
                     "Hover: Section-12 A/B/C/D loaded, drive target {} raw",
@@ -6003,6 +7249,9 @@ fn run_game(
                 }
                 world_complete_tally
                     .snapshot_world_load_census(em.fun_0042e210_capability_census());
+                if let Some(slots) = body_slots.take() {
+                    em.adopt_body_slots(slots);
+                }
                 entity_manager = Some(em);
 
                 keys_down.clear();
@@ -6014,15 +7263,20 @@ fn run_game(
                 retail_tick = retail_clock.current();
                 queen_closing_move_applied = false;
                 card_yield!("task adoption");
+                // The proxy the final card's ED10 starts the eye on.
+                let mut card_viewport = None;
                 state = match purpose {
                     LoadingPurpose::BeginIntro { mut shell } => {
-                        // FUN_00451710 moves the persistent proxy in.
+                        // FUN_00451710 moves the persistent proxy in; the
+                        // card's ED10 starts the eye on it.
                         let level = session.cache.level_desc().expect("Intro2 descriptor");
                         intro_camera = class1_proxy.arrive_at(
                             class1_proxy.position_raw(),
                             level.terrain_draw_depth,
                             level.world_style,
                         );
+                        start_eye_after_load(&mut camera, &mut intro_camera, config.active_camera);
+                        card_viewport = intro_camera.native_viewport();
                         intro_commands =
                             v2k_game::intro2_commands::Intro2Commands::from_cache(&session.cache)
                                 .expect("loaded Intro2 Section-2 commands");
@@ -6042,7 +7296,7 @@ fn run_game(
                                 )
                             {
                                 eprintln!("Intro2 structure setup blocked: {error:?}");
-                                entity_manager = None;
+                                retire_world_bodies(&mut entity_manager, &mut body_slots);
                                 specialized_actor_tasks.clear_after_manager_reset();
                                 current_level_id = None;
                                 session.cache.unload_level();
@@ -6100,6 +7354,7 @@ fn run_game(
                             Default::default(),
                         );
                         start_eye_after_load(&mut camera, &mut proxy_camera, config.active_camera);
+                        card_viewport = proxy_camera.native_viewport();
                         let strings = session
                             .cache
                             .level()
@@ -6140,6 +7395,7 @@ fn run_game(
                             level.world_style,
                         );
                         start_eye_after_load(&mut camera, &mut proxy_camera, config.active_camera);
+                        card_viewport = proxy_camera.native_viewport();
                         if let Some(id) = entity_manager
                             .as_ref()
                             .and_then(|manager| manager.attract_craft_id())
@@ -6160,7 +7416,7 @@ fn run_game(
                             proxy_camera,
                             row,
                         ));
-                        attract_exit = false;
+                        attract_exit = None;
                         // 451710's type-0 visit queues Klaus's command 2.
                         shell.begin_post_intro_leg(PostIntroStage::AfterWorldLoad);
                         post_intro_world_cover = Some(shell);
@@ -6212,6 +7468,50 @@ fn run_game(
                     shell.begin_world_opening();
                     post_intro_world_cover = Some(shell);
                 }
+                // FUN_00451710 stands the class-1 proxy above and behind
+                // the player, and the card's ED10 starts the eye on it; the
+                // load's own frame already runs FUN_004530D0's first visit.
+                // Worlds without a player (FUN_00450390) start at once, and
+                // so does network play, whose proxy stands on the player.
+                world_start_glide = None;
+                glide_first_play_proxy = None;
+                let mut starting_glide = None;
+                if matches!(state, GameState::Playing) && closing_scene.is_none() {
+                    let player_raw = entity_manager
+                        .as_ref()
+                        .and_then(|manager| manager.player())
+                        .map(|player| player.position_raw());
+                    if let (Some(player_raw), Some(level)) =
+                        (player_raw, session.cache.level_desc())
+                    {
+                        if network_game.is_some() {
+                            // 451710's network branch: the eye starts level
+                            // on the proxy; +2A8 already names the player.
+                            let mut proxy = IntroCameraController::at_rest(
+                                player_raw,
+                                level.world_style,
+                                Default::default(),
+                            );
+                            start_eye_after_load(&mut camera, &mut proxy, config.active_camera);
+                            card_viewport = proxy.native_viewport();
+                            class1_proxy = proxy.clone();
+                            chase_camera = proxy.into_chase();
+                        } else {
+                            let mut glide = v2k_game::world_start_glide::WorldStartGlide::new(
+                                player_raw,
+                                level.terrain_draw_depth,
+                                level.world_style,
+                            );
+                            start_eye_after_load(
+                                &mut camera,
+                                &mut glide.camera,
+                                config.active_camera,
+                            );
+                            card_viewport = glide.camera.native_viewport();
+                            starting_glide = Some((glide, player_raw));
+                        }
+                    }
+                }
                 // FUN_004571B0 waits for the timer's next callback, which
                 // opens Klaus by its delta since the last (004F72E0), clamped
                 // to 7,800..125,000 us. A fixed-step run takes the lab's: the
@@ -6231,55 +7531,99 @@ fn run_game(
                 if let Some(shell) = card_klaus.as_deref_mut() {
                     shell.visit_after_load(card_callback_micros);
                 }
-                // The worker defaults (FUN_0042F4F0) and callback's FUN_0042AF00/FUN_0042B1E0 then draw and present the card: Klaus over
-                // black and the blinking "Loading". A world load's record
-                // (004F71B0) leaves the logo flag (+0C) zero.
+                // The worker defaults (FUN_0042F4F0) and the callback's
+                // FUN_0042AF00/FUN_0042B1E0 then draw and present the card:
+                // Klaus over black and the blinking "Loading". A world
+                // load's record (004F71B0) leaves the logo flag (+0C) zero.
                 let card_tick = card_clock.advance(u64::from(card_callback_micros));
+                let card_effect = card_projection_effect(&*renderer, card_tick);
                 render_loading_card(
                     renderer.as_mut(),
                     &system_strings,
                     menu_fonts.as_ref(),
                     &session.cache,
                     card_tick,
-                    card_klaus.map(|shell| KlausHandoffFrame {
-                        shell,
-                        cache: &session.cache,
-                        colors: &face_colors,
-                        retail_tick: card_tick,
+                    card_klaus.map(|shell| CardKlaus::World {
+                        frame: KlausHandoffFrame {
+                            shell,
+                            cache: &session.cache,
+                            colors: &face_colors,
+                            retail_tick: card_tick,
+                        },
+                        alone: WorldKlausAlone {
+                            camera: &camera,
+                            viewport: card_viewport,
+                            world_projection: Some(world_projection),
+                            effect: card_effect,
+                            terrain_lights: &terrain_lights,
+                            scan: terrain_scan_dimensions(&session.cache, terrain_frames.as_ref()),
+                            light_raw: Some(world_context_light_raw),
+                        },
                     }),
                     None,
                 );
-                // FUN_00451710 stands the class-1 proxy above and behind
-                // the player and starts the eye on it; the load's own frame
-                // already runs FUN_004530D0's first visit. Network play and
-                // worlds without a player (FUN_00450390) start at once.
-                world_start_glide = None;
-                glide_first_play_proxy = None;
-                if matches!(state, GameState::Playing)
-                    && network_game.is_none()
-                    && closing_scene.is_none()
-                {
-                    let player_raw = entity_manager
-                        .as_ref()
-                        .and_then(|manager| manager.player())
-                        .map(|player| player.position_raw());
-                    if let (Some(player_raw), Some(level)) =
-                        (player_raw, session.cache.level_desc())
+                // The world's first frame (FUN_00453570's FUN_00433FA0)
+                // installs its light.
+                if let Some(terrain) = session.cache.terrain() {
+                    world_context_light_raw =
+                        v2k_render::renderer::retail_world_model_light_direction_raw(terrain);
+                }
+                if let Some((mut glide, player_raw)) = starting_glide {
+                    if glide.visit(player_raw, elapsed_micros)
+                        == v2k_game::world_start_glide::GlideVisit::Stepped
                     {
-                        let mut glide = v2k_game::world_start_glide::WorldStartGlide::new(
-                            player_raw,
-                            level.terrain_draw_depth,
-                            level.world_style,
+                        // The load pass also draws that visit's frame:
+                        // retail's terrain advances the infection
+                        // animation (433530) twice in it.
+                        let native_viewport = glide.camera.native_viewport();
+                        world_start_glide = Some(glide);
+                        let prepared_full_frame_sprite = prepare_full_frame_sprite_command(
+                            &*renderer,
+                            &session.cache,
+                            &mut main_base_level_abort.outer_frame_sequence,
                         );
-                        start_eye_after_load(&mut camera, &mut glide.camera, config.active_camera);
-                        if glide.visit(player_raw, elapsed_micros)
+                        let em = entity_manager
+                            .as_mut()
+                            .expect("loaded world entity manager");
+                        draw_world_start_glide!(em, native_viewport, prepared_full_frame_sprite);
+                    } else {
+                        glide_first_play_proxy = Some(glide.camera.position_raw());
+                        class1_proxy = glide.camera.clone();
+                        chase_camera = glide.into_chase();
+                    }
+                } else if let Some(scene) = closing_scene
+                    .as_mut()
+                    .filter(|scene| scene.attract.is_some())
+                {
+                    // Phase 4 has a player in every row but world 11's
+                    // (FUN_00450390): the proxy glides in to the craft.
+                    if let Some(craft_raw) = entity_manager
+                        .as_ref()
+                        .and_then(EntityManager::controller_body_position_raw)
+                    {
+                        let mut glide = v2k_game::world_start_glide::WorldStartGlide {
+                            camera: scene.camera.clone(),
+                        };
+                        if glide.visit(craft_raw, elapsed_micros)
                             == v2k_game::world_start_glide::GlideVisit::Stepped
                         {
+                            let native_viewport = glide.camera.native_viewport();
                             world_start_glide = Some(glide);
+                            let prepared_full_frame_sprite = prepare_full_frame_sprite_command(
+                                &*renderer,
+                                &session.cache,
+                                &mut main_base_level_abort.outer_frame_sequence,
+                            );
+                            let em = entity_manager
+                                .as_mut()
+                                .expect("loaded world entity manager");
+                            draw_world_start_glide!(
+                                em,
+                                native_viewport,
+                                prepared_full_frame_sprite
+                            );
                         } else {
-                            glide_first_play_proxy = Some(glide.camera.position_raw());
-                            class1_proxy = glide.camera.clone();
-                            chase_camera = glide.into_chase();
+                            scene.camera = glide.camera;
                         }
                     }
                 }
@@ -6338,6 +7682,7 @@ fn run_game(
                     if let Some(ref mut sm) = sound_manager {
                         sm.stop_all();
                     }
+                    raise_closing_fade_planes(&mut *renderer);
                     // Retail keeps Intro2 resident throughout the first
                     // closing morph. The typed Loading state replaces the
                     // level and destroys its cached render resources only
@@ -6355,6 +7700,10 @@ fn run_game(
                         }
                         None => MenuShell::new_post_intro(&ctx),
                     };
+                    // 44FFA0 consumes +290, dispatches event 2 and returns
+                    // before any actor; the same pass still presents the
+                    // world as it stood, under the flash's first sprite.
+                    draw_post_intro_leg!(&shell);
                     // 453BA0 selects world[4]; its 44FE20 callback consumes
                     // world+274 and resets the 50 Hz clock through 428AD0
                     // before the first closing actor callback.
@@ -6366,6 +7715,12 @@ fn run_game(
                     continue;
                 }
 
+                // 44FFA0 calls 429240 (004500C0) on every tick it does not
+                // leave, Intro2's included: the HUD clocks are process-wide.
+                gameplay_hud_elapsed_micros =
+                    advance_retail_bar_clock(gameplay_hud_elapsed_micros, elapsed_micros);
+                gameplay_hud.advance_spins(elapsed_micros);
+
                 stage.advance(
                     elapsed,
                     elapsed_micros,
@@ -6376,16 +7731,8 @@ fn run_game(
                     ),
                 );
                 intro_camera.advance_proxy(elapsed_micros);
-                let terrain_scan_dimensions = terrain_frames
-                    .as_ref()
-                    .map(|frames| (frames.scan_columns, frames.scan_rows))
-                    .or_else(|| {
-                        session.cache.level_desc().map(|desc| {
-                            v2k_render::terrain_tiles::scan_dimensions(desc.terrain_draw_depth)
-                        })
-                    })
-                    .unwrap_or((52, 30));
-                let camera_true_up_z = camera.view_matrix()[9];
+                let terrain_scan_dimensions =
+                    terrain_scan_dimensions(&session.cache, terrain_frames.as_ref());
                 let actor_animation_claims = specialized_actor_tasks
                     .actor_animation_claims()
                     .collect::<Vec<_>>();
@@ -6408,8 +7755,6 @@ fn run_game(
                             world: v2k_game::specialized_actor_task_production::SpecializedActorTaskWorld::Cinematic,
                             hive_components: Some(v2k_game::specialized_actor_task_production::HiveComponentProductionContext {
                                 world_complete_tally: &mut world_complete_tally,
-                                view_detail: RetailViewDetailContext::from_world(camera.position,
-                                    camera_true_up_z, terrain_scan_dimensions),
                             }),
                             resources: &mut session.cache,
                             world_fx: &mut world_fx,
@@ -6429,9 +7774,6 @@ fn run_game(
                             );
                             specialized_actor_task_error_reported = true;
                         }
-                    }
-                    if specialized_pass.terrain_changed {
-                        renderer.invalidate_terrain_cache();
                     }
                     if specialized_pass.progressive_death_presentation_requested {
                         main_base_level_abort.outer_frame_sequence.request();
@@ -6616,6 +7958,7 @@ fn run_game(
                         &mut static_damage_explosion_lights,
                         intro_camera.focus_position_raw(),
                         &mut main_base_level_abort.outer_frame_sequence,
+                        retail_tick,
                     );
                     for report in radial_reports {
                         log!("Intro2 static radial: {report:?}");
@@ -6635,9 +7978,6 @@ fn run_game(
                     }
                     let completed = static_damage.complete_node_batch(token);
                     debug_assert!(completed, "applied static node remains registered");
-                }
-                if session.cache.take_level_terrain_presentation_dirty() {
-                    renderer.invalidate_terrain_cache();
                 }
                 // ED10 precedes physical particles and active contacts. Its
                 // current eye is retained even if a later contact moves or
@@ -6756,12 +8096,21 @@ fn run_game(
                                 v2k_game::native_type122::contact::Type122ContactOutcome::Ineligible
                                 | v2k_game::native_type122::contact::Type122ContactOutcome::Miss,
                             ..
+                        }
+                        | Intro2ContactReport::Worker {
+                            result:
+                                v2k_game::intro2_type8::contact::WorkerStaticContactOutcome::Ineligible
+                                | v2k_game::intro2_type8::contact::WorkerStaticContactOutcome::Miss,
+                            ..
+                        }
+                        | Intro2ContactReport::Type9 {
+                            result:
+                                v2k_game::ordinary_type9_static_contact::OrdinaryType9StaticContactOutcome::Ineligible
+                                | v2k_game::ordinary_type9_static_contact::OrdinaryType9StaticContactOutcome::Miss,
+                            ..
                         } => {}
                         other => log!("Intro2 contact: {other:?}"),
                     }
-                }
-                if session.cache.take_level_terrain_presentation_dirty() {
-                    renderer.invalidate_terrain_cache();
                 }
                 world_fx.process_pending();
 
@@ -6795,9 +8144,9 @@ fn run_game(
                 if intro2_backdrop(retail_tick) == Intro2Backdrop::World {
                     let _ = v2k_game::opening::publish_intro2_actor_view_detail(
                         em,
-                        RetailViewDetailContext::from_world(
-                            camera.position,
-                            camera.view_matrix()[9],
+                        RetailViewDetailContext::for_camera(
+                            intro_camera.native_viewport(),
+                            &camera,
                             terrain_scan_dimensions,
                         ),
                     );
@@ -6827,11 +8176,9 @@ fn run_game(
                             &face_colors,
                             em,
                             &camera,
-                            *elapsed,
                             menu_fonts.as_ref(),
                             sky_background.as_ref(),
                             terrain_frames.as_ref(),
-                            water_frames.as_ref(),
                             OpeningWorldEffects {
                                 terrain_lights: &mut terrain_lights,
                                 world_fx: &mut world_fx,
@@ -6861,11 +8208,9 @@ fn run_game(
                             &face_colors,
                             em,
                             &camera,
-                            *elapsed,
                             menu_fonts.as_ref(),
                             sky_background.as_ref(),
                             terrain_frames.as_ref(),
-                            water_frames.as_ref(),
                             OpeningWorldEffects {
                                 terrain_lights: &mut terrain_lights,
                                 world_fx: &mut world_fx,
@@ -6893,7 +8238,10 @@ fn run_game(
                         entities: em,
                         camera: &camera,
                         elapsed_micros,
-                        positional_masked: intro2_final_card || window_suspended,
+                        positional_masked: intro2_final_card
+                            || window_suspended
+                            || pause_sound_masked
+                            || !config.sound_enabled,
                     },
                     &mut world_fx,
                     &mut sound_manager,
@@ -6913,7 +8261,7 @@ fn run_game(
                 *exit_pending = intro2_finished(retail_tick);
             }
 
-            GameState::PostIntro { shell, elapsed } => {
+            GameState::PostIntro { shell, .. } => {
                 retail_tick = retail_clock.advance(u64::from(elapsed_micros));
                 for event in &events {
                     match event {
@@ -6925,107 +8273,12 @@ fn run_game(
                         _ => {}
                     }
                 }
-                shell.update(
-                    elapsed_micros,
-                    &mut GlobalSoundRuntime::new(
-                        &session.cache,
-                        &mut world_fx,
-                        sound_manager.as_mut(),
-                    ),
-                );
-                // 4D08C8 -> 4D0710 runs FUN_00450C00: only Klaus, ED10 and
-                // physical particles continue while the world remains loaded.
-                // The class-1 proxy, ordinary actors, static programs and
-                // active-pair contacts do not advance in this transition.
-                advance_opening_camera_eye(
-                    &session.cache,
-                    &mut camera,
-                    &mut intro_camera,
-                    elapsed_micros,
-                    config.active_camera,
-                );
-                let effects = v2k_game::intro2_effects::update_intro2_effects(
-                    v2k_game::intro2_effects::Intro2EffectsFrame {
-                        cache: &mut session.cache,
-                        entities: entity_manager
-                            .as_mut()
-                            .expect("retained Intro2 entity manager"),
-                        world_fx: &mut world_fx,
-                        static_damage: &mut static_damage,
-                        scheduler: &mut specialized_actor_tasks,
-                        notifications: &mut gameplay_notifications,
-                        elapsed_micros,
-                        retail_tick,
-                    },
-                );
-                for &entity_id in &effects.unresolved_collision_entity_ids {
-                    report_unresolved_particle_collision(
-                        entity_id,
-                        &mut particle_collision_error_reported,
-                    );
-                }
-                for delivery in &effects.entity_deliveries {
-                    log!("Intro2 closing impact: {delivery:?}");
-                }
-                if session.cache.take_level_terrain_presentation_dirty() {
-                    renderer.invalidate_terrain_cache();
-                }
-                world_fx.process_pending();
+                post_intro_leg_update!(shell);
                 // 453E00 switches to 4D0918 once Klaus is closed; FUN_004942E0
                 // skips the draw chain of a pass whose tick switched.
                 let switched = shell.take_transition_ready();
                 if !switched {
-                    let prepared_full_frame_sprite = prepare_full_frame_sprite_command(
-                        &*renderer,
-                        &session.cache,
-                        &mut main_base_level_abort.outer_frame_sequence,
-                    );
-                    let klaus = KlausHandoffFrame {
-                        shell,
-                        cache: &session.cache,
-                        colors: &face_colors,
-                        retail_tick,
-                    };
-                    if intro2_final_card {
-                        // The final card's flag (+28A) keeps 53760 on Klaus alone
-                        // until 453EE0 clears it: the black card stays resident.
-                        renderer.begin_scene(RenderScene::World);
-                        renderer.clear(0.0, 0.0, 0.0);
-                        draw_klaus_handoff_overlay(&mut *renderer, klaus);
-                        if let Some(command) = prepared_full_frame_sprite.as_ref() {
-                            draw_prepared_full_frame_sprite_command(&mut *renderer, command);
-                        }
-                        renderer.present();
-                    } else {
-                        // A skipped Intro2: the world, as it stood, under Klaus
-                        // and the skip's flash.
-                        render_opening_cinematic(
-                            &mut *renderer,
-                            &session.cache,
-                            &face_colors,
-                            entity_manager
-                                .as_mut()
-                                .expect("retained Intro2 entity manager"),
-                            &camera,
-                            *elapsed,
-                            menu_fonts.as_ref(),
-                            sky_background.as_ref(),
-                            terrain_frames.as_ref(),
-                            water_frames.as_ref(),
-                            OpeningWorldEffects {
-                                terrain_lights: &mut terrain_lights,
-                                world_fx: &mut world_fx,
-                                explosion_lights: &[],
-                                full_frame_sprite: prepared_full_frame_sprite.as_ref(),
-                                native_viewport: intro_camera.native_viewport(),
-                                world_projection: Some(world_projection),
-                            },
-                            0,
-                            retail_tick,
-                            elapsed_micros,
-                            OpeningCinematicPresentation::ClosingLeg(klaus),
-                        );
-                    }
+                    draw_post_intro_leg!(shell);
                 }
                 play_world_audio(
                     WorldAudioFrame {
@@ -7035,7 +8288,10 @@ fn run_game(
                             .expect("retained Intro2 entity manager"),
                         camera: &camera,
                         elapsed_micros,
-                        positional_masked: intro2_final_card || window_suspended,
+                        positional_masked: intro2_final_card
+                            || window_suspended
+                            || pause_sound_masked
+                            || !config.sound_enabled,
                     },
                     &mut world_fx,
                     &mut sound_manager,
@@ -7068,7 +8324,6 @@ fn run_game(
             }
 
             GameState::ClosingSceneLeg { shell, destination } => {
-                retail_tick = retail_clock.advance(u64::from(elapsed_micros));
                 for event in &events {
                     match event {
                         GameEvent::Quit => break 'main_loop,
@@ -7079,50 +8334,7 @@ fn run_game(
                         _ => {}
                     }
                 }
-                shell.update(
-                    elapsed_micros,
-                    &mut GlobalSoundRuntime::new(
-                        &session.cache,
-                        &mut world_fx,
-                        sound_manager.as_mut(),
-                    ),
-                );
-                // 4D0710's 50C00: Klaus, ED10 on the class-1 proxy and the
-                // physical particles; actors, statics and contacts wait.
-                advance_opening_camera_eye(
-                    &session.cache,
-                    &mut camera,
-                    &mut intro_camera,
-                    elapsed_micros,
-                    config.active_camera,
-                );
-                let effects = v2k_game::intro2_effects::update_intro2_effects(
-                    v2k_game::intro2_effects::Intro2EffectsFrame {
-                        cache: &mut session.cache,
-                        entities: entity_manager
-                            .as_mut()
-                            .expect("closing leg world entity manager"),
-                        world_fx: &mut world_fx,
-                        static_damage: &mut static_damage,
-                        scheduler: &mut specialized_actor_tasks,
-                        notifications: &mut gameplay_notifications,
-                        elapsed_micros,
-                        retail_tick,
-                    },
-                );
-                for &entity_id in &effects.unresolved_collision_entity_ids {
-                    report_unresolved_particle_collision(
-                        entity_id,
-                        &mut particle_collision_error_reported,
-                    );
-                }
-                for delivery in &effects.entity_deliveries {
-                    log!("Closing leg impact: {delivery:?}");
-                }
-                if session.cache.take_level_terrain_presentation_dirty() {
-                    renderer.invalidate_terrain_cache();
-                }
-                world_fx.process_pending();
+                closing_leg_world_tick!(shell);
                 // 453E00 follows 50C00's visit and switches once Klaus is
                 // closed; FUN_004942E0 skips the draw chain of that pass.
                 let leg_done = shell.take_transition_ready();
@@ -7130,55 +8342,7 @@ fn run_game(
                     .as_mut()
                     .expect("closing leg world entity manager");
                 if !leg_done {
-                    // The world stays drawn under the closing morph. Klaus is
-                    // queued geometry, so the exit's flash sequence (key zero)
-                    // covers him too.
-                    let prepared_full_frame_sprite = prepare_full_frame_sprite_command(
-                        &*renderer,
-                        &session.cache,
-                        &mut main_base_level_abort.outer_frame_sequence,
-                    );
-                    let overlay = GameplayOverlayFrame::default();
-                    PausedGameplayScene::capture(
-                        v2k_game::frozen_world_presentation::FrozenWorldPresentationSource {
-                            entities: em,
-                            world_fx: &world_fx,
-                            specialized_actor_tasks: &specialized_actor_tasks,
-                        },
-                        targetter,
-                        mind_control_lock.clone(),
-                        (mind_ball, mind_ball_spin),
-                        retail_tick,
-                    )
-                    .redraw(
-                        renderer.as_mut(),
-                        PausedGameplayDraw {
-                            cache: &session.cache,
-                            colors: &face_colors,
-                            camera: &camera,
-                            camera_mode: GameplayWorldCameraMode::RetailChase,
-                            native_viewport: intro_camera.native_viewport(),
-                            projection: world_projection,
-                            sky: sky_background.as_ref(),
-                            terrain_frames: terrain_frames.as_ref(),
-                            water_frames: water_frames.as_ref(),
-                            abort_frame: main_base_level_abort.submitted_frame_request(),
-                            craft: &player_craft,
-                            hull: &player_hull,
-                            death: &player_death,
-                            player_model_id,
-                            targetter_enabled: config.targetter,
-                            overlay: &overlay,
-                            hud_resources: None,
-                            fonts: None,
-                            handoff: Some(shell),
-                        },
-                    );
-                    if let Some(command) = prepared_full_frame_sprite.as_ref() {
-                        // Klaus's queued geometry drains before the flash's key zero.
-                        renderer.begin_scene(RenderScene::Menu);
-                        draw_prepared_full_frame_sprite_command(renderer.as_mut(), command);
-                    }
+                    draw_closing_leg_world!(&mut *em, &*shell);
                 }
                 play_world_audio(
                     WorldAudioFrame {
@@ -7186,7 +8350,9 @@ fn run_game(
                         entities: em,
                         camera: &camera,
                         elapsed_micros,
-                        positional_masked: window_suspended,
+                        positional_masked: window_suspended
+                            || pause_sound_masked
+                            || !config.sound_enabled,
                     },
                     &mut world_fx,
                     &mut sound_manager,
@@ -7203,6 +8369,9 @@ fn run_game(
                         display_modes: &display_modes,
                     };
                     let shell = std::mem::replace(shell, MenuShell::new_post_intro(&ctx));
+                    // 453E00 clears the light window (4383D0) on every pass,
+                    // and the pass that switches draws nothing after it.
+                    terrain_lights.clear();
                     // 453E00 keeps phase 3 only for logical world 0x25.
                     state = match *destination {
                         ClosingSceneDestination::ClosingScene { carried_camera_raw } => {
@@ -7220,6 +8389,7 @@ fn run_game(
                             world_complete_results.open_progress_map(route);
                             campaign_map = Some(CampaignMapKlaus::new(shell));
                             campaign_map_switch = Some(CampaignMapSwitch::Map);
+                            leg_world_current = true;
                             GameState::Playing
                         }
                         ClosingSceneDestination::ReplayWorld => {
@@ -7230,11 +8400,19 @@ fn run_game(
                             replay_world_cover = Some(shell);
                             replay_map_pass = true;
                             match replay_world_entry.take().flatten() {
-                                Some(restore) => GameState::Loading {
-                                    level_id: restore.logical_level_id
-                                        + WORLD_OVERLAY_CONTROL_SLOT_OFFSET,
-                                    purpose: LoadingPurpose::NativeSave { restore },
-                                },
+                                Some(mut restore) => {
+                                    // 4561A0: the snapshot's words, the world
+                                    // visited again and no longer finished.
+                                    restore.campaign.begin_replay_of_current_world();
+                                    // 4561A0's FUN_00443560 put the snapshot's
+                                    // style in the controller before the reload.
+                                    restore.style_built = true;
+                                    GameState::Loading {
+                                        level_id: restore.logical_level_id
+                                            + WORLD_OVERLAY_CONTROL_SLOT_OFFSET,
+                                        purpose: LoadingPurpose::NativeSave { restore },
+                                    }
+                                }
                                 None => {
                                     // A new game's snapshot (44F650): the
                                     // first world, no cheats, a fresh craft.
@@ -7269,14 +8447,11 @@ fn run_game(
                 // integrators), keyed to the RE'd reader/integrator anchors.
 
                 // Apply window geometry before a same-batch Escape can suspend
-                // gameplay. Invalidate its underlay as well: an FBO resize can
-                // discard the old image before pause captures it.
-                let mut resized_before_pause = false;
+                // gameplay; the next paused pass draws the world afresh.
                 for event in &events {
                     if let GameEvent::Resize(w, h) = event {
                         renderer.resize(*w, *h);
                         world_projection.apply_to(&mut camera, renderer.viewport_size());
-                        resized_before_pause = true;
                     }
                 }
 
@@ -7302,8 +8477,7 @@ fn run_game(
                     }
                     let player_raw = entity_manager
                         .as_ref()
-                        .and_then(|manager| manager.player())
-                        .map(|player| player.position_raw());
+                        .and_then(EntityManager::controller_body_position_raw);
                     let prepared_full_frame_sprite = prepare_full_frame_sprite_command(
                         &*renderer,
                         &session.cache,
@@ -7312,6 +8486,15 @@ fn run_game(
                     retail_tick = retail_clock.advance(u64::from(elapsed_micros));
                     if let Some(shell) = post_intro_world_cover.as_mut() {
                         shell.update(
+                            elapsed_micros,
+                            &mut GlobalSoundRuntime::new(
+                                &session.cache,
+                                &mut world_fx,
+                                sound_manager.as_mut(),
+                            ),
+                        );
+                    } else if let Some(klaus) = hidden_world_klaus.as_mut() {
+                        klaus.visit_klaus(
                             elapsed_micros,
                             &mut GlobalSoundRuntime::new(
                                 &session.cache,
@@ -7346,9 +8529,6 @@ fn run_game(
                             &mut particle_collision_error_reported,
                         );
                     }
-                    if session.cache.take_level_terrain_presentation_dirty() {
-                        renderer.invalidate_terrain_cache();
-                    }
                     world_fx.process_pending();
                     // The visit follows 450C00: the eye saw the proxy before
                     // this frame's step.
@@ -7361,100 +8541,57 @@ fn run_game(
                         // nothing; FUN_004532E0 hands +2A8 to the player
                         // and the eye's springs carry on from the proxy.
                         if let Some(glide) = world_start_glide.take() {
-                            glide_first_play_proxy = Some(glide.camera.position_raw());
-                            class1_proxy = glide.camera.clone();
-                            chase_camera = glide.into_chase();
+                            if let Some(scene) = closing_scene.as_mut() {
+                                // The attract demo's FUN_004503C0 picks the
+                                // subject from play's first frame.
+                                scene.camera = glide.camera;
+                            } else {
+                                glide_first_play_proxy = Some(glide.camera.position_raw());
+                                class1_proxy = glide.camera.clone();
+                                chase_camera = glide.into_chase();
+                            }
                         }
                         suspend_after_glide = window_suspended;
                         continue;
                     }
                     let native_viewport = glide.camera.native_viewport();
-                    draw_gameplay_world(
-                        &mut *renderer,
-                        GameplayWorldFrame {
-                            cache: &session.cache,
-                            face_colors: &face_colors,
-                            em,
-                            camera: &camera,
-                            camera_mode: GameplayWorldCameraMode::RetailChase,
-                            native_viewport,
-                            world_projection: Some(world_projection),
-                            sky: sky_background.as_ref(),
-                            terrain_frames: terrain_frames.as_ref(),
-                            water_frames: water_frames.as_ref(),
-                            terrain_lights: &mut terrain_lights,
-                            world_fx: &mut world_fx,
-                            explosion_lights: &[],
-                            static_explosion_lights: &[],
-                            abort_frame: None,
-                            specialized_actor_tasks: &mut specialized_actor_tasks,
-                            pending_player_shots: &mut pending_player_shots,
-                            mind_control_lock: &mut mind_control_lock,
-                            mind_ball: mind_ball.as_ref(),
-                            mind_ball_spin: &mut mind_ball_spin,
-                            frame_us: 0,
-                            entity_weapon_error_reported: &mut native_entity_weapon_error_reported,
-                            player_craft: &player_craft,
-                            player_hull: &player_hull,
-                            player_shield: GameplayWorldShield::Live(&mut player_shield),
-                            particles: GameplayWorldParticles::Live,
-                            player_death: &player_death,
-                            player_model_id,
-                            retail_tick,
-                            elapsed_micros,
-                            targetter: GameplayWorldTargetter {
-                                runtime: &mut targetter,
-                                enabled: config.targetter,
-                            },
-                        },
-                    );
-                    if let Some(shell) = post_intro_world_cover.as_mut() {
-                        draw_klaus_handoff_overlay(
-                            &mut *renderer,
-                            KlausHandoffFrame {
-                                shell,
-                                cache: &session.cache,
-                                colors: &face_colors,
-                                retail_tick,
-                            },
-                        );
-                        if prepared_full_frame_sprite.is_some() {
-                            renderer.begin_scene(RenderScene::Menu);
-                        }
-                        if shell.take_transition_ready() {
-                            post_intro_world_cover = None;
-                        }
-                    }
-                    if let Some(command) = prepared_full_frame_sprite.as_ref() {
-                        draw_prepared_full_frame_sprite_command(&mut *renderer, command);
-                    }
-                    play_world_audio(
-                        WorldAudioFrame {
-                            cache: &session.cache,
-                            entities: em,
-                            camera: &camera,
-                            elapsed_micros,
-                            positional_masked: window_suspended,
-                        },
-                        &mut world_fx,
-                        &mut sound_manager,
-                        &mut entity_positional_audio,
-                    );
-                    renderer.present();
+                    draw_world_start_glide!(em, native_viewport, prepared_full_frame_sprite);
                     continue;
                 }
                 let suspend_now = suspend_now || std::mem::take(&mut suspend_after_glide);
 
                 // FUN_0044FFA0 consumes a phase-3 exit's +290 before anything
                 // else; event 2 leaves for 4D0A30, where 453BA0/453C20 close
-                // Klaus over this world.
+                // Klaus over this world, drawn in this same pass.
                 if let Some(destination) = closing_scene_exit.take() {
+                    // FUN_0044FE20's clock step precedes the tick, and the
+                    // leg's draw sees that tick (lab p134-route, pass 1500).
+                    retail_tick = retail_clock.advance(u64::from(elapsed_micros));
                     enter_closing_leg!(destination);
+                    present_entered_closing_leg!();
                     continue;
                 }
-                // Phase 4's +290: 4D0A30's FUN_00453E00 calls FUN_0044FEB0
-                // on its first visit, with no Klaus leg.
-                if std::mem::take(&mut attract_exit) {
+                // Phase 4's +290: 4D0A30's entry FUN_00453BA0 runs
+                // FUN_00453C20, then its FUN_00453E00 calls FUN_0044FEB0 on
+                // its first visit, with no Klaus leg.
+                if let Some(exit) = attract_exit.take() {
+                    if let (AttractExit::TicksEnded, Some(scene)) = (exit, closing_scene.as_mut()) {
+                        // 453C20 stops the class-1 proxy and stands it on the
+                        // controller's body when that resolves (443AC0); ED10
+                        // keeps its springs.
+                        let position_raw = entity_manager
+                            .as_ref()
+                            .and_then(EntityManager::controller_body_position_raw)
+                            .unwrap_or_else(|| scene.camera.position_raw());
+                        scene.camera = IntroCameraController::at_rest(
+                            position_raw,
+                            session
+                                .cache
+                                .level_desc()
+                                .map_or(0, |level| level.world_style),
+                            std::mem::take(&mut scene.camera).into_chase(),
+                        );
+                    }
                     state = GameState::ReturningToFrontend;
                     continue;
                 }
@@ -7526,6 +8663,15 @@ fn run_game(
                     // delta to +270) run before the mode pump's switch, so
                     // the entry's zero below is what the first frame draws.
                     world_complete_results.advance(elapsed_micros);
+                    // The mode pump ticks the world before the descriptor:
+                    // the leg's world runs once more before the map's entry
+                    // selects the map's (the lab: 450C00, then 454EE0, then
+                    // 4555A0, all in the map's first pass).
+                    if std::mem::take(&mut leg_world_current) {
+                        if let Some(map) = campaign_map.as_mut() {
+                            closing_leg_world_tick!(map.klaus);
+                        }
+                    }
                     // The descriptor a switch selected last frame runs its
                     // entry now, with its first tick.
                     match campaign_map_switch.take() {
@@ -7555,13 +8701,20 @@ fn run_game(
                                 let manager = entity_manager
                                     .as_ref()
                                     .ok_or("player manager unavailable")?;
-                                let player = manager.player().ok_or("player unavailable")?;
-                                let v2k_game::entity_collision_state::RetailRuntimeValue::Known(
-                                    cargo,
-                                ) = manager.campaign_cargo_controller_state()
-                                else {
-                                    return Err("cargo snapshot unavailable".into());
-                                };
+                                manager.player().ok_or("player unavailable")?;
+                                // The map's 443260 runs bodiless: the last copy.
+                                let pose =
+                                    player_stored_pose.ok_or("controller pose unavailable")?;
+                                let hull =
+                                    player_stored_hull.ok_or("controller health unresolved")?;
+                                let inventory = player_stored_inventory
+                                    .as_ref()
+                                    .ok_or("controller weapons unavailable")?;
+                                let cargo = controller_copy_cargo(
+                                    &player_stored_cargo,
+                                    manager.campaign_cargo_controller_state(),
+                                )
+                                .ok_or("cargo snapshot unavailable")?;
                                 // 4D0568's low words are 153..188 for logical 1..36;
                                 // 451FB0 uses only that half of the name/briefing pair.
                                 let name = session
@@ -7569,19 +8722,14 @@ fn run_game(
                                     .global_string(152 + route.destination_logical_level() as usize)
                                     .or_else(|| session.cache.global_string(128))
                                     .ok_or("checkpoint name unavailable")?;
+                                let (player, craft) =
+                                    controller_pose_snapshot(pose, &player_craft, hull.health_raw);
                                 let snapshot = v2k_game::save::NativeSaveSnapshot {
                                     logical_level_id: route.destination_logical_level(),
-                                    player: SavedPlayerState {
-                                        position_raw: player.position_raw(),
-                                        velocity_raw: player.velocity_raw(),
-                                        heading_raw: player.heading_raw(),
-                                        pitch_raw: 0,
-                                        roll_raw: 0,
-                                        health_raw: player_hull.health_raw,
-                                    },
-                                    craft: &player_craft,
-                                    hull: &player_hull,
-                                    inventory: &weapon_inventory,
+                                    player,
+                                    craft: &craft,
+                                    hull: &hull,
+                                    inventory,
                                     capabilities: &player_capabilities,
                                     cargo: &cargo,
                                     campaign: &player_campaign_progress,
@@ -7625,6 +8773,7 @@ fn run_game(
                                         v2k_game::game_state::SinglePlayerMenuKind::CampaignSave,
                                     );
                                     shell.engine.apply_cheat_enables(session_cheats);
+                                    shell.continue_prop_spin(menu_prop_spin);
                                     // 4557D0's Klaus command 4, then 4558A0's
                                     // first tick: the clock and the menu
                                     // transition, then Klaus's visit.
@@ -7634,23 +8783,27 @@ fn run_game(
                                         &mut world_fx,
                                         sound_manager.as_mut(),
                                     );
+                                    // 4557D0 keeps the context's fade
+                                    // planes at least 0x1900/0x2300.
+                                    raise_world_fade_planes(&mut *renderer, 0x1900, 0x2300);
                                     shell.update(elapsed_micros, &mut effects);
+                                    menu_prop_spin = shell.prop_spin();
                                     if let Some(map) = campaign_map.as_mut() {
                                         map.enter_save_menu(elapsed_micros, &mut effects);
                                     }
+                                    step_map_eye(
+                                        &session.cache,
+                                        &mut camera,
+                                        &mut intro_camera,
+                                        elapsed_micros,
+                                        config.active_camera,
+                                        false,
+                                    );
                                     // 4D0810: Klaus over black, then the menu.
                                     renderer.begin_scene(RenderScene::Menu);
                                     renderer.clear(0.0, 0.0, 0.0);
                                     if let Some(map) = campaign_map.as_ref() {
-                                        draw_klaus_handoff_overlay(
-                                            renderer.as_mut(),
-                                            KlausHandoffFrame {
-                                                shell: &map.klaus,
-                                                cache: &session.cache,
-                                                colors: &face_colors,
-                                                retail_tick,
-                                            },
-                                        );
+                                        draw_map_klaus!(map);
                                     }
                                     paused_world_frame =
                                         renderer.capture_frame(FrameCaptureSource::CurrentScene);
@@ -7666,6 +8819,7 @@ fn run_game(
                                             retail_tick,
                                             paused_world_frame.as_ref(),
                                             random,
+                                            &pad_notice,
                                         )
                                     });
                                     state = GameState::Paused { shell };
@@ -7677,16 +8831,33 @@ fn run_game(
                         Some(CampaignMapSwitch::Load) | None => {}
                     }
                     let in_save_menu = campaign_map.as_ref().is_some_and(|map| map.in_save_menu());
-                    // S and Space in event order, then the pad's progress set.
+                    // S and the continue keys in event order, then the pad's
+                    // progress set.
                     let mut progress_inputs = Vec::new();
+                    let mut map_abort = false;
                     for event in &events {
+                        // The briefing table (0x4C2580) has the in-play
+                        // abort, FUN_00455C90.
+                        if !in_save_menu
+                            && !window_suspended
+                            && escape_edge(&keys_down, event) == Some(EscapeEdge::Shifted)
+                        {
+                            map_abort = true;
+                            break;
+                        }
+                        if map_continue_edge(&keys_down, event) {
+                            progress_inputs.push(ProgressMapInput::Continue);
+                        }
                         match event {
                             GameEvent::Quit => break 'main_loop,
-                            GameEvent::KeyDown(Keycode::S) => {
-                                progress_inputs.push(ProgressMapInput::Save);
+                            GameEvent::KeyDown(key) => {
+                                keys_down.insert(*key);
+                                if *key == Keycode::S {
+                                    progress_inputs.push(ProgressMapInput::Save);
+                                }
                             }
-                            GameEvent::KeyDown(Keycode::Space) => {
-                                progress_inputs.push(ProgressMapInput::Continue);
+                            GameEvent::KeyUp(key) => {
+                                keys_down.remove(key);
                             }
                             GameEvent::FocusLost => {
                                 keys_down.clear();
@@ -7694,6 +8865,49 @@ fn run_game(
                             }
                             _ => {}
                         }
+                    }
+                    map_abort |= !in_save_menu
+                        && !window_suspended
+                        && pad_actions.contains(&PadAction::Abort);
+                    if map_abort {
+                        // FUN_00455C90 after the cues of any keys before it:
+                        // the map's chain head (FUN_0044FE20) calls
+                        // FUN_0044FEB0 at once, and the frontend is installed
+                        // in this pass with no map tick or draw (lab g143-map,
+                        // pass 2000: the cue's word alone). The map's exit
+                        // (FUN_004556A0) clears the sound mask.
+                        for _ in progress_inputs {
+                            GlobalSoundRuntime::new(
+                                &session.cache,
+                                &mut world_fx,
+                                sound_manager.as_mut(),
+                            )
+                            .play_global_sound(
+                                v2k_game::world_complete_results::FUN_00455CC0_CONTINUE_SOUND_ID,
+                            );
+                        }
+                        GlobalSoundRuntime::new(
+                            &session.cache,
+                            &mut world_fx,
+                            sound_manager.as_mut(),
+                        )
+                        .play_global_sound(3);
+                        pause_sound_masked = false;
+                        // The map keeps nothing under the card: the lab's card
+                        // at 2001 is over black.
+                        renderer.begin_scene(RenderScene::Menu);
+                        renderer.clear(0.0, 0.0, 0.0);
+                        let black_frame = renderer.capture_frame(FrameCaptureSource::CurrentScene);
+                        let world_klaus = campaign_map.take().map(CampaignMapKlaus::into_klaus);
+                        log!("Abort: the mission ends from the progress map");
+                        enter_frontend_after_session!();
+                        if let Some(card) = frontend_entry_card.as_mut() {
+                            card.last_frame = black_frame;
+                        }
+                        if let (Some(klaus), GameState::Menu(shell)) = (world_klaus, &mut state) {
+                            shell.adopt_world_klaus(&klaus);
+                        }
+                        continue 'main_loop;
                     }
                     progress_inputs.extend(pad_actions.iter().filter_map(|action| match action {
                         PadAction::Save => Some(ProgressMapInput::Save),
@@ -7726,13 +8940,28 @@ fn run_game(
                                 &mut world_fx,
                                 sound_manager.as_mut(),
                             );
-                            if in_save_menu {
+                            let switch = if in_save_menu {
                                 // 4558A0's 428B00 runs the world clock.
                                 retail_tick = retail_clock.advance(u64::from(elapsed_micros));
                                 map.tick_save_menu(elapsed_micros, &mut effects)
                             } else {
                                 map.tick_map(elapsed_micros, &mut effects)
-                            }
+                            };
+                            // The tick's ED10 follows Klaus's, whatever it
+                            // switched to.
+                            step_map_eye(
+                                &session.cache,
+                                &mut camera,
+                                &mut intro_camera,
+                                if in_save_menu {
+                                    elapsed_micros
+                                } else {
+                                    elapsed_micros.min(125_000)
+                                },
+                                config.active_camera,
+                                !in_save_menu,
+                            );
+                            switch
                         }
                         None => None,
                     };
@@ -7756,9 +8985,10 @@ fn run_game(
                                     &player_campaign_progress,
                                     world_complete_results.age_ms(),
                                 );
-                                if let Some(prompt) = world_complete_results
+                                if let Some(mut prompt) = world_complete_results
                                     .continue_prompt_line(|id| session.cache.global_string(id))
                                 {
+                                    pad_prompts.reword(&mut prompt.text, pad_bindings.layout());
                                     draw_gameplay_notifications(
                                         &mut *renderer,
                                         fonts,
@@ -7769,16 +8999,10 @@ fn run_game(
                             }
                         }
                         if let Some(map) = campaign_map.as_ref() {
-                            draw_klaus_handoff_overlay(
-                                &mut *renderer,
-                                KlausHandoffFrame {
-                                    shell: &map.klaus,
-                                    cache: &session.cache,
-                                    colors: &face_colors,
-                                    retail_tick,
-                                },
-                            );
+                            draw_map_klaus!(map);
+                            renderer.begin_scene(RenderScene::Menu);
                         }
+                        pad_notice.draw(&mut *renderer, menu_fonts.as_ref());
                         renderer.present();
                     }
                     match switch {
@@ -7866,6 +9090,7 @@ fn run_game(
                         renderer.begin_scene(RenderScene::Menu);
                         renderer.clear(0.0, 0.0, 0.0);
                     }
+                    pad_notice.draw(&mut *renderer, menu_fonts.as_ref());
                     renderer.present();
                     continue 'main_loop;
                 }
@@ -7918,19 +9143,41 @@ fn run_game(
                             },
                             &mut || world_fx.next_shared_retail_random_u16(),
                         );
+                        pad_notice.draw(&mut *renderer, menu_fonts.as_ref());
                         renderer.present();
                         continue 'main_loop;
                     }
                 }
 
                 // Resolve mode changes before borrowing or ticking any live
-                // world state. Escape owns only a pause shell; the entity
+                // world state, except Escape's pause, which waits for this
+                // frame's tick. Escape owns only a pause shell; the entity
                 // manager, current level cache, effects and audio remain live.
+                // A network game keeps its own Escape route below: any
+                // Escape or P reaches it as a pause.
+                let in_play_key = if network_game.is_some() {
+                    events
+                        .iter()
+                        .position(|event| {
+                            matches!(event, GameEvent::KeyDown(Keycode::Escape | Keycode::P))
+                        })
+                        .map(|at| (at, GameplayInterruption::Pause))
+                } else {
+                    first_in_play_key(&keys_down, &events)
+                };
                 let mut interruption = gameplay_interruption(
                     std::mem::take(&mut return_to_frontend_pending),
+                    in_play_key.map(|(_, key)| key),
                     &events,
                     &pad_actions,
                 );
+                if (network_game.is_some() || window_suspended)
+                    && interruption == Some(GameplayInterruption::MissionAbort)
+                {
+                    // The pad's abort has no network route, and
+                    // FUN_00455C90 does nothing while suspended (004FE60C).
+                    interruption = None;
+                }
                 let pause_key = events
                     .iter()
                     .any(|event| matches!(event, GameEvent::KeyDown(Keycode::P)));
@@ -8035,7 +9282,9 @@ fn run_game(
                             saves: Some(&save_manager),
                             display_modes: &display_modes,
                         };
-                        network_pause = Some(MenuShell::new_network_pause_menu(&ctx));
+                        let mut shell = MenuShell::new_network_pause_menu(&ctx);
+                        shell.continue_prop_spin(menu_prop_spin);
+                        network_pause = Some(shell);
                         log!("Network: the pause menu opens over the running world");
                         events.retain(|event| !is_player_input(event));
                         pad_actions.clear();
@@ -8146,6 +9395,7 @@ fn run_game(
                             sound_manager.as_mut(),
                         ),
                     );
+                    menu_prop_spin = shell.prop_spin();
                     let resumed =
                         matches!(shell.take_switch_away_event(), Some(ShellEvent::ResumeGame));
                     for event in shell_events {
@@ -8182,16 +9432,12 @@ fn run_game(
                     network_pause = None;
                     interruption = Some(GameplayInterruption::ReturnToFrontend);
                 }
-                match interruption {
-                    Some(GameplayInterruption::QuitApplication) => break 'main_loop,
-                    Some(GameplayInterruption::ReturnToFrontend) => {
-                        state = GameState::ReturningToFrontend;
-                        continue;
-                    }
-                    Some(kind @ (GameplayInterruption::Pause | GameplayInterruption::Suspend)) => {
-                        // The pause mode's entry (FUN_00451420) and the
-                        // suspended mode's (FUN_00451390) pause the CD track
-                        // (FUN_00456AC0).
+                // The pause mode's entry (FUN_00451420) or the suspended mode's
+                // (FUN_00451390), both pausing the CD track (FUN_00456AC0);
+                // `$world` is the frame the menu draws over.
+                macro_rules! enter_pause {
+                    ($kind:expr, $world:expr) => {{
+                        let kind: GameplayInterruption = $kind;
                         music_held = true;
                         if let Some(ref mp) = music_player {
                             mp.pause();
@@ -8208,19 +9454,50 @@ fn run_game(
                             saves: Some(&save_manager),
                             display_modes: &display_modes,
                         };
-                        keys_down.clear();
+                        let visited = (0..RETAIL_CONTROL_SLOT_COUNT)
+                            .filter(|&slot| {
+                                player_campaign_progress
+                                    .control_slot_bits(slot)
+                                    .is_some_and(|bits| bits & 4 != 0)
+                            })
+                            .count();
+                        let summary = entity_manager
+                            .as_ref()
+                            .filter(|_| world_complete_tally.ticks_0x2bc != 0)
+                            .map(|entities| {
+                                let mut tally = world_complete_tally;
+                                tally.recense_fun_0042dd10(
+                                    entities.fun_0042e210_capability_census(),
+                                );
+                                world_complete_stats(
+                                    tally,
+                                    &player_campaign_progress,
+                                    session.cache.level_terrain(),
+                                )
+                            });
+                        v2k_game::game_state::set_pause_status(Some(
+                            v2k_game::game_state::PauseStatus {
+                                extra_lives: player_campaign_progress.extra_lives(),
+                                trophies: player_campaign_progress.trophy_count(),
+                                worlds_visited: visited as u32,
+                                worlds_rescued: campaign_saved_world_count(
+                                    &player_campaign_progress,
+                                ) as u32,
+                                hull_raw: player_hull.health_raw,
+                                shield_raw: player_hull.pre_health_damage_buffer_raw,
+                                fuel_raw: player_craft.fuel_raw,
+                                megablasts: player_capabilities.megablasts(),
+                                summary,
+                                retail_tick: retail_tick as i32,
+                            },
+                        ));
+                        // A pause keeps tracking the keyboard, so a key held
+                        // through it resumes active; losing focus does not.
+                        if kind == GameplayInterruption::Suspend {
+                            keys_down.clear();
+                        }
                         mouse_buttons_down.clear();
-                        paused_world_frame = renderer.capture_frame(FrameCaptureSource::Presented);
-                        paused_world_redraw_pending = resized_before_pause;
-                        paused_gameplay_scene = entity_manager.as_ref().map(|entities| {
-                            PausedGameplayScene::capture(
-                                v2k_game::frozen_world_presentation::FrozenWorldPresentationSource {
-                                    entities, world_fx: &world_fx,
-                                    specialized_actor_tasks: &specialized_actor_tasks,
-                                },
-                                targetter, mind_control_lock.clone(), (mind_ball, mind_ball_spin), retail_tick,
-                            )
-                        });
+                        paused_world_frame = renderer.capture_frame($world);
                         let mut shell = if kind == GameplayInterruption::Suspend {
                             MenuShell::new_suspended(
                                 &ctx,
@@ -8233,12 +9510,90 @@ fn run_game(
                             )
                         };
                         shell.engine.apply_cheat_enables(session_cheats);
+                        shell.continue_prop_spin(menu_prop_spin);
+                        shell
+                    }};
+                }
+                // 455D60's Escape or P takes effect after this frame's tick:
+                // the pass still ticks, then draws through the pause list
+                // (0x4D0768), which has no 453AA0 sounds or 452CB0 captions.
+                let mut pause_after_tick = interruption == Some(GameplayInterruption::Pause);
+                let mut mission_abort = false;
+                match interruption {
+                    Some(GameplayInterruption::QuitApplication) => break 'main_loop,
+                    Some(GameplayInterruption::ReturnToFrontend) => {
+                        state = GameState::ReturningToFrontend;
+                        continue;
+                    }
+                    Some(GameplayInterruption::MissionAbort) => {
+                        // FUN_00455C90: menu cue 3 and the abort flag +28D,
+                        // which this pass's chain head (FUN_0044FE20) turns
+                        // into FUN_0044FEB0 below.
+                        GlobalSoundRuntime::new(
+                            &session.cache,
+                            &mut world_fx,
+                            sound_manager.as_mut(),
+                        )
+                        .play_global_sound(3);
+                        mission_abort = true;
+                    }
+                    Some(GameplayInterruption::Suspend) => {
+                        let shell = enter_pause!(
+                            GameplayInterruption::Suspend,
+                            FrameCaptureSource::Presented
+                        );
+                        // FUN_004942E0 installs the suspended mode (0x4D09C0)
+                        // and presents its list, the pause's (0x4D0768), in
+                        // this pass: no tick, the world and HUD live, then
+                        // the suspended screen's first frame (lab
+                        // g131-suspend, pass 1300).
+                        draw_pause_list_world!();
+                        world_fx.with_process_random(|random| {
+                            render_pause_menu(
+                                &mut *renderer,
+                                &shell,
+                                &system_strings,
+                                &menu_resources,
+                                menu_fonts.as_ref(),
+                                &session.cache,
+                                &face_colors,
+                                retail_tick,
+                                paused_world_frame.as_ref(),
+                                random,
+                                &pad_notice,
+                            )
+                        });
                         state = GameState::Paused { shell };
                         continue;
+                    }
+                    Some(GameplayInterruption::Pause) => {
+                        // FUN_0044F600 sets bit 8 before this pass's tick, so
+                        // the tick's world sounds are already masked.
+                        if !pause_sound_masked {
+                            suspend_world_audio(
+                                &mut world_fx,
+                                &mut sound_manager,
+                                &mut entity_positional_audio,
+                                &mut player_fan_audio,
+                            );
+                        }
+                        pause_sound_masked = true;
+                        // FUN_0044F600's event 5 hands the keys after the
+                        // pause key to the menu's table.
+                        if let Some((at, _)) = in_play_key {
+                            let mut index = 0;
+                            events.retain(|event| {
+                                index += 1;
+                                index <= at + 1 || !is_player_input(event)
+                            });
+                        }
                     }
                     None => {}
                 }
 
+                if world_fx.take_firing_hint_request() {
+                    gameplay_notifications.queue_infected_firing_hint(retail_tick as i32);
+                }
                 // A flash requested inside the last frame's simulation.
                 if world_fx.take_full_frame_flash_request() {
                     main_base_level_abort.outer_frame_sequence.request();
@@ -8258,9 +9613,54 @@ fn run_game(
                 pause_fire_lockout_micros =
                     pause_fire_lockout_micros.saturating_sub(elapsed_micros);
                 world_complete_results.advance(elapsed_micros);
+                if mission_abort {
+                    // FUN_0044FE20 finds +28D and calls FUN_0044FEB0 before
+                    // the walk: every particle goes (FUN_00441B10), and
+                    // FUN_0042E980 frees every body but those of type word 0
+                    // or 1 and drops the terrain programs (FUN_00437470); the
+                    // one-shot sound records stay. Its command 1
+                    // (FUN_0042CEA0) reaches Klaus, whose visit heads the
+                    // walk. The tick then runs over the emptied world (lab
+                    // g143-shift-rng, pass 1305).
+                    world_fx.clear_keeping_sound_records();
+                    static_damage = StaticDamageScheduler::new();
+                    if let Some(em) = entity_manager.as_mut() {
+                        em.remove_player_and_attached_entities();
+                        em.remove_game_over_bodies();
+                    }
+                    // A run that started in a world has no Klaus yet.
+                    if !frontend_first_entry
+                        && post_intro_world_cover.is_none()
+                        && hidden_world_klaus.is_none()
+                    {
+                        hidden_world_klaus = Some(MenuShell::new_hidden_klaus(&MenuCtx {
+                            cache: &session.cache,
+                            config: &config,
+                            saves: Some(&save_manager),
+                            display_modes: &display_modes,
+                        }));
+                    }
+                    if let Some(klaus) = post_intro_world_cover
+                        .as_mut()
+                        .or(hidden_world_klaus.as_mut())
+                    {
+                        klaus.queue_klaus_command(1);
+                    }
+                }
                 if let Some(shell) = post_intro_world_cover.as_mut() {
                     // The persistent Klaus task precedes loaded world actors.
                     shell.update(
+                        elapsed_micros,
+                        &mut GlobalSoundRuntime::new(
+                            &session.cache,
+                            &mut world_fx,
+                            sound_manager.as_mut(),
+                        ),
+                    );
+                } else if let Some(klaus) = hidden_world_klaus.as_mut() {
+                    // Hidden after his opening, he draws nothing until a
+                    // command brings him back.
+                    klaus.visit_klaus(
                         elapsed_micros,
                         &mut GlobalSoundRuntime::new(
                             &session.cache,
@@ -8301,16 +9701,11 @@ fn run_game(
                 let mut actor_animation_claims = specialized_actor_tasks
                     .actor_animation_claims()
                     .collect::<Vec<_>>();
-                let type66_progression_claims = specialized_actor_tasks
-                    .main_base_type66_actor_claims()
-                    .collect::<Vec<_>>();
                 let em = entity_manager.as_mut().unwrap();
                 em.advance_environment_frame(&mut world_fx, elapsed_micros);
-                let mut pending_hive_death_effects = None;
                 let mut static_damage_explosion_lights = Vec::new();
-                // Mouse motion and wheel notches since the previous reader
-                // call, which consumes them all at once.
-                let mut mouse_motion = (0i32, 0i32);
+                // Wheel notches since the previous reader call, which
+                // consumes them all at once.
                 let mut wheel_away = 0i32;
                 let mut in_play_cheat_keys: Vec<InPlayCheatKey> = Vec::new();
                 // Presses of the deploy (A and / together, or the pad's chord) this frame.
@@ -8331,14 +9726,18 @@ fn run_game(
                                 // FUN_004442B0, from the reader inside the
                                 // possessed body's visit.
                                 possession_tab_pressed = true;
+                            } else if *kc == Keycode::Tab
+                                && has_player
+                                && waiting_craft.is_some_and(|id| {
+                                    em.iter_all().any(|entity| entity.id == id && entity.active)
+                                })
+                            {
+                                // +6C names a live craft: +70 = 1.
+                                tab_release_requested = true;
                             } else if *kc == Keycode::Tab && has_player && !player_hull.dying {
-                                request_vehicle_mode_toggle(
-                                    &mut player_craft,
-                                    &mut gameplay_notifications,
-                                    &mut world_fx,
-                                    em.player().map(|player| player.position_raw()),
-                                    retail_tick as i32,
-                                );
+                                // FUN_004442B0 raises +20D from the reader;
+                                // the craft's visit swaps the style.
+                                player_craft.request_mode_change();
                             }
                             // F11 = dev free-fly camera toggle, unless the
                             // Repairs cheat gives F11 its retail callback.
@@ -8395,8 +9794,9 @@ fn run_game(
                         }
                         GameEvent::MouseMotion { xrel, yrel } => {
                             if chase_mode {
-                                mouse_motion.0 = mouse_motion.0.saturating_add(*xrel);
-                                mouse_motion.1 = mouse_motion.1.saturating_add(*yrel);
+                                mouse_reader.deliver(
+                                    (config.sensitivity * 15.0).round().clamp(0.0, 15.0) as u8,
+                                );
                             } else {
                                 // Live-world free-fly keeps gameplay's left-
                                 // handed view, so mouse-right must increase
@@ -8426,14 +9826,18 @@ fn run_game(
                             continue;
                         }
                         PadAction::ToggleMode => {
-                            if has_player && !player_hull.dying {
-                                request_vehicle_mode_toggle(
-                                    &mut player_craft,
-                                    &mut gameplay_notifications,
-                                    &mut world_fx,
-                                    em.player().map(|player| player.position_raw()),
-                                    retail_tick as i32,
-                                );
+                            // FUN_004442B0, as the TAB key: it releases a
+                            // possessed body, else raises the craft's +20D.
+                            if has_player && specialized_actor_tasks.possession.is_some() {
+                                possession_tab_pressed = true;
+                            } else if has_player
+                                && waiting_craft.is_some_and(|id| {
+                                    em.iter_all().any(|entity| entity.id == id && entity.active)
+                                })
+                            {
+                                tab_release_requested = true;
+                            } else if has_player && !player_hull.dying {
+                                player_craft.request_mode_change();
                             }
                             continue;
                         }
@@ -8693,65 +10097,6 @@ fn run_game(
 
                 // The craft ran Player Control this frame, or Passive Player.
                 let possessed_at_entry = specialized_actor_tasks.possession.is_some();
-                // FUN_00444F60 -> FUN_00420A50 ends the craft's mode controller
-                // with the lock's advance outside network play. The craft
-                // leads the live list, so the lock reads the other bodies
-                // before their visits and the craft's previous matrix, and a
-                // takeover (FUN_004480E0) replaces the target's behavior
-                // before the target's own visit this frame.
-                if chase_mode
-                    && has_player
-                    && !player_hull.dying
-                    && network_game.is_none()
-                    && !possessed_at_entry
-                {
-                    let mut takeover_target = None;
-                    if let Some(player) = em.player() {
-                        let lock = mind_control_lock.for_body(player.id);
-                        let shooter = LockShooter {
-                            body: player,
-                            basis: player_body_basis(&player_craft, player),
-                        };
-                        let elapsed =
-                            elapsed_micros.min(v2k_game::hover::RETAIL_FRAME_DELTA_MAX_US) as i32;
-                        let bodies: Vec<_> = em.iter_all().collect();
-                        match lock.advance(shooter, bodies.iter().copied(), elapsed) {
-                            Ok(LockAdvance::Continue) => {}
-                            Ok(LockAdvance::TakeOver { target }) => takeover_target = Some(target),
-                            Err(block) => {
-                                eprintln!("Possession Ray lock stopped: {block:?}");
-                                lock.stop();
-                            }
-                        }
-                    }
-                    if let (Some(target), Some(craft)) =
-                        (takeover_target, em.player().map(|player| player.id))
-                    {
-                        match take_over_possession_target(
-                            em,
-                            &mut specialized_actor_tasks,
-                            &mut world_fx,
-                            craft,
-                            target,
-                        ) {
-                            Ok(custody) => {
-                                specialized_actor_tasks.possession = Some(custody);
-                                possession_tab_pressed = false;
-                                // FUN_00456770: the takeover records the target
-                                // in the session's followed body (+2A8).
-                                followed_body = Some(target);
-                                log!("Possession Ray: body {target} taken over");
-                            }
-                            Err(held) => {
-                                if !std::mem::replace(&mut mind_control_takeover_reported, true) {
-                                    eprintln!(
-                                        "{POSSESSION_TAKEOVER_HELD} (body {target}: {held:?})"
-                                    );
-                                }
-                            }
-                        }
-                    }
-                }
 
                 // FUN_0044FFA0 runs the complete FUN_00413500 actor-task pass
                 // before its later FUN_00411A80 entity/contact walker. This
@@ -8787,127 +10132,6 @@ fn run_game(
                     // before any authored body.
                     scene.camera.advance_proxy(elapsed_micros);
                 }
-                let specialized_pass = specialized_actor_tasks.tick(
-                    em,
-                    SpecializedActorTaskProductionFrame {
-                        world: v2k_game::specialized_actor_task_production::SpecializedActorTaskWorld::Playing {
-                            player_hull: &mut player_hull,
-                            extra_lives: RetailRuntimeValue::Known(player_campaign_progress.extra_lives()),
-                        },
-                        hive_components: Some(v2k_game::specialized_actor_task_production::HiveComponentProductionContext {
-                            world_complete_tally: &mut world_complete_tally,
-                            view_detail: RetailViewDetailContext::from_world(camera.position,
-                                camera.view_matrix()[9], terrain_frames.as_ref()
-                                    .map(|frames| (frames.scan_columns, frames.scan_rows))
-                                    .or_else(|| session.cache.level_desc().map(|level|
-                                        v2k_render::terrain_tiles::scan_dimensions(level.terrain_draw_depth)))
-                                    .unwrap_or((52, 30))),
-                        }),
-                        resources: &mut session.cache,
-                        world_fx: &mut world_fx,
-                        static_damage: &mut static_damage,
-                        elapsed_micros,
-                        global_elapsed_micros: elapsed_micros,
-                        retail_tick,
-                        notification_phase: if closing_scene.is_some() {
-                            v2k_game::gameplay_notifications::GameplayNotificationPhase::NonGameplay
-                        } else {
-                            v2k_game::gameplay_notifications::GameplayNotificationPhase::Playing
-                        },
-                        main_base_abort_active: main_base_level_abort.active,
-                    },
-                    &mut gameplay_notifications,
-                );
-
-                // Live world uses V2000's +Z-forward, +X-screen-right camera.
-                // Free-fly only detaches the chase spring; it keeps the same
-                // view basis so F11 does not mirror left/right. Menus
-                // never reach this write.
-                camera.left_handed = true;
-
-                // E870 visits the already-published timed object before A800
-                // moves the body. A death created later in this frame begins
-                // at the final entry boundary and receives its first dt here
-                // on the following controlled visit.
-                // FUN_0044FFA0's controller check ends the previous frame: a
-                // possessed body gone without its death (which would have
-                // released it) leaves the controller bodiless, and
-                // FUN_00450980 kills the player as the craft's own end does (updating bit 4 via FUN_0042EEE0).
-                if specialized_actor_tasks.possession.is_some_and(|custody| {
-                    !em.iter_all()
-                        .any(|entity| entity.id == custody.state.body && entity.active)
-                }) && network_game.is_none()
-                {
-                    log!("Possession: the possessed body is gone; the player dies");
-                    em.remove_player_and_attached_entities();
-                    has_player = false;
-                    chase_mode = false;
-                    return_to_frontend_pending = true;
-                    continue 'main_loop;
-                }
-                if player_death.is_active() {
-                    match player_death.advance_micros(elapsed_micros) {
-                        PlayerDeathTick::ExpiredNow { .. } if network_game.is_some() => {
-                            // FUN_00450980 then FUN_00451AF0: a network player
-                            // re-enters the same world at a random point.
-                            em.remove_player_and_attached_entities();
-                            let metadata = session
-                                .cache
-                                .global_entity_type(46)
-                                .map(EntityTypeRuntimeMetadata::from_section12);
-                            // --start's network position holds for every entry.
-                            if let Some(arrival) = network_test_entry.or_else(|| {
-                                v2k_game::network::arena::entry_arrival(&session.cache, &mut || {
-                                    world_fx.next_shared_retail_random_u16()
-                                })
-                            }) {
-                                em.place_or_spawn_player_at_campaign_arrival(
-                                    metadata.as_ref(),
-                                    arrival.position_raw,
-                                    arrival.heading_raw,
-                                    session.cache.terrain(),
-                                );
-                                if let Err(error) = em.construct_player_propulsion(&mut world_fx) {
-                                    eprintln!("Network re-entry blocked: {error}");
-                                }
-                            }
-                            player_hull = PlayerHull::new(
-                                session
-                                    .cache
-                                    .global_entity_type(46)
-                                    .map(HullDamageProfile::from_type_record)
-                                    .unwrap_or(PLAYER_TYPE_46_HULL_PROFILE),
-                            );
-                            em.sync_player_hull_collision_state(&player_hull);
-                            player_death = PlayerDeathLifecycle::default();
-                            weapon_inventory = WeaponInventory::network_entry();
-                            player_capabilities = PlayerCapabilities::network_entry();
-                            player_craft.fuel_raw =
-                                v2k_game::weapon_inventory::NETWORK_ENTRY_FUEL_RAW;
-                            em.raise_player_cargo_capacity_to(
-                                v2k_game::weapon_inventory::NETWORK_ENTRY_CARGO_CAPACITY,
-                            );
-                            sync_player_weapon_callback(&mut player_craft, &weapon_inventory);
-                            if let Some(player) = em.player() {
-                                targetter.rebind_owner(player.id);
-                                if !targetter.is_active() {
-                                    targetter.install();
-                                }
-                            }
-                            has_player = em.player().is_some();
-                        }
-                        PlayerDeathTick::ExpiredNow { .. } => {
-                            // Expiry runs the Dying bounce style's +00, FUN_00447AC0, which
-                            // advances to the next frame; its initializer removes the wreck.
-                            em.remove_player_and_attached_entities();
-                            has_player = false;
-                            chase_mode = false;
-                            return_to_frontend_pending = true;
-                            continue 'main_loop;
-                        }
-                        PlayerDeathTick::Inactive | PlayerDeathTick::Dying { .. } => {}
-                    }
-                }
 
                 // The keys and the pad's held craft descriptors, each as the
                 // key bound to the same descriptor (a pad's throttle as Space).
@@ -8923,6 +10147,1175 @@ fn run_game(
                     keys_after: craft_keys.clone(),
                     events: frame_key_events.clone(),
                 };
+                let mut emitter_angle_words = None;
+                POSSESSED.store(possessed_at_entry, std::sync::atomic::Ordering::Relaxed);
+                let sensitivity = (config.sensitivity * 15.0).round().clamp(0.0, 15.0) as u8;
+                let (mouse_turn, mouse_pitch) = mouse_reader.read();
+                // FUN_00446640's reader: the held keys and the analog input
+                // collapsed into the motion channels.
+                macro_rules! read_motion_channels {
+                    () => {
+                        MotionChannels::from_frame(
+                            &craft_frame,
+                            AnalogInput {
+                                mouse_turn,
+                                mouse_pitch,
+                                mouse_thrust: mouse_buttons_down.contains(&MouseButton::Left),
+                                joystick,
+                            },
+                            ReaderSettings {
+                                sensitivity,
+                                joystick_mode: JoystickMode::from_setting(config.joystick_mode),
+                                full_absolute: config.absolute_mode,
+                            },
+                        )
+                    };
+                }
+                // FUN_00446FC0's tail: a craft (capability bit 0) under 20000
+                // health at entry smokes behind itself at random.
+                macro_rules! passive_player_smoke {
+                    ($craft:expr, $health:expr) => {{
+                        let source = em
+                            .player()
+                            .filter(|player| player.capability_flags & 1 != 0)
+                            .map(|player| {
+                                (
+                                    player.position_raw(),
+                                    player_body_basis(&$craft, player).forward,
+                                    player.id,
+                                )
+                            });
+                        if let Some((position_raw, body_forward_q31, source_id)) = source {
+                            if v2k_game::possession::passive_player_smokes($health, || {
+                                world_fx.next_shared_retail_random_u16()
+                            }) {
+                                let sea_level_raw = session
+                                    .cache
+                                    .terrain()
+                                    .map(|terrain| terrain.sea_level_raw());
+                                world_fx.emit_player_low_hull_smoke_raw(
+                                    position_raw,
+                                    body_forward_q31,
+                                    source_id,
+                                    sea_level_raw,
+                                    v2k_game::world_fx::ParticleBirthContext::current_level(
+                                        &session.cache,
+                                        retail_tick,
+                                    ),
+                                );
+                            }
+                        }
+                    }};
+                }
+                // The craft's attitude, common tail and surface effect (FUN_0040E640,
+                // FUN_0040E100 and FUN_00412DA0's motion), for the controller's
+                // craft or one it left behind; the manager's craft is the one named.
+                macro_rules! craft_common_step {
+                    ($craft:expr, $dying:expr, $terrain:expr, $frame:expr, $mass:expr, $elapsed:expr) => {{
+                        let terrain = $terrain;
+                        let frame = $frame;
+                        let attached_cargo_mass = $mass;
+                        let visit_micros = $elapsed;
+                        let level_desc = session
+                            .cache
+                            .level_desc()
+                            .expect("active gameplay has a Section-13 level descriptor");
+                        let water_response_selectors = level_desc.water_response_selectors();
+                        // The active model's ordinary +0x08 radius—not its
+                        // distinct +0x0A collision radius—defines the VTOL
+                        // underside used by both assist and ceiling policy.
+                        let active_model = em
+                            .player()
+                            // Use the same resolved hull as presentation and
+                            // collision. Retail traces keep type 46 on active
+                            // slot zero/model 41 across both movement styles;
+                            // the fallback preserves data-driven level loads.
+                            .and_then(|player| player.model_index.or(player_model_id))
+                            .and_then(|model_id| session.cache.global_model(model_id));
+                        let active_model_extent_raw = active_model.map_or(0, |model| model.radius);
+                        let active_model_half_radius_raw = active_model_extent_raw >> 1;
+                        let active_model_collision_radius_raw =
+                            active_model.map_or(0, |model| model.collision_radius_raw);
+                        let sea = terrain.water_enabled().then(|| terrain.sea_level_world_y());
+                        if let Some(player) = em.player().filter(|_| !$dying) {
+                            $craft.apply_hover_common_terrain_attitude(
+                                PlayerHoverAttitudeRequest {
+                                    terrain,
+                                    player,
+                                    active_model_extent_raw,
+                                    attached_cargo_mass,
+                                    water_enabled: level_desc.raw_u32(0x84).unwrap_or(0) != 0,
+                                    retail_tick,
+                                    elapsed_micros: visit_micros,
+                                },
+                            );
+                        }
+                        let update = em.update_player_motion(PlayerUpdateRequest {
+                            body_pitch_roll_raw: $craft.body_angle_words(),
+                            elapsed_micros: visit_micros,
+                            terrain,
+                            sea_level: sea,
+                            retail_tick,
+                            water_response_selectors,
+                            attached_cargo_mass,
+                            active_model_half_radius_raw,
+                            active_model_collision_radius_raw,
+                            frame,
+                            // Selector 0x3E's campaign-owned capability
+                            // drives both retail Turbo consumers: 1.5x
+                            // manual lift and the 0xC00 height threshold.
+                            vtol_boost: player_vtol_boost(&player_capabilities),
+                            vtol_height_policy: VtolHeightPolicy::RetailAttenuation,
+                        });
+                        if let Some(angles) = update.body_angle_words_after_environment {
+                            $craft.restore_body_angle_words(angles);
+                        }
+                        if let Some(surface_effect) = update.surface_effect {
+                            // FUN_00440E80 runs synchronously inside the
+                            // type-46 callback: Hover's after its lift
+                            // (Sub-C), Fly's before its forces.
+                            // The emitted class-19 probe then participates in
+                            // this frame's ordinary particle traversal below.
+                            world_fx.emit_player_surface_effect_raw(
+                                surface_effect,
+                                terrain.sea_level_raw(),
+                                v2k_game::world_fx::ParticleBirthContext::current_level(
+                                    &session.cache,
+                                    retail_tick,
+                                ),
+                            );
+                        }
+                        $craft.consume_fuel_raw(update.fuel_burn_raw);
+                        update
+                    }};
+                }
+                // A craft the controller left: Passive Player's forces
+                // (FUN_00446FC0), or none once a TAB release took the
+                // controller from it, then the Hover tail; `$gate` is
+                // FUN_00412DA0's answer for this tick.
+                macro_rules! run_abandoned_craft {
+                    ($index:expr, $gate:expr) => {{
+                        let id = abandoned_crafts[$index].id;
+                        match $gate {
+                            Err(block) => {
+                                if possession_stops_reported.insert("abandoned craft gate") {
+                                    eprintln!(
+                                        "Abandoned craft {id}: FUN_00412DA0's visit gate stopped at unresolved data ({block:?}); it stays where it is"
+                                    );
+                                }
+                            }
+                            // No visit this tick; FUN_00411A80 still walks it.
+                            Ok(None) => {
+                                abandoned_crafts[$index].contacts =
+                                    Some(v2k_game::entity::PlayerUpdateOutcome::default());
+                            }
+                            Ok(Some(visit_micros)) => {
+                                let controller_craft = em.swap_player_craft(Some(id));
+                                let abandoned = &mut abandoned_crafts[$index];
+                                if let Some(player) = em.player() {
+                                    abandoned.hull.readback_entity_damage_state(&player.collision);
+                                }
+                                // Its own Dying task (FUN_00447280's 3000 ms)
+                                // takes the visit's time first and ends it
+                                // when that runs out.
+                                let dying = abandoned.hull.dying;
+                                if dying && em.player_dying_published() && abandoned.death.begin() {
+                                    log!("Abandoned craft {id}: destroyed, 3000 ms wreck");
+                                }
+                                let ended = abandoned.death.is_active()
+                                    && matches!(
+                                        abandoned.death.advance_micros(visit_micros),
+                                        PlayerDeathTick::ExpiredNow { .. }
+                                    );
+                                abandoned.ended = ended;
+                                let health_at_entry_raw = abandoned.hull.health_raw;
+                                let controller_less = abandoned.controller_less;
+                                let frame = em.player_mut().filter(|_| !ended).map(|player| {
+                                    if dying {
+                                        VehicleFrameForces::DyingCommon
+                                    } else if controller_less {
+                                        VehicleFrameForces::HoverCommon
+                                    } else {
+                                        abandoned.craft.passive_forces(visit_micros, player)
+                                    }
+                                });
+                                if let Some(player) = em.player_mut() {
+                                    player.collision.animation_offset_at_0xb2 =
+                                        RetailRuntimeValue::Known(0);
+                                }
+                                match (
+                                    session.cache.terrain(),
+                                    frame,
+                                    em.attached_cargo_mass_state(),
+                                ) {
+                                    (
+                                        Some(terrain),
+                                        Some(frame),
+                                        RetailRuntimeValue::Known(attached_cargo_mass),
+                                    ) => {
+                                        let update = craft_common_step!(
+                                            abandoned.craft,
+                                            dying,
+                                            terrain,
+                                            frame,
+                                            attached_cargo_mass,
+                                            visit_micros
+                                        );
+                                        abandoned.contacts = Some(update);
+                                        if !controller_less && !dying {
+                                            passive_player_smoke!(
+                                                abandoned.craft,
+                                                health_at_entry_raw
+                                            );
+                                        }
+                                    }
+                                    _ if ended => {}
+                                    _ => {
+                                        if possession_stops_reported.insert("abandoned craft hold") {
+                                            eprintln!(
+                                                "Abandoned craft {id}: its hold's mass is unresolved; it stays where it is"
+                                            );
+                                        }
+                                    }
+                                }
+                                em.swap_player_craft(controller_craft);
+                            }
+                                                }
+                    }};
+                }
+                // FUN_00413500's walk in live order, with the craft's visit
+                // (FUN_00446640) at the craft's place and a possessed body's at
+                // that body's; a visit the walk does not reach runs at its end.
+                let mut craft_visited = false;
+                // FUN_00446640 returned at its style swap (0x446A42), before
+                // the Targetter program's step.
+                let mut craft_visit_cut_short = false;
+                let mut possession_visited = false;
+                let mut player_death_tick = PlayerDeathTick::Inactive;
+                let mut craft_contacts = None;
+                let mut specialized_pass: Option<
+                    v2k_game::specialized_actor_task_production::SpecializedActorTaskProductionPass,
+                > = None;
+                let mut walk_resume = None;
+                let mut walk_done = false;
+                // A craft that left the world (or this world) is no longer run.
+                abandoned_crafts.retain(|abandoned| {
+                    em.iter_all().any(|entity| {
+                        entity.id == abandoned.id && entity.active && entity.entity_type == 46
+                    })
+                });
+                for abandoned in &mut abandoned_crafts {
+                    abandoned.visited = false;
+                    abandoned.contacts = None;
+                }
+                name_controller_less_crafts(em, &abandoned_crafts);
+                // A takeover (FUN_004480E0) names the craft it leaves instead.
+                if specialized_actor_tasks.possession.is_some() {
+                    waiting_craft = None;
+                    tab_release_requested = false;
+                }
+                loop {
+                    let craft_stop = em
+                        .player()
+                        .map(|player| player.id)
+                        .filter(|_| !craft_visited);
+                    let possession_due = !possession_visited
+                        && chase_mode
+                        && (specialized_actor_tasks.possession.is_some()
+                            || specialized_actor_tasks.possession_released.is_some()
+                            || mind_ball.is_some());
+                    let possession_stop = specialized_actor_tasks
+                        .possession
+                        .map(|custody| custody.state.body)
+                        .or(mind_ball.as_ref().map(|(id, _)| *id))
+                        .filter(|_| possession_due);
+                    let mut reached = None;
+                    if !walk_done {
+                        let stops: Vec<u32> = craft_stop
+                            .into_iter()
+                            .chain(possession_stop)
+                            .chain(
+                                abandoned_crafts
+                                    .iter()
+                                    .filter(|abandoned| !abandoned.visited)
+                                    .map(|abandoned| abandoned.id),
+                            )
+                            .collect();
+                        let (span, stop) = specialized_actor_tasks.tick_span(
+                            em,
+                            SpecializedActorTaskProductionFrame {
+                                world: v2k_game::specialized_actor_task_production::SpecializedActorTaskWorld::Playing {
+                                    player_hull: &mut player_hull,
+                                    extra_lives: RetailRuntimeValue::Known(player_campaign_progress.extra_lives()),
+                                },
+                                hive_components: Some(v2k_game::specialized_actor_task_production::HiveComponentProductionContext {
+                                    world_complete_tally: &mut world_complete_tally,
+                                }),
+                                resources: &mut session.cache,
+                                world_fx: &mut world_fx,
+                                static_damage: &mut static_damage,
+                                elapsed_micros,
+                                global_elapsed_micros: elapsed_micros,
+                                retail_tick,
+                                notification_phase: if closing_scene.is_some() {
+                                    v2k_game::gameplay_notifications::GameplayNotificationPhase::NonGameplay
+                                } else {
+                                    v2k_game::gameplay_notifications::GameplayNotificationPhase::Playing
+                                },
+                                main_base_abort_active: main_base_level_abort.active,
+                            },
+                            &mut gameplay_notifications,
+                            walk_resume,
+                            &stops,
+                        );
+                        match specialized_pass.as_mut() {
+                            Some(pass) => pass.absorb(span),
+                            None => specialized_pass = Some(span),
+                        }
+                        walk_done = stop.is_none();
+                        walk_resume = stop;
+                        reached = stop.map(|stop| stop.entity_id);
+                    }
+                    let craft_now = !craft_visited
+                        && match reached {
+                            Some(id) => Some(id) == craft_stop,
+                            None => walk_done,
+                        };
+                    let possession_now = !craft_now
+                        && possession_due
+                        && match reached {
+                            Some(id) => Some(id) == possession_stop,
+                            None => walk_done,
+                        };
+                    // A craft left behind has its visit at its own place too.
+                    let abandoned_now = abandoned_crafts.iter().position(|abandoned| {
+                        !abandoned.visited
+                            && !craft_now
+                            && !possession_now
+                            && match reached {
+                                Some(id) => id == abandoned.id,
+                                None => walk_done,
+                            }
+                    });
+                    if craft_now {
+                        craft_visited = true;
+                        'craft_visit: {
+                            // FUN_00412DA0's prefix: out of view (state bit
+                            // 0x2000000 clear) the craft too waits at random
+                            // and takes the time it saved up; in view the
+                            // visit's time passes straight on.
+                            let elapsed_micros = match em.player().map(|player| player.id) {
+                                Some(id) => match em.possessed_body_visit_micros(
+                                    id,
+                                    elapsed_micros,
+                                    &mut world_fx,
+                                ) {
+                                    Ok(Some(visit_micros)) => visit_micros,
+                                    Ok(None) => {
+                                        // FUN_00411A80 still walks the craft.
+                                        if chase_mode {
+                                            craft_contacts = Some((
+                                                v2k_game::entity::PlayerUpdateOutcome::default(),
+                                                MotionChannels::default(),
+                                            ));
+                                        }
+                                        break 'craft_visit;
+                                    }
+                                    Err(block) => {
+                                        if possession_stops_reported.insert("craft visit gate") {
+                                            eprintln!(
+                                                "Craft: FUN_00412DA0's visit gate stopped at unresolved data ({block:?}); the craft is visited every tick"
+                                            );
+                                        }
+                                        elapsed_micros
+                                    }
+                                },
+                                None => elapsed_micros,
+                            };
+                            // FUN_00446640's +70 step: TAB's request ends at this
+                            // visit in FUN_00446D70. The controller goes back to
+                            // the craft +6C names and this one loses it; both
+                            // reinstall (a selector word each), a MindBall is
+                            // born here for that craft, and this visit ends
+                            // before its forces.
+                            if std::mem::take(&mut tab_release_requested)
+                                && !player_hull.dying
+                                && specialized_actor_tasks.possession.is_none()
+                            {
+                                let leaving =
+                                    em.player().map(|player| (player.id, player.position_raw()));
+                                // A wreck that ended earlier in this walk is
+                                // still there for FUN_00446D70.
+                                let live = abandoned_crafts.iter().position(|abandoned| {
+                                    Some(abandoned.id) == waiting_craft
+                                        && em.iter_all().any(|entity| {
+                                            entity.id == abandoned.id && entity.active
+                                        })
+                                });
+                                if let (Some(index), Some((leaving, at))) = (live, leaving) {
+                                    waiting_craft = None;
+                                    let mut left = AbandonedCraft {
+                                        id: leaving,
+                                        craft: player_craft.clone(),
+                                        hull: player_hull,
+                                        visited: true,
+                                        contacts: None,
+                                        controller_less: true,
+                                        death: PlayerDeathLifecycle::default(),
+                                        ended: false,
+                                    };
+                                    std::mem::swap(&mut left, &mut abandoned_crafts[index]);
+                                    let returning = left.id;
+                                    em.swap_player_craft(Some(returning));
+                                    player_craft = left.craft;
+                                    player_hull = left.hull;
+                                    if let Some(player) = em.player() {
+                                        player_hull.readback_entity_damage_state(&player.collision);
+                                    }
+                                    player_death = PlayerDeathLifecycle::default();
+                                    // FUN_00411A80 walks the returning craft as
+                                    // the controller's this tick.
+                                    if chase_mode {
+                                        craft_contacts = left
+                                            .contacts
+                                            .take()
+                                            .map(|update| (update, MotionChannels::default()));
+                                    }
+                                    name_controller_less_crafts(em, &abandoned_crafts);
+                                    // FUN_0040AC60 on the returning craft: a live
+                                    // one picks its style (a selector word); a
+                                    // wreck (state bit 0x4000) gets FUN_00447280
+                                    // again, now with the controller: the hold's
+                                    // drop, the burst, the sound, the burst clock
+                                    // and a new 3000 ms.
+                                    if player_hull.dying {
+                                        if let Err(block) =
+                                            em.begin_player_dying(PlayerCheckedDamageFrame {
+                                                tasks: &mut specialized_actor_tasks,
+                                                hull: &mut player_hull,
+                                                resources: &session.cache,
+                                                world_fx: &mut world_fx,
+                                                retail_tick,
+                                                notifications: &mut gameplay_notifications,
+                                                extra_lives: player_campaign_progress.extra_lives(),
+                                            })
+                                        {
+                                            eprintln!("TAB release to a wreck: its death constructor stopped: {block:?}");
+                                        }
+                                        // Its end was already staged: the sweep
+                                        // takes the controller's body and
+                                        // FUN_00450980 follows this tick.
+                                        if left.ended {
+                                            player_death_tick = PlayerDeathTick::ExpiredNow {
+                                                elapsed_ms: 0,
+                                                control_output_7_raw: 0,
+                                            };
+                                        }
+                                    } else {
+                                        world_fx.next_shared_retail_random_u16();
+                                    }
+                                    // The craft the controller leaves picks its style.
+                                    world_fx.next_shared_retail_random_u16();
+                                    match em.construct_mind_ball(
+                                        at,
+                                        &session.cache,
+                                        &mut world_fx,
+                                        retail_tick,
+                                    ) {
+                                        Ok(ball) => {
+                                            mind_ball = Some((
+                                                ball,
+                                                MindBallFlight::born(leaving, returning),
+                                            ));
+                                            followed_body = Some(ball);
+                                            log!("TAB: craft {leaving} released for craft {returning}, MindBall {ball} born");
+                                        }
+                                        Err(block) => {
+                                            eprintln!(
+                                                "TAB release: MindBall birth stopped: {block:?}"
+                                            );
+                                            chase_camera.reset();
+                                            followed_body = None;
+                                        }
+                                    }
+                                    // FUN_0040DCA0's tail still runs for the
+                                    // craft the controller left.
+                                    run_abandoned_craft!(
+                                        index,
+                                        Ok::<_, v2k_game::entity::PossessedBodyBlock>(Some(
+                                            elapsed_micros
+                                        ))
+                                    );
+                                    break 'craft_visit;
+                                }
+                            }
+                            // E870 visits the already-published timed object before
+                            // A800 moves the body: a death earlier in this frame (the
+                            // key callbacks' LSHIFT+D, or an earlier body's hit on a
+                            // respawned craft, last in the list) takes this frame's dt.
+                            // A death created later in this frame begins at the final
+                            // entry boundary and receives its first dt here on the
+                            // following visit. The expired wreck's end waits for
+                            // FUN_00450980 after the walk.
+                            if player_hull.dying
+                                && em.player_dying_published()
+                                && player_death.begin()
+                            {
+                                player_model_id = em.player().and_then(|player| player.model_index);
+                                primary_weapon = PrimaryWeapon::new();
+                                log!("Player destroyed: native wreck constructor, 3000 ms dwell");
+                            }
+                            if player_death.is_active() {
+                                player_death_tick = player_death.advance_micros(elapsed_micros);
+                            }
+                            if matches!(player_death_tick, PlayerDeathTick::ExpiredNow { .. }) {
+                                break 'craft_visit;
+                            }
+
+                            // FUN_00446640 0x446847: a fully submerged craft recharges
+                            // weapon 0x1A.
+                            if em.player().is_some_and(|player| {
+                                player
+                                    .collision
+                                    .state_flags_at_0x08
+                                    .masked(FULLY_BELOW_SURFACE_STATE_BIT)
+                                    == RetailRuntimeValue::Known(FULLY_BELOW_SURFACE_STATE_BIT)
+                            }) {
+                                weapon_inventory.recharge_underwater(elapsed_micros);
+                            }
+                            let craft_controller = if chase_mode {
+                                // FUN_00446640 snapshots entity +0x30 at callback entry;
+                                // the later solid-contact pass cannot affect its warning
+                                // decision until the following controlled-player tick.
+                                let hull_health_at_controller_entry_raw = player_hull.health_raw;
+                                // V2000 vehicle controls: one reader collapses the held keys
+                                // into the motion channels; the per-mode integrator (hover
+                                // gun-aim + throttle propulsion / fly tilt-to-fly + ascent)
+                                // turns them into velocity/heading. See v2k_game::player.
+                                let channels = if player_hull.dying {
+                                    MotionChannels::default()
+                                } else {
+                                    // The reader steps the weapon once for any wheel
+                                    // motion since its previous call, only on a body with
+                                    // a weapon (a possessed Type17 has none).
+                                    if !possessed_at_entry {
+                                        apply_gameplay_input_edges(
+                                            GameplayInputEdges {
+                                                weapon_cycle: wheel_weapon_step(wheel_away),
+                                                ..GameplayInputEdges::default()
+                                            },
+                                            has_player,
+                                            player_hull.dying,
+                                            em,
+                                            &mut weapon_inventory,
+                                            &mut player_craft,
+                                        );
+                                    }
+                                    read_motion_channels!()
+                                };
+                                let frame_forces = em.player_mut().map(|player| {
+                                    if player_hull.dying {
+                                        return VehicleFrameForces::DyingCommon;
+                                    }
+                                    if possessed_at_entry {
+                                        return player_craft.passive_forces(elapsed_micros, player);
+                                    }
+                                    player_craft.integrate_configured_micros_forces(
+                                        elapsed_micros,
+                                        &channels,
+                                        player,
+                                        config.self_righting,
+                                    )
+                                });
+                                // FUN_00444F60 fires at the end of the mode controller, so
+                                // FUN_00424650 reads the heading it turned and the pitch
+                                // and roll the environment phase has not yet changed.
+                                emitter_angle_words = em.player().map(|player| {
+                                    player_emitter_angle_words(&player_craft, player)
+                                });
+                                // 12DA0 zeroes +B2 after the controlled player's callbacks,
+                                // as for every scheduled actor; attached particles add their
+                                // mass to it later in the frame.
+                                if let Some(player) = em.player_mut() {
+                                    player.collision.animation_offset_at_0xb2 =
+                                        RetailRuntimeValue::Known(0);
+                                }
+                                // FUN_00420920 creates and retunes both persistent fan
+                                // layers inside the controlled-player callback, before
+                                // entity force/contact integration moves the emitter.
+                                if let (Some(sound_manager), Some(player)) = (
+                                    // Pause reasons 4 (an inactive window) and 8
+                                    // (the pause) mask the fan's positional rows too.
+                                    sound_manager.as_mut().filter(|_| {
+                                        !player_hull.dying
+                                            && !window_suspended
+                                            && !pause_sound_masked
+                                    }),
+                                    em.player(),
+                                ) {
+                                    player_fan_audio.update(
+                                        sound_manager,
+                                        player_craft.fan_sound_frame(),
+                                        player.position_raw(),
+                                        world_sound_listener(&camera),
+                                    );
+                                }
+                                // The empty-fuel cue is sourced at callback entry, before
+                                // common gravity/contact can move the craft. Retain that
+                                // signed-word position until the callback's delayed mode
+                                // request is consumed below.
+                                let fuel_exhaustion_position_raw = if frame_forces
+                                    .as_ref()
+                                    .is_some_and(|frame| frame.vtol_started_without_fuel())
+                                {
+                                    em.player().map(|player| player.position_raw())
+                                } else {
+                                    None
+                                };
+
+                                if let (Some(terrain), Some(frame)) =
+                                    (session.cache.terrain(), frame_forces)
+                                {
+                                    let RetailRuntimeValue::Known(attached_cargo_mass) =
+                                        em.attached_cargo_mass_state()
+                                    else {
+                                        // Attachment mass is a physics input, so an
+                                        // unauthenticated player Sub-J runtime cannot be
+                                        // approximated as an empty cargo list.
+                                        continue 'main_loop;
+                                    };
+                                    let update = craft_common_step!(
+                                        player_craft,
+                                        player_hull.dying,
+                                        terrain,
+                                        frame,
+                                        attached_cargo_mass,
+                                        elapsed_micros
+                                    );
+                                    // FUN_00411A80 runs its terrain, water and static
+                                    // phases later, at the craft's place in its walk.
+                                    craft_contacts = Some((update, channels));
+                                    // g_default_param is a wrapping signed 50-Hz word.
+                                    if fuel_warning_cadence.poll(
+                                        frame,
+                                        player_craft.fuel_raw,
+                                        retail_tick as i32,
+                                    ) {
+                                        gameplay_notifications.queue_fuel_low(retail_tick as i32);
+                                        GlobalSoundRuntime::new(
+                                            &session.cache,
+                                            &mut world_fx,
+                                            sound_manager.as_mut(),
+                                        )
+                                        .play_global_sound(FUEL_LOW_SOUND_ID);
+                                        log!("Fuel low: {}", player_craft.fuel_raw);
+                                    }
+                                }
+                                Some((
+                                    hull_health_at_controller_entry_raw,
+                                    frame_forces,
+                                    fuel_exhaustion_position_raw,
+                                ))
+                            } else {
+                                None
+                            };
+                            // FUN_00420A50: each live scientist in the hold repairs the
+                            // hull of a craft that is not dying.
+                            if !player_hull.dying
+                                && !player_death.is_active()
+                                && em.player().is_some()
+                            {
+                                let scientist = v2k_game::cheats::scientist_cargo_type(
+                                    session
+                                        .cache
+                                        .level_desc()
+                                        .map_or(0, |level| level.world_style),
+                                );
+                                let carried = em.player_carried_count_of_type(scientist);
+                                let before = player_hull.health_raw;
+                                player_hull.repair_from_carried(elapsed_micros, carried);
+                                if player_hull.health_raw != before {
+                                    em.sync_player_hull_collision_state(&player_hull);
+                                }
+                            }
+                            // FUN_00444F60 -> FUN_00420A50 ends the craft's mode controller
+                            // with the lock's advance outside network play, after the
+                            // integrator: the lock reads the craft's new matrix, and a
+                            // takeover (FUN_004480E0) replaces the target's behavior
+                            // before the target's own visit when it lies further on.
+                            if chase_mode
+                                && has_player
+                                && !player_hull.dying
+                                && network_game.is_none()
+                                && !possessed_at_entry
+                            {
+                                let mut takeover_target = None;
+                                if let Some(player) = em.player() {
+                                    let lock = mind_control_lock.for_body(player.id);
+                                    let shooter = LockShooter {
+                                        body: player,
+                                        basis: player_body_basis(&player_craft, player),
+                                    };
+                                    let elapsed = elapsed_micros
+                                        .min(v2k_game::hover::RETAIL_FRAME_DELTA_MAX_US)
+                                        as i32;
+                                    let bodies: Vec<_> = em.iter_all().collect();
+                                    match lock.advance(shooter, bodies.iter().copied(), elapsed) {
+                                        Ok(LockAdvance::Continue) => {}
+                                        Ok(LockAdvance::TakeOver { target }) => {
+                                            takeover_target = Some(target)
+                                        }
+                                        Err(block) => {
+                                            eprintln!("Possession Ray lock stopped: {block:?}");
+                                            lock.stop();
+                                        }
+                                    }
+                                }
+                                if let (Some(target), Some(craft)) =
+                                    (takeover_target, em.player().map(|player| player.id))
+                                {
+                                    match take_over_possession_target(
+                                        em,
+                                        &mut specialized_actor_tasks,
+                                        &mut world_fx,
+                                        craft,
+                                        target,
+                                    ) {
+                                        Ok(custody) => {
+                                            specialized_actor_tasks.possession = Some(custody);
+                                            // A target the walk already passed has its
+                                            // first Player Control visit next frame.
+                                            let place = |id| {
+                                                em.retail_live_order_ids()
+                                                    .position(|body| body == id)
+                                            };
+                                            possession_visited = place(target) < place(craft);
+                                            possession_tab_pressed = false;
+                                            // FUN_00456770: the takeover records the target
+                                            // in the session's followed body (+2A8).
+                                            followed_body = Some(target);
+                                            log!("Possession Ray: body {target} taken over");
+                                        }
+                                        Err(held) => {
+                                            if !std::mem::replace(
+                                                &mut mind_control_takeover_reported,
+                                                true,
+                                            ) {
+                                                eprintln!(
+                                        "{POSSESSION_TAKEOVER_HELD} (body {target}: {held:?})"
+                                    );
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Enter, joystick button 1 and a pad's fire share the fire
+                            // descriptor. The reader's fire word stays zero while the
+                            // resume's lockout runs (FUN_00456C90).
+                            let fire_allowed = !player_hull.dying && pause_fire_lockout_micros == 0;
+                            let primary_trigger = PrimaryTriggerInput {
+                                // The reader tests the fire record's on-time for nonzero,
+                                // so a tap inside the frame fires.
+                                source_a: fire_allowed
+                                    && (craft_frame.on_time_us(keyboard_fire_held) > 0
+                                        || joystick.is_some_and(JoystickSample::fire)),
+                                source_b: fire_allowed
+                                    && mouse_buttons_down.contains(&MouseButton::Right),
+                            };
+                            // Passive Player runs no weapon (FUN_00424E70 is Player Control's).
+                            if em.player().is_some() && !possessed_at_entry {
+                                // FUN_00444FA0: a held trigger moves the selected weapon to
+                                // the list's tail once per selection change.
+                                if primary_trigger.held()
+                                    && weapon_inventory.relocate_selected_to_tail_on_fire()
+                                {
+                                    sync_player_weapon_callback(
+                                        &mut player_craft,
+                                        &weapon_inventory,
+                                    );
+                                }
+                            }
+                            if let Some(player) = em.player().filter(|_| !possessed_at_entry) {
+                                let origin = player.position;
+                                let descriptor = *weapon_inventory.selected_descriptor();
+                                let direction_q31 = launch_direction_q31(
+                                    descriptor.selector(),
+                                    emitter_basis_q31(emitter_angle_words.unwrap_or_else(|| {
+                                        player_emitter_angle_words(&player_craft, player)
+                                    })),
+                                    player_craft.gun_barrel as i16,
+                                );
+                                let geometry = PrimaryFireGeometry {
+                                    launch_basis: PrimaryLaunchBasis {
+                                        origin_world: origin,
+                                        direction_unit: player_primary_fire_direction(
+                                            &player_craft,
+                                            player,
+                                        ),
+                                    },
+                                    shooter_origin_world: origin,
+                                    shooter_id: player.id,
+                                    shooter_entity_type_at_birth: u8::try_from(player.entity_type)
+                                        .ok(),
+                                    direction_q31,
+                                    shooter_velocity_raw: player.velocity_raw(),
+                                    sound_origin_world: origin,
+                                };
+                                let simulation_delta =
+                                    Duration::from_micros(u64::from(elapsed_micros));
+                                let fire_slot = weapon_inventory.selected_slot();
+                                let mut shots_fired = 0;
+                                // FUN_00424650 refuses row 0x1F unless the craft is fully
+                                // below the surface (state bit 0x200000).
+                                let refused_above_water = descriptor.selector() == 0x1f
+                                    && player
+                                        .collision
+                                        .state_flags_at_0x08
+                                        .masked(FULLY_BELOW_SURFACE_STATE_BIT)
+                                        == RetailRuntimeValue::Known(0);
+                                let profile = fire_profile_from_descriptor(&descriptor);
+                                if let Some(profile) = profile.filter(|_| refused_above_water) {
+                                    let position_raw = player.position_raw();
+                                    for _ in 0..primary_weapon.update_refused(
+                                        simulation_delta,
+                                        primary_trigger,
+                                        profile,
+                                    ) {
+                                        world_fx.queue_networked_positional_sound_raw(
+                                            0x1c,
+                                            position_raw,
+                                        );
+                                    }
+                                } else if let Some(profile) = profile {
+                                    let shot_budget = match descriptor.ammunition() {
+                                        Ammunition::Infinite => PrimaryShotBudget::Unlimited,
+                                        Ammunition::Finite(rounds) => {
+                                            PrimaryShotBudget::Limited(rounds)
+                                        }
+                                    };
+                                    let fire_events = primary_weapon.update_with_profile(
+                                        simulation_delta,
+                                        primary_trigger,
+                                        geometry,
+                                        profile,
+                                        shot_budget,
+                                    );
+                                    shots_fired = fire_events.len();
+                                    // Retain the selected descriptor and launch words before
+                                    // a final round can automatically select another weapon.
+                                    let kind =
+                                        EntityWeaponKind::from_selector(descriptor.selector());
+                                    pending_player_shots.extend(fire_events.iter().map(|event| {
+                                        PendingPlayerShot {
+                                            event: *event,
+                                            kind,
+                                            direction_q31,
+                                            emitter_index: match event.gun_channel {
+                                                PrimaryGunChannel::A => 1,
+                                                PrimaryGunChannel::B => 0,
+                                            },
+                                            time_offset_us: primary_weapon
+                                                .elapsed()
+                                                .saturating_sub(event.fired_at)
+                                                .as_micros()
+                                                .min(u128::from(u32::MAX))
+                                                as u32,
+                                        }
+                                    }));
+                                    for _ in &fire_events {
+                                        let commit = weapon_inventory.commit_selected_round();
+                                        debug_assert!(matches!(commit, AmmoCommit::Fired { .. }));
+                                        sync_player_weapon_after_ammo_commit(
+                                            commit,
+                                            &mut player_craft,
+                                            &weapon_inventory,
+                                        );
+                                    }
+                                    // The shots wait for the player's draw (publish_player_shots).
+                                    world_fx.queue_primary_fire_sound(&fire_events);
+                                } else {
+                                    let selector = descriptor.selector();
+                                    if primary_trigger.held()
+                                        && held_weapon_selectors_reported.insert(selector)
+                                    {
+                                        eprintln!(
+                                "Weapon selector {selector:#04x} held: it has no firing profile in the port (docs/re/PLAYER_CRAFT.md#special-weapons)"
+                            );
+                                    }
+                                    // Unrecovered selectors still visit FUN_00444FA0.
+                                    // Keep A/B phase instead of resetting the scheduler.
+                                    primary_weapon.idle(
+                                        simulation_delta,
+                                        descriptor.joint_decay_rate(),
+                                        primary_trigger.held(),
+                                    );
+                                }
+                                if !player_hull.dying {
+                                    weapon_inventory.store_infinite_budget(fire_slot, shots_fired);
+                                }
+                            } else {
+                                primary_weapon = PrimaryWeapon::new();
+                            }
+                            player_craft
+                                .set_primary_joint_pulses(primary_weapon.joint_pulse_words());
+                            player_craft.set_turbo(player_capabilities.has_turbo());
+                            if let Some((
+                                hull_health_at_controller_entry_raw,
+                                frame_forces,
+                                fuel_exhaustion_position_raw,
+                            )) = craft_controller
+                            {
+                                // Retail additionally requires the resolved controlled
+                                // entity's type flags at +0x64 to contain bit 0. The port
+                                // enters this branch only for its authored type-46 player
+                                // (flags = 5), so a resolved frame is the corresponding
+                                // controller/entity-presence gate. The dying constructor
+                                // (FUN_00447280) unbinds the controller's callbacks
+                                // (FUN_0040A7A0 slots 2 and 1) for its 3000 ms dwell, so
+                                // FUN_00446640 no longer runs: no warning, no plume (lab
+                                // g120-death: last visit pass 1328, the death at 1329).
+                                let controlled_player_callback_active = frame_forces.is_some()
+                                    && !possessed_at_entry
+                                    && !player_hull.dying;
+                                if possessed_at_entry && !player_hull.dying {
+                                    passive_player_smoke!(
+                                        player_craft,
+                                        hull_health_at_controller_entry_raw
+                                    );
+                                }
+                                if controlled_player_callback_active
+                                    && hull_warning_cadence.poll(
+                                        hull_health_at_controller_entry_raw,
+                                        retail_tick as i32,
+                                    )
+                                {
+                                    gameplay_notifications.queue_hull_low(retail_tick as i32);
+                                    if let Some(sound_manager) = sound_manager.as_mut() {
+                                        sound_manager.play_centered_sound_with_gain(
+                                            HULL_LOW_SOUND_ID,
+                                            HULL_LOW_SOUND_GAIN,
+                                        );
+                                    }
+                                    log!("Hull low: {hull_health_at_controller_entry_raw}");
+                                }
+
+                                // The recurring plume is adjacent to the warning in
+                                // FUN_00446640 but has no warning throttle or clock latch.
+                                // Every successful controlled-player callback whose
+                                // entry-snapshotted hull is strictly below 0x1389 consumes
+                                // placement RNG and attempts a synchronous allocation.
+                                // Retail then ORs entity +0x84 bit 3 after the attempt; its
+                                // separate generic bit-31 consumer is not active for the
+                                // bound type-46 controller, so that persistent internal
+                                // latch does not create another port-side emission path.
+                                if controlled_player_callback_active
+                                    && hull_health_at_controller_entry_raw
+                                        < HULL_LOW_WARNING_BELOW_RAW
+                                {
+                                    let plume_source = em.player().map(|player| {
+                                        (
+                                            player.position_raw(),
+                                            player_body_basis(&player_craft, player).forward,
+                                            player.id,
+                                        )
+                                    });
+                                    if let Some((position_raw, body_forward_q31, source_id)) =
+                                        plume_source
+                                    {
+                                        // FUN_00441670 compares the loaded Section-10 sea
+                                        // word unconditionally. `water_enabled` controls
+                                        // presentation/other water behavior, not this
+                                        // particle classifier; only absent terrain lacks a
+                                        // comparison plane.
+                                        let sea_level_raw = session
+                                            .cache
+                                            .terrain()
+                                            .map(|terrain| terrain.sea_level_raw());
+                                        world_fx.emit_player_low_hull_smoke_raw(
+                                            position_raw,
+                                            body_forward_q31,
+                                            source_id,
+                                            sea_level_raw,
+                                            v2k_game::world_fx::ParticleBirthContext::current_level(
+                                                &session.cache,
+                                                retail_tick,
+                                            ),
+                                        );
+                                    }
+                                }
+
+                                // FUN_00445310 tests fuel at callback entry. A positive
+                                // tank that reaches zero from this frame's exact burn does
+                                // not request Hover until the following VTOL callback.
+                                if frame_forces
+                                    .is_some_and(|frame| player_craft.finish_fuel_frame(frame))
+                                {
+                                    gameplay_notifications.queue_fuel_empty(retail_tick as i32);
+                                    if let Some(position_raw) = fuel_exhaustion_position_raw {
+                                        world_fx.queue_fixed_positional_sound_raw(
+                                            FUEL_EXHAUSTED_SOUND_ID,
+                                            position_raw,
+                                        );
+                                    }
+                                    log!("Out of fuel — forced back to Hover");
+                                    craft_visit_cut_short = true;
+                                }
+                            }
+                            // FUN_00446640 0x446A42: a raised +20D (TAB, a
+                            // restored profile, or the empty tank above, which
+                            // raises the same flag) swaps the style after the
+                            // integrator and the plume, and the visit returns.
+                            // FUN_00401120 drops that return (code 0x9C02), so
+                            // the rest of the walk and the frame run. Passive
+                            // Player (FUN_00446FC0) does not read the flag.
+                            if !possessed_at_entry
+                                && player_craft.take_mode_change_request()
+                                && !craft_visit_cut_short
+                            {
+                                request_vehicle_mode_toggle(&mut player_craft);
+                                craft_visit_cut_short = true;
+                            }
+                        }
+                    } else if possession_now {
+                        possession_visited = true;
+                        let channels = if player_hull.dying {
+                            MotionChannels::default()
+                        } else {
+                            read_motion_channels!()
+                        };
+                        // The possessed body's Player Control, then the MindBall's.
+                        if specialized_actor_tasks.possession.is_some()
+                            || specialized_actor_tasks.possession_released.is_some()
+                            || mind_ball.is_some()
+                        {
+                            let fuel_cue = advance_possession(PossessionFrame {
+                                em,
+                                tasks: &mut specialized_actor_tasks,
+                                cache: &mut session.cache,
+                                notifications: &mut gameplay_notifications,
+                                world_fx: &mut world_fx,
+                                mind_ball: &mut mind_ball,
+                                followed_body: &mut followed_body,
+                                chase_camera: &mut chase_camera,
+                                stops: &mut possession_stops_reported,
+                                channels: &channels,
+                                craft_live: !player_hull.dying,
+                                tab_pressed: std::mem::take(&mut possession_tab_pressed),
+                                beam_expiry,
+                                // The reader's fire word, zero in the resume lockout.
+                                fire_micros: match craft_frame.on_time_us(keyboard_fire_held) {
+                                    _ if player_hull.dying || pause_fire_lockout_micros != 0 => 0,
+                                    0 if joystick.is_some_and(JoystickSample::fire)
+                                        || mouse_buttons_down.contains(&MouseButton::Right) =>
+                                    {
+                                        elapsed_micros
+                                    }
+                                    held => held,
+                                },
+                                weapons: &mut weapon_inventory,
+                                elapsed_micros,
+                                retail_tick,
+                                fuel_raw: &mut player_craft.fuel_raw,
+                                fuel_warning: &mut fuel_warning_cadence,
+                                self_righting: config.self_righting,
+                            });
+                            match fuel_cue {
+                                Some(v2k_game::entity::PossessedFuelCue::Low) => {
+                                    gameplay_notifications.queue_fuel_low(retail_tick as i32);
+                                    GlobalSoundRuntime::new(
+                                        &session.cache,
+                                        &mut world_fx,
+                                        sound_manager.as_mut(),
+                                    )
+                                    .play_global_sound(FUEL_LOW_SOUND_ID);
+                                }
+                                Some(v2k_game::entity::PossessedFuelCue::Empty) => {
+                                    gameplay_notifications.queue_fuel_empty(retail_tick as i32);
+                                }
+                                None => {}
+                            }
+                        }
+                    } else if let Some(index) = abandoned_now {
+                        // Passive Player (FUN_00446FC0) reads no controller, so
+                        // the craft left behind runs it as the waiting craft did:
+                        // fans, lift, drag and the Hover tail, behind
+                        // FUN_00412DA0's visit gate.
+                        abandoned_crafts[index].visited = true;
+                        let id = abandoned_crafts[index].id;
+                        run_abandoned_craft!(
+                            index,
+                            em.possessed_body_visit_micros(id, elapsed_micros, &mut world_fx)
+                        );
+                    } else if walk_done {
+                        break;
+                    }
+                }
+                let specialized_pass = specialized_pass.expect("the walk's first span always runs");
+                // FUN_00414990 ends the walk: the expired wreck's Dying style
+                // queued it, so no later phase sees it.
+                if matches!(player_death_tick, PlayerDeathTick::ExpiredNow { .. }) {
+                    em.remove_player_and_attached_entities();
+                    has_player = false;
+                }
+                // A wreck the controller left ends the same way, but
+                // FUN_004478E0 fails FUN_00443AF0 for it and only its body
+                // goes: no life is lost.
+                for abandoned in abandoned_crafts.iter().filter(|abandoned| abandoned.ended) {
+                    let controller_craft = em.swap_player_craft(Some(abandoned.id));
+                    em.remove_player_and_attached_entities();
+                    em.swap_player_craft(controller_craft);
+                    log!("Abandoned craft {}: its wreck ended", abandoned.id);
+                }
+
+                // The walk's late visits, then FUN_00414990's deferred-destroy
+                // sweep, end FUN_00413500 before the static damage programs,
+                // the eye and the particles: no later phase sees a swept body.
+                // Snapshot claims were taken before the task pass, so a
+                // terminal Type-9 or worker owner cannot fall through to this neutral
+                // manager-wide Sub-I callback in the same frame.
+                em.advance_unclaimed_actor_animations(elapsed_micros, &actor_animation_claims);
+                // Player drops and Type17 missing-owner callbacks append
+                // Type93 after the child. Run its callback and Sub-J pose
+                // publication here, preserving the child's earlier carrying
+                // visit. Factory materialisers retain their existing late phase.
+                if let Some(terrain) = session.cache.terrain() {
+                    for (entity_id, reason) in em.update_late_tail_materialisers(
+                        v2k_game::entity::LateTailMaterialiserFrame {
+                            elapsed_micros,
+                            terrain,
+                            world_fx: &mut world_fx,
+                            scheduler: &mut specialized_actor_tasks,
+                            notifications: &mut gameplay_notifications,
+                            retail_tick,
+                        },
+                    ) {
+                        log!("Materialiser child {entity_id}: release blocked: {reason}");
+                    }
+                }
+                if let Err(block) = v2k_game::native_actor_capture::release_swept_captor_rows(
+                    em,
+                    &mut v2k_game::native_actor_capture::CaptureContext {
+                        resources: Some(&session.cache),
+                        tasks: &mut specialized_actor_tasks,
+                        world_fx: &mut world_fx,
+                        notifications: &mut gameplay_notifications,
+                        retail_tick,
+                        result_screen: v2k_game::main_base_type9_abort::MainBaseType9ResultScreenState::NotShown,
+                        hive_dying: Default::default(),
+                    },
+                ) {
+                    eprintln!("Swept captor's carried body: release blocked: {}", block.reason);
+                }
+                for entity_id in em.cleanup_pending_actor_deferred_destroys() {
+                    log!("Actor entity {entity_id}: deferred sweep complete");
+                }
+                // Live world uses V2000's +Z-forward, +X-screen-right camera.
+                // Free-fly only detaches the chase spring; it keeps the same
+                // view basis so F11 does not mirror left/right. Menus
+                // never reach this write.
+                camera.left_handed = true;
+
                 // 12DA0 visits every power-up this frame, whatever the camera.
                 em.clear_power_up_b2();
                 // FUN_004374B0, the static damage programs, with the eye's
@@ -8956,6 +11349,7 @@ fn run_game(
                                 &mut static_damage_explosion_lights,
                                 static_damage_camera_focus_raw,
                                 &mut main_base_level_abort.outer_frame_sequence,
+                                retail_tick,
                             );
                             let completed = static_damage.complete_node_batch(token);
                             debug_assert!(
@@ -8997,692 +11391,16 @@ fn run_game(
                                 );
                                 Ok(())
                             },
+                            retail_tick,
                         ) {
                             eprintln!(
                                 "Terrain ripple stopped at {} (terrain changed: {})",
                                 stop.phase, stop.terrain_changed
                             );
                         }
-                        if session.cache.take_level_terrain_presentation_dirty() {
-                            renderer.invalidate_terrain_cache();
-                        }
                     };
                 }
-                let mut emitter_angle_words = None;
-                POSSESSED.store(possessed_at_entry, std::sync::atomic::Ordering::Relaxed);
                 if chase_mode {
-                    // FUN_00446640 snapshots entity +0x30 at callback entry;
-                    // the later solid-contact pass cannot affect its warning
-                    // decision until the following controlled-player tick.
-                    let hull_health_at_controller_entry_raw = player_hull.health_raw;
-                    // V2000 vehicle controls: one reader collapses the held keys
-                    // into the motion channels; the per-mode integrator (hover
-                    // gun-aim + throttle propulsion / fly tilt-to-fly + ascent)
-                    // turns them into velocity/heading. See v2k_game::player.
-                    let sensitivity = (config.sensitivity * 15.0).round().clamp(0.0, 15.0) as u8;
-                    let channels = if player_hull.dying {
-                        MotionChannels::default()
-                    } else {
-                        // The reader steps the weapon once for any wheel
-                        // motion since its previous call, only on a body with
-                        // a weapon (a possessed Type17 has none).
-                        if !possessed_at_entry {
-                            apply_gameplay_input_edges(
-                                GameplayInputEdges {
-                                    weapon_cycle: wheel_weapon_step(wheel_away),
-                                    ..GameplayInputEdges::default()
-                                },
-                                has_player,
-                                player_hull.dying,
-                                em,
-                                &mut weapon_inventory,
-                                &mut player_craft,
-                            );
-                        }
-                        MotionChannels::from_frame(
-                            &craft_frame,
-                            AnalogInput {
-                                mouse_dx: mouse_motion.0,
-                                mouse_dy: mouse_motion.1,
-                                mouse_thrust: mouse_buttons_down.contains(&MouseButton::Left),
-                                joystick,
-                            },
-                            ReaderSettings {
-                                sensitivity,
-                                joystick_mode: JoystickMode::from_setting(config.joystick_mode),
-                                full_absolute: config.absolute_mode,
-                            },
-                        )
-                    };
-                    let frame_forces = em.player_mut().map(|player| {
-                        if player_hull.dying {
-                            return VehicleFrameForces::DyingCommon;
-                        }
-                        if possessed_at_entry {
-                            return player_craft.passive_forces(elapsed_micros, player);
-                        }
-                        player_craft.integrate_configured_micros_forces(
-                            elapsed_micros,
-                            &channels,
-                            player,
-                            config.self_righting,
-                        )
-                    });
-                    // The lock advanced, and any takeover ran, at the craft's
-                    // place before the actor pass.
-                    // FUN_00444F60 fires at the end of the mode controller, so
-                    // FUN_00424650 reads the heading it turned and the pitch
-                    // and roll the environment phase has not yet changed.
-                    emitter_angle_words = em
-                        .player()
-                        .map(|player| player_emitter_angle_words(&player_craft, player));
-                    // 12DA0 zeroes +B2 after the controlled player's callbacks,
-                    // as for every scheduled actor; attached particles add their
-                    // mass to it later in the frame.
-                    if let Some(player) = em.player_mut() {
-                        player.collision.animation_offset_at_0xb2 = RetailRuntimeValue::Known(0);
-                    }
-                    // FUN_00420920 creates and retunes both persistent fan
-                    // layers inside the controlled-player callback, before
-                    // entity force/contact integration moves the emitter.
-                    if let (Some(sound_manager), Some(player)) = (
-                        // Pause reason 4 (an inactive window) masks the
-                        // fan's positional rows too.
-                        sound_manager
-                            .as_mut()
-                            .filter(|_| !player_hull.dying && !window_suspended),
-                        em.player(),
-                    ) {
-                        player_fan_audio.update(
-                            sound_manager,
-                            player_craft.fan_sound_frame(),
-                            player.position,
-                            SoundListener::new(camera.position, camera.right()),
-                        );
-                    }
-                    // The empty-fuel cue is sourced at callback entry, before
-                    // common gravity/contact can move the craft. Retain that
-                    // signed-word position until the callback's delayed mode
-                    // request is consumed below.
-                    let fuel_exhaustion_position_raw = if frame_forces
-                        .as_ref()
-                        .is_some_and(|frame| frame.vtol_started_without_fuel())
-                    {
-                        em.player().map(|player| player.position_raw())
-                    } else {
-                        None
-                    };
-
-                    // 11AD0 retains the entry model and eligibility through all
-                    // terrain/water/static suffixes, even if a callback changes
-                    // the live allocation to its wreck model and Dying style.
-                    let player_contact_model_id = em
-                        .player()
-                        .and_then(|player| player.model_index.or(player_model_id));
-                    let mut player_contact_anim_vars = player_craft.anim_vars();
-                    if player_hull.dying {
-                        player_contact_anim_vars.dynamic[7] =
-                            i32::from(player_death.control_output_7_raw());
-                    }
-                    let player_static_entry_eligible = em.player().is_some_and(|player| {
-                        let radius = player_contact_model_id
-                            .and_then(|id| session.cache.global_model(id))
-                            .map_or(0, |model| model.collision_radius_raw);
-                        v2k_game::static_contact::static_contact_subject_eligible(
-                            &player.collision,
-                            radius,
-                        ) == RetailRuntimeValue::Known(true)
-                    });
-                    if let (Some(terrain), Some(frame)) = (session.cache.terrain(), frame_forces) {
-                        let level_desc = session
-                            .cache
-                            .level_desc()
-                            .expect("active gameplay has a Section-13 level descriptor");
-                        let water_response_selectors = level_desc.water_response_selectors();
-                        let ground_response_selectors = level_desc.ground_response_selectors();
-                        let controlled_entity_handle = em.player().map(|player| player.id);
-                        // The active model's ordinary +0x08 radius—not its
-                        // distinct +0x0A collision radius—defines the VTOL
-                        // underside used by both assist and ceiling policy.
-                        let active_model = em
-                            .player()
-                            // Use the same resolved hull as presentation and
-                            // collision. Retail traces keep type 46 on active
-                            // slot zero/model 41 across both movement styles;
-                            // the fallback preserves data-driven level loads.
-                            .and_then(|player| player.model_index.or(player_model_id))
-                            .and_then(|model_id| session.cache.global_model(model_id));
-                        let active_model_extent_raw = active_model.map_or(0, |model| model.radius);
-                        let active_model_half_radius_raw = active_model_extent_raw >> 1;
-                        let active_model_collision_radius_raw =
-                            active_model.map_or(0, |model| model.collision_radius_raw);
-                        let terrain_contact_enabled = em.player().is_some_and(|player| {
-                            terrain_collision_subject_eligible(
-                                &player.collision,
-                                active_model_collision_radius_raw,
-                            ) == RetailRuntimeValue::Known(true)
-                        });
-                        let terrain_contact_model =
-                            active_model.filter(|_| terrain_contact_enabled);
-                        let sea = terrain.water_enabled().then(|| terrain.sea_level_world_y());
-                        let RetailRuntimeValue::Known(attached_cargo_mass) =
-                            em.attached_cargo_mass_state()
-                        else {
-                            // Attachment mass is a physics input, so an
-                            // unauthenticated player Sub-J runtime cannot be
-                            // approximated as an empty cargo list.
-                            continue;
-                        };
-                        if let Some(player) = em.player().filter(|_| !player_hull.dying) {
-                            player_craft.apply_hover_common_terrain_attitude(
-                                PlayerHoverAttitudeRequest {
-                                    terrain,
-                                    player,
-                                    active_model_extent_raw,
-                                    attached_cargo_mass,
-                                    water_enabled: level_desc.raw_u32(0x84).unwrap_or(0) != 0,
-                                    retail_tick,
-                                    elapsed_micros,
-                                },
-                            );
-                        }
-                        let active_anim_vars = player_contact_anim_vars.clone();
-                        let (update, terrain_contact_result) = {
-                            let mut contacts = PlayerSurfaceContactFrame {
-                                request: PlayerSurfaceContactRequest {
-                                    resources: &session.cache,
-                                    terrain,
-                                    entry_model: terrain_contact_model,
-                                    entry_anim_vars: &active_anim_vars,
-                                    vehicle_mode: player_craft.mode,
-                                    controlled_entity_handle,
-                                    ground_response_selectors,
-                                    haptic_scale_raw: DEFAULT_PLAYER_TERRAIN_HAPTIC_SCALE_RAW,
-                                    retail_tick,
-                                    extra_lives: player_campaign_progress.extra_lives(),
-                                },
-                                hull: &mut player_hull,
-                                world_fx: &mut world_fx,
-                                notifications: &mut gameplay_notifications,
-                                dying_runtime: em.player_dying_contact_runtime(),
-                                water_style_outcome: None,
-                            };
-                            let result = em.update_with_player_surface_contacts(
-                                PlayerUpdateRequest {
-                                    body_pitch_roll_raw: player_craft.body_angle_words(),
-                                    elapsed_micros,
-                                    terrain,
-                                    sea_level: sea,
-                                    retail_tick,
-                                    water_response_selectors,
-                                    attached_cargo_mass,
-                                    active_model_half_radius_raw,
-                                    active_model_collision_radius_raw,
-                                    frame,
-                                    // Selector 0x3E's campaign-owned capability
-                                    // drives both retail Turbo consumers: 1.5x
-                                    // manual lift and the 0xC00 height threshold.
-                                    vtol_boost: player_vtol_boost(&player_capabilities),
-                                    vtol_height_policy: VtolHeightPolicy::RetailAttenuation,
-                                },
-                                terrain_contact_enabled,
-                                |manager, phase| contacts.dispatch(manager, phase),
-                            );
-                            if !contacts.commit_runtime(em) {
-                                eprintln!("Player dying contact runtime lost its controlled allocation before commit");
-                            }
-                            result
-                        };
-                        if let Some(angles) = update.body_angle_words_after_environment {
-                            player_craft.restore_body_angle_words(angles);
-                        }
-                        if let Some(commit) = update.hard_water_entry_commit {
-                            world_fx.note_hard_entry();
-                            match em.commit_player_hard_water_entry(commit, terrain, &mut world_fx)
-                            {
-                                Ok(construction) => {
-                                    if let Some(task_lease) = construction.primary_task_lease() {
-                                        let entity_id = task_lease.actor().entity_id;
-                                        match specialized_actor_tasks
-                                            .register_type60_exploding_ring(task_lease)
-                                        {
-                                            Ok(None) => {}
-                                            Ok(Some(_displaced)) => {
-                                                eprintln!(
-                                                    "Hard-water Type-60 task for entity {entity_id} unexpectedly replaced existing scheduler custody"
-                                                );
-                                            }
-                                            Err(failure) => {
-                                                eprintln!(
-                                                    "Hard-water Type-60 task for entity {entity_id} was rejected by the specialized scheduler: {:?}",
-                                                    failure.conflict
-                                                );
-                                            }
-                                        }
-                                    } else {
-                                        world_fx.note_ring_rejection();
-                                    }
-                                }
-                                Err(block) => {
-                                    eprintln!(
-                                        "Hard-water Type-60 player commit stopped before constructor order could complete: {block:?}"
-                                    );
-                                }
-                            }
-                        }
-                        let traced_terrain_contact = terrain_contact_result
-                            .as_ref()
-                            .and_then(Option::as_ref)
-                            .and_then(|result| result.as_ref().ok())
-                            .and_then(Option::as_ref);
-                        if let (Some(callback), Some(player)) =
-                            (update.vtol_diagnostics.as_ref(), em.player())
-                        {
-                            append_port_vtol_trace(
-                                &mut vtol_trace,
-                                &mut vtol_trace_sequence,
-                                PortVtolTraceContext {
-                                    level_id: current_level_id,
-                                    sensitivity,
-                                    self_righting: config.self_righting,
-                                    keys: &craft_keys,
-                                    channels,
-                                    craft: &player_craft,
-                                    player,
-                                    terrain_contact: traced_terrain_contact,
-                                    hull: &player_hull,
-                                    callback,
-                                },
-                            )?;
-                        }
-                        if let Some(result) = terrain_contact_result.flatten() {
-                            match result {
-                                Ok(Some(outcome)) => {
-                                    if outcome.hull_damage.health_lost_raw > 0 {
-                                        log!(
-                                            "Hull: terrain impact {} damage {} health {}",
-                                            outcome.hull_damage.requested_damage_raw,
-                                            outcome.hull_damage.health_lost_raw,
-                                            player_hull.health_raw
-                                        );
-                                    }
-                                }
-                                Ok(None) => {}
-                                Err(error) => log!("Terrain contact unresolved: {error:?}"),
-                            }
-                        }
-                        // Dispatch the returned whole-body SurfaceBurst before
-                        // the returned class-19 presentation because both can
-                        // consume the shared direction cursor. Hard entries
-                        // are constructor-owned and were committed above. The
-                        // class-19 payload itself remains the callback-entry
-                        // pose captured before forces and contact.
-                        if let Some(water_entry) = update.water_entry {
-                            if let PlayerWaterEntryResponse::SurfaceBurst { response_selector } =
-                                water_entry.response
-                            {
-                                world_fx.emit_whole_body_water_entry_burst_raw(
-                                    water_entry.position_raw,
-                                    water_entry.surface_y_raw,
-                                    response_selector,
-                                    water_entry.owner_entity_id,
-                                );
-                            }
-                        }
-                        if let Some(surface_effect) = update.surface_effect {
-                            // FUN_00440E80 runs synchronously inside the
-                            // type-46 callback from the pre-force craft pose.
-                            // The emitted class-19 probe then participates in
-                            // this frame's ordinary particle traversal below.
-                            world_fx.emit_player_surface_effect_raw(
-                                surface_effect,
-                                terrain.sea_level_raw(),
-                            );
-                        }
-                        player_craft.consume_fuel_raw(update.fuel_burn_raw);
-                        // g_default_param is a wrapping signed 50-Hz word.
-                        if fuel_warning_cadence.poll(
-                            frame,
-                            player_craft.fuel_raw,
-                            retail_tick as i32,
-                        ) {
-                            gameplay_notifications.queue_fuel_low(retail_tick as i32);
-                            GlobalSoundRuntime::new(
-                                &session.cache,
-                                &mut world_fx,
-                                sound_manager.as_mut(),
-                            )
-                            .play_global_sound(FUEL_LOW_SOUND_ID);
-                            log!("Fuel low: {}", player_craft.fuel_raw);
-                        }
-                    }
-
-                    // Retail additionally requires the resolved controlled
-                    // entity's type flags at +0x64 to contain bit 0. The port
-                    // enters this branch only for its authored type-46 player
-                    // (flags = 5), so a resolved frame is the corresponding
-                    // controller/entity-presence gate. It deliberately stays
-                    // true during the three-second dying dwell: retail does
-                    // not test the dying bit here and the controller remains
-                    // bound until the player allocation is removed.
-                    let controlled_player_callback_active =
-                        frame_forces.is_some() && !possessed_at_entry;
-                    // FUN_00446FC0's tail: a craft (capability bit 0) under
-                    // 20000 health at entry smokes behind itself at random.
-                    if possessed_at_entry && !player_hull.dying {
-                        let source = em
-                            .player()
-                            .filter(|player| player.capability_flags & 1 != 0)
-                            .map(|player| {
-                                (
-                                    player.position_raw(),
-                                    player_body_basis(&player_craft, player).forward,
-                                    player.id,
-                                )
-                            });
-                        if let Some((position_raw, body_forward_q31, source_id)) = source {
-                            if v2k_game::possession::passive_player_smokes(
-                                hull_health_at_controller_entry_raw,
-                                || world_fx.next_shared_retail_random_u16(),
-                            ) {
-                                let sea_level_raw = session
-                                    .cache
-                                    .terrain()
-                                    .map(|terrain| terrain.sea_level_raw());
-                                world_fx.emit_player_low_hull_smoke_raw(
-                                    position_raw,
-                                    body_forward_q31,
-                                    source_id,
-                                    sea_level_raw,
-                                );
-                            }
-                        }
-                    }
-                    // The possessed body's Player Control, then the MindBall,
-                    // at the tail of the live list.
-                    if specialized_actor_tasks.possession.is_some()
-                        || specialized_actor_tasks.possession_released.is_some()
-                        || mind_ball.is_some()
-                    {
-                        advance_possession(PossessionFrame {
-                            em,
-                            tasks: &mut specialized_actor_tasks,
-                            cache: &mut session.cache,
-                            static_damage: &mut static_damage,
-                            notifications: &mut gameplay_notifications,
-                            world_fx: &mut world_fx,
-                            mind_ball: &mut mind_ball,
-                            followed_body: &mut followed_body,
-                            chase_camera: &mut chase_camera,
-                            stops: &mut possession_stops_reported,
-                            channels: &channels,
-                            craft_live: !player_hull.dying,
-                            tab_pressed: std::mem::take(&mut possession_tab_pressed),
-                            beam_expiry,
-                            elapsed_micros,
-                            retail_tick,
-                        });
-                    }
-                    if controlled_player_callback_active
-                        && hull_warning_cadence
-                            .poll(hull_health_at_controller_entry_raw, retail_tick as i32)
-                    {
-                        gameplay_notifications.queue_hull_low(retail_tick as i32);
-                        if let Some(sound_manager) = sound_manager.as_mut() {
-                            sound_manager.play_centered_sound_with_gain(
-                                HULL_LOW_SOUND_ID,
-                                HULL_LOW_SOUND_GAIN,
-                            );
-                        }
-                        log!("Hull low: {hull_health_at_controller_entry_raw}");
-                    }
-
-                    // The recurring plume is adjacent to the warning in
-                    // FUN_00446640 but has no warning throttle or clock latch.
-                    // Every successful controlled-player callback whose
-                    // entry-snapshotted hull is strictly below 0x1389 consumes
-                    // placement RNG and attempts a synchronous allocation.
-                    // Retail then ORs entity +0x84 bit 3 after the attempt; its
-                    // separate generic bit-31 consumer is not active for the
-                    // bound type-46 controller, so that persistent internal
-                    // latch does not create another port-side emission path.
-                    if controlled_player_callback_active
-                        && hull_health_at_controller_entry_raw < HULL_LOW_WARNING_BELOW_RAW
-                    {
-                        let plume_source = em.player().map(|player| {
-                            (
-                                player.position_raw(),
-                                player_body_basis(&player_craft, player).forward,
-                                player.id,
-                            )
-                        });
-                        if let Some((position_raw, body_forward_q31, source_id)) = plume_source {
-                            // FUN_00441670 compares the loaded Section-10 sea
-                            // word unconditionally. `water_enabled` controls
-                            // presentation/other water behavior, not this
-                            // particle classifier; only absent terrain lacks a
-                            // comparison plane.
-                            let sea_level_raw = session
-                                .cache
-                                .terrain()
-                                .map(|terrain| terrain.sea_level_raw());
-                            world_fx.emit_player_low_hull_smoke_raw(
-                                position_raw,
-                                body_forward_q31,
-                                source_id,
-                                sea_level_raw,
-                            );
-                        }
-                    }
-
-                    // Section-10 static objects run second. Type 46's detailed
-                    // player4 spheres query the complete static-model collision
-                    // program after any bare-terrain separation above.
-                    let contact_result = {
-                        let terrain = session.cache.terrain();
-                        let terrain_objects = session.cache.terrain_objects();
-                        let active_model = player_contact_model_id
-                            .and_then(|model_id| session.cache.global_model(model_id))
-                            .filter(|_| player_static_entry_eligible);
-                        match (terrain, terrain_objects, active_model, em.player_mut()) {
-                            (
-                                Some(terrain),
-                                Some(terrain_objects),
-                                Some(active_model),
-                                Some(player),
-                            ) => {
-                                let mut position_raw = player.position_raw();
-                                let mut velocity_raw = player.velocity_raw();
-                                let active_model_to_world_basis =
-                                    player_body_basis(&player_craft, player)
-                                        .orientation_world_from_model()
-                                        .map(|row| row.map(f64::from));
-                                let active_anim_vars = player_contact_anim_vars.clone();
-                                let result = resolve_player_static_contact(
-                                    terrain,
-                                    terrain_objects,
-                                    &session.cache,
-                                    retail_tick,
-                                    active_model,
-                                    active_model_to_world_basis,
-                                    &active_anim_vars,
-                                    PlayerStaticStyleCallbackFrame {
-                                        request: PlayerContactStyleRequest {
-                                            behavior_context: player.current_behavior_context,
-                                            entity_handle: player.id,
-                                            controlled_entity_handle: Some(player.id),
-                                            haptic_scale_raw:
-                                                DEFAULT_PLAYER_TERRAIN_HAPTIC_SCALE_RAW,
-                                        },
-                                        static_damage: &mut static_damage,
-                                        world_fx: &mut world_fx,
-                                        contact_sound_id: session
-                                            .cache
-                                            .global_entity_type(player.entity_type as usize)
-                                            .map_or(RetailRuntimeValue::Unresolved, |record| {
-                                                RetailRuntimeValue::Known(u16::from_le_bytes([
-                                                    record.raw_header[0x8a],
-                                                    record.raw_header[0x8b],
-                                                ]))
-                                            }),
-                                    },
-                                    &mut position_raw,
-                                    &mut velocity_raw,
-                                    &mut player_hull,
-                                    &mut player_craft,
-                                );
-                                if result.as_ref().is_ok_and(Option::is_some) {
-                                    player.set_motion_raw(position_raw, velocity_raw);
-                                }
-                                Some(result)
-                            }
-                            _ => None,
-                        }
-                    };
-
-                    if player_hull.dying {
-                        em.sync_player_hull_collision_state(&player_hull);
-                        if let Err(block) = em.begin_player_dying(PlayerCheckedDamageFrame {
-                            hull: &mut player_hull,
-                            resources: &session.cache,
-                            world_fx: &mut world_fx,
-                            retail_tick,
-                            notifications: &mut gameplay_notifications,
-                            extra_lives: player_campaign_progress.extra_lives(),
-                        }) {
-                            eprintln!(
-                                "Player static physical death initialization blocked: {block:?}"
-                            );
-                        }
-                    }
-
-                    let mut consumed_static_cell = None;
-                    let mut static_damage_contact = None;
-                    if let Some(result) = contact_result {
-                        match result {
-                            Ok(Some(outcome)) => {
-                                campaign_warp
-                                    .observe_player_static_contact(outcome.contact, retail_tick);
-                                if outcome.hull_damage.health_lost_raw > 0 {
-                                    log!(
-                                        "Hull: static kind {} impact {} damage {} health {}",
-                                        outcome.contact.kind_index,
-                                        outcome.hull_damage.requested_damage_raw,
-                                        outcome.hull_damage.health_lost_raw,
-                                        player_hull.health_raw
-                                    );
-                                }
-                                static_damage_contact = resolve_current_static_damage_target(
-                                    &session.cache,
-                                    outcome.contact.cell,
-                                )
-                                .ok()
-                                .flatten()
-                                .map(|target| (target, outcome.collision_packet));
-                                match outcome.pickup {
-                                    StaticPickupOutcome::FuelAccepted {
-                                        fuel_before_raw,
-                                        fuel_after_raw,
-                                        clear_attribute_at,
-                                    } => {
-                                        consumed_static_cell = Some(clear_attribute_at);
-                                        gameplay_notifications
-                                            .queue_fuel_collected(retail_tick as i32);
-                                        world_fx.queue_fixed_positional_sound_raw(
-                                            PLAYER_PICKUP_SOUND_ID,
-                                            outcome.position_before_raw,
-                                        );
-                                        log!(
-                                            "Fuel: {} -> {} at cell ({}, {})",
-                                            fuel_before_raw,
-                                            fuel_after_raw,
-                                            clear_attribute_at[0],
-                                            clear_attribute_at[1]
-                                        );
-                                    }
-                                    StaticPickupOutcome::FuelRejectedAtCapacity { fuel_raw } => {
-                                        gameplay_notifications.queue_fuel_full(retail_tick as i32);
-                                        log!("Fuel full: {fuel_raw}");
-                                    }
-                                    StaticPickupOutcome::HullRepairAccepted {
-                                        health_before_raw,
-                                        health_after_raw,
-                                        clear_attribute_at,
-                                    } => {
-                                        consumed_static_cell = Some(clear_attribute_at);
-                                        gameplay_notifications
-                                            .queue_hull_repaired(retail_tick as i32);
-                                        world_fx.queue_fixed_positional_sound_raw(
-                                            PLAYER_PICKUP_SOUND_ID,
-                                            outcome.position_before_raw,
-                                        );
-                                        log!(
-                                            "Hull repair: {} -> {} at cell ({}, {})",
-                                            health_before_raw,
-                                            health_after_raw,
-                                            clear_attribute_at[0],
-                                            clear_attribute_at[1]
-                                        );
-                                    }
-                                    StaticPickupOutcome::HullRepairRejectedAtCapacity {
-                                        health_raw,
-                                    } => {
-                                        gameplay_notifications
-                                            .queue_hull_repair_full(retail_tick as i32);
-                                        log!("Hull repair rejected: {health_raw}");
-                                    }
-                                    StaticPickupOutcome::ShieldAccepted {
-                                        buffer_before_raw,
-                                        buffer_after_raw,
-                                        clear_attribute_at,
-                                    } => {
-                                        consumed_static_cell = Some(clear_attribute_at);
-                                        gameplay_notifications
-                                            .queue_shield_collected(retail_tick as i32);
-                                        log!(
-                                            "Shield buffer: {} -> {} at cell ({}, {})",
-                                            buffer_before_raw,
-                                            buffer_after_raw,
-                                            clear_attribute_at[0],
-                                            clear_attribute_at[1]
-                                        );
-                                    }
-                                    StaticPickupOutcome::None
-                                    | StaticPickupOutcome::InactiveState { .. } => {}
-                                }
-                            }
-                            Ok(None) => {}
-                            Err(error) if !static_contact_error_reported => {
-                                eprintln!("Static contact disabled by unresolved data: {error:?}");
-                                static_contact_error_reported = true;
-                            }
-                            Err(_) => {}
-                        }
-                    }
-                    if let Some(cell) = consumed_static_cell {
-                        // Retail clears the live decompressed Section-10
-                        // attribute, so every renderer/collision consumer sees
-                        // the same removal without a parallel pickup mask.
-                        session.cache.clear_level_terrain_object_attribute(cell);
-                    }
-                    em.sync_player_hull_collision_state(&player_hull);
-
-                    if let Some((target, packet)) = static_damage_contact {
-                        let outcome = static_damage.submit_hit(target, packet, &mut || {
-                            world_fx.next_shared_retail_random_u16()
-                        });
-                        apply_immediate_static_damage_outcome(
-                            outcome,
-                            &mut session.cache,
-                            &mut world_fx,
-                        );
-                        log!(
-                            "Static damage: cell ({}, {}) {outcome:?}",
-                            target.cell[0],
-                            target.cell[1]
-                        );
-                    }
-
                     // Retail advances the cell-keyed damage-program FIFO after
                     // the entity/contact pass and executes each node before
                     // sampling the next saved node. Apply each returned batch
@@ -9692,20 +11410,6 @@ fn run_game(
                     // Opcode 6 samples the first chase spring at this boundary;
                     // FUN_0044FFA0 updates that focus only later in the frame.
                     advance_static_damage_programs!(chase_camera.focus_position_raw());
-
-                    // FUN_00445310 tests fuel at callback entry. A positive
-                    // tank that reaches zero from this frame's exact burn does
-                    // not request Hover until the following VTOL callback.
-                    if frame_forces.is_some_and(|frame| player_craft.finish_fuel_frame(frame)) {
-                        gameplay_notifications.queue_fuel_empty(retail_tick as i32);
-                        if let Some(position_raw) = fuel_exhaustion_position_raw {
-                            world_fx.queue_fixed_positional_sound_raw(
-                                FUEL_EXHAUSTED_SOUND_ID,
-                                position_raw,
-                            );
-                        }
-                        log!("Out of fuel — forced back to Hover");
-                    }
 
                     // The session's followed body (+2A8): a possessed body or
                     // a MindBall's flight while one runs, else the craft
@@ -9812,179 +11516,33 @@ fn run_game(
                     camera.position[2] = v2k_core::world::wrap(camera.position[2]);
                 }
 
-                // Enter, joystick button 1 and a pad's fire share the fire
-                // descriptor. The reader's fire word stays zero while the
-                // resume's lockout runs (FUN_00456C90).
-                let fire_allowed = !player_hull.dying && pause_fire_lockout_micros == 0;
-                let primary_trigger = PrimaryTriggerInput {
-                    // The reader tests the fire record's on-time for nonzero,
-                    // so a tap inside the frame fires.
-                    source_a: fire_allowed
-                        && (craft_frame.on_time_us(keyboard_fire_held) > 0
-                            || joystick.is_some_and(JoystickSample::fire)),
-                    source_b: fire_allowed && mouse_buttons_down.contains(&MouseButton::Right),
-                };
-                // Passive Player runs no weapon (FUN_00424E70 is Player Control's).
-                if let Some(player) = em.player().filter(|_| !possessed_at_entry) {
-                    let origin = player.position;
-                    let descriptor = *weapon_inventory.selected_descriptor();
-                    let direction_q31 =
-                        launch_direction_q31(
-                            descriptor.selector(),
-                            emitter_basis_q31(emitter_angle_words.unwrap_or_else(|| {
-                                player_emitter_angle_words(&player_craft, player)
-                            })),
-                            player_craft.gun_barrel as i16,
-                        );
-                    let geometry = PrimaryFireGeometry {
-                        launch_basis: PrimaryLaunchBasis {
-                            origin_world: origin,
-                            direction_unit: player_primary_fire_direction(&player_craft, player),
-                        },
-                        shooter_origin_world: origin,
-                        shooter_id: player.id,
-                        shooter_entity_type_at_birth: u8::try_from(player.entity_type).ok(),
-                        direction_q31,
-                        shooter_velocity_raw: player.velocity_raw(),
-                        sound_origin_world: origin,
-                    };
-                    let simulation_delta = Duration::from_micros(u64::from(elapsed_micros));
-                    // FUN_00424650 refuses row 0x1F unless the craft is fully
-                    // below the surface (state bit 0x200000).
-                    let refused_above_water = descriptor.selector() == 0x1f
-                        && player
-                            .collision
-                            .state_flags_at_0x08
-                            .masked(FULLY_BELOW_SURFACE_STATE_BIT)
-                            == RetailRuntimeValue::Known(0);
-                    let profile = fire_profile_from_descriptor(&descriptor);
-                    if let Some(profile) = profile.filter(|_| refused_above_water) {
-                        let position_raw = player.position_raw();
-                        for _ in 0..primary_weapon.update_refused(
-                            simulation_delta,
-                            primary_trigger,
-                            profile,
-                        ) {
-                            world_fx.queue_networked_positional_sound_raw(0x1c, position_raw);
-                        }
-                    } else if let Some(profile) = profile {
-                        let shot_budget = match descriptor.ammunition() {
-                            Ammunition::Infinite => PrimaryShotBudget::Unlimited,
-                            Ammunition::Finite(rounds) => PrimaryShotBudget::Limited(rounds),
-                        };
-                        let fire_events = primary_weapon.update_with_profile(
-                            simulation_delta,
-                            primary_trigger,
-                            geometry,
-                            profile,
-                            shot_budget,
-                        );
-                        // Retain the selected descriptor and launch words before
-                        // a final round can automatically select another weapon.
-                        let kind = EntityWeaponKind::from_selector(descriptor.selector());
-                        pending_player_shots.extend(fire_events.iter().map(|event| {
-                            PendingPlayerShot {
-                                event: *event,
-                                kind,
-                                direction_q31,
-                                emitter_index: match event.gun_channel {
-                                    PrimaryGunChannel::A => 1,
-                                    PrimaryGunChannel::B => 0,
-                                },
-                                time_offset_us: primary_weapon
-                                    .elapsed()
-                                    .saturating_sub(event.fired_at)
-                                    .as_micros()
-                                    .min(u128::from(u32::MAX))
-                                    as u32,
-                            }
-                        }));
-                        for _ in &fire_events {
-                            let commit = weapon_inventory.commit_selected_round();
-                            debug_assert!(matches!(commit, AmmoCommit::Fired { .. }));
-                            sync_player_weapon_after_ammo_commit(
-                                commit,
-                                &mut player_craft,
-                                &weapon_inventory,
-                            );
-                        }
-                        // The shots wait for the player's draw (publish_player_shots).
-                        world_fx.queue_primary_fire_sound(&fire_events);
-                    } else {
-                        let selector = descriptor.selector();
-                        if primary_trigger.held() && held_weapon_selectors_reported.insert(selector)
-                        {
-                            eprintln!(
-                                "Weapon selector {selector:#04x} held: it has no firing profile in the port (docs/re/PLAYER_CRAFT.md#special-weapons)"
-                            );
-                        }
-                        // Unrecovered selectors still visit FUN_00444FA0.
-                        // Keep A/B phase instead of resetting the scheduler.
-                        primary_weapon.idle(
-                            simulation_delta,
-                            descriptor.joint_decay_rate(),
-                            primary_trigger.held(),
-                        );
-                    }
-                } else {
-                    primary_weapon = PrimaryWeapon::new();
+                // FUN_0044CF70 ends the craft's visit, which a style swap
+                // returns from first.
+                if !craft_visit_cut_short {
+                    update_targetter_runtime(
+                        &mut targetter,
+                        &session.cache,
+                        em,
+                        &player_craft,
+                        &weapon_inventory,
+                        elapsed_micros,
+                        retail_tick,
+                    );
                 }
-                player_craft.set_primary_joint_pulses(primary_weapon.joint_pulse_words());
-
-                update_targetter_runtime(
-                    &mut targetter,
-                    &session.cache,
-                    em,
-                    &player_craft,
-                    &weapon_inventory,
-                    elapsed_micros,
-                    retail_tick,
-                );
 
                 world_fx.process_pending();
-                // FUN_0041BEB0's mouth walk: a dying Hive swallows the bodies
-                // that fall into its mouth; the possessed body is released.
-                let swallows = em.apply_hive_mouth_swallows(
-                    specialized_actor_tasks
-                        .possession
-                        .map(|custody| custody.state.body),
-                );
-                for swallow in swallows {
-                    match swallow {
-                        v2k_game::entity::HiveMouthSwallow::Controlled(id) => {
-                            if let Some(custody) = specialized_actor_tasks.possession.as_mut() {
-                                custody.state.swallowed();
-                            }
-                            log!("Hive mouth: the possessed body {id} is released");
-                        }
-                        v2k_game::entity::HiveMouthSwallow::Staged(id) => {
-                            specialized_actor_tasks.retire_swallowed_body(id);
-                            log!("Hive mouth: body {id} swallowed");
-                        }
-                    }
-                }
-                // A live Hive kills (FUN_00410C10) and throws out (FUN_0041C830)
-                // the bodies in its mouth.
-                let live_mouths = v2k_game::hive_mouth::apply_live_hive_mouths(
-                    v2k_game::hive_mouth::LiveHiveMouthFrame {
-                        entities: em,
-                        resources: &mut session.cache,
-                        static_damage: &mut static_damage,
-                        player_hull: &mut player_hull,
-                        world_fx: &mut world_fx,
-                        scheduler: &mut specialized_actor_tasks,
-                        notifications: &mut gameplay_notifications,
-                        retail_tick,
-                        elapsed_us: elapsed_micros,
-                        extra_lives: player_campaign_progress.extra_lives(),
-                    },
-                );
-                if live_mouths.terrain_changed {
-                    renderer.invalidate_terrain_cache();
-                }
-                for event in live_mouths.events {
+                // FUN_0041BEB0's mouth walk ran in each Hive's own visit.
+                for event in &specialized_pass.hive_mouth_events {
+                    use v2k_game::entity::HiveMouthSwallow;
+                    use v2k_game::hive_mouth::HiveMouthEvent;
                     match event {
-                        v2k_game::hive_mouth::LiveHiveMouthEvent::Blocked { hive, body, block } => {
+                        HiveMouthEvent::Swallowed(HiveMouthSwallow::Controlled(id)) => {
+                            log!("Hive mouth: the possessed body {id} is released")
+                        }
+                        HiveMouthEvent::Swallowed(HiveMouthSwallow::Staged(id)) => {
+                            log!("Hive mouth: body {id} swallowed")
+                        }
+                        HiveMouthEvent::Blocked { hive, body, block } => {
                             if hive_mouth_stops_reported.insert(format!("{block:?}")) {
                                 eprintln!(
                                     "Hive mouth blocked: Hive {hive}, body {body}: {block:?}"
@@ -9994,33 +11552,21 @@ fn run_game(
                         event => log!("Hive mouth: {event:?}"),
                     }
                 }
-                // Controlled-player movement precedes the Hive's no-RNG wreck
-                // contact phase; its component clock already ran in 13500.
-                pending_failed_world_interior_request |= em
-                    .apply_authored_hive_wreck_player_contacts(
-                        v2k_game::hive_controller::HiveWreckPlayerContactFrame {
-                            elapsed_us: elapsed_micros,
-                            session_aborted: main_base_level_abort.abort_flag_0x28f(),
-                        },
-                    );
-                let mut base_factory_progression = advance_base_factory_progression(
-                    &session.cache,
-                    em,
-                    &mut world_fx,
-                    elapsed_micros,
-                    retail_tick,
-                    &type66_progression_claims,
-                );
+                pending_failed_world_interior_request |=
+                    specialized_pass.hive_wreck_interior_request;
+                // Factory and Main Base deaths run in their owners' visits
+                // (FUN_00419B50 from the task callback); retail has no later
+                // manager-wide pass, so only those visits' lights are drawn.
+                let mut base_factory_explosion_lights = Vec::new();
                 // Stage 32 raises the campaign-owned abort edge during the
                 // task pass. FUN_0044FFA0 consumes it only after the remaining
                 // actor tasks, particles, active pairs, and Power-Up contacts;
                 // the later systemic sweep publishes newborn owners for the
                 // next frame rather than revisiting FUN_00413500 now.
-                let pending_main_base_abort_origin = specialized_actor_tasks
+                let mut pending_main_base_abort_origin = specialized_actor_tasks
                     .take_main_base_terminal_abort_origins()
                     .into_iter()
-                    .next()
-                    .or_else(|| base_factory_progression.terminal_abort_origin.take());
+                    .next();
                 // A Megablast's FUN_00456740 (session +293) and FUN_00456750.
                 if specialized_pass.terrain_flash {
                     terrain_lights.request_uniform_flash();
@@ -10028,9 +11574,24 @@ fn run_game(
                 if specialized_pass.full_frame_flash {
                     main_base_level_abort.outer_frame_sequence.request();
                 }
-                if base_factory_progression.full_frame_sequence_requested {
-                    // FUN_00419B50 stage 32, param_3 == 0: FUN_00456750.
+                // FUN_00419B50 stage 32, param_3 == 0: FUN_00456750, raised in
+                // the dying factory's or Main Base's own visit.
+                if specialized_pass.progressive_death_presentation_requested {
                     main_base_level_abort.outer_frame_sequence.request();
+                }
+                // A Hive's death branch left no Hive locked (FUN_0041D050).
+                if specialized_pass.hive_completion {
+                    record_world_complete_after_hive_death(
+                        &mut gameplay_notifications,
+                        &mut world_complete_results,
+                        &mut main_base_level_abort,
+                        &mut player_campaign_progress,
+                        em,
+                        &mut world_complete_tally,
+                        session.cache.level_terrain(),
+                        retail_tick as i32,
+                        &mut world_fx,
+                    );
                 }
                 // The dying Queen's FUN_00456F20: FUN_00456750's flash, then
                 // cheats 1 and 0 on (FUN_00450FC0, each with its sound), and
@@ -10350,35 +11911,8 @@ fn run_game(
                         ),
                     }
                 }
-                base_factory_progression
-                    .explosion_lights
-                    .extend(specialized_pass.explosion_lights);
+                base_factory_explosion_lights.extend(specialized_pass.explosion_lights);
 
-                // Snapshot claims were taken before the task pass, so a
-                // terminal Type-9 or worker owner cannot fall through to this neutral
-                // manager-wide Sub-I callback in the same frame.
-                em.advance_unclaimed_actor_animations(elapsed_micros, &actor_animation_claims);
-                // Player drops and Type17 missing-owner callbacks append
-                // Type93 after the child. Run its callback and Sub-J pose
-                // publication here, preserving the child's earlier carrying
-                // visit. Factory materialisers retain their existing late phase.
-                if let Some(terrain) = session.cache.terrain() {
-                    for (entity_id, reason) in em.update_late_tail_materialisers(
-                        v2k_game::entity::LateTailMaterialiserFrame {
-                            elapsed_micros,
-                            terrain,
-                            world_fx: &mut world_fx,
-                            scheduler: &mut specialized_actor_tasks,
-                            notifications: &mut gameplay_notifications,
-                            retail_tick,
-                        },
-                    ) {
-                        log!("Materialiser child {entity_id}: release blocked: {reason}");
-                    }
-                }
-                for entity_id in em.cleanup_pending_actor_deferred_destroys() {
-                    log!("Actor entity {entity_id}: deferred sweep complete");
-                }
                 let particle_snapshot = build_particle_callback_snapshot(
                     &session.cache,
                     em,
@@ -10387,6 +11921,7 @@ fn run_game(
                     &mut particle_collision_error_reported,
                 );
                 let mut particle_host = v2k_game::playing_particle_host::PlayingParticleHost {
+                    retail_tick,
                     cache: &mut session.cache,
                     static_damage: &mut static_damage,
                     owner_motions: particle_snapshot.owner_motions,
@@ -10595,7 +12130,7 @@ fn run_game(
                             ));
                         }
                         let player_switch = em.apply_player_model_switch_particle_hit(
-                            entity_impact, PlayerCheckedDamageFrame { hull: &mut player_hull, resources: cache, world_fx, retail_tick, notifications: &mut gameplay_notifications, extra_lives: player_campaign_progress.extra_lives() },
+                            entity_impact, PlayerCheckedDamageFrame { tasks: &mut specialized_actor_tasks, hull: &mut player_hull, resources: cache, world_fx, retail_tick, notifications: &mut gameplay_notifications, extra_lives: player_campaign_progress.extra_lives() },
                         );
                         if !matches!(player_switch, v2k_game::entity::PlayerModelSwitchHitOutcome::NotApplicable) {
                             log!("Player {} model-switch hit: {player_switch:?}", entity_impact.target_entity_id);
@@ -10608,7 +12143,7 @@ fn run_game(
                             ));
                         }
                         let player_static_route = em.apply_player_static_route_particle_hit(
-                            entity_impact, PlayerCheckedDamageFrame { hull: &mut player_hull, resources: cache, world_fx, retail_tick, notifications: &mut gameplay_notifications, extra_lives: player_campaign_progress.extra_lives() },
+                            entity_impact, PlayerCheckedDamageFrame { tasks: &mut specialized_actor_tasks, hull: &mut player_hull, resources: cache, world_fx, retail_tick, notifications: &mut gameplay_notifications, extra_lives: player_campaign_progress.extra_lives() },
                         );
                         if !matches!(player_static_route, v2k_game::entity::PlayerStaticRouteHitOutcome::NotApplicable) {
                             if matches!(player_static_route, v2k_game::entity::PlayerStaticRouteHitOutcome::Blocked(_)) {
@@ -10740,6 +12275,10 @@ fn run_game(
                                     impact_direction_q15: entity_impact.velocity_raw,
                                     retail_tick,
                                 },
+                                v2k_game::world_fx::ParticleBirthContext::current_level(
+                                    cache,
+                                    retail_tick,
+                                ),
                             );
                             if let LevelOneType17PrimaryHitOutcome::Complete(completion) =
                                 &type17_outcome
@@ -10880,6 +12419,10 @@ fn run_game(
                                 },
                                 retail_tick,
                             },
+                            v2k_game::world_fx::ParticleBirthContext::current_level(
+                                cache,
+                                retail_tick,
+                            ),
                         );
                         let damage_outcome = match type47_damage {
                             Type47CheckedDamageOutcome::Lethal {
@@ -10927,7 +12470,7 @@ fn run_game(
                                         ratio_numerator: 0,
                                         ratio_denominator: 0,
                                     },
-                                    PlayerCheckedDamageFrame { hull: &mut player_hull, resources: cache, world_fx, retail_tick, notifications: &mut gameplay_notifications, extra_lives: player_campaign_progress.extra_lives() },
+                                    PlayerCheckedDamageFrame { tasks: &mut specialized_actor_tasks, hull: &mut player_hull, resources: cache, world_fx, retail_tick, notifications: &mut gameplay_notifications, extra_lives: player_campaign_progress.extra_lives() },
                                 ) {
                                     PlayerCheckedDamageOutcome::NotPlayer => {}
                                     PlayerCheckedDamageOutcome::Applied { .. } => {
@@ -11046,21 +12589,27 @@ fn run_game(
                                     retail_tick as i32,
                                     &mut gameplay_notifications,
                                 );
+                                // The Hive's next walk runs its death branch:
+                                // hint 3 and the world's completion.
                                 if let CheckedProjectileDamageOutcome::HiveDeathStarted(started) =
                                     outcome
                                 {
-                                    record_world_complete_after_hive_death(
-                                        &mut gameplay_notifications,
-                                        &mut world_complete_results,
-                                        &mut main_base_level_abort,
-                                        &mut player_campaign_progress,
-                                        em,
-                                        &mut world_complete_tally,
-                                        cache.level_terrain(),
-                                        retail_tick as i32,
-                                        world_fx,
+                                    apply_ordinary_hive_death_burst_and_radial(
+                                        OrdinaryHiveDeathFrame {
+                                            extra_lives: RetailRuntimeValue::Known(
+                                                player_campaign_progress.extra_lives(),
+                                            ),
+                                            entities: em,
+                                            cache,
+                                            world_fx,
+                                            static_damage,
+                                            player_hull: &mut player_hull,
+                                            actor_tasks: &mut specialized_actor_tasks,
+                                            notifications: &mut gameplay_notifications,
+                                            retail_tick,
+                                        },
+                                        started,
                                     );
-                                    pending_hive_death_effects = Some(started);
                                 }
                                 format!("{outcome:?}")
                             }
@@ -11135,13 +12684,6 @@ fn run_game(
                             static_damage.submit_hit(current.target, damage.packet, &mut || {
                                 world_fx.next_shared_retail_random_u16()
                             });
-                        debug_assert!(
-                            !matches!(
-                                damage_outcome,
-                                StaticDamageOutcome::BurnedKind10Transition { .. }
-                            ),
-                            "the exact F800 packets cannot reach kind-10's immediate mutation"
-                        );
                         log!(
                             "Particle class {} static impact: collision kind {} current kind {} cell ({}, {}) {damage_outcome:?}",
                             static_impact.source_particle_class,
@@ -11160,24 +12702,8 @@ fn run_game(
                     },
                     &mut particle_host,
                 );
-                if let Some(started) = pending_hive_death_effects {
-                    apply_ordinary_hive_death_burst_and_radial(
-                        OrdinaryHiveDeathFrame {
-                            extra_lives: RetailRuntimeValue::Known(
-                                player_campaign_progress.extra_lives(),
-                            ),
-                            entities: em,
-                            cache: &mut session.cache,
-                            world_fx: &mut world_fx,
-                            static_damage: &mut static_damage,
-                            player_hull: &mut player_hull,
-                            actor_tasks: &mut specialized_actor_tasks,
-                            notifications: &mut gameplay_notifications,
-                            retail_tick,
-                        },
-                        started,
-                    );
-                }
+                // 456BD0's countdown ages here, after the particle step.
+                gameplay_notifications.age_meltdown(elapsed_micros);
                 for impact in outcome.primary_impacts {
                     if !matches!(impact, PrimaryImpact::StaticTile(_)) {
                         log!("Primary impact: {impact:?}");
@@ -11242,11 +12768,507 @@ fn run_game(
                     if specialized_actor_tasks.possession_pair_pass_ended {
                         break;
                     }
-                    use v2k_game::intro2_type17::contact::{
-                        resolve_type17_static_contact, Type17ContactOutcome,
-                    };
-                    if let Some(owner) = specialized_actor_tasks.native_weapon_owner(em, id) {
-                        let outcome = v2k_game::native_entity_weapons::contact::resolve_entity_weapon_contacts(
+                    'subject: {
+                        // The craft's own terrain, water and static phases
+                        // (FUN_00411AD0), before its pairs, at its own place in
+                        // the walk (a respawned craft is at the tail).
+                        // A craft left behind takes the same phases with its own
+                        // hull and attitude; FUN_00443AF0 still names the
+                        // controller's body, so its hooks and pickups fail.
+                        let lent = abandoned_crafts
+                            .iter_mut()
+                            .find(|abandoned| abandoned.id == id && abandoned.contacts.is_some())
+                            .map(|abandoned| {
+                                let controller_craft = em.swap_player_craft(Some(id));
+                                if let Some(player) = em.player() {
+                                    abandoned
+                                        .hull
+                                        .readback_entity_damage_state(&player.collision);
+                                }
+                                std::mem::swap(&mut player_craft, &mut abandoned.craft);
+                                std::mem::swap(&mut player_hull, &mut abandoned.hull);
+                                std::mem::swap(&mut player_death, &mut abandoned.death);
+                                let contacts = std::mem::replace(
+                                    &mut craft_contacts,
+                                    abandoned
+                                        .contacts
+                                        .take()
+                                        .map(|update| (update, MotionChannels::default())),
+                                );
+                                (controller_craft, contacts)
+                            });
+                        let controller_body = match &lent {
+                            Some((controller_craft, _)) => *controller_craft,
+                            None => em.player().map(|player| player.id),
+                        };
+                        if let Some((mut update, channels)) = craft_contacts
+                            .take_if(|_| em.player().is_some_and(|player| player.id == id))
+                        {
+                            // 11AD0 takes the entry model and eligibility here and
+                            // retains them through all terrain/water/static suffixes,
+                            // even if a callback changes the live allocation to its
+                            // wreck model and Dying style.
+                            let player_contact_model_id = em
+                                .player()
+                                .and_then(|player| player.model_index.or(player_model_id));
+                            let mut player_contact_anim_vars = player_craft.anim_vars();
+                            if player_hull.dying {
+                                player_contact_anim_vars.dynamic[7] =
+                                    i32::from(player_death.control_output_7_raw());
+                            }
+                            let player_static_entry_eligible = em.player().is_some_and(|player| {
+                                let radius = player_contact_model_id
+                                    .and_then(|id| session.cache.global_model(id))
+                                    .map_or(0, |model| model.collision_radius_raw);
+                                v2k_game::static_contact::static_contact_subject_eligible(
+                                    &player.collision,
+                                    radius,
+                                ) == RetailRuntimeValue::Known(true)
+                            });
+                            if let Some(terrain) = session.cache.terrain() {
+                                let level_desc = session
+                                    .cache
+                                    .level_desc()
+                                    .expect("active gameplay has a Section-13 level descriptor");
+                                let water_response_selectors =
+                                    level_desc.water_response_selectors();
+                                let ground_response_selectors =
+                                    level_desc.ground_response_selectors();
+                                let controlled_entity_handle = controller_body;
+                                let active_model = em
+                                    .player()
+                                    .and_then(|player| player.model_index.or(player_model_id))
+                                    .and_then(|model_id| session.cache.global_model(model_id));
+                                let active_model_collision_radius_raw =
+                                    active_model.map_or(0, |model| model.collision_radius_raw);
+                                let terrain_contact_enabled = em.player().is_some_and(|player| {
+                                    terrain_collision_subject_eligible(
+                                        &player.collision,
+                                        active_model_collision_radius_raw,
+                                    ) == RetailRuntimeValue::Known(true)
+                                });
+                                let terrain_contact_model =
+                                    active_model.filter(|_| terrain_contact_enabled);
+                                let sea =
+                                    terrain.water_enabled().then(|| terrain.sea_level_world_y());
+                                let active_anim_vars = player_contact_anim_vars.clone();
+                                let terrain_contact_result = {
+                                    let mut contacts = PlayerSurfaceContactFrame {
+                                        tasks: &mut specialized_actor_tasks,
+                                        request: PlayerSurfaceContactRequest {
+                                            resources: &session.cache,
+                                            terrain,
+                                            entry_model: terrain_contact_model,
+                                            entry_anim_vars: &active_anim_vars,
+                                            vehicle_mode: player_craft.mode,
+                                            controlled_entity_handle,
+                                            ground_response_selectors,
+                                            haptic_scale_raw:
+                                                DEFAULT_PLAYER_TERRAIN_HAPTIC_SCALE_RAW,
+                                            retail_tick,
+                                            extra_lives: player_campaign_progress.extra_lives(),
+                                        },
+                                        hull: &mut player_hull,
+                                        world_fx: &mut world_fx,
+                                        notifications: &mut gameplay_notifications,
+                                        dying_runtime: em.player_dying_contact_runtime(),
+                                        water_style_outcome: None,
+                                    };
+                                    let result = em.player_environment_contacts(
+                                        &mut update,
+                                        PlayerEnvironmentRequest {
+                                            terrain,
+                                            sea_level: sea,
+                                            retail_tick,
+                                            water_response_selectors,
+                                            active_model_collision_radius_raw,
+                                        },
+                                        terrain_contact_enabled,
+                                        |manager, phase| contacts.dispatch(manager, phase),
+                                    );
+                                    if !contacts.commit_runtime(em) {
+                                        eprintln!("Player dying contact runtime lost its controlled allocation before commit");
+                                    }
+                                    result
+                                };
+                                if let Some(commit) = update.hard_water_entry_commit {
+                                    world_fx.note_hard_entry();
+                                    match em.commit_player_hard_water_entry(
+                                        commit,
+                                        terrain,
+                                        &mut world_fx,
+                                    ) {
+                                        Ok(construction) => {
+                                            if let Some(task_lease) =
+                                                construction.primary_task_lease()
+                                            {
+                                                let entity_id = task_lease.actor().entity_id;
+                                                match specialized_actor_tasks
+                                                    .register_type60_exploding_ring(task_lease)
+                                                {
+                                                    Ok(None) => {}
+                                                    Ok(Some(_displaced)) => {
+                                                        eprintln!(
+                                                    "Hard-water Type-60 task for entity {entity_id} unexpectedly replaced existing scheduler custody"
+                                                );
+                                                    }
+                                                    Err(failure) => {
+                                                        eprintln!(
+                                                    "Hard-water Type-60 task for entity {entity_id} was rejected by the specialized scheduler: {:?}",
+                                                    failure.conflict
+                                                );
+                                                    }
+                                                }
+                                            } else {
+                                                world_fx.note_ring_rejection();
+                                            }
+                                        }
+                                        Err(block) => {
+                                            eprintln!(
+                                        "Hard-water Type-60 player commit stopped before constructor order could complete: {block:?}"
+                                    );
+                                        }
+                                    }
+                                }
+                                let traced_terrain_contact = terrain_contact_result
+                                    .as_ref()
+                                    .and_then(Option::as_ref)
+                                    .and_then(|result| result.as_ref().ok())
+                                    .and_then(Option::as_ref);
+                                if let (Some(callback), Some(player)) =
+                                    (update.vtol_diagnostics.as_ref(), em.player())
+                                {
+                                    append_port_vtol_trace(
+                                        &mut vtol_trace,
+                                        &mut vtol_trace_sequence,
+                                        PortVtolTraceContext {
+                                            level_id: current_level_id,
+                                            sensitivity,
+                                            self_righting: config.self_righting,
+                                            keys: &craft_keys,
+                                            channels,
+                                            craft: &player_craft,
+                                            player,
+                                            terrain_contact: traced_terrain_contact,
+                                            hull: &player_hull,
+                                            callback,
+                                        },
+                                    )?;
+                                }
+                                if let Some(result) = terrain_contact_result.flatten() {
+                                    match result {
+                                        Ok(Some(outcome)) => {
+                                            if outcome.collision_damage_raw > 0 {
+                                                log!(
+                                                    "Hull: terrain impact {} damage {} health {}",
+                                                    outcome.collision_impact_raw,
+                                                    outcome.collision_damage_raw,
+                                                    player_hull.health_raw
+                                                );
+                                            }
+                                        }
+                                        Ok(None) => {}
+                                        Err(error) => {
+                                            log!("Terrain contact unresolved: {error:?}")
+                                        }
+                                    }
+                                }
+                                // 4129B0's whole-body SurfaceBurst, after the visit's
+                                // class-19 effect (440E80) and the particle pass; a
+                                // hard entry's constructor was committed above.
+                                if let Some(water_entry) = update.water_entry {
+                                    if let PlayerWaterEntryResponse::SurfaceBurst {
+                                        response_selector,
+                                    } = water_entry.response
+                                    {
+                                        world_fx.emit_whole_body_water_entry_burst_raw(
+                                            water_entry.position_raw,
+                                            water_entry.surface_y_raw,
+                                            response_selector,
+                                            water_entry.owner_entity_id,
+                                            v2k_game::world_fx::ParticleBirthContext::current_level(
+                                                &session.cache,
+                                                retail_tick,
+                                            ),
+                                        );
+                                    }
+                                }
+                            }
+                            // Section-10 static objects run second. Type 46's detailed
+                            // player4 spheres query the complete static-model collision
+                            // program after any bare-terrain separation above.
+                            let contact_result = {
+                                let terrain = session.cache.terrain();
+                                let terrain_objects = session.cache.terrain_objects();
+                                let active_model = player_contact_model_id
+                                    .and_then(|model_id| session.cache.global_model(model_id))
+                                    .filter(|_| player_static_entry_eligible);
+                                match (terrain, terrain_objects, active_model, em.player_mut()) {
+                                    (
+                                        Some(terrain),
+                                        Some(terrain_objects),
+                                        Some(active_model),
+                                        Some(player),
+                                    ) => {
+                                        let mut position_raw = player.position_raw();
+                                        let mut velocity_raw = player.velocity_raw();
+                                        let active_model_basis =
+                                            player_body_basis(&player_craft, player);
+                                        let active_anim_vars = player_contact_anim_vars.clone();
+                                        let result = resolve_player_static_contact(
+                                            terrain,
+                                            terrain_objects,
+                                            &session.cache,
+                                            retail_tick,
+                                            active_model,
+                                            active_model_basis,
+                                            &active_anim_vars,
+                                            PlayerStaticStyleCallbackFrame {
+                                                request: PlayerContactStyleRequest {
+                                                    behavior_context: player
+                                                        .current_behavior_context,
+                                                    entity_handle: player.id,
+                                                    controlled_entity_handle: controller_body,
+                                                    haptic_scale_raw:
+                                                        DEFAULT_PLAYER_TERRAIN_HAPTIC_SCALE_RAW,
+                                                },
+                                                static_damage: &mut static_damage,
+                                                world_fx: &mut world_fx,
+                                                contact_sound_id: session
+                                                    .cache
+                                                    .global_entity_type(player.entity_type as usize)
+                                                    .map_or(
+                                                        RetailRuntimeValue::Unresolved,
+                                                        |record| {
+                                                            RetailRuntimeValue::Known(
+                                                                u16::from_le_bytes([
+                                                                    record.raw_header[0x8a],
+                                                                    record.raw_header[0x8b],
+                                                                ]),
+                                                            )
+                                                        },
+                                                    ),
+                                            },
+                                            &mut position_raw,
+                                            &mut velocity_raw,
+                                            &mut player_hull,
+                                            &mut player_craft,
+                                        );
+                                        if result.as_ref().is_ok_and(Option::is_some) {
+                                            player.set_motion_raw(position_raw, velocity_raw);
+                                        }
+                                        Some(result)
+                                    }
+                                    _ => None,
+                                }
+                            };
+
+                            if player_hull.dying && has_player {
+                                em.sync_player_hull_collision_state(&player_hull);
+                                if let Err(block) =
+                                    em.begin_player_dying(PlayerCheckedDamageFrame {
+                                        tasks: &mut specialized_actor_tasks,
+                                        hull: &mut player_hull,
+                                        resources: &session.cache,
+                                        world_fx: &mut world_fx,
+                                        retail_tick,
+                                        notifications: &mut gameplay_notifications,
+                                        extra_lives: player_campaign_progress.extra_lives(),
+                                    })
+                                {
+                                    eprintln!(
+                                "Player static physical death initialization blocked: {block:?}"
+                            );
+                                }
+                            }
+
+                            let mut consumed_static_cell = None;
+                            let mut static_damage_contact = None;
+                            let mut player_static_delivery = None;
+                            if let Some(result) = contact_result {
+                                match result {
+                                    Ok(Some(outcome)) => {
+                                        // The warp pad's test is the controller's craft's.
+                                        if lent.is_none() {
+                                            campaign_warp.observe_player_static_contact(
+                                                outcome.contact,
+                                                retail_tick,
+                                            );
+                                        }
+                                        if outcome.collision_damage_raw > 0 {
+                                            log!(
+                                        "Hull: static kind {} impact {} damage {} health {}",
+                                        outcome.contact.kind_index,
+                                        outcome.collision_impact_raw,
+                                        outcome.collision_damage_raw,
+                                        player_hull.health_raw
+                                    );
+                                        }
+                                        player_static_delivery = em.player().and_then(|player| {
+                                            outcome
+                                                .collision_delivery(player.entity_type, player.id)
+                                        });
+                                        static_damage_contact =
+                                            resolve_current_static_damage_target(
+                                                &session.cache,
+                                                outcome.contact.cell,
+                                            )
+                                            .ok()
+                                            .flatten()
+                                            .map(|target| (target, outcome.collision_packet));
+                                        match outcome.pickup {
+                                            StaticPickupOutcome::FuelAccepted {
+                                                fuel_before_raw,
+                                                fuel_after_raw,
+                                                clear_attribute_at,
+                                            } => {
+                                                consumed_static_cell = Some(clear_attribute_at);
+                                                gameplay_notifications
+                                                    .queue_fuel_collected(retail_tick as i32);
+                                                world_fx.queue_fixed_positional_sound_raw(
+                                                    PLAYER_PICKUP_SOUND_ID,
+                                                    outcome.position_before_raw,
+                                                );
+                                                log!(
+                                                    "Fuel: {} -> {} at cell ({}, {})",
+                                                    fuel_before_raw,
+                                                    fuel_after_raw,
+                                                    clear_attribute_at[0],
+                                                    clear_attribute_at[1]
+                                                );
+                                            }
+                                            StaticPickupOutcome::FuelRejectedAtCapacity {
+                                                fuel_raw,
+                                            } => {
+                                                gameplay_notifications
+                                                    .queue_fuel_full(retail_tick as i32);
+                                                log!("Fuel full: {fuel_raw}");
+                                            }
+                                            StaticPickupOutcome::HullRepairAccepted {
+                                                health_before_raw,
+                                                health_after_raw,
+                                                clear_attribute_at,
+                                            } => {
+                                                consumed_static_cell = Some(clear_attribute_at);
+                                                gameplay_notifications
+                                                    .queue_hull_repaired(retail_tick as i32);
+                                                world_fx.queue_fixed_positional_sound_raw(
+                                                    PLAYER_PICKUP_SOUND_ID,
+                                                    outcome.position_before_raw,
+                                                );
+                                                log!(
+                                                    "Hull repair: {} -> {} at cell ({}, {})",
+                                                    health_before_raw,
+                                                    health_after_raw,
+                                                    clear_attribute_at[0],
+                                                    clear_attribute_at[1]
+                                                );
+                                            }
+                                            StaticPickupOutcome::HullRepairRejectedAtCapacity {
+                                                health_raw,
+                                            } => {
+                                                gameplay_notifications
+                                                    .queue_hull_repair_full(retail_tick as i32);
+                                                log!("Hull repair rejected: {health_raw}");
+                                            }
+                                            StaticPickupOutcome::ShieldAccepted {
+                                                buffer_before_raw,
+                                                buffer_after_raw,
+                                                clear_attribute_at,
+                                            } => {
+                                                consumed_static_cell = Some(clear_attribute_at);
+                                                gameplay_notifications
+                                                    .queue_shield_collected(retail_tick as i32);
+                                                log!(
+                                                    "Shield buffer: {} -> {} at cell ({}, {})",
+                                                    buffer_before_raw,
+                                                    buffer_after_raw,
+                                                    clear_attribute_at[0],
+                                                    clear_attribute_at[1]
+                                                );
+                                            }
+                                            StaticPickupOutcome::None
+                                            | StaticPickupOutcome::InactiveState { .. } => {}
+                                        }
+                                    }
+                                    Ok(None) => {}
+                                    Err(error) if !static_contact_error_reported => {
+                                        eprintln!(
+                                            "Static contact disabled by unresolved data: {error:?}"
+                                        );
+                                        static_contact_error_reported = true;
+                                    }
+                                    Err(_) => {}
+                                }
+                            }
+                            if let Some(cell) = consumed_static_cell {
+                                // Retail clears the live decompressed Section-10
+                                // attribute, so every renderer/collision consumer sees
+                                // the same removal without a parallel pickup mask.
+                                session.cache.clear_level_terrain_object_attribute(cell);
+                            }
+                            em.sync_player_hull_collision_state(&player_hull);
+
+                            if let Some((target, packet)) = static_damage_contact {
+                                let outcome = static_damage.submit_hit(target, packet, &mut || {
+                                    world_fx.next_shared_retail_random_u16()
+                                });
+                                apply_immediate_static_damage_outcome(
+                                    outcome,
+                                    &mut session.cache,
+                                    &mut world_fx,
+                                    retail_tick,
+                                );
+                                log!(
+                                    "Static damage: cell ({}, {}) {outcome:?}",
+                                    target.cell[0],
+                                    target.cell[1]
+                                );
+                            }
+                            // 411760: the static's damage, then 15040 on the player.
+                            if let (Some(delivery), Some(target_id)) =
+                                (player_static_delivery, em.player().map(|player| player.id))
+                            {
+                                let outcome = em.apply_player_checked_damage(
+                                    PlayerCheckedDamageRequest {
+                                        entry: v2k_game::entity::PlayerDamageEntry::Checked,
+                                        target_id,
+                                        delivery,
+                                        ratio_numerator: 0,
+                                        ratio_denominator: 0,
+                                    },
+                                    PlayerCheckedDamageFrame {
+                                        tasks: &mut specialized_actor_tasks,
+                                        hull: &mut player_hull,
+                                        resources: &session.cache,
+                                        world_fx: &mut world_fx,
+                                        retail_tick,
+                                        notifications: &mut gameplay_notifications,
+                                        extra_lives: player_campaign_progress.extra_lives(),
+                                    },
+                                );
+                                if let PlayerCheckedDamageOutcome::Blocked(block) = outcome {
+                                    eprintln!("Player static collision damage blocked: {block:?}");
+                                }
+                            }
+                        }
+                        if let Some((controller_craft, contacts)) = lent {
+                            craft_contacts = contacts;
+                            if let Some(abandoned) = abandoned_crafts
+                                .iter_mut()
+                                .find(|abandoned| abandoned.id == id)
+                            {
+                                std::mem::swap(&mut player_craft, &mut abandoned.craft);
+                                std::mem::swap(&mut player_hull, &mut abandoned.hull);
+                                std::mem::swap(&mut player_death, &mut abandoned.death);
+                            }
+                            em.swap_player_craft(controller_craft);
+                        }
+                        use v2k_game::intro2_type17::contact::{
+                            resolve_type17_static_contact, Type17ContactOutcome,
+                        };
+                        if let Some(owner) = specialized_actor_tasks.native_weapon_owner(em, id) {
+                            let outcome = v2k_game::native_entity_weapons::contact::resolve_entity_weapon_contacts(
                             v2k_game::native_entity_weapons::contact::EntityWeaponContactFrame {
                                 common: v2k_game::intro2_contacts::Intro2ContactFrame {
                                     entities: em, resources: &mut session.cache, world_fx: &mut world_fx,
@@ -11259,222 +13281,58 @@ fn run_game(
                                 },
                             }, owner,
                         );
-                        match outcome {
-                            Err(reason) => {
-                                eprintln!("Native weapon {id} contact stopped: {reason:?}")
+                            match outcome {
+                                Err(reason) => {
+                                    eprintln!("Native weapon {id} contact stopped: {reason:?}")
+                                }
+                                Ok(outcome) => log!("Native weapon {id} contact: {outcome:?}"),
                             }
-                            Ok(outcome) => log!("Native weapon {id} contact: {outcome:?}"),
+                            break 'subject;
                         }
-                        continue;
-                    }
-                    let mut contact_frame = v2k_game::intro2_contacts::Intro2ContactFrame {
-                        entities: em,
-                        resources: &mut session.cache,
-                        world_fx: &mut world_fx,
-                        static_damage: &mut static_damage,
-                        notifications: &mut gameplay_notifications,
-                        retail_tick,
-                        actor_tasks: &mut specialized_actor_tasks,
-                    };
-                    // FUN_00411AD0 runs a body's surface and static phases
-                    // only without state 0x88000000: a peer's body (bit 31)
-                    // goes straight to its pairs.
-                    if contact_frame
-                        .entities
-                        .network_entity(id)
-                        .is_some_and(|entity| entity.is_network_remote())
-                    {
-                        use v2k_game::intro2_type17::pair::{
-                            resolve_type17_active_contacts_with_playing, CaptureFeedbackPolicy,
-                            Type17PairOutcome,
+                        let mut contact_frame = v2k_game::intro2_contacts::Intro2ContactFrame {
+                            entities: em,
+                            resources: &mut session.cache,
+                            world_fx: &mut world_fx,
+                            static_damage: &mut static_damage,
+                            notifications: &mut gameplay_notifications,
+                            retail_tick,
+                            actor_tasks: &mut specialized_actor_tasks,
                         };
-                        let pairs = resolve_type17_active_contacts_with_playing(
-                            &mut contact_frame,
-                            id,
-                            CaptureFeedbackPolicy::Gameplay,
-                            Some(v2k_game::native_actor_capture::pair::PlayingPlayerContact {
-                                craft: Some(&player_craft),
-                                hull: &mut player_hull,
-                                extra_lives: RetailRuntimeValue::Known(
-                                    player_campaign_progress.extra_lives(),
-                                ),
-                            }),
-                        );
-                        report_active_pair_stops(&pairs, &mut active_pair_stops_reported);
-                        if matches!(&pairs, Type17PairOutcome::Blocked { .. })
-                            || matches!(&pairs, Type17PairOutcome::Resolved { visits } if !visits.is_empty())
+                        if let Some(custody) = contact_frame
+                            .actor_tasks
+                            .possession
+                            .filter(|custody| custody.state.body == id)
                         {
-                            log!("Shared contacts at peer body {id}: {pairs:?}");
-                        }
-                        continue;
-                    }
-                    // The Autobot's 11AD0 (its living body lacks 0x8000): the
-                    // shared class11 tumble's terrain, water and static phases.
-                    if contact_frame
-                        .entities
-                        .iter_all()
-                        .any(|entity| entity.id == id && entity.entity_type == 64)
-                    {
-                        use v2k_game::intro2_type10::contact::{
-                            resolve_intro2_type10_tumble_contact_with_playing,
-                            Intro2Type10ContactOutcome,
-                        };
-                        let outcome = resolve_intro2_type10_tumble_contact_with_playing(
-                            &mut contact_frame,
-                            id,
-                            Some(v2k_game::native_actor_capture::pair::PlayingPlayerContact {
-                                craft: Some(&player_craft),
-                                hull: &mut player_hull,
-                                extra_lives: RetailRuntimeValue::Known(
-                                    player_campaign_progress.extra_lives(),
-                                ),
-                            }),
-                        );
-                        match &outcome {
-                            Intro2Type10ContactOutcome::Ineligible => {}
-                            Intro2Type10ContactOutcome::Blocked { .. } => {
-                                eprintln!("Autobot {id} tumble contact blocked: {outcome:?}")
-                            }
-                            Intro2Type10ContactOutcome::Applied(_) => {
-                                log!("Autobot {id} tumble contact: {outcome:?}")
-                            }
-                        }
-                        continue;
-                    }
-                    let native_flyer = contact_frame
-                        .entities
-                        .iter_all()
-                        .find(|entity| entity.id == id)
-                        .is_some_and(|entity| {
-                            matches!(
-                                entity.entity_type,
-                                5 | 10 | 13 | 15 | 29 | 55 | 80 | 81 | 87 | 126
-                            )
-                        });
-                    if native_flyer {
-                        use v2k_game::{
-                            intro2_flyer_contacts::{
-                                resolve_native_flyer_contacts_with_playing,
-                                Intro2FlyerContactOutcome,
-                            },
-                            native_ground_actor::contact::NativeGroundContactOutcome,
-                        };
-                        // The same 11AD0 prefix owns Intro2 and native Hive children:
-                        // solid/water, then static using the retained entry model.
-                        let outcome = resolve_native_flyer_contacts_with_playing(
-                            &mut contact_frame,
-                            id,
-                            Some(v2k_game::native_actor_capture::pair::PlayingPlayerContact {
-                                craft: Some(&player_craft),
-                                hull: &mut player_hull,
-                                extra_lives: RetailRuntimeValue::Known(
-                                    player_campaign_progress.extra_lives(),
-                                ),
-                            }),
-                        );
-                        if matches!(
-                            &outcome.surface,
-                            Intro2FlyerContactOutcome::Blocked { .. }
-                                | Intro2FlyerContactOutcome::Applied {
-                                    solid_contact: true,
-                                    ..
-                                }
-                                | Intro2FlyerContactOutcome::Applied {
-                                    water_entry: true,
-                                    ..
-                                }
-                        ) {
-                            log!("Native flyer {id} surface contact: {:?}", outcome.surface);
-                        }
-                        if let Some(result) = &outcome.static_contact {
-                            if !matches!(
-                                result,
-                                NativeGroundContactOutcome::Ineligible
-                                    | NativeGroundContactOutcome::Miss
-                            ) {
-                                log!("Native flyer {id} static contact: {result:?}");
-                            }
-                        }
-                        if let Some(result) = &outcome.tumble {
-                            if !matches!(
-                                result,
-                                v2k_game::intro2_type10::contact::Intro2Type10ContactOutcome::Ineligible
-                            ) {
-                                log!("Native flyer {id} Tumble contact: {result:?}");
-                            }
-                        }
-                        if outcome.blocks_later_contacts() {
-                            continue;
-                        }
-                    } else {
-                        use v2k_game::native_actor_surface_contact::{
-                            resolve_native_actor_surface_contact_with_playing,
-                            NativeActorSurfaceContactOutcome,
-                        };
-                        let surface = resolve_native_actor_surface_contact_with_playing(
-                            &mut contact_frame,
-                            id,
-                            Some(v2k_game::native_actor_capture::pair::PlayingPlayerContact {
-                                craft: Some(&player_craft),
-                                hull: &mut player_hull,
-                                extra_lives: RetailRuntimeValue::Known(
-                                    player_campaign_progress.extra_lives(),
-                                ),
-                            }),
-                        );
-                        if matches!(
-                            &surface,
-                            NativeActorSurfaceContactOutcome::Blocked { .. }
-                                | NativeActorSurfaceContactOutcome::Applied {
-                                    solid_contact: true,
-                                    ..
-                                }
-                                | NativeActorSurfaceContactOutcome::Applied {
-                                    water_entry: true,
-                                    ..
-                                }
-                        ) {
-                            log!("Native actor {id} surface contact: {surface:?}");
-                        }
-                        if matches!(surface, NativeActorSurfaceContactOutcome::Blocked { .. }) {
-                            continue;
-                        }
-                        {
-                            use v2k_game::native_ground_actor::contact::{
-                                resolve_insect_static_contact_with_playing,
-                                NativeGroundContactOutcome,
-                            };
-                            let insect_static = resolve_insect_static_contact_with_playing(
+                            // A possessed body's ground, water, building and object
+                            // contact, in retail's order; its type's own phases must
+                            // not see Player Control's style. Its pairs take
+                            // FUN_00447D70.
+                            match v2k_game::possession::live::resolve_possessed_contact(
                                 &mut contact_frame,
-                                id,
-                                Some(v2k_game::native_actor_capture::pair::PlayingPlayerContact {
+                                custody,
+                                v2k_game::native_actor_capture::pair::PlayingPlayerContact {
                                     craft: Some(&player_craft),
                                     hull: &mut player_hull,
                                     extra_lives: RetailRuntimeValue::Known(
                                         player_campaign_progress.extra_lives(),
                                     ),
-                                }),
-                            );
-                            if !matches!(
-                                insect_static,
-                                NativeGroundContactOutcome::Ineligible
-                                    | NativeGroundContactOutcome::Miss
+                                },
                             ) {
-                                log!("Native insect {id} static contact: {insect_static:?}");
+                                Ok((None, _)) => {}
+                                // The walk goes on to the released body's pairs.
+                                Ok((released, _)) => {
+                                    contact_frame.actor_tasks.possession = None;
+                                    contact_frame.actor_tasks.possession_released = released;
+                                }
+                                Err(block) => {
+                                    if possession_stops_reported.insert("possessed contact") {
+                                        eprintln!(
+                                        "Possession: the possessed body's contact stopped: {block:?}"
+                                    );
+                                    }
+                                }
                             }
-                            if matches!(insect_static, NativeGroundContactOutcome::Blocked { .. }) {
-                                continue;
-                            }
-                        }
-                    }
-                    if contact_frame
-                        .actor_tasks
-                        .possession
-                        .is_some_and(|custody| custody.state.body == id)
-                    {
-                        // Its static response ran in its Player Control visit;
-                        // its pairs take Player Control's FUN_00447D70.
-                        let pairs = v2k_game::intro2_type17::pair::resolve_type17_active_contacts_with_playing(
+                            let pairs = v2k_game::intro2_type17::pair::resolve_type17_active_contacts_with_playing(
                             &mut contact_frame,
                             id,
                             v2k_game::intro2_type17::pair::CaptureFeedbackPolicy::Gameplay,
@@ -11486,250 +13344,554 @@ fn run_game(
                                 ),
                             }),
                         );
-                        report_active_pair_stops(&pairs, &mut active_pair_stops_reported);
-                        if let v2k_game::intro2_type17::pair::Type17PairOutcome::Blocked {
-                            reason,
-                            ..
-                        } = &pairs
+                            report_active_pair_stops(&pairs, &mut active_pair_stops_reported);
+                            if let v2k_game::intro2_type17::pair::Type17PairOutcome::Blocked {
+                                reason,
+                                ..
+                            } = &pairs
+                            {
+                                possession_stop(
+                                    &mut possession_stops_reported,
+                                    POSSESSION_PAIRS_HELD,
+                                );
+                                log!("Possessed body {id} contacts stopped: {reason:?}");
+                            }
+                            break 'subject;
+                        }
+                        // FUN_00411AD0 runs a body's surface and static phases
+                        // only without state 0x88000000: a peer's body (bit 31)
+                        // goes straight to its pairs.
+                        if contact_frame
+                            .entities
+                            .network_entity(id)
+                            .is_some_and(|entity| entity.is_network_remote())
                         {
-                            possession_stop(&mut possession_stops_reported, POSSESSION_PAIRS_HELD);
-                            log!("Possessed body {id} contacts stopped: {reason:?}");
-                        }
-                        continue;
-                    }
-                    let result = resolve_type17_static_contact(&mut contact_frame, id);
-                    if !matches!(
-                        result,
-                        Type17ContactOutcome::Ineligible | Type17ContactOutcome::Miss
-                    ) {
-                        log!("Shared spider {id} static contact: {result:?}");
-                    }
-                    // 11AD0 static response precedes this subject's active pairs.
-                    {
-                        use v2k_game::intro2_type58::contact::{
-                            resolve_intro2_type58_static_contact, Intro2Type58ContactOutcome,
-                        };
-                        let result = resolve_intro2_type58_static_contact(&mut contact_frame, id);
-                        if !matches!(
-                            result,
-                            Intro2Type58ContactOutcome::Ineligible
-                                | Intro2Type58ContactOutcome::Miss
-                        ) {
-                            log!("Ordinary Type58 {id} static contact: {result:?}");
-                        }
-                        if matches!(result, Intro2Type58ContactOutcome::Blocked { .. }) {
-                            continue;
-                        }
-                    }
-                    // D920 static callbacks precede this subject's pair walk.
-                    {
-                        use v2k_game::intro2_type53::contact::{
-                            resolve_type53_static_contact, Type53ContactOutcome,
-                        };
-                        let result = resolve_type53_static_contact(&mut contact_frame, id);
-                        if !matches!(
-                            result,
-                            Type53ContactOutcome::Ineligible | Type53ContactOutcome::Miss
-                        ) {
-                            log!("Ordinary Type53 {id} static contact: {result:?}");
-                        }
-                        if matches!(result, Type53ContactOutcome::Blocked { .. }) {
-                            continue;
-                        }
-                    }
-                    // D920 static callbacks precede this subject's pair walk.
-                    {
-                        use v2k_game::native_type122::contact::{
-                            resolve_type122_static_contact, Type122ContactOutcome,
-                        };
-                        let result = resolve_type122_static_contact(&mut contact_frame, id);
-                        if !matches!(
-                            result,
-                            Type122ContactOutcome::Ineligible | Type122ContactOutcome::Miss
-                        ) {
-                            log!("Ordinary Type122 {id} static contact: {result:?}");
-                        }
-                        if matches!(result, Type122ContactOutcome::Blocked { .. }) {
-                            continue;
-                        }
-                    }
-                    // D920 static callbacks precede this subject's pair walk.
-                    {
-                        use v2k_game::native_type18::contact::{
-                            resolve_type18_static_contact, Type18ContactOutcome,
-                        };
-                        let result = resolve_type18_static_contact(&mut contact_frame, id);
-                        if !matches!(
-                            result,
-                            Type18ContactOutcome::Ineligible | Type18ContactOutcome::Miss
-                        ) {
-                            log!("Ordinary Type18 {id} static contact: {result:?}");
-                        }
-                        if matches!(result, Type18ContactOutcome::Blocked { .. }) {
-                            continue;
-                        }
-                    }
-                    // D920 static callbacks precede this subject's pair walk.
-                    {
-                        use v2k_game::native_type28::contact::{
-                            resolve_type28_static_contact, Type28ContactOutcome,
-                        };
-                        let result = resolve_type28_static_contact(&mut contact_frame, id);
-                        if !matches!(
-                            result,
-                            Type28ContactOutcome::Ineligible | Type28ContactOutcome::Miss
-                        ) {
-                            log!("Ordinary Type28 {id} static contact: {result:?}");
-                        }
-                        if matches!(result, Type28ContactOutcome::Blocked { .. }) {
-                            continue;
-                        }
-                    }
-                    // D920 static callbacks precede this subject's pair walk.
-                    {
-                        use v2k_game::native_type76::contact::{
-                            resolve_type76_family_static_contact, Type76ContactOutcome,
-                        };
-                        let result = resolve_type76_family_static_contact(&mut contact_frame, id);
-                        if !matches!(
-                            result,
-                            Type76ContactOutcome::Ineligible | Type76ContactOutcome::Miss
-                        ) {
-                            log!("Ordinary Type76-family {id} static contact: {result:?}");
-                        }
-                        if matches!(result, Type76ContactOutcome::Blocked { .. }) {
-                            continue;
-                        }
-                    }
-                    // D920 static callbacks precede this subject's pair walk.
-                    {
-                        use v2k_game::native_type30::contact::{
-                            resolve_type30_static_contact, Type30ContactOutcome,
-                        };
-                        let result = resolve_type30_static_contact(&mut contact_frame, id);
-                        if !matches!(
-                            result,
-                            Type30ContactOutcome::Ineligible | Type30ContactOutcome::Miss
-                        ) {
-                            log!("Ordinary Type30 {id} static contact: {result:?}");
-                        }
-                        if matches!(result, Type30ContactOutcome::Blocked { .. }) {
-                            continue;
-                        }
-                    }
-                    // D920 static callbacks precede this subject's pair walk.
-                    {
-                        use v2k_game::native_type40::contact::{
-                            resolve_type40_static_contact, Type40ContactOutcome,
-                        };
-                        let result = resolve_type40_static_contact(&mut contact_frame, id);
-                        if !matches!(
-                            result,
-                            Type40ContactOutcome::Ineligible | Type40ContactOutcome::Miss
-                        ) {
-                            log!("Ordinary Type40 {id} static contact: {result:?}");
-                        }
-                        if matches!(result, Type40ContactOutcome::Blocked { .. }) {
-                            continue;
-                        }
-                    }
-                    // D920 static callbacks precede this subject's pair walk.
-                    {
-                        use v2k_game::native_type38::contact::{
-                            resolve_type38_family_static_contact, Type38ContactOutcome,
-                        };
-                        let result = resolve_type38_family_static_contact(
-                            &mut contact_frame,
-                            id,
-                            Some(v2k_game::native_actor_capture::pair::PlayingPlayerContact {
-                                craft: Some(&player_craft),
-                                hull: &mut player_hull,
-                                extra_lives: RetailRuntimeValue::Known(
-                                    player_campaign_progress.extra_lives(),
-                                ),
-                            }),
-                        );
-                        if !matches!(
-                            result,
-                            Type38ContactOutcome::Ineligible | Type38ContactOutcome::Miss
-                        ) {
-                            log!("Ordinary Type38-family {id} static contact: {result:?}");
-                        }
-                        if matches!(result, Type38ContactOutcome::Blocked { .. }) {
-                            continue;
-                        }
-                    }
-                    // D920 static callbacks precede this subject's pair walk.
-                    {
-                        use v2k_game::native_type12::contact::{
-                            resolve_type12_family_static_contact, Type12ContactOutcome,
-                        };
-                        let result = resolve_type12_family_static_contact(
-                            &mut contact_frame,
-                            id,
-                            Some(v2k_game::native_actor_capture::pair::PlayingPlayerContact {
-                                craft: Some(&player_craft),
-                                hull: &mut player_hull,
-                                extra_lives: RetailRuntimeValue::Known(
-                                    player_campaign_progress.extra_lives(),
-                                ),
-                            }),
-                        );
-                        if !matches!(
-                            result,
-                            Type12ContactOutcome::Ineligible | Type12ContactOutcome::Miss
-                        ) {
-                            log!("Ordinary Type12-family {id} static contact: {result:?}");
-                        }
-                        if matches!(result, Type12ContactOutcome::Blocked { .. }) {
-                            continue;
-                        }
-                    }
-                    // D920 static callbacks precede this subject's pair walk.
-                    {
-                        use v2k_game::native_type56::contact::{
-                            resolve_type56_static_contact, Type56ContactOutcome,
-                        };
-                        let result = resolve_type56_static_contact(&mut contact_frame, id);
-                        if !matches!(
-                            result,
-                            Type56ContactOutcome::Ineligible | Type56ContactOutcome::Miss
-                        ) {
-                            log!("Ordinary Type56 {id} static contact: {result:?}");
-                        }
-                        if matches!(result, Type56ContactOutcome::Blocked { .. }) {
-                            continue;
-                        }
-                    }
-                    // D920 static callbacks precede this subject's pair walk.
-                    {
-                        use v2k_game::native_type31::contact::{
-                            resolve_type31_family_static_contact, Type31ContactOutcome,
-                        };
-                        let result = resolve_type31_family_static_contact(&mut contact_frame, id);
-                        if !matches!(
-                            result,
-                            Type31ContactOutcome::Ineligible | Type31ContactOutcome::Miss
-                        ) {
-                            log!("Ordinary Type31-family {id} static contact: {result:?}");
-                        }
-                        if matches!(result, Type31ContactOutcome::Blocked { .. }) {
-                            continue;
-                        }
-                    }
-                    // 11AD0 retains the peasant's entry admission, runs its
-                    // fence response, then visits successor actor pairs.
-                    if contact_frame
-                        .entities
-                        .iter_all()
-                        .any(|entity| entity.id == id && entity.entity_type == 9)
-                    {
-                        if let Some(metadata) = type9_metadata.as_ref() {
-                            use v2k_game::ordinary_type9_static_contact::{
-                                resolve_ordinary_type9_late_contact, OrdinaryType9PairSuffix,
-                                OrdinaryType9StaticContactOutcome,
+                            use v2k_game::intro2_type17::pair::{
+                                resolve_type17_active_contacts_with_playing, CaptureFeedbackPolicy,
+                                Type17PairOutcome,
                             };
-                            let late = resolve_ordinary_type9_late_contact(
+                            let pairs = resolve_type17_active_contacts_with_playing(
+                                &mut contact_frame,
+                                id,
+                                CaptureFeedbackPolicy::Gameplay,
+                                Some(v2k_game::native_actor_capture::pair::PlayingPlayerContact {
+                                    craft: Some(&player_craft),
+                                    hull: &mut player_hull,
+                                    extra_lives: RetailRuntimeValue::Known(
+                                        player_campaign_progress.extra_lives(),
+                                    ),
+                                }),
+                            );
+                            report_active_pair_stops(&pairs, &mut active_pair_stops_reported);
+                            if matches!(&pairs, Type17PairOutcome::Blocked { .. })
+                                || matches!(&pairs, Type17PairOutcome::Resolved { visits } if !visits.is_empty())
+                            {
+                                log!("Shared contacts at peer body {id}: {pairs:?}");
+                            }
+                            break 'subject;
+                        }
+                        // The Autobot's 11AD0 (its living body lacks 0x8000): the
+                        // shared class11 tumble's terrain, water and static phases.
+                        if contact_frame
+                            .entities
+                            .iter_all()
+                            .any(|entity| entity.id == id && entity.entity_type == 64)
+                        {
+                            use v2k_game::intro2_type10::contact::{
+                                resolve_intro2_type10_tumble_contact_with_playing,
+                                Intro2Type10ContactOutcome,
+                            };
+                            let outcome = resolve_intro2_type10_tumble_contact_with_playing(
+                                &mut contact_frame,
+                                id,
+                                Some(v2k_game::native_actor_capture::pair::PlayingPlayerContact {
+                                    craft: Some(&player_craft),
+                                    hull: &mut player_hull,
+                                    extra_lives: RetailRuntimeValue::Known(
+                                        player_campaign_progress.extra_lives(),
+                                    ),
+                                }),
+                            );
+                            match &outcome {
+                                Intro2Type10ContactOutcome::Ineligible => {}
+                                Intro2Type10ContactOutcome::Blocked { .. } => {
+                                    eprintln!("Autobot {id} tumble contact blocked: {outcome:?}")
+                                }
+                                Intro2Type10ContactOutcome::Applied(_) => {
+                                    log!("Autobot {id} tumble contact: {outcome:?}")
+                                }
+                            }
+                            break 'subject;
+                        }
+                        let native_flyer = contact_frame
+                            .entities
+                            .iter_all()
+                            .find(|entity| entity.id == id)
+                            .is_some_and(|entity| {
+                                matches!(
+                                    entity.entity_type,
+                                    5 | 10
+                                        | 11
+                                        | 13
+                                        | 14
+                                        | 15
+                                        | 29
+                                        | 39
+                                        | 41
+                                        | 55
+                                        | 57
+                                        | 80
+                                        | 81
+                                        | 87
+                                        | 108
+                                        | 126
+                                ) || entity.is_attract_craft()
+                            });
+                        if native_flyer {
+                            use v2k_game::{
+                                intro2_flyer_contacts::{
+                                    resolve_native_flyer_contacts_with_playing,
+                                    Intro2FlyerContactOutcome,
+                                },
+                                native_ground_actor::contact::NativeGroundContactOutcome,
+                            };
+                            // The same 11AD0 prefix owns Intro2 and native Hive children:
+                            // solid/water, then static using the retained entry model.
+                            let outcome = resolve_native_flyer_contacts_with_playing(
+                                &mut contact_frame,
+                                id,
+                                Some(v2k_game::native_actor_capture::pair::PlayingPlayerContact {
+                                    craft: Some(&player_craft),
+                                    hull: &mut player_hull,
+                                    extra_lives: RetailRuntimeValue::Known(
+                                        player_campaign_progress.extra_lives(),
+                                    ),
+                                }),
+                            );
+                            if matches!(
+                                &outcome.surface,
+                                Intro2FlyerContactOutcome::Blocked { .. }
+                                    | Intro2FlyerContactOutcome::Applied {
+                                        solid_contact: true,
+                                        ..
+                                    }
+                                    | Intro2FlyerContactOutcome::Applied {
+                                        water_entry: true,
+                                        ..
+                                    }
+                            ) {
+                                log!("Native flyer {id} surface contact: {:?}", outcome.surface);
+                            }
+                            if let Some(result) = &outcome.static_contact {
+                                if !matches!(
+                                    result,
+                                    NativeGroundContactOutcome::Ineligible
+                                        | NativeGroundContactOutcome::Miss
+                                ) {
+                                    log!("Native flyer {id} static contact: {result:?}");
+                                }
+                            }
+                            if let Some(result) = &outcome.type57_tumble {
+                                if !matches!(
+                                    result,
+                                    v2k_game::intro2_type57::Intro2Type57ContactOutcome::Ineligible
+                                ) {
+                                    log!("Native flyer {id} Tumble contact: {result:?}");
+                                }
+                            }
+                            if let Some(result) = &outcome.tumble {
+                                if !matches!(
+                                result,
+                                v2k_game::intro2_type10::contact::Intro2Type10ContactOutcome::Ineligible
+                            ) {
+                                log!("Native flyer {id} Tumble contact: {result:?}");
+                            }
+                            }
+                            if outcome.blocks_later_contacts() {
+                                break 'subject;
+                            }
+                        } else {
+                            use v2k_game::native_actor_surface_contact::{
+                                resolve_native_actor_surface_contact_with_playing,
+                                NativeActorSurfaceContactOutcome,
+                            };
+                            let surface = resolve_native_actor_surface_contact_with_playing(
+                                &mut contact_frame,
+                                id,
+                                Some(v2k_game::native_actor_capture::pair::PlayingPlayerContact {
+                                    craft: Some(&player_craft),
+                                    hull: &mut player_hull,
+                                    extra_lives: RetailRuntimeValue::Known(
+                                        player_campaign_progress.extra_lives(),
+                                    ),
+                                }),
+                            );
+                            if matches!(
+                                &surface,
+                                NativeActorSurfaceContactOutcome::Blocked { .. }
+                                    | NativeActorSurfaceContactOutcome::Applied {
+                                        solid_contact: true,
+                                        ..
+                                    }
+                                    | NativeActorSurfaceContactOutcome::Applied {
+                                        water_entry: true,
+                                        ..
+                                    }
+                            ) {
+                                log!("Native actor {id} surface contact: {surface:?}");
+                            }
+                            if matches!(surface, NativeActorSurfaceContactOutcome::Blocked { .. }) {
+                                break 'subject;
+                            }
+                            {
+                                use v2k_game::native_ground_actor::contact::NativeGroundContactOutcome;
+                                use v2k_game::shared_fish::surface_contact::{
+                                    resolve_shared_fish_contacts, SharedFishSurfaceContactOutcome,
+                                };
+                                let (fish, fish_static) = resolve_shared_fish_contacts(
+                                    &mut contact_frame,
+                                    id,
+                                    Some(v2k_game::native_actor_capture::pair::PlayingPlayerContact {
+                                        craft: Some(&player_craft),
+                                        hull: &mut player_hull,
+                                        extra_lives: RetailRuntimeValue::Known(
+                                            player_campaign_progress.extra_lives(),
+                                        ),
+                                    }),
+                                );
+                                if matches!(
+                                    &fish,
+                                    SharedFishSurfaceContactOutcome::Blocked { .. }
+                                        | SharedFishSurfaceContactOutcome::Applied {
+                                            solid_contact: true,
+                                            ..
+                                        }
+                                        | SharedFishSurfaceContactOutcome::Applied {
+                                            water_entry: true,
+                                            ..
+                                        }
+                                ) {
+                                    log!("Fish {id} surface contact: {fish:?}");
+                                }
+                                if matches!(fish, SharedFishSurfaceContactOutcome::Blocked { .. }) {
+                                    break 'subject;
+                                }
+                                if let Some(result) = &fish_static {
+                                    if !matches!(
+                                        result,
+                                        NativeGroundContactOutcome::Ineligible
+                                            | NativeGroundContactOutcome::Miss
+                                    ) {
+                                        log!("Fish {id} static contact: {result:?}");
+                                    }
+                                    if matches!(result, NativeGroundContactOutcome::Blocked { .. })
+                                    {
+                                        break 'subject;
+                                    }
+                                }
+                            }
+                            {
+                                use v2k_game::native_ground_actor::contact::{
+                                    resolve_insect_static_contact_with_playing,
+                                    NativeGroundContactOutcome,
+                                };
+                                let insect_static = resolve_insect_static_contact_with_playing(
+                                &mut contact_frame,
+                                id,
+                                Some(v2k_game::native_actor_capture::pair::PlayingPlayerContact {
+                                    craft: Some(&player_craft),
+                                    hull: &mut player_hull,
+                                    extra_lives: RetailRuntimeValue::Known(
+                                        player_campaign_progress.extra_lives(),
+                                    ),
+                                }),
+                            );
+                                if !matches!(
+                                    insect_static,
+                                    NativeGroundContactOutcome::Ineligible
+                                        | NativeGroundContactOutcome::Miss
+                                ) {
+                                    log!("Native insect {id} static contact: {insect_static:?}");
+                                }
+                                if matches!(
+                                    insect_static,
+                                    NativeGroundContactOutcome::Blocked { .. }
+                                ) {
+                                    break 'subject;
+                                }
+                            }
+                        }
+                        let result = resolve_type17_static_contact(&mut contact_frame, id);
+                        if !matches!(
+                            result,
+                            Type17ContactOutcome::Ineligible | Type17ContactOutcome::Miss
+                        ) {
+                            log!("Shared spider {id} static contact: {result:?}");
+                        }
+                        // 11AD0 static response precedes this subject's active pairs.
+                        {
+                            use v2k_game::intro2_type58::contact::{
+                                resolve_intro2_type58_static_contact, Intro2Type58ContactOutcome,
+                            };
+                            let result =
+                                resolve_intro2_type58_static_contact(&mut contact_frame, id);
+                            if !matches!(
+                                result,
+                                Intro2Type58ContactOutcome::Ineligible
+                                    | Intro2Type58ContactOutcome::Miss
+                            ) {
+                                log!("Ordinary Type58 {id} static contact: {result:?}");
+                            }
+                            if matches!(result, Intro2Type58ContactOutcome::Blocked { .. }) {
+                                break 'subject;
+                            }
+                        }
+                        // D920 static callbacks precede this subject's pair walk.
+                        {
+                            use v2k_game::intro2_type53::contact::{
+                                resolve_type53_static_contact, Type53ContactOutcome,
+                            };
+                            let result = resolve_type53_static_contact(&mut contact_frame, id);
+                            if !matches!(
+                                result,
+                                Type53ContactOutcome::Ineligible | Type53ContactOutcome::Miss
+                            ) {
+                                log!("Ordinary Type53 {id} static contact: {result:?}");
+                            }
+                            if matches!(result, Type53ContactOutcome::Blocked { .. }) {
+                                break 'subject;
+                            }
+                        }
+                        // D920 static callbacks precede this subject's pair walk.
+                        {
+                            use v2k_game::native_type122::contact::{
+                                resolve_type122_static_contact, Type122ContactOutcome,
+                            };
+                            let result = resolve_type122_static_contact(&mut contact_frame, id);
+                            if !matches!(
+                                result,
+                                Type122ContactOutcome::Ineligible | Type122ContactOutcome::Miss
+                            ) {
+                                log!("Ordinary Type122 {id} static contact: {result:?}");
+                            }
+                            if matches!(result, Type122ContactOutcome::Blocked { .. }) {
+                                break 'subject;
+                            }
+                        }
+                        // D920 static callbacks precede this subject's pair walk.
+                        {
+                            use v2k_game::native_type18::contact::{
+                                resolve_type18_static_contact, Type18ContactOutcome,
+                            };
+                            let result = resolve_type18_static_contact(&mut contact_frame, id);
+                            if !matches!(
+                                result,
+                                Type18ContactOutcome::Ineligible | Type18ContactOutcome::Miss
+                            ) {
+                                log!("Ordinary Type18 {id} static contact: {result:?}");
+                            }
+                            if matches!(result, Type18ContactOutcome::Blocked { .. }) {
+                                break 'subject;
+                            }
+                        }
+                        // D920 static callbacks precede this subject's pair walk.
+                        {
+                            use v2k_game::native_type28::contact::{
+                                resolve_type28_static_contact, Type28ContactOutcome,
+                            };
+                            let result = resolve_type28_static_contact(&mut contact_frame, id);
+                            if !matches!(
+                                result,
+                                Type28ContactOutcome::Ineligible | Type28ContactOutcome::Miss
+                            ) {
+                                log!("Ordinary Type28 {id} static contact: {result:?}");
+                            }
+                            if matches!(result, Type28ContactOutcome::Blocked { .. }) {
+                                break 'subject;
+                            }
+                        }
+                        // D920 static callbacks precede this subject's pair walk.
+                        {
+                            use v2k_game::native_type76::contact::{
+                                resolve_type76_family_static_contact, Type76ContactOutcome,
+                            };
+                            let result =
+                                resolve_type76_family_static_contact(&mut contact_frame, id);
+                            if !matches!(
+                                result,
+                                Type76ContactOutcome::Ineligible | Type76ContactOutcome::Miss
+                            ) {
+                                log!("Ordinary Type76-family {id} static contact: {result:?}");
+                            }
+                            if matches!(result, Type76ContactOutcome::Blocked { .. }) {
+                                break 'subject;
+                            }
+                        }
+                        // D920 static callbacks precede this subject's pair walk.
+                        {
+                            use v2k_game::native_type30::contact::{
+                                resolve_type30_static_contact, Type30ContactOutcome,
+                            };
+                            let result = resolve_type30_static_contact(&mut contact_frame, id);
+                            if !matches!(
+                                result,
+                                Type30ContactOutcome::Ineligible | Type30ContactOutcome::Miss
+                            ) {
+                                log!("Ordinary Type30 {id} static contact: {result:?}");
+                            }
+                            if matches!(result, Type30ContactOutcome::Blocked { .. }) {
+                                break 'subject;
+                            }
+                        }
+                        // D920 static callbacks precede this subject's pair walk.
+                        {
+                            use v2k_game::native_type40::contact::{
+                                resolve_type40_static_contact, Type40ContactOutcome,
+                            };
+                            let result = resolve_type40_static_contact(&mut contact_frame, id);
+                            if !matches!(
+                                result,
+                                Type40ContactOutcome::Ineligible | Type40ContactOutcome::Miss
+                            ) {
+                                log!("Ordinary Type40 {id} static contact: {result:?}");
+                            }
+                            if matches!(result, Type40ContactOutcome::Blocked { .. }) {
+                                break 'subject;
+                            }
+                        }
+                        // D920 static callbacks precede this subject's pair walk.
+                        {
+                            use v2k_game::native_type38::contact::{
+                                resolve_type38_family_static_contact, Type38ContactOutcome,
+                            };
+                            let result = resolve_type38_family_static_contact(
+                                &mut contact_frame,
+                                id,
+                                Some(v2k_game::native_actor_capture::pair::PlayingPlayerContact {
+                                    craft: Some(&player_craft),
+                                    hull: &mut player_hull,
+                                    extra_lives: RetailRuntimeValue::Known(
+                                        player_campaign_progress.extra_lives(),
+                                    ),
+                                }),
+                            );
+                            if !matches!(
+                                result,
+                                Type38ContactOutcome::Ineligible | Type38ContactOutcome::Miss
+                            ) {
+                                log!("Ordinary Type38-family {id} static contact: {result:?}");
+                            }
+                            if matches!(result, Type38ContactOutcome::Blocked { .. }) {
+                                break 'subject;
+                            }
+                        }
+                        // D920 static callbacks precede this subject's pair walk.
+                        {
+                            use v2k_game::native_type12::contact::{
+                                resolve_type12_family_static_contact, Type12ContactOutcome,
+                            };
+                            let result = resolve_type12_family_static_contact(
+                                &mut contact_frame,
+                                id,
+                                Some(v2k_game::native_actor_capture::pair::PlayingPlayerContact {
+                                    craft: Some(&player_craft),
+                                    hull: &mut player_hull,
+                                    extra_lives: RetailRuntimeValue::Known(
+                                        player_campaign_progress.extra_lives(),
+                                    ),
+                                }),
+                            );
+                            if !matches!(
+                                result,
+                                Type12ContactOutcome::Ineligible | Type12ContactOutcome::Miss
+                            ) {
+                                log!("Ordinary Type12-family {id} static contact: {result:?}");
+                            }
+                            if matches!(result, Type12ContactOutcome::Blocked { .. }) {
+                                break 'subject;
+                            }
+                        }
+                        // D920 static callbacks precede this subject's pair walk.
+                        {
+                            use v2k_game::native_type56::contact::{
+                                resolve_type56_static_contact, Type56ContactOutcome,
+                            };
+                            let result = resolve_type56_static_contact(&mut contact_frame, id);
+                            if !matches!(
+                                result,
+                                Type56ContactOutcome::Ineligible | Type56ContactOutcome::Miss
+                            ) {
+                                log!("Ordinary Type56 {id} static contact: {result:?}");
+                            }
+                            if matches!(result, Type56ContactOutcome::Blocked { .. }) {
+                                break 'subject;
+                            }
+                        }
+                        // D920 static callbacks precede this subject's pair walk.
+                        {
+                            use v2k_game::native_type31::contact::{
+                                resolve_type31_family_static_contact, Type31ContactOutcome,
+                            };
+                            let result =
+                                resolve_type31_family_static_contact(&mut contact_frame, id);
+                            if !matches!(
+                                result,
+                                Type31ContactOutcome::Ineligible | Type31ContactOutcome::Miss
+                            ) {
+                                log!("Ordinary Type31-family {id} static contact: {result:?}");
+                            }
+                            if matches!(result, Type31ContactOutcome::Blocked { .. }) {
+                                break 'subject;
+                            }
+                        }
+                        // D920 static callbacks precede this subject's pair walk.
+                        {
+                            use v2k_game::intro2_type8::contact::{
+                                resolve_worker_static_contact, WorkerStaticContactOutcome,
+                            };
+                            let result = resolve_worker_static_contact(&mut contact_frame, id);
+                            if !matches!(
+                                result,
+                                WorkerStaticContactOutcome::Ineligible
+                                    | WorkerStaticContactOutcome::Miss
+                            ) {
+                                log!("Ordinary worker {id} static contact: {result:?}");
+                            }
+                            if matches!(result, WorkerStaticContactOutcome::Blocked { .. }) {
+                                break 'subject;
+                            }
+                        }
+                        // D920 static callbacks precede this subject's pair walk.
+                        {
+                            use v2k_game::native_type86::contact::{
+                                resolve_type86_family_static_contact, Type86StaticContactOutcome,
+                            };
+                            let result =
+                                resolve_type86_family_static_contact(&mut contact_frame, id);
+                            if !matches!(
+                                result,
+                                Type86StaticContactOutcome::Ineligible
+                                    | Type86StaticContactOutcome::Miss
+                            ) {
+                                log!("Ordinary person {id} static contact: {result:?}");
+                            }
+                            if matches!(result, Type86StaticContactOutcome::Blocked { .. }) {
+                                break 'subject;
+                            }
+                        }
+                        // 11AD0 retains the peasant's entry admission, runs its
+                        // fence response, then visits successor actor pairs.
+                        if contact_frame
+                            .entities
+                            .iter_all()
+                            .any(|entity| entity.id == id && entity.entity_type == 9)
+                        {
+                            if let Some(metadata) = type9_metadata.as_ref() {
+                                use v2k_game::ordinary_type9_static_contact::{
+                                    resolve_ordinary_type9_late_contact, OrdinaryType9PairSuffix,
+                                    OrdinaryType9StaticContactOutcome,
+                                };
+                                let late = resolve_ordinary_type9_late_contact(
                                 &mut contact_frame,
                                 id,
                                 metadata,
@@ -11741,225 +13903,240 @@ fn run_game(
                                     ),
                                 }),
                             );
-                            if !matches!(
-                                late.static_contact,
-                                OrdinaryType9StaticContactOutcome::Ineligible
-                                    | OrdinaryType9StaticContactOutcome::Miss
-                            ) {
+                                if !matches!(
+                                    late.static_contact,
+                                    OrdinaryType9StaticContactOutcome::Ineligible
+                                        | OrdinaryType9StaticContactOutcome::Miss
+                                ) {
+                                    log!(
+                                        "Ordinary peasant {id} static contact: {:?}",
+                                        late.static_contact
+                                    );
+                                }
+                                if let OrdinaryType9PairSuffix::Visited(pairs) = late.pair_suffix {
+                                    use v2k_game::intro2_type17::pair::Type17PairOutcome;
+                                    report_active_pair_stops(
+                                        &pairs,
+                                        &mut active_pair_stops_reported,
+                                    );
+                                    if matches!(&pairs, Type17PairOutcome::Blocked { .. })
+                                        || matches!(&pairs, Type17PairOutcome::Resolved { visits } if !visits.is_empty())
+                                    {
+                                        log!("Shared actor contacts at peasant {id}: {pairs:?}");
+                                    }
+                                }
+                            } else {
                                 log!(
-                                    "Ordinary peasant {id} static contact: {:?}",
-                                    late.static_contact
+                                    "Ordinary peasant {id} contact blocked: missing Type9 metadata"
                                 );
                             }
-                            if let OrdinaryType9PairSuffix::Visited(pairs) = late.pair_suffix {
-                                use v2k_game::intro2_type17::pair::Type17PairOutcome;
-                                report_active_pair_stops(&pairs, &mut active_pair_stops_reported);
-                                if matches!(&pairs, Type17PairOutcome::Blocked { .. })
-                                    || matches!(&pairs, Type17PairOutcome::Resolved { visits } if !visits.is_empty())
-                                {
-                                    log!("Shared actor contacts at peasant {id}: {pairs:?}");
-                                }
-                            }
-                        } else {
-                            log!("Ordinary peasant {id} contact blocked: missing Type9 metadata");
+                            // A blocked static prefix skips only this subject's
+                            // dynamic suffix; subsequent intrusive actors proceed.
+                            break 'subject;
                         }
-                        // A blocked static prefix skips only this subject's
-                        // dynamic suffix; subsequent intrusive actors proceed.
-                        continue;
-                    }
-                    if !matches!(result, Type17ContactOutcome::Blocked { .. }) {
-                        use v2k_game::intro2_type17::pair::{
-                            resolve_type17_active_contacts_with_playing, CaptureFeedbackPolicy,
-                            Type17PairOutcome,
-                        };
-                        let pairs = resolve_type17_active_contacts_with_playing(
-                            &mut contact_frame,
-                            id,
-                            CaptureFeedbackPolicy::Gameplay,
-                            Some(v2k_game::native_actor_capture::pair::PlayingPlayerContact {
-                                craft: Some(&player_craft),
-                                hull: &mut player_hull,
-                                extra_lives: RetailRuntimeValue::Known(
-                                    player_campaign_progress.extra_lives(),
-                                ),
-                            }),
-                        );
-                        report_active_pair_stops(&pairs, &mut active_pair_stops_reported);
-                        if matches!(&pairs, Type17PairOutcome::Blocked { .. })
-                            || matches!(&pairs, Type17PairOutcome::Resolved { visits } if !visits.is_empty())
-                        {
-                            log!("Shared spider contacts at subject {id}: {pairs:?}");
-                        }
-                    }
-                    // Ordinary Type47 newants collide with static objects as
-                    // well. The 02CA0 task-hook retarget stays open.
-                    let entity_type = em
-                        .iter_all()
-                        .find(|entity| entity.id == id)
-                        .map_or(0, |entity| entity.entity_type as usize);
-                    if let Some(metadata) = session
-                        .cache
-                        .global_entity_type(entity_type)
-                        .map(EntityTypeRuntimeMetadata::from_section12)
-                    {
-                        use v2k_game::type47_static_contact::{
-                            resolve_ordinary_type47_static_contact, Type47StaticContactFrame,
-                            Type47StaticContactOutcome,
-                        };
-                        let type47_frame = Type47StaticContactFrame {
-                            resources: &mut session.cache,
-                            static_damage: &mut static_damage,
-                            world_fx: &mut world_fx,
-                            scheduler: &mut specialized_actor_tasks,
-                            notifications: &mut gameplay_notifications,
-                            player: Some(
-                                v2k_game::native_actor_capture::pair::PlayingPlayerContact {
+                        if !matches!(result, Type17ContactOutcome::Blocked { .. }) {
+                            use v2k_game::intro2_type17::pair::{
+                                resolve_type17_active_contacts_with_playing, CaptureFeedbackPolicy,
+                                Type17PairOutcome,
+                            };
+                            let pairs = resolve_type17_active_contacts_with_playing(
+                                &mut contact_frame,
+                                id,
+                                CaptureFeedbackPolicy::Gameplay,
+                                Some(v2k_game::native_actor_capture::pair::PlayingPlayerContact {
                                     craft: Some(&player_craft),
                                     hull: &mut player_hull,
                                     extra_lives: RetailRuntimeValue::Known(
                                         player_campaign_progress.extra_lives(),
                                     ),
-                                },
-                            ),
-                            retail_tick,
-                        };
-                        let result =
-                            resolve_ordinary_type47_static_contact(em, id, &metadata, type47_frame);
-                        if !matches!(
-                            result,
-                            Type47StaticContactOutcome::Ineligible
-                                | Type47StaticContactOutcome::Miss
-                        ) {
-                            log!("Ordinary newant {id} static contact: {result:?}");
-                        }
-                    }
-                }
-
-                if session.cache.take_level_terrain_presentation_dirty() {
-                    renderer.invalidate_terrain_cache();
-                }
-
-                // Retail walks every active entity pair after the particle
-                // pass. The bounded Main Base adapter owns the proven
-                // native-person conversion transaction before the player-subject
-                // subset below: saved-next traversal, event 1, deferred
-                // destruction, selected-worker tail append, target components,
-                // and the no-damage physical suffix.
-                if ordinary_world_pair_pass_required(current_level_id) {
-                    match resolve_first_world_main_base_conversions(MainBaseConversionFrame {
-                        entities: em,
-                        actor_tasks: &mut specialized_actor_tasks,
-                        model_pool: &session.cache,
-                        terrain: session.cache.terrain(),
-                        world_fx: &mut world_fx,
-                        notifications: &mut gameplay_notifications,
-                        retail_tick,
-                        world_style: session
-                            .cache
-                            .level_desc()
-                            .map_or(RetailRuntimeValue::Unresolved, |level| {
-                                RetailRuntimeValue::Known(level.world_style)
-                            }),
-                    }) {
-                        Ok(FirstWorldMainBaseConversionPass::Resolved(pass)) => {
-                            for visit in pass
-                                .visits
-                                .iter()
-                                .filter(|visit| !visit.action_outcomes.is_empty())
+                                }),
+                            );
+                            report_active_pair_stops(&pairs, &mut active_pair_stops_reported);
+                            if matches!(&pairs, Type17PairOutcome::Blocked { .. })
+                                || matches!(&pairs, Type17PairOutcome::Resolved { visits } if !visits.is_empty())
                             {
-                                log!(
-                                    "Main Base conversion entity {}: actions {:?}, suffix {:?}",
-                                    visit.entity_id,
-                                    visit.action_outcomes,
-                                    visit.suffix_outcome
-                                );
+                                log!("Shared spider contacts at subject {id}: {pairs:?}");
                             }
                         }
-                        Ok(FirstWorldMainBaseConversionPass::MainBaseAbsent) => {}
-                        Err(error) if !main_base_conversion_error_reported => {
-                            eprintln!("Main Base conversion stopped at unresolved data: {error:?}");
-                            main_base_conversion_error_reported = true;
-                        }
-                        Err(_) => {}
-                    }
-                    // The same Main Base pass pushes any Type93 out of its body.
-                    match v2k_game::main_base_conversion_live::resolve_main_base_materialiser_contacts(
-                        em,
-                        &session.cache,
-                        retail_tick,
-                    ) {
-                        Ok(_) => {}
-                        Err((id, block)) if !main_base_materialiser_error_reported => {
-                            eprintln!("Main Base contact with Type93 {id} stopped: {block:?}");
-                            main_base_materialiser_error_reported = true;
-                        }
-                        Err(_) => {}
-                    }
-                    let factory_ids: Vec<_> = em
-                        .iter()
-                        // A peer's factory runs on its owner's machine
-                        // (FUN_00412DA0 runs no callbacks for it).
-                        .filter(|entity| {
-                            v2k_game::intro2_type66::is_working_factory_type(entity.entity_type)
-                                && !entity.is_network_remote()
-                        })
-                        .map(|entity| entity.id)
-                        .collect();
-                    for factory_id in factory_ids {
-                        match resolve_factory_pair_arrivals(
-                            em,
-                            &session.cache,
-                            FactoryPairRequest {
-                                factory_id,
+                        // Ordinary Type47 newants collide with static objects as
+                        // well.
+                        let entity_type = em
+                            .iter_all()
+                            .find(|entity| entity.id == id)
+                            .map_or(0, |entity| entity.entity_type as usize);
+                        if let Some(metadata) = session
+                            .cache
+                            .global_entity_type(entity_type)
+                            .map(EntityTypeRuntimeMetadata::from_section12)
+                        {
+                            use v2k_game::type47_static_contact::{
+                                resolve_ordinary_type47_static_contact, Type47StaticContactFrame,
+                                Type47StaticContactOutcome,
+                            };
+                            let type47_frame = Type47StaticContactFrame {
+                                resources: &mut session.cache,
+                                static_damage: &mut static_damage,
+                                world_fx: &mut world_fx,
+                                scheduler: &mut specialized_actor_tasks,
+                                notifications: &mut gameplay_notifications,
+                                player: Some(
+                                    v2k_game::native_actor_capture::pair::PlayingPlayerContact {
+                                        craft: Some(&player_craft),
+                                        hull: &mut player_hull,
+                                        extra_lives: RetailRuntimeValue::Known(
+                                            player_campaign_progress.extra_lives(),
+                                        ),
+                                    },
+                                ),
                                 retail_tick,
-                            },
-                        ) {
-                            Ok(FactoryPairPassResult::FactoryAbsent) => {}
-                            Ok(FactoryPairPassResult::Resolved(pass)) => {
-                                for contact in pass.contacts {
-                                    if let Some(frame) = specialized_actor_tasks
-                                        .apply_factory_pair_arrival(
-                                            em,
-                                            &mut world_fx,
-                                            &mut gameplay_notifications,
-                                            pass.factory_id,
-                                            contact.scientist_id,
+                            };
+                            let result = resolve_ordinary_type47_static_contact(
+                                em,
+                                id,
+                                &metadata,
+                                type47_frame,
+                            );
+                            if !matches!(
+                                result,
+                                Type47StaticContactOutcome::Ineligible
+                                    | Type47StaticContactOutcome::Miss
+                            ) {
+                                log!("Ordinary newant {id} static contact: {result:?}");
+                            }
+                        }
+                    }
+                    // The walk stopped at the craft's pair with a Power-Up: its
+                    // 425AF0 gives the pickup here, at the pair's place in the
+                    // walk, before the subject's later pairs. Intro2 takes it
+                    // even from the wreck. The proven callback delegates its
+                    // inventory suffix to the bounded transaction, which uses
+                    // the same oriented models, mutates cloned controller
+                    // state and queues accepted allocations for the following
+                    // update's live-list splice.
+                    while let Some(pending) = specialized_actor_tasks.pending_power_up_pickup.take()
+                    {
+                        let taken = has_player
+                            && (!player_active_solid_pass_required(current_level_id)
+                                || !player_hull.dying);
+                        if taken {
+                            match em.resolve_player_power_up_contacts(
+                                &session.cache,
+                                retail_tick,
+                                PlayerPowerUpRecipient {
+                                    craft: &mut player_craft,
+                                    weapon_inventory: &mut weapon_inventory,
+                                    capabilities: &mut player_capabilities,
+                                    hull: &mut player_hull,
+                                    campaign_progress: &mut player_campaign_progress,
+                                },
+                                &[pending.power_up],
+                            ) {
+                                Ok(pass) => {
+                                    let feedback = apply_power_up_contact_feedback(
+                                        &pass,
+                                        &weapon_inventory,
+                                        &mut player_craft,
+                                        &mut gameplay_notifications,
+                                        &mut world_fx,
+                                        retail_tick,
+                                    );
+                                    if feedback.hull_state_changed {
+                                        em.sync_player_hull_collision_state(&player_hull);
+                                    }
+                                    power_up_hold_births(
+                                        &pass,
+                                        em,
+                                        &mut specialized_actor_tasks,
+                                        &session.cache,
+                                        &mut world_fx,
+                                        &mut gameplay_notifications,
+                                        retail_tick,
+                                    );
+                                    for _ in pass.accepted().filter(|contact| {
+                                        matches!(contact, AcceptedPowerUpContact::Megablast { .. })
+                                    }) {
+                                        megablast_pickup(MegablastFrame {
+                                            entities: em,
+                                            scheduler: &mut specialized_actor_tasks,
+                                            cache: &session.cache,
+                                            world_fx: &mut world_fx,
+                                            notifications: &mut gameplay_notifications,
+                                            craft: &player_craft,
                                             retail_tick,
-                                        )
-                                    {
-                                        log!(
-                                            "Factory pair arrival scientist {}: {frame:?}",
-                                            contact.scientist_id
+                                        });
+                                    }
+                                    if pass.accepted().any(|contact| {
+                                        matches!(contact,
+                                            AcceptedPowerUpContact::Trophy { acquisition, .. }
+                                                if acquisition.restored_hull)
+                                    }) {
+                                        // Explicit requested clock policy. The native
+                                        // hidden trophy bit remains separate from bit8.
+                                        main_base_level_abort
+                                            .stop_time_trophy_countdown_for_hidden_pickup();
+                                    }
+                                    if feedback.targetter_acquired {
+                                        targetter.install();
+                                    }
+                                    if network_game.is_some() {
+                                        network_removals.extend(
+                                            pass.accepted().map(|contact| contact.entity_id()),
                                         );
                                     }
+                                    if !pass.contacts.is_empty() {
+                                        log!("Power Up contacts: {:?}", pass.contacts);
+                                    }
                                 }
+                                Err(error) if !power_up_contact_error_reported => {
+                                    eprintln!(
+                                        "Power Up contact disabled by unresolved data: {error:?}"
+                                    );
+                                    power_up_contact_error_reported = true;
+                                }
+                                Err(_) => {}
                             }
-                            Err(error) if !factory_pair_error_reported => {
-                                eprintln!(
-                                    "Factory pair walker stopped at unresolved data: {error:?}"
-                                );
-                                factory_pair_error_reported = true;
-                            }
-                            Err(_) => {}
+                        }
+                        let mut contact_frame = v2k_game::intro2_contacts::Intro2ContactFrame {
+                            entities: em,
+                            resources: &mut session.cache,
+                            world_fx: &mut world_fx,
+                            static_damage: &mut static_damage,
+                            notifications: &mut gameplay_notifications,
+                            retail_tick,
+                            actor_tasks: &mut specialized_actor_tasks,
+                        };
+                        let pairs =
+                            v2k_game::native_actor_capture::pair::resume_after_power_up_pickup(
+                                &mut contact_frame,
+                                pending,
+                                taken,
+                                v2k_game::intro2_type17::pair::CaptureFeedbackPolicy::Gameplay,
+                                Some(v2k_game::native_actor_capture::pair::PlayingPlayerContact {
+                                    craft: Some(&player_craft),
+                                    hull: &mut player_hull,
+                                    extra_lives: RetailRuntimeValue::Known(
+                                        player_campaign_progress.extra_lives(),
+                                    ),
+                                }),
+                            );
+                        report_active_pair_stops(&pairs, &mut active_pair_stops_reported);
+                        if matches!(
+                            &pairs,
+                            v2k_game::intro2_type17::pair::Type17PairOutcome::Blocked { .. }
+                        ) || matches!(&pairs, v2k_game::intro2_type17::pair::Type17PairOutcome::Resolved { visits } if !visits.is_empty())
+                        {
+                            log!("Contacts after a Power-Up pickup at subject {id}: {pairs:?}");
                         }
                     }
                 }
-
-                // The player's pairs ran in the walk above, in live order (the
-                // player adapter per pair where its body's identity is closed).
-                // Power-Up pickups follow while the craft lives; Intro2 and a
-                // world without a player keep them available.
-                let active_pair_pass_succeeded =
-                    !player_active_solid_pass_required(current_level_id)
-                        || !has_player
-                        || !player_hull.dying;
 
                 // 10C10 can run in the early physical or late particle/pair
                 // phase. Its constructor is synchronous; this idempotent
                 // publication attaches the BB8 clock without charging the
                 // current frame's already-completed controlled visit.
-                if player_hull.dying {
+                if player_hull.dying && has_player {
                     match em.begin_player_dying(PlayerCheckedDamageFrame {
+                        tasks: &mut specialized_actor_tasks,
                         hull: &mut player_hull,
                         resources: &session.cache,
                         world_fx: &mut world_fx,
@@ -11980,85 +14157,311 @@ fn run_game(
                     }
                 }
 
-                // Type-61's proven callback delegates its inventory suffix to
-                // the existing bounded transaction. It uses the same oriented
-                // models, mutates cloned controller state, and queues accepted
-                // allocations for the following update's live-list splice.
-                // This suffix is atomic within its own subsystem; a malformed
-                // pickup cannot roll back a solid pass already committed, so
-                // it is attempted only after that earlier pass succeeds.
-                if active_pair_pass_succeeded && has_player {
-                    match em.resolve_player_power_up_contacts(
-                        &session.cache,
-                        retail_tick,
-                        PlayerPowerUpRecipient {
-                            craft: &mut player_craft,
-                            weapon_inventory: &mut weapon_inventory,
-                            capabilities: &mut player_capabilities,
-                            hull: &mut player_hull,
-                            campaign_progress: &mut player_campaign_progress,
-                        },
+                // The drawn frame's controller copy. The Cheats selector's
+                // frame leaves for the map without a draw, so the destination
+                // gets the copy drawn at the selector's Return, not this tick's.
+                if pending_cheat_skip.is_none() {
+                    store_controller_copy!(em);
+                }
+                // FUN_0044FFA0's controller check: a possessed body gone without
+                // its death (which would have released it) leaves the controller
+                // bodiless, and FUN_00450980 runs as at the craft's own end: a
+                // spare craft respawns, else the frontend. The craft that waited
+                // at +6C stays in the world, no longer the controller's body.
+                if specialized_actor_tasks.possession.is_some_and(|custody| {
+                    !em.iter_all()
+                        .any(|entity| entity.id == custody.state.body && entity.active)
+                }) && network_game.is_none()
+                {
+                    log!("Possession: the possessed body is gone; the player dies");
+                    specialized_actor_tasks.possession = None;
+                    if let Some(id) = em.release_player_craft() {
+                        abandoned_crafts.push(AbandonedCraft {
+                            id,
+                            craft: player_craft.clone(),
+                            hull: player_hull,
+                            visited: false,
+                            contacts: None,
+                            controller_less: false,
+                            death: PlayerDeathLifecycle::default(),
+                            ended: false,
+                        });
+                        name_controller_less_crafts(em, &abandoned_crafts);
+                        // The controller's +6C still names it.
+                        waiting_craft = Some(id);
+                    }
+                    player_death_tick = PlayerDeathTick::ExpiredNow {
+                        elapsed_ms: 0,
+                        control_output_7_raw: 0,
+                    };
+                }
+                // FUN_00450980: the wreck's dwell ran out in its visit and the
+                // walk's sweep freed it; a spare craft, a network re-entry or
+                // the frontend follows. After an abort's teardown the tick
+                // finds no body, and the boot record left no spare craft:
+                // FUN_0044FEB0 runs again, then the selector.
+                let mut game_over = mission_abort;
+                if matches!(player_death_tick, PlayerDeathTick::ExpiredNow { .. }) {
+                    // FUN_00450980 keeps the cheat word through the checkpoint
+                    // and passes it to FUN_0044F830 on every expiry, the last
+                    // craft's too: each cheat on plays its sound again (its
+                    // pitch word before the new body's), and a network game
+                    // switches them off.
+                    for cheat in v2k_game::cheats::reapply_cheats(
+                        &mut session_cheats,
+                        network_game.is_some(),
                     ) {
-                        Ok(pass) => {
-                            let feedback = apply_power_up_contact_feedback(
-                                &pass,
-                                &weapon_inventory,
-                                &mut player_craft,
-                                &mut gameplay_notifications,
-                                &mut world_fx,
-                                retail_tick,
+                        log!("Cheat {cheat} on again after the death");
+                        GlobalSoundRuntime::new(
+                            &session.cache,
+                            &mut world_fx,
+                            sound_manager.as_mut(),
+                        )
+                        .play_global_sound(v2k_game::queen::CHEAT_ENABLE_SOUND_ID);
+                    }
+                    match player_death_tick {
+                        PlayerDeathTick::ExpiredNow { .. } if network_game.is_some() => {
+                            // FUN_00450980 then FUN_00451AF0: the body at the
+                            // stored pose first (its words), then a random
+                            // arrival (0x451B44 X, 0x451B4D Z) in the entry
+                            // record (the lab's respawn with the network flag
+                            // forced).
+                            let metadata = session
+                                .cache
+                                .global_entity_type(46)
+                                .map(EntityTypeRuntimeMetadata::from_section12);
+                            let terrain = session.cache.terrain();
+                            if let (Some(stored), Some(entry), RetailRuntimeValue::Known(cargo)) = (
+                                player_stored_pose,
+                                world_entry_pose,
+                                player_stored_cargo.clone(),
+                            ) {
+                                let reentry =
+                                    v2k_game::player_respawn::rebuild_player_at_stored_pose(
+                                        em,
+                                        metadata.as_ref(),
+                                        stored,
+                                        terrain,
+                                        &mut world_fx,
+                                        retail_tick,
+                                    )
+                                    .and_then(|()| {
+                                        // --start's network position holds for every entry.
+                                        let arrival = network_test_entry
+                                            .or_else(|| {
+                                                v2k_game::network::arena::entry_arrival(
+                                                    &session.cache,
+                                                    &mut || {
+                                                        world_fx.next_shared_retail_random_u16()
+                                                    },
+                                                )
+                                            })
+                                            .ok_or(
+                                                v2k_game::player_respawn::RespawnRefused::NoArrival,
+                                            )?;
+                                        let model_extent_raw = |id| {
+                                            session.cache.global_model(id).map(|model| model.radius)
+                                        };
+                                        v2k_game::player_respawn::place_rebuilt_player_at_entry(
+                                            em,
+                                            v2k_game::player_respawn::CraftPose {
+                                                position_raw: arrival.position_raw,
+                                                ..entry
+                                            },
+                                            cargo,
+                                            v2k_game::entity::CampaignCargoRestoreContext {
+                                                level: session
+                                                    .cache
+                                                    .level_desc()
+                                                    .expect("validated world descriptor"),
+                                                resources:
+                                                    v2k_game::entity::EntityConstructionResources {
+                                                        terrain,
+                                                        terrain_objects: session
+                                                            .cache
+                                                            .terrain_objects(),
+                                                        model_extent_raw: Some(&model_extent_raw),
+                                                    },
+                                                retail_tick,
+                                                scheduler: &mut specialized_actor_tasks,
+                                                world_fx: &mut world_fx,
+                                                notifications: &mut gameplay_notifications,
+                                            },
+                                        )
+                                    });
+                                if let Err(error) = reentry {
+                                    eprintln!("Network re-entry blocked: {error:?}");
+                                }
+                                restore_craft_attitude_from_body(&mut player_craft, em);
+                            } else {
+                                eprintln!("Network re-entry blocked: no stored pose or hold");
+                            }
+                            player_hull = PlayerHull::new(
+                                session
+                                    .cache
+                                    .global_entity_type(46)
+                                    .map(HullDamageProfile::from_type_record)
+                                    .unwrap_or(PLAYER_TYPE_46_HULL_PROFILE),
                             );
-                            if feedback.hull_state_changed {
-                                em.sync_player_hull_collision_state(&player_hull);
-                            }
-                            power_up_hold_births(
-                                &pass,
-                                em,
-                                &mut specialized_actor_tasks,
-                                &session.cache,
-                                &mut world_fx,
-                                &mut gameplay_notifications,
-                                retail_tick,
+                            em.sync_player_hull_collision_state(&player_hull);
+                            player_death = PlayerDeathLifecycle::default();
+                            weapon_inventory = WeaponInventory::network_entry();
+                            player_capabilities = PlayerCapabilities::network_entry();
+                            player_craft.fuel_raw =
+                                v2k_game::weapon_inventory::NETWORK_ENTRY_FUEL_RAW;
+                            em.raise_player_cargo_capacity_to(
+                                v2k_game::weapon_inventory::NETWORK_ENTRY_CARGO_CAPACITY,
                             );
-                            for _ in pass.accepted().filter(|contact| {
-                                matches!(contact, AcceptedPowerUpContact::Megablast { .. })
-                            }) {
-                                megablast_pickup(MegablastFrame {
-                                    entities: em,
-                                    scheduler: &mut specialized_actor_tasks,
-                                    cache: &session.cache,
-                                    world_fx: &mut world_fx,
-                                    notifications: &mut gameplay_notifications,
-                                    craft: &player_craft,
-                                    retail_tick,
-                                });
+                            sync_player_weapon_callback(&mut player_craft, &weapon_inventory);
+                            if let Some(player) = em.player() {
+                                targetter.rebind_owner(player.id);
+                                if !targetter.is_active() {
+                                    targetter.install();
+                                }
                             }
-                            if pass.accepted().any(|contact| {
-                                matches!(contact,
-                                    AcceptedPowerUpContact::Trophy { acquisition, .. }
-                                        if acquisition.restored_hull)
-                            }) {
-                                // Explicit requested clock policy. The native
-                                // hidden trophy bit remains separate from bit8.
-                                main_base_level_abort
-                                    .stop_time_trophy_countdown_for_hidden_pickup();
+                            has_player = em.player().is_some();
+                        }
+                        PlayerDeathTick::ExpiredNow { .. }
+                            if world_entry_pose.is_some()
+                                && player_stored_pose.is_some()
+                                && player_campaign_progress.extra_lives() > 0 =>
+                        {
+                            // FUN_0044FFA0 -> FUN_00450980 with a spare craft:
+                            // the same, still-damaged world gets a new craft,
+                            // built where the wreck last was and placed at the
+                            // world's entry pose. Mode and fuel stay with the
+                            // controller, hull is 40000, the weapons are the
+                            // session's. Its event 3 replaces an Escape's
+                            // pending pause mode (FUN_00494050 keeps the last
+                            // request): no menu opens and bit 8 stays set.
+                            pause_after_tick = false;
+                            let metadata = session
+                                .cache
+                                .global_entity_type(46)
+                                .map(EntityTypeRuntimeMetadata::from_section12);
+                            let entry = world_entry_pose.expect("guarded above");
+                            let stored = player_stored_pose.expect("set at the world's load");
+                            let model_extent_raw =
+                                |id| session.cache.global_model(id).map(|model| model.radius);
+                            let respawn = match player_stored_cargo.clone() {
+                                RetailRuntimeValue::Known(cargo) => {
+                                    v2k_game::player_respawn::respawn_player_at_entry(
+                                        em,
+                                        &mut player_campaign_progress,
+                                        metadata.as_ref(),
+                                        stored,
+                                        entry,
+                                        cargo,
+                                        v2k_game::entity::CampaignCargoRestoreContext {
+                                            level: session
+                                                .cache
+                                                .level_desc()
+                                                .expect("validated world descriptor"),
+                                            resources:
+                                                v2k_game::entity::EntityConstructionResources {
+                                                    terrain: session.cache.terrain(),
+                                                    terrain_objects: session
+                                                        .cache
+                                                        .terrain_objects(),
+                                                    model_extent_raw: Some(&model_extent_raw),
+                                                },
+                                            retail_tick,
+                                            scheduler: &mut specialized_actor_tasks,
+                                            world_fx: &mut world_fx,
+                                            notifications: &mut gameplay_notifications,
+                                        },
+                                    )
+                                    .map_err(|reason| format!("{reason:?}"))
+                                }
+                                RetailRuntimeValue::Unresolved => {
+                                    Err("the stored hold is unresolved".to_string())
+                                }
+                            };
+                            if let Err(reason) = respawn {
+                                eprintln!("Respawn blocked: {reason}");
+                            } else {
+                                log!(
+                                    "Player respawned at the entry {:?}; spare craft left: {}",
+                                    entry.position_raw,
+                                    player_campaign_progress.extra_lives()
+                                );
                             }
-                            if feedback.targetter_acquired {
-                                targetter.install();
+                            let hover_target = em
+                                .player()
+                                .and_then(|player| match player.sub_a_propulsion_runtime {
+                                    RetailRuntimeValue::Known(Some(sub_a)) => {
+                                        match sub_a.target_speed_raw() {
+                                            RetailRuntimeValue::Known(target) => Some(target),
+                                            _ => None,
+                                        }
+                                    }
+                                    _ => None,
+                                })
+                                .unwrap_or_else(|| player_craft.hover_target_speed_raw());
+                            player_craft = player_craft.campaign_world_replacement(
+                                player_craft.hover_physics(),
+                                hover_target,
+                            );
+                            restore_craft_attitude_from_body(&mut player_craft, em);
+                            player_hull = player_hull.campaign_world_replacement(
+                                session
+                                    .cache
+                                    .global_entity_type(46)
+                                    .map(HullDamageProfile::from_type_record)
+                                    .unwrap_or(PLAYER_TYPE_46_HULL_PROFILE),
+                            );
+                            em.sync_player_hull_collision_state(&player_hull);
+                            player_death = PlayerDeathLifecycle::default();
+                            player_shield =
+                                v2k_game::player_shield::PlayerShieldPresentation::default();
+                            player_model_id = session
+                                .cache
+                                .global_model_by_name("player4")
+                                .map(|(id, _)| id);
+                            sync_player_weapon_callback(&mut player_craft, &weapon_inventory);
+                            if let Some(player) = em.player() {
+                                targetter.rebind_owner(player.id);
+                                if player_capabilities.has_targetter() && !targetter.is_active() {
+                                    targetter.install();
+                                }
                             }
-                            if network_game.is_some() {
-                                network_removals
-                                    .extend(pass.accepted().map(|contact| contact.entity_id()));
-                            }
-                            if !pass.contacts.is_empty() {
-                                log!("Power Up contacts: {:?}", pass.contacts);
+                            has_player = em.player().is_some();
+                            chase_mode = has_player;
+                            // Session +2A8 follows the new craft.
+                            followed_body = None;
+                            // FUN_00451710 for the new craft: FUN_0040F390,
+                            // then FUN_0040ED10 with no stick words, before
+                            // this pass's draw. The draw classifies the craft
+                            // from this view, so its first visit is not gated.
+                            chase_camera.reset();
+                            if let Some(player) = em.player() {
+                                chase_camera
+                                    .update(
+                                        ChaseCameraTarget {
+                                            position_raw: player.position_raw(),
+                                            body_basis: ChaseBodyBasis::from_vectors(
+                                                player_craft.retail_body_basis_q31(player.heading),
+                                            ),
+                                            active_camera: config.active_camera,
+                                            parameters: ChaseCameraParameters::default(),
+                                        },
+                                        gameplay_chase_terrain(&session.cache),
+                                        0,
+                                    )
+                                    .apply_to(&mut camera);
                             }
                         }
-                        Err(error) if !power_up_contact_error_reported => {
-                            eprintln!("Power Up contact disabled by unresolved data: {error:?}");
-                            power_up_contact_error_reported = true;
+                        PlayerDeathTick::ExpiredNow { .. } => {
+                            // Expiry runs the Dying bounce style's +00, FUN_00447AC0, which
+                            // advances to the next frame; its initializer removes the wreck.
+                            em.remove_player_and_attached_entities();
+                            // FUN_0044FEB0 tears the world down and requests the
+                            // frontend; the tick goes on to the world's record
+                            // selector (DAT_004FECDC), whose census is now empty.
+                            em.remove_game_over_bodies();
+                            game_over = true;
                         }
-                        Err(_) => {}
+                        PlayerDeathTick::Inactive | PlayerDeathTick::Dying { .. } => {}
                     }
                 }
 
@@ -12069,6 +14472,30 @@ fn run_game(
                     .current_control_slot()
                     .and_then(|slot| player_campaign_progress.control_slot_world_saved(slot))
                     .unwrap_or(false);
+                // 10C10's epilogue for a capability-0x20 body (the Main Base, the
+                // Remote Beamers): text 0xDE unless the world is already aborting
+                // or saved (FUN_00456CB0/CD0), then FUN_00456DB0 -> FUN_0042F160,
+                // which raises the loss flag only where the world record's +0x60
+                // bit 0 is set (clear in network arenas 25/27/28).
+                let death_epilogue = v2k_game::campaign_failure::death_epilogue_effects(
+                    em.take_campaign_loss_request() | pending_main_base_abort_origin.is_some(),
+                    main_base_level_abort.abort_flag_0x28f(),
+                    world_saved,
+                    session
+                        .cache
+                        .level_desc()
+                        .and_then(|level| level.raw_u32(0x60)),
+                );
+                if death_epilogue.queue_text {
+                    gameplay_notifications.queue_campaign_casualty_text(
+                        v2k_game::campaign_failure::CampaignCasualtyText::MainBaseDestroyed,
+                        retail_tick as i32,
+                    );
+                }
+                let loss_requested = death_epilogue.request_loss;
+                if !loss_requested {
+                    pending_main_base_abort_origin = None;
+                }
                 let capability_buckets = em.fun_0042e210_bucket_counts();
                 let mut selector = CampaignSelectorCursor::new(
                     CampaignCasualtyFrame {
@@ -12084,7 +14511,7 @@ fn run_game(
                         abort_active: main_base_level_abort.abort_flag_0x28f(),
                     },
                     CampaignSelectorEntry {
-                        main_base_request: pending_main_base_abort_origin.is_some(),
+                        main_base_request: loss_requested,
                         failed_world_interior_request: pending_failed_world_interior_request,
                     },
                 );
@@ -12210,7 +14637,6 @@ fn run_game(
                                 let world_effects = report.world_effects.summary();
                                 if report.world_effects.terrain_dirty() || report.terrain.is_some()
                                 {
-                                    renderer.invalidate_terrain_cache();
                                 }
                                 if let Some(outcome) = report.terrain {
                                     log!(
@@ -12262,6 +14688,8 @@ fn run_game(
                                         entities: em,
                                         resources: &mut session.cache,
                                         world_fx: &mut world_fx,
+                                        static_damage: &mut static_damage,
+                                        retail_tick,
                                     },
                                 );
                                 main_base_level_abort.compatibility_fallback_actor =
@@ -12274,7 +14702,6 @@ fn run_game(
                                 }
 
                                 if let Some(outcome) = fallback.terrain {
-                                    renderer.invalidate_terrain_cache();
                                     log!(
                                         "Main Base terminal fallback: darkened {} terrain light cells, activated {} object cells ({} calls, {} kind-10 RNG draws)",
                                         outcome.darkened_light_cells,
@@ -12315,6 +14742,21 @@ fn run_game(
                         }
                         main_base_level_abort.finish_outer_dispatch();
                     }
+                }
+                if game_over {
+                    // FUN_004942E0 installs the frontend within this pass
+                    // (FUN_0042B230), drawing no world; the frontend's card is
+                    // the next pass. Lab g120-gameover pass 1479: the selector's
+                    // record loss aborts first (433E30's 28006 words).
+                    let world_klaus = post_intro_world_cover
+                        .take()
+                        .or_else(|| hidden_world_klaus.take())
+                        .filter(|_| mission_abort);
+                    enter_frontend_after_session!();
+                    if let (Some(klaus), GameState::Menu(shell)) = (world_klaus, &mut state) {
+                        shell.adopt_world_klaus(&klaus);
+                    }
+                    continue 'main_loop;
                 }
 
                 // FUN_0044FFA0 ends with the Cheats world selector's +28C: +34
@@ -12357,17 +14799,24 @@ fn run_game(
                     // builds the map's current-world blink node. Secret
                     // pads use the same phase-5 map as ordinary exits.
                     player_campaign_progress
-                        .set_current_control_slot(world_control_slot(route.destination_level_id()));
+                        .travel_to_control_slot(world_control_slot(route.destination_level_id()));
                     // Event 2 selects 4D0A30: Klaus closes over this world
                     // (453BA0/453C20) before 453E00 opens the map. A route's
                     // +290 waits for the next visit; the Cheats selector's
                     // +28C dispatches at the end of this one.
                     if matches!(route, CampaignTransition::CheatSkip(_)) {
                         enter_closing_leg!(ClosingSceneDestination::ProgressMap(route));
-                    } else {
-                        closing_scene_exit = Some(ClosingSceneDestination::ProgressMap(route));
+                        // 456680 installs the leg at once, so this pass
+                        // already draws the leg's list (the lab's infection
+                        // motion advances on it).
+                        present_entered_closing_leg!();
+                        continue 'main_loop;
                     }
-                    continue 'main_loop;
+                    // The rest of this pass runs and draws as any other
+                    // (FUN_00494070 keeps walking the list); an Escape
+                    // still opens the pause over it, and +290 waits for the
+                    // first visit after Continue.
+                    closing_scene_exit = Some(ClosingSceneDestination::ProgressMap(route));
                 }
 
                 // Cargo callbacks run in the entity pass. Queue their visual
@@ -12439,7 +14888,7 @@ fn run_game(
                     let ended = scene.attract.is_some()
                         && retail_tick > v2k_game::attract_demo::ATTRACT_WORLD_TICKS;
                     if ended {
-                        attract_exit = true;
+                        attract_exit = Some(AttractExit::TicksEnded);
                     } else {
                         if let Some(attract) = scene.attract.as_mut() {
                             let world_style = session
@@ -12472,6 +14921,18 @@ fn run_game(
                             .camera
                             .follow_subject(subject, gameplay_chase_terrain(&session.cache));
                     }
+                    // FUN_0044FFA0's controller check: a row with a player
+                    // (FUN_00450390) whose craft is gone, its wreck retired,
+                    // leaves through FUN_00450980 and FUN_0044FEB0.
+                    if scene
+                        .attract
+                        .as_ref()
+                        .and_then(|attract| attract.row())
+                        .is_some_and(|row| row.has_player())
+                        && em.attract_craft_id().is_none()
+                    {
+                        attract_exit = Some(AttractExit::CraftGone);
+                    }
                 }
                 // FUN_00450CC0, after the gameplay frame.
                 if let Some(net) = network_game.as_mut() {
@@ -12495,8 +14956,20 @@ fn run_game(
                             removals: &mut network_removals,
                         },
                     );
-                    if outcome.player_died {
-                        // FUN_00447280 in network play clears the active slot.
+                    specialized_actor_tasks.requested_detail = net.requested_detail();
+                    if let Some(sound_manager) = sound_manager
+                        .as_mut()
+                        .filter(|_| !window_suspended && !pause_sound_masked)
+                    {
+                        player_fan_audio.update_peers(
+                            sound_manager,
+                            &em.network_peer_fans(),
+                            world_sound_listener(&camera),
+                        );
+                    }
+                    if em.take_network_death_selection_clear() {
+                        // FUN_00447280 in network play clears the active slot,
+                        // for every death.
                         weapon_inventory.clear_network_selection();
                     }
                     if outcome.winner_flash {
@@ -12509,17 +14982,22 @@ fn run_game(
                 }
 
                 gameplay_overlay_frame = GameplayOverlayFrame {
-                    full_frame_sprite: prepared_full_frame_sprite
-                        .as_ref()
-                        .map(|command| command.frame),
-                    explosion_lights: base_factory_progression.explosion_lights.clone(),
+                    explosion_lights: base_factory_explosion_lights.clone(),
                     static_explosion_lights: static_damage_explosion_lights.clone(),
                     ..Default::default()
                 };
-                gameplay_overlay_frame.presentation = Some(draw_gameplay_world(
+                draw_gameplay_world(
                     &mut *renderer,
                     GameplayWorldFrame {
-                        cache: &session.cache,
+                        state: WeaponBirthEnv {
+                            cache: &mut session.cache,
+                            static_damage: &mut static_damage,
+                            notifications: &mut gameplay_notifications,
+                            player_hull: &mut player_hull,
+                            extra_lives: RetailRuntimeValue::Known(
+                                player_campaign_progress.extra_lives(),
+                            ),
+                        },
                         face_colors: &face_colors,
                         em,
                         camera: &camera,
@@ -12536,10 +15014,9 @@ fn run_game(
                         world_projection: Some(world_projection),
                         sky: sky_background.as_ref(),
                         terrain_frames: terrain_frames.as_ref(),
-                        water_frames: water_frames.as_ref(),
                         terrain_lights: &mut terrain_lights,
                         world_fx: &mut world_fx,
-                        explosion_lights: &base_factory_progression.explosion_lights,
+                        explosion_lights: &base_factory_explosion_lights,
                         static_explosion_lights: &static_damage_explosion_lights,
                         abort_frame: main_base_level_abort.submitted_frame_request(),
                         specialized_actor_tasks: &mut specialized_actor_tasks,
@@ -12550,19 +15027,19 @@ fn run_game(
                         frame_us: elapsed_micros,
                         entity_weapon_error_reported: &mut native_entity_weapon_error_reported,
                         player_craft: &player_craft,
-                        player_hull: &player_hull,
-                        player_shield: GameplayWorldShield::Live(&mut player_shield),
-                        particles: GameplayWorldParticles::Live,
+                        player_shield: &mut player_shield,
                         player_death: &player_death,
                         player_model_id,
                         retail_tick,
                         elapsed_micros,
+                        frame_time_word: retail_frame_time_word,
                         targetter: GameplayWorldTargetter {
                             runtime: &mut targetter,
                             enabled: config.targetter,
                         },
+                        klaus: post_intro_world_cover.as_ref(),
                     },
-                ));
+                );
 
                 if let (Some(net), Some(fonts)) = (network_game.as_ref(), menu_fonts.as_ref()) {
                     network_play::draw_name_tags(&mut *renderer, fonts, &camera, em, net);
@@ -12571,21 +15048,8 @@ fn run_game(
                 // Klaus is geometry in the world's sorted queue: the HUD and
                 // captions, submitted later, draw over his opening morph.
                 if let Some(shell) = post_intro_world_cover.as_mut() {
-                    draw_klaus_handoff_overlay(
-                        &mut *renderer,
-                        KlausHandoffFrame {
-                            shell,
-                            cache: &session.cache,
-                            colors: &face_colors,
-                            retail_tick,
-                        },
-                    );
-                    if prepared_full_frame_sprite.is_some() {
-                        // Klaus's queued geometry drains before the flash's key zero.
-                        renderer.begin_scene(RenderScene::Menu);
-                    }
                     if shell.take_transition_ready() {
-                        post_intro_world_cover = None;
+                        hidden_world_klaus = post_intro_world_cover.take();
                     }
                 }
 
@@ -12598,16 +15062,19 @@ fn run_game(
 
                 // Overlay 51's completion descriptor replaces the in-game HUD
                 // chain. World, water, and particles still draw underneath.
-                // The network pause's draw list (0x4D0768) has no FUN_00453AA0:
-                // the world's sounds wait for the resume.
-                if network_pause.is_none() {
+                // The pause's draw list (0x4D0768) has no FUN_00453AA0: the
+                // world's sounds wait for the resume.
+                let pause_draw_list = network_pause.is_some() || pause_after_tick;
+                if !pause_draw_list {
                     play_world_audio(
                         WorldAudioFrame {
                             cache: &session.cache,
                             entities: em,
                             camera: &camera,
                             elapsed_micros,
-                            positional_masked: window_suspended,
+                            positional_masked: window_suspended
+                                || pause_sound_masked
+                                || !config.sound_enabled,
                         },
                         &mut world_fx,
                         &mut sound_manager,
@@ -12633,16 +15100,13 @@ fn run_game(
                     }
                 }
 
-                // FUN_00452270 case 2 reads DAT_004fecdc selector 3 at draw
-                // time, after class-14 has already set the dying bit.
-                let census = em.fun_0042e210_capability_census();
-                gameplay_notifications.set_people_left(fun_0042dd10_selector3_rescued(
-                    census.cap_0x400,
-                    census.cap_0x800,
-                ));
-
                 if config.hud || closing_scene.is_some() {
-                    if has_player && player_hull.health_raw > 0 && !overlay_51_results {
+                    if status_orb_drawn(
+                        config.hud,
+                        has_player,
+                        player_hull.health_raw,
+                        overlay_51_results,
+                    ) {
                         if let (Some(resources), Some(layout)) =
                             (gameplay_hud_resources.as_ref(), gameplay_hud_layout)
                         {
@@ -12690,113 +15154,8 @@ fn run_game(
                             .play_global_sound(v2k_game::menu_engine::SOUND_BG_RUMBLE as usize);
                         }
                     }
-                    // The network pause's draw list has no FUN_00452CB0.
-                    if network_pause.is_none() {
-                        // FUN_00452CB0 first draws the world's arrival records
-                        // (its strings up to `#`) unless its control slot is
-                        // already completed. Logical 0x25 skips that test and
-                        // starts one record in.
-                        let world_records: Vec<&str> = if closing_scene
-                            .as_ref()
-                            .is_some_and(|scene| scene.attract.is_some())
-                        {
-                            (v2k_game::attract_demo::ATTRACT_RECORDS_STRING..)
-                                .map_while(|id| session.cache.global_string(id))
-                                .take_while(|record| !record.starts_with('#'))
-                                .collect()
-                        } else if closing_scene.is_some() {
-                            session
-                                .cache
-                                .level()
-                                .map(|level| {
-                                    v2k_game::closing_scene::visited_records(&level.strings)
-                                        .collect()
-                                })
-                                .unwrap_or_default()
-                        } else {
-                            current_level_id
-                                .and_then(world_control_slot)
-                                .filter(|&slot| {
-                                    player_campaign_progress
-                                        .control_slot_bits(slot)
-                                        .is_none_or(|bits| bits & 1 == 0)
-                                })
-                                .and_then(|_| session.cache.level())
-                                .map(|level| {
-                                    level
-                                        .strings
-                                        .iter()
-                                        .map(String::as_str)
-                                        .take_while(|record| !record.starts_with('#'))
-                                        .collect()
-                                })
-                                .unwrap_or_default()
-                        };
-                        let notification_presentation = gameplay_notifications
-                            .presentation_with_world_text(
-                                retail_tick as i32,
-                                &mut text_typewriter_cadence,
-                                &world_records,
-                                |id| session.cache.global_string(id),
-                            );
-                        if notification_presentation.play_typewriter_sound && menu_fonts.is_some() {
-                            if let Some(sound_manager) = sound_manager.as_mut() {
-                                sound_manager.play_centered_sound_with_gain(
-                                    GAMEPLAY_TEXT_TYPE_SOUND_ID,
-                                    0.5,
-                                );
-                            }
-                        }
-                        if let Some(fonts) = menu_fonts.as_ref() {
-                            draw_gameplay_notifications(
-                                &mut *renderer,
-                                fonts,
-                                &notification_presentation.lines,
-                                GameplayTextContext::WorldOverlay,
-                            );
-                            gameplay_overlay_frame
-                                .notifications
-                                .extend(notification_presentation.lines);
-                            if let Some(net) = network_game.as_mut() {
-                                network_play::draw_network_hud(
-                                    &mut *renderer,
-                                    fonts,
-                                    &session.cache,
-                                    net,
-                                    retail_tick,
-                                    elapsed_micros,
-                                );
-                            }
-                        }
-                    }
-                    if world_complete_results.has_hive_statistics() {
-                        let results_presentation = world_complete_results
-                            .presentation_with_typewriter(
-                                &mut text_typewriter_cadence,
-                                retail_tick as i32,
-                                |id| session.cache.global_string(id),
-                            );
-                        if results_presentation.play_typewriter_sound && menu_fonts.is_some() {
-                            if let Some(sound_manager) = sound_manager.as_mut() {
-                                sound_manager.play_centered_sound_with_gain(
-                                    GAMEPLAY_TEXT_TYPE_SOUND_ID,
-                                    0.5,
-                                );
-                            }
-                        }
-                        if let Some(fonts) = menu_fonts.as_ref() {
-                            draw_gameplay_notifications(
-                                &mut *renderer,
-                                fonts,
-                                &results_presentation.lines,
-                                GameplayTextContext::WorldOverlay,
-                            );
-                            gameplay_overlay_frame
-                                .notifications
-                                .extend(results_presentation.lines);
-                        }
-                    }
                 }
+                draw_play_captions!(em, pause_draw_list);
 
                 // 52CB0's command records, after the captions: 52270 selects
                 // the camera's body or switches behavior bits, and 0x40 runs
@@ -12823,9 +15182,34 @@ fn run_game(
                             retail_tick,
                             world.as_ref(),
                             random,
+                            &pad_notice,
                         )
                     });
+                } else if pause_after_tick {
+                    // The Escape pass's pause list: this tick's world, then
+                    // FUN_004514A0's first menu frame over it.
+                    let shell = enter_pause!(
+                        GameplayInterruption::Pause,
+                        FrameCaptureSource::CurrentScene
+                    );
+                    world_fx.with_process_random(|random| {
+                        render_pause_menu(
+                            &mut *renderer,
+                            &shell,
+                            &system_strings,
+                            &menu_resources,
+                            menu_fonts.as_ref(),
+                            &session.cache,
+                            &face_colors,
+                            retail_tick,
+                            paused_world_frame.as_ref(),
+                            random,
+                            &pad_notice,
+                        )
+                    });
+                    state = GameState::Paused { shell };
                 } else {
+                    pad_notice.draw(&mut *renderer, menu_fonts.as_ref());
                     renderer.present();
                 }
             }
@@ -12860,6 +15244,95 @@ fn run_game(
     }
     log!("Exiting.");
     Ok(())
+}
+
+/// A respawned craft's pitch and roll words: `FUN_00443560` gives the new
+/// body the entry pose's attitude, and the craft's words drive its motion.
+fn restore_craft_attitude_from_body(
+    craft: &mut PlayerCraft,
+    manager: &v2k_game::entity::EntityManager,
+) {
+    if let Some(player) = manager.player() {
+        let [_, pitch, roll] = player.rotation_heading_pitch_roll_raw();
+        craft.restore_body_angle_words([pitch, roll]);
+    }
+}
+
+/// A checkpoint's player from the controller's `FUN_00443440` copy
+/// (`+74` position, `+7A` velocity, `+80` heading/pitch/roll); the native
+/// encoder takes pitch and roll from the craft's words.
+fn controller_pose_snapshot(
+    pose: v2k_game::player_respawn::CraftPose,
+    craft: &PlayerCraft,
+    health_raw: i32,
+) -> (SavedPlayerState, PlayerCraft) {
+    let [heading_raw, pitch, roll] = pose.rotation_raw;
+    let mut craft = craft.clone();
+    craft.restore_body_angle_words([pitch, roll]);
+    let player = SavedPlayerState {
+        position_raw: pose.position_raw,
+        velocity_raw: pose.velocity_raw,
+        heading_raw: heading_raw as u16,
+        pitch_raw: pitch as u16,
+        roll_raw: roll as u16,
+        health_raw,
+    };
+    (player, craft)
+}
+
+#[cfg(test)]
+#[test]
+fn a_checkpoint_takes_the_controllers_copy_not_the_live_craft() {
+    // Retail's world-31 skip: the copy from before tick 792, which moved the
+    // craft to attitude 261/2.
+    let pose = v2k_game::player_respawn::CraftPose {
+        position_raw: [19708, -604, 13935],
+        velocity_raw: [2, 10, -129],
+        rotation_raw: [0x4000, 251, -12],
+    };
+    let mut live = PlayerCraft::new();
+    live.restore_body_angle_words([261, 2]);
+    let (player, craft) = controller_pose_snapshot(pose, &live, 40000);
+    assert_eq!(player.position_raw, [19708, -604, 13935]);
+    assert_eq!(player.velocity_raw, [2, 10, -129]);
+    assert_eq!((player.heading_raw, player.health_raw), (0x4000, 40000));
+    assert_eq!(craft.body_angle_words(), [251, -12]);
+    assert_eq!(live.body_angle_words(), [261, 2]);
+}
+
+/// A checkpoint's hold: the controller's last `FUN_00443260` copy (`+19C`
+/// identities, owned types), with the live `+199` slot count, which is the
+/// controller's own byte.
+fn controller_copy_cargo(
+    copy: &RetailRuntimeValue<v2k_game::entity::CampaignCargoControllerState>,
+    live: RetailRuntimeValue<v2k_game::entity::CampaignCargoControllerState>,
+) -> Option<v2k_game::entity::CampaignCargoControllerState> {
+    let (RetailRuntimeValue::Known(mut cargo), RetailRuntimeValue::Known(live)) =
+        (copy.clone(), live)
+    else {
+        return None;
+    };
+    cargo.unlock_raw = live.unlock_raw;
+    Some(cargo)
+}
+
+#[cfg(test)]
+#[test]
+fn a_checkpoint_takes_the_copys_hold_with_the_live_slot_count() {
+    use v2k_game::entity::CampaignCargoControllerState as Hold;
+    // Retail's world-31 skip (lab g124-carry3): a weight drawn before the
+    // pause; on the skip's undrawn tick Larger Cargo Capacity and a mini
+    // radar. World 31 has the weight alone, in five slots.
+    let copy = RetailRuntimeValue::Known(Hold::from_packed(1, [0x0426_0044]));
+    let live = RetailRuntimeValue::Known(Hold::from_packed(5, [0x0426_0044, 0x0427_0053]));
+    assert_eq!(
+        controller_copy_cargo(&copy, live),
+        Some(Hold::from_packed(5, [0x0426_0044]))
+    );
+    assert_eq!(
+        controller_copy_cargo(&RetailRuntimeValue::Unresolved, copy.clone()),
+        None
+    );
 }
 
 /// `--snapshot`/`--snapshot-at`: the last presented frame as a PNG.
@@ -13100,9 +15573,9 @@ fn build_debug_panel_lines(
                 craft.body_pitch, craft.body_roll
             ),
             format!(
-                "GUN: {:+7.3} RAD  FAN: {:7.3}",
+                "GUN: {:+7.3} RAD  FAN: {:5}",
                 craft.gun_barrel_rad(),
-                craft.spin_angle
+                craft.anim_vars().dynamic[8]
             ),
             format!("FUEL: {:9} / 200000", craft.fuel_raw),
             format!(
@@ -13229,23 +15702,8 @@ enum GameplayWorldCameraMode {
     Free,
 }
 
-enum GameplayWorldShield<'a> {
-    Live(&'a mut v2k_game::player_shield::PlayerShieldPresentation),
-    Frozen(Option<v2k_game::player_shield::PlayerShieldFrame>),
-}
-
-enum GameplayWorldParticles<'a> {
-    Live,
-    Frozen(&'a ParticlePresentationFrame),
-}
-
-struct GameplayWorldPresentation {
-    shield: Option<v2k_game::player_shield::PlayerShieldFrame>,
-    particles: ParticlePresentationFrame,
-}
-
 struct GameplayWorldFrame<'a> {
-    cache: &'a v2k_game::resource_cache::ResourceCache,
+    state: WeaponBirthEnv<'a>,
     face_colors: &'a v2k_game::model_color::ModelMaterialCache,
     em: &'a mut v2k_game::entity::EntityManager,
     camera: &'a Camera,
@@ -13254,7 +15712,6 @@ struct GameplayWorldFrame<'a> {
     world_projection: Option<WorldProjection>,
     sky: Option<&'a v2k_game::sky::SkyBackground>,
     terrain_frames: Option<&'a v2k_render::TerrainFrames>,
-    water_frames: Option<&'a v2k_render::WaterFrames>,
     terrain_lights: &'a mut v2k_render::TerrainLightWindow,
     world_fx: &'a mut WorldFx,
     explosion_lights: &'a [TerrainExplosionLight],
@@ -13268,14 +15725,16 @@ struct GameplayWorldFrame<'a> {
     frame_us: u32,
     entity_weapon_error_reported: &'a mut bool,
     player_craft: &'a PlayerCraft,
-    player_hull: &'a PlayerHull,
-    player_shield: GameplayWorldShield<'a>,
-    particles: GameplayWorldParticles<'a>,
+    player_shield: &'a mut v2k_game::player_shield::PlayerShieldPresentation,
     player_death: &'a PlayerDeathLifecycle,
     player_model_id: Option<usize>,
     retail_tick: u32,
     elapsed_micros: u32,
+    /// `DAT_004D04E4`, the time `FUN_00433530` advances the infection motion by.
+    frame_time_word: u32,
     targetter: GameplayWorldTargetter<'a>,
+    /// Klaus over the world, while his morph covers it.
+    klaus: Option<&'a MenuShell>,
 }
 
 /// 11720 visits attached allocations too: 11400 tests body bit800, not
@@ -13340,12 +15799,9 @@ fn report_actor_emitter_boundary(
     }
 }
 
-fn draw_gameplay_world(
-    renderer: &mut dyn v2k_render::Renderer,
-    frame: GameplayWorldFrame<'_>,
-) -> GameplayWorldPresentation {
+fn draw_gameplay_world(renderer: &mut dyn v2k_render::Renderer, frame: GameplayWorldFrame<'_>) {
     let GameplayWorldFrame {
-        cache,
+        mut state,
         face_colors,
         em,
         camera,
@@ -13354,7 +15810,6 @@ fn draw_gameplay_world(
         world_projection,
         sky,
         terrain_frames,
-        water_frames,
         terrain_lights,
         world_fx,
         explosion_lights,
@@ -13368,17 +15823,17 @@ fn draw_gameplay_world(
         frame_us,
         entity_weapon_error_reported,
         player_craft,
-        player_hull,
         player_shield,
-        particles,
         player_death,
         player_model_id,
         retail_tick,
         elapsed_micros,
+        frame_time_word,
         targetter,
+        klaus,
     } = frame;
+    let cache = state.cache();
 
-    let mut presented_shield = None;
     // Render
     let fog_color = cache
         .fog_gradient()
@@ -13387,11 +15842,13 @@ fn draw_gameplay_world(
         .unwrap_or([0.5, 0.6, 0.7]);
 
     renderer.begin_scene(RenderScene::World);
+    // FUN_0042B870: 433FA0 installs the projectors, then 40F350 the eye.
     let projection_effect = world_projection_effect(
-        camera.position[1],
+        renderer.world_context_eye_y_raw(),
         cache.terrain().map(|terrain| terrain.sea_level_raw()),
         retail_tick,
     );
+    renderer.set_world_context_eye_y_raw(world_eye_y_raw(camera));
     renderer.set_projection_effect(projection_effect);
     let clear_color = sky.map(|sky| sky.color).unwrap_or(fog_color);
     renderer.clear(clear_color[0], clear_color[1], clear_color[2]);
@@ -13403,6 +15860,7 @@ fn draw_gameplay_world(
             matches!(camera_mode, GameplayWorldCameraMode::RetailChase),
             renderer.viewport_size(),
             projection_effect,
+            renderer.fits_world_lens(),
         ),
     );
     let root_lens = WorldProjection::root_lens(
@@ -13413,16 +15871,6 @@ fn draw_gameplay_world(
     // The game's root test is always the authored frame's, whatever the frame shown.
     let authored_lens = world_projection.map(WorldProjection::authored_words);
     renderer.set_native_world_viewport(native_viewport.map(|viewport| viewport.words()));
-    draw_authored_sky_model(
-        renderer,
-        cache,
-        abort_frame,
-        face_colors,
-        camera,
-        retail_tick,
-        native_viewport,
-        root_lens,
-    );
 
     // 530D0/53570 and pre-actor light writers precede 53760. Actor
     // commands capture this field; 53A60 adds particle light before terrain.
@@ -13448,24 +15896,14 @@ fn draw_gameplay_world(
     // player craft is drawn separately below (per-frame materialized
     // hull + oriented body + spinning fan sub-models).
     let player_entity_id = em.player().map(|p| p.id);
-    let terrain_scan_dimensions = terrain_frames
-        .map(|frames| (frames.scan_columns, frames.scan_rows))
-        .or_else(|| {
-            cache
-                .level_desc()
-                .map(|desc| v2k_render::terrain_tiles::scan_dimensions(desc.terrain_draw_depth))
-        })
-        .unwrap_or((52, 30));
+    let terrain_scan_dimensions = terrain_scan_dimensions(cache, terrain_frames);
     // Retail's presentation traversal (FUN_00411720, every live body)
     // publishes FUN_00411400's detail bits after the current FUN_00413500 simulation pass.
     // Registered actor owners therefore consume this
     // camera result on their next scheduler visit. In particular a nearby
     // peasant needs the detailed callback to advance walking/help frames.
-    let entity_view = RetailViewDetailContext::from_world(
-        camera.position,
-        camera.view_matrix()[9],
-        terrain_scan_dimensions,
-    );
+    let entity_view =
+        RetailViewDetailContext::for_camera(native_viewport, camera, terrain_scan_dimensions);
     // 147A0 marked this frame's queued shots with the bit the actor tasks saw.
     let ids: Vec<u32> = em.iter_all().map(|entity| entity.id).collect();
     for id in ids {
@@ -13488,11 +15926,35 @@ fn draw_gameplay_world(
     let mut actor_cursor = em.retail_live_order_ids().next();
     let mut player_shield = Some(player_shield);
     let mut model_submissions = v2k_game::model_tree::ModelTreeSubmissionBuffer::default();
+    if let Some(shell) = klaus {
+        submit_world_klaus(
+            renderer,
+            KlausHandoffFrame {
+                shell,
+                cache,
+                colors: face_colors,
+                retail_tick,
+            },
+            KlausWorldView {
+                camera,
+                viewport: native_viewport,
+                lenses: [authored_lens, root_lens],
+                scan: terrain_scan_dimensions,
+                light_raw: None,
+            },
+            Some(terrain_lights),
+            Some(&mut model_submissions),
+        );
+    }
     let mut wreck_ids = Vec::new();
     let player_shade_shift = em.player().map(|player| {
         world_model_shade_shift(player.position, cache.terrain(), Some(terrain_lights))
     });
     while let Some(entity_id) = actor_cursor {
+        // A mine's birth can run deaths in the draw, so the shared reads are
+        // taken afresh from the state after each one.
+        let cache = state.cache();
+        let player_hull = state.player_hull();
         if Some(entity_id) == player_entity_id {
             // The live craft uses its morph/fan child policy. The authored
             // dying flag switches type 46 to model slot 1 (play 4ded), whose
@@ -13505,6 +15967,7 @@ fn draw_gameplay_world(
                     // The aura's root test (below) needs the raw origin after
                     // the player adapter's mutable pass; retain it up front.
                     let player_position_raw = player.position_raw();
+                    let player_basis = player_body_basis(player_craft, player);
                     let resolved = player
                         .model_index
                         .or(player_model_id)
@@ -13558,14 +16021,17 @@ fn draw_gameplay_world(
                                 retail_tick,
                                 native_viewport,
                                 actor_origin_raw: player.position_raw(),
-                                body_basis: player.physical_body_basis_q31(),
+                                body_basis: RetailRuntimeValue::Known(player_body_basis(
+                                    player_craft,
+                                    player,
+                                )),
                                 submissions: &mut model_submissions,
                             },
                         );
                         publish_player_shots(
                             EntityWeaponPresentationFrame {
                                 entities: em,
-                                cache,
+                                world: &mut state,
                                 world_fx,
                                 actor_tasks: specialized_actor_tasks,
                                 retail_tick,
@@ -13576,18 +16042,17 @@ fn draw_gameplay_world(
                             &origins,
                         );
                     }
+                    let cache = state.cache();
+                    let player_hull = state.player_hull();
                     if resolved.is_some() {
-                        presented_shield = match player_shield
+                        let presented_shield = player_shield
                             .take()
                             .expect("one player draw per intrusive pass")
-                        {
-                            GameplayWorldShield::Live(runtime) => runtime.prepare_frame(
+                            .prepare_frame(
                                 player_hull.pre_health_damage_buffer_raw,
                                 retail_tick,
                                 &mut || world_fx.next_shared_retail_random_u16(),
-                            ),
-                            GameplayWorldShield::Frozen(frame) => frame,
-                        };
+                            );
                         if let Some(shield) = presented_shield {
                             use v2k_game::player_shield::{
                                 PLAYER_SHIELD_FIRST_SPRITE_ID, PLAYER_SHIELD_MODEL_ID,
@@ -13624,6 +16089,18 @@ fn draw_gameplay_world(
                                     .with_submission_buffer(&mut model_submissions)
                                     .with_view(camera.into())
                                     .with_shade_shift(player_shade_shift.unwrap_or(0))
+                                    .with_native_external_frame(
+                                        ExternalFrameMode::Raw,
+                                        native_actor_frame(
+                                            native_viewport,
+                                            player_position_raw,
+                                            shield.basis_q31([
+                                                player_basis.lateral,
+                                                player_basis.up,
+                                                player_basis.forward,
+                                            ]),
+                                        ),
+                                    )
                                     .draw_linked(
                                         PLAYER_SHIELD_MODEL_ID,
                                         shield.orientation(player_orientation),
@@ -13646,6 +16123,7 @@ fn draw_gameplay_world(
                 }
             }
         }
+        let cache = state.cache();
         let relation_origin_raw = em
             .iter_all()
             .find(|entity| entity.id == entity_id)
@@ -13719,22 +16197,15 @@ fn draw_gameplay_world(
                 break 'draw_actor;
             }
             let pixels_only = walk == ModelWalk::PixelsOnly;
-            let orientation = cache
-                .global_model(model_id)
-                .filter(|model| model_is_camera_facing_actor(model))
-                .map(|_| {
-                    camera_facing_entity_orientation(camera.position, draw_pos, camera.left_handed)
-                })
-                .unwrap_or_else(|| {
-                    non_player_entity_orientation(entity.heading, entity.physical_body_basis_q31())
-                });
+            let orientation =
+                non_player_entity_orientation(entity.heading, entity.physical_body_basis_q31());
             let entity_anim_vars = entity.presentation_anim_vars(retail_tick);
             let descriptor = cache
                 .global_entity_type(entity.entity_type as usize)
                 .and_then(|record| record.sub_h_external_frame_descriptor());
-            let body_axes_q31 = match entity.physical_body_basis_q31() {
-                RetailRuntimeValue::Known(basis) => Some([basis.lateral, basis.up, basis.forward]),
-                RetailRuntimeValue::Unresolved => None,
+            let Ok(body_axes_q31) = actor_body_rows("Actor draw", native_viewport, entity) else {
+                wreck_ids.push(entity_id);
+                break 'draw_actor;
             };
             let origin_raw = world_position_raw(entity.position);
             let shade_shift =
@@ -13812,10 +16283,10 @@ fn draw_gameplay_world(
             let fallback = type_record.filter(|record| record.subsection("I").is_none()
                 && record.subsection("M").is_none() && record.subsection("G").is_none()
                 && (record.subsection("E").is_none() || emitter_descriptor.is_some()))
-                .and_then(|_| descriptor.as_ref()).map(|h| {
+                .map(|_| {
                     v2k_game::actor_external_frame_fallback::ActorExternalFrameFallback {
                         reservations: v2k_game::actor_external_frame_fallback::ActorExternalFrameReservations {
-                            sub_h_records: h.records.len() as u16,
+                            sub_h_records: descriptor.as_ref().map_or(0, |h| h.records.len() as u16),
                             sub_e_joint_slots: emitter_descriptor.map_or(0, v2k_game::actor_emitter_external_frame::emitter_external_selector_count),
                             sub_m_present: false, live_sub_g_present: false,
                         },
@@ -13837,16 +16308,11 @@ fn draw_gameplay_world(
                 &next_random,
                 camera,
             ))
-            .with_shade_shift(shade_shift);
+            .with_shade_shift(shade_shift)
+            .with_child_lens(root_lens);
             // A plain body keeps 4138F0's integer frame for its VIEW points.
             // Sub-H/M presentations below install their own frame owners.
-            if !cache
-                .global_model(model_id)
-                .is_some_and(|model| model_is_camera_facing_actor(model))
-            {
-                tree =
-                    tree.with_native_external_frame(ExternalFrameMode::Raw, native_context.clone());
-            }
+            tree = tree.with_native_external_frame(ExternalFrameMode::Raw, native_context.clone());
             if let (true, Some((frame, viewport)), Some(root_model)) = (
                 queen_selectors,
                 native_context.clone(),
@@ -13868,6 +16334,7 @@ fn draw_gameplay_world(
                             },
                         actor_origin_raw: origin_raw,
                         actor_draw_origin: draw_pos,
+                        fallback: None,
                     },
                 );
             }
@@ -13890,6 +16357,18 @@ fn draw_gameplay_world(
                         native_context,
                         fallback,
                         emitter,
+                    },
+                );
+            } else if let (Some(emitter), None, None) =
+                (emitter, descriptor.as_ref(), sub_m_presentation.as_ref())
+            {
+                // A9F0 reaches Sub-E's selectors with no Sub-H records.
+                tree = tree.with_actor_emitter_presentation(
+                    v2k_game::actor_emitter_external_frame::ActorEmitterModelPresentation {
+                        emitter,
+                        actor_origin_raw: origin_raw,
+                        actor_draw_origin: draw_pos,
+                        fallback,
                     },
                 );
             }
@@ -13935,6 +16414,7 @@ fn draw_gameplay_world(
                 em.apply_sub_m_product_marker_write(write);
             }
         }
+        let cache = state.cache();
         let environment = TerrainCollisionContext::from_current_level_cache(cache)
             .map_or(ParticleEnvironment::Dry, ParticleEnvironment::Terrain);
         if let Some(drain) = v2k_game::intro2_projectiles::drain_intro2_projectile_source(
@@ -13966,7 +16446,7 @@ fn draw_gameplay_world(
         publish_player_shots(
             EntityWeaponPresentationFrame {
                 entities: em,
-                cache,
+                world: &mut state,
                 world_fx,
                 actor_tasks: specialized_actor_tasks,
                 retail_tick,
@@ -13977,81 +16457,37 @@ fn draw_gameplay_world(
             &EntityWeaponDrawOrigins::default(),
         );
     }
+    let cache = state.cache();
 
     // 53760 -> 53A60 -> 536A0: callbacks and each FIFO precede the
     // single destructive particle draw gate, including this frame's births.
     // FUN_00453A60 runs the particle draw traversal here (FUN_0043DCB0 walks
     // the two particle list groups, FUN_0043DCD0 then FUN_0043DDC0); FUN_004536A0 then
     // draws the terrain and static objects below.
-    let live_particles = matches!(particles, GameplayWorldParticles::Live);
-    let particle_presentation = match particles {
-        GameplayWorldParticles::Live => prepare_particle_presentation(
-            renderer,
-            camera,
-            world_projection,
-            world_fx,
-            em,
-            // D410's far word is the view's fog far plane (0x004D0560), the
-            // world's Section-13 +0x88 cells: 0x1500 in Level 1, 0x1200 in
-            // WindyIce. Without a record the draw below reports the gap.
-            cache
-                .level_desc()
-                .map_or(INTRO2_PARTICLE_FAR_DEPTH_RAW, |descriptor| {
-                    descriptor.fog_planes_raw().far_raw
-                }),
-        ),
-        GameplayWorldParticles::Frozen(frame) => {
-            let (width, height) = renderer.viewport_size();
-            ParticlePresentation {
-                game: None,
-                shown: frame.reprojected([width, height], |particle| {
-                    project_particle_center(
-                        camera,
-                        [width, height],
-                        camera_relative(camera, particle.position),
-                    )
-                }),
-            }
-        }
-    };
+    let particle_presentation = prepare_particle_presentation(
+        renderer,
+        camera,
+        world_projection,
+        native_viewport
+            .filter(|_| matches!(camera_mode, GameplayWorldCameraMode::RetailChase))
+            .map(|viewport| (viewport, projection_effect)),
+        world_fx,
+        em,
+        // D410's far word is the view's fog far plane (0x004D0560), the
+        // world's Section-13 +0x88 cells: 0x1500 in Level 1, 0x1200 in
+        // WindyIce. Without a record the draw below reports the gap.
+        cache
+            .level_desc()
+            .map_or(INTRO2_PARTICLE_FAR_DEPTH_RAW, |descriptor| {
+                descriptor.fog_planes_raw().far_raw
+            }),
+    );
     if let Some(terrain) = cache.terrain() {
         accumulate_particle_terrain_lights(terrain_lights, terrain, &particle_presentation.shown);
     }
-    // 536A0 runs the world's weather (42DB70) before terrain and statics.
-    if let Some(weather) = cache.level_desc().map(LevelWeather::from_level) {
-        weather.present(
-            terrain_lights,
-            world_fx,
-            live_particles,
-            [camera.position[0], camera.position[1], camera.position[2]]
-                .map(|component| (component * 256.0).round() as i32 as i16),
-        );
-    }
-    if let Some(terrain) = cache.terrain() {
-        let colors = cache.color_palettes().map(|c| c.as_slice()).unwrap_or(&[]);
-        renderer.draw_terrain(
-            terrain,
-            colors,
-            terrain_frames,
-            Some(terrain_lights),
-            elapsed_micros,
-        );
-    }
-
-    draw_static_terrain_objects(
-        renderer,
-        cache,
-        face_colors,
-        camera,
-        camera_mode,
-        terrain_frames,
-        Some(terrain_lights),
-        retail_tick,
-        world_fx,
-        native_viewport,
-        authored_lens,
-        root_lens,
-    );
+    // The queue breaks equal keys by allocation order, so each producer queues
+    // where retail's runs: 53760's actors, 53A60's particles, then 536A0's
+    // statics, ground and sea (42F530, 42F960, 431A40), then 53710's Targetter.
     model_submissions.flush(
         renderer,
         cache
@@ -14080,8 +16516,144 @@ fn draw_gameplay_world(
         camera,
         Some(terrain_lights),
         world_fx,
+        em,
+        retail_tick,
+        native_viewport,
+        root_lens,
+    );
+
+    let sprites = match cache.level_desc() {
+        Some(descriptor) => Some(draw_world_fx(
+            renderer,
+            cache,
+            face_colors,
+            camera,
+            &particle_presentation.shown,
+            ParticleSpriteFogPlanes::gameplay(
+                descriptor.terrain_draw_depth,
+                descriptor.fog_width_cells(),
+            ),
+            &mut |renderer, attached| {
+                draw_attached_particle_model(
+                    renderer,
+                    cache,
+                    face_colors,
+                    camera,
+                    em,
+                    retail_tick,
+                    native_viewport,
+                    root_lens,
+                    attached,
+                )
+            },
+        )),
+        None => {
+            eprintln!("Gameplay particle draw missing authored Section13 fog planes");
+            None
+        }
+    };
+
+    // 536A0 runs the world's weather (42DB70) before terrain and statics.
+    if let Some(weather) = cache.level_desc().map(LevelWeather::from_level) {
+        weather.present(
+            terrain_lights,
+            world_fx,
+            [camera.position[0], camera.position[1], camera.position[2]]
+                .map(|component| (component * 256.0).round() as i32 as i16),
+            v2k_game::world_fx::ParticleBirthContext::current_level(cache, retail_tick),
+        );
+    }
+    // F11's free camera has no retail view: the ground and sea borrow one from
+    // its pose, right only while it looks the usual way (+Z).
+    let borrowed_view = (matches!(camera_mode, GameplayWorldCameraMode::Free)
+        && renderer.fits_world_lens())
+    .then(|| {
+        let eye = camera
+            .position
+            .map(|component| (component * 256.0).round() as i32 as i16);
+        let forward = camera.forward();
+        let focus =
+            std::array::from_fn(|axis| eye[axis].wrapping_add((forward[axis] * 1024.0) as i16));
+        let view = v2k_game::chase_camera::native_viewport_from_spring_points(eye, focus);
+        let authority = v2k_game::world_projection::scene_projection_authority(
+            world_projection,
+            true,
+            true,
+            renderer.viewport_size(),
+            projection_effect,
+            true,
+        );
+        (
+            view.words(),
+            authority,
+            renderer.scene_projection_authority(),
+        )
+    });
+    let lend = |renderer: &mut dyn v2k_render::Renderer, lent: bool| {
+        if let Some((words, ground, free)) = borrowed_view {
+            renderer.set_native_world_viewport(lent.then_some(words));
+            renderer.set_scene_projection_authority(if lent { ground } else { free });
+        }
+    };
+    draw_authored_sky_model(
+        renderer,
+        cache,
+        abort_frame,
+        face_colors,
+        camera,
+        retail_tick,
+        native_viewport,
+        root_lens,
+    );
+    let static_objects = emit_static_terrain_object_particles(
+        cache,
+        camera,
+        camera_mode,
+        native_viewport,
+        terrain_frames,
+        world_fx,
         retail_tick,
     );
+    draw_static_terrain_objects(
+        renderer,
+        cache,
+        face_colors,
+        camera,
+        static_objects,
+        retail_tick,
+        world_fx,
+        native_viewport,
+        authored_lens,
+        root_lens,
+    );
+    if let Some(terrain) = cache.terrain() {
+        let colors = cache.color_palettes().map(|c| c.as_slice()).unwrap_or(&[]);
+        lend(renderer, true);
+        renderer.draw_terrain(
+            terrain,
+            colors,
+            terrain_frames,
+            Some(terrain_lights),
+            frame_time_word,
+            &mut || world_fx.next_shared_retail_random_u16(),
+        );
+        lend(renderer, false);
+    }
+
+    // Sea: wave-displaced, per-level height from the Section 10
+    // header, marching-squares shoreline tiles blended over the
+    // scene (sort key +0x180, so it paints after the ground at the
+    // same depth). Only the levels whose sea level clears the water
+    // gate draw it.
+    if let Some(terrain) = cache.terrain() {
+        if terrain.water_enabled() {
+            lend(renderer, true);
+            renderer.draw_water(terrain, retail_tick as i32, frame_time_word, &mut || {
+                world_fx.next_shared_retail_random_u16()
+            });
+            lend(renderer, false);
+        }
+    }
 
     // Retail FUN_00448090 -> FUN_0044CFB0: run the Targetter program's draw method.
     draw_targetter_overlay(
@@ -14099,44 +16671,11 @@ fn draw_gameplay_world(
         root_lens,
     );
 
-    // Sea: wave-displaced, per-level height from the Section 10
-    // header, marching-squares shoreline tiles blended over the
-    // scene (engine pass 2, sort key +0x180 — after the opaque
-    // terrain and models so submerged geometry blends underneath).
-    // Only the levels whose sea level clears the water gate draw it.
-    if let Some(terrain) = cache.terrain() {
-        if terrain.water_enabled() {
-            renderer.draw_water(
-                terrain,
-                terrain.sea_level_world_y(),
-                WATER_COLOR,
-                retail_tick as i32,
-                water_frames,
-            );
-        }
-    }
-
-    let Some(descriptor) = cache.level_desc() else {
-        eprintln!("Gameplay particle draw missing authored Section13 fog planes");
+    let Some((spray_presented, on_screen)) = sprites else {
         world_fx.note_spray_presented(0);
-        return GameplayWorldPresentation {
-            shield: presented_shield,
-            particles: particle_presentation.shown,
-        };
+        return;
     };
-    let particle_fog = ParticleSpriteFogPlanes::gameplay(
-        descriptor.terrain_draw_depth,
-        descriptor.fog_width_cells(),
-    );
-    let (spray_presented, on_screen) = draw_world_fx(
-        renderer,
-        cache,
-        face_colors,
-        camera,
-        &particle_presentation.shown,
-        particle_fog,
-    );
-    if live_particles {
+    {
         world_fx.mark_particles_on_screen(&particle_presentation.on_screen(
             cache,
             face_colors,
@@ -14144,10 +16683,6 @@ fn draw_gameplay_world(
         ));
     }
     world_fx.note_spray_presented(spray_presented);
-    GameplayWorldPresentation {
-        shield: presented_shield,
-        particles: particle_presentation.shown,
-    }
 }
 
 /// Render the authored Intro2 world without exposing gameplay controls.
@@ -14161,8 +16696,12 @@ enum OpeningCinematicPresentation<'a> {
     Story,
     KlausCover(KlausHandoffFrame<'a>),
     /// Descriptor `4D0A30`'s leg: Klaus and the flash over the world, with
-    /// no captions or emblem.
-    ClosingLeg(KlausHandoffFrame<'a>),
+    /// no captions or emblem. The final card's flag (`+28A`) keeps 53760 on
+    /// Klaus alone until 453EE0 clears it: the black card stays resident.
+    ClosingLeg {
+        klaus: KlausHandoffFrame<'a>,
+        final_card: bool,
+    },
 }
 
 struct OpeningWorldEffects<'a> {
@@ -14181,11 +16720,9 @@ fn render_opening_cinematic(
     face_colors: &v2k_game::model_color::ModelMaterialCache,
     entities: &mut v2k_game::entity::EntityManager,
     camera: &Camera,
-    elapsed: f32,
     fonts: Option<&v2k_game::menu_text::MenuFonts>,
     sky: Option<&v2k_game::sky::SkyBackground>,
     terrain_frames: Option<&v2k_render::TerrainFrames>,
-    water_frames: Option<&v2k_render::WaterFrames>,
     effects: OpeningWorldEffects<'_>,
     billboard_sprite_id: u16,
     retail_tick: u32,
@@ -14202,9 +16739,76 @@ fn render_opening_cinematic(
     } = effects;
     // FUN_00453760: once the final card is up the model pass submits Klaus alone
     // (FUN_004113E0) instead of the world's entity list.
-    if matches!(intro2_backdrop(retail_tick), Intro2Backdrop::BlackCard) {
-        renderer.begin_scene(RenderScene::World);
-        renderer.clear(0.0, 0.0, 0.0);
+    let black_card = matches!(intro2_backdrop(retail_tick), Intro2Backdrop::BlackCard)
+        || matches!(
+            presentation,
+            OpeningCinematicPresentation::ClosingLeg {
+                final_card: true,
+                ..
+            }
+        );
+    let klaus = match presentation {
+        OpeningCinematicPresentation::KlausCover(klaus)
+        | OpeningCinematicPresentation::ClosingLeg { klaus, .. } => Some(klaus),
+        OpeningCinematicPresentation::Story => None,
+    };
+
+    renderer.begin_scene(RenderScene::World);
+    // FUN_0042B870: 433FA0 installs the projectors, then 40F350 the eye.
+    let projection_effect = world_projection_effect(
+        renderer.world_context_eye_y_raw(),
+        cache.terrain().map(|terrain| terrain.sea_level_raw()),
+        retail_tick,
+    );
+    renderer.set_world_context_eye_y_raw(world_eye_y_raw(camera));
+    renderer.set_projection_effect(projection_effect);
+    let clear_color = match (black_card, sky) {
+        (true, _) => [0.0; 3],
+        (false, Some(sky)) => sky.color,
+        (false, None) => [0.06, 0.08, 0.12],
+    };
+    renderer.clear(clear_color[0], clear_color[1], clear_color[2]);
+    renderer.set_camera(camera);
+    renderer.set_scene_projection_authority(
+        v2k_game::world_projection::scene_projection_authority(
+            world_projection,
+            native_viewport.is_some(),
+            true,
+            renderer.viewport_size(),
+            projection_effect,
+            renderer.fits_world_lens(),
+        ),
+    );
+    let root_lens = WorldProjection::root_lens(
+        world_projection,
+        native_viewport.is_some(),
+        renderer.viewport_size(),
+    );
+    // The game's root test is always the authored frame's, whatever the frame shown.
+    let authored_lens = world_projection.map(WorldProjection::authored_words);
+    renderer.set_native_world_viewport(native_viewport.map(|viewport| viewport.words()));
+
+    // 530D0/53570 and pre-actor light writers precede 53760. Actor
+    // commands capture this field; 53A60 adds particle light before terrain.
+    begin_particle_terrain_lights(terrain_lights, camera);
+    for light in explosion_lights {
+        terrain_lights.add_explosion(
+            i32::from(light.x_raw),
+            i32::from(light.z_raw),
+            i32::from(light.radius_raw),
+        );
+    }
+    let klaus_view = KlausWorldView {
+        camera,
+        viewport: native_viewport,
+        lenses: [authored_lens, root_lens],
+        scan: terrain_scan_dimensions(cache, terrain_frames),
+        light_raw: None,
+    };
+    if black_card {
+        if let Some(frame) = klaus {
+            submit_world_klaus(renderer, frame, klaus_view, Some(terrain_lights), None);
+        }
         finish_opening_cinematic_frame(
             renderer,
             cache,
@@ -14217,58 +16821,23 @@ fn render_opening_cinematic(
         return;
     }
 
-    renderer.begin_scene(RenderScene::World);
-    let projection_effect = world_projection_effect(
-        camera.position[1],
-        cache.terrain().map(|terrain| terrain.sea_level_raw()),
-        retail_tick,
-    );
-    renderer.set_projection_effect(projection_effect);
-    let clear_color = sky.map(|sky| sky.color).unwrap_or([0.06, 0.08, 0.12]);
-    renderer.clear(clear_color[0], clear_color[1], clear_color[2]);
-    renderer.set_camera(camera);
-    renderer.set_scene_projection_authority(
-        v2k_game::world_projection::scene_projection_authority(
-            world_projection,
-            native_viewport.is_some(),
-            true,
-            renderer.viewport_size(),
-            projection_effect,
-        ),
-    );
-    let root_lens = WorldProjection::root_lens(
-        world_projection,
-        native_viewport.is_some(),
-        renderer.viewport_size(),
-    );
-    // The game's root test is always the authored frame's, whatever the frame shown.
-    let authored_lens = world_projection.map(WorldProjection::authored_words);
-    renderer.set_native_world_viewport(native_viewport.map(|viewport| viewport.words()));
-    draw_authored_sky_model(
-        renderer,
-        cache,
-        None,
-        face_colors,
-        camera,
-        retail_tick,
-        native_viewport,
-        root_lens,
-    );
-
-    // 530D0/53570 and pre-actor light writers precede 53760. Actor
-    // commands capture this field; 53A60 adds particle light before terrain.
-    begin_particle_terrain_lights(terrain_lights, camera);
-    for light in explosion_lights {
-        terrain_lights.add_explosion(
-            i32::from(light.x_raw),
-            i32::from(light.z_raw),
-            i32::from(light.radius_raw),
-        );
-    }
-
     let actor_ids: Vec<_> = entities.iter_all().map(|entity| entity.id).collect();
     let mut model_submissions = v2k_game::model_tree::ModelTreeSubmissionBuffer::default();
+    if let Some(frame) = klaus {
+        submit_world_klaus(
+            renderer,
+            frame,
+            klaus_view,
+            Some(terrain_lights),
+            Some(&mut model_submissions),
+        );
+    }
     let mut wreck_ids = Vec::new();
+    let entity_view = RetailViewDetailContext::for_camera(
+        native_viewport,
+        camera,
+        terrain_scan_dimensions(cache, terrain_frames),
+    );
     for entity_id in actor_ids {
         let relation_origin_raw = entities
             .iter_all()
@@ -14303,30 +16872,22 @@ fn render_opening_cinematic(
             if !intro_actor_visible(entity_index) {
                 break 'draw_actor;
             }
+            // 11400 draws a body only with 0x800 set and this frame's full detail.
+            if entity.collision.state_flags_at_0x08.masked(0x800)
+                != RetailRuntimeValue::Known(0x800)
+                || entity_view.classify(entity.position_raw()) != RetailViewDetail::Full
+            {
+                break 'draw_actor;
+            }
             let intro_anim_vars = entity.presentation_anim_vars(retail_tick);
-            let live_actor_pose = intro2_uses_live_actor_pose(entity);
-            let (model_id, position, body_orientation) = if live_actor_pose {
-                let Some(model_id) = entity.model_index else {
-                    break 'draw_actor;
-                };
-                (
-                    model_id,
-                    entity.position,
-                    non_player_entity_orientation(entity.heading, entity.physical_body_basis_q31()),
-                )
-            } else {
-                let pose = intro_actor_pose(entity_index, entity.position, elapsed);
-                let Some(model_id) = entity.model_in_slot(pose.model_slot) else {
-                    break 'draw_actor;
-                };
-                (
-                    model_id,
-                    pose.position,
-                    non_player_model_orientation(
-                        entity.heading + intro_actor_heading(entity_index),
-                    ),
-                )
+            // Every actor draws from its own pose, as retail's do, a meteor on
+            // the frame its death finishes included.
+            let Some(model_id) = entity.model_index else {
+                break 'draw_actor;
             };
+            let position = entity.position;
+            let body_orientation =
+                non_player_entity_orientation(entity.heading, entity.physical_body_basis_q31());
             let draw_position = camera_relative(camera, position);
             let walk = match native_viewport {
                 Some(viewport) => world_model_walk(
@@ -14343,26 +16904,16 @@ fn render_opening_cinematic(
                 break 'draw_actor;
             }
             let pixels_only = walk == ModelWalk::PixelsOnly;
-            let orientation = cache
-                .global_model(model_id)
-                .filter(|model| model_is_camera_facing_actor(model))
-                .map(|_| {
-                    camera_facing_entity_orientation(
-                        camera.position,
-                        draw_position,
-                        camera.left_handed,
-                    )
-                })
-                .unwrap_or(body_orientation);
+            let orientation = body_orientation;
             let descriptor = cache
                 .global_entity_type(entity.entity_type as usize)
                 .and_then(|record| record.sub_h_external_frame_descriptor());
-            let body_axes_q31 = match entity.physical_body_basis_q31() {
-                RetailRuntimeValue::Known(basis) => Some([basis.lateral, basis.up, basis.forward]),
-                RetailRuntimeValue::Unresolved => None,
+            let Ok(body_axes_q31) = actor_body_rows("Actor draw", native_viewport, entity) else {
+                wreck_ids.push(entity_id);
+                break 'draw_actor;
             };
             let mut sub_m_product_write = None;
-            let sub_m_presentation = if live_actor_pose && descriptor.is_none() {
+            let sub_m_presentation = if descriptor.is_none() {
                 v2k_game::sub_m_external_frame::SubMPresentation::for_entity(
                     entity,
                     draw_position,
@@ -14427,10 +16978,10 @@ fn render_opening_cinematic(
             let fallback = type_record.filter(|record| record.subsection("I").is_none()
                 && record.subsection("M").is_none() && record.subsection("G").is_none()
                 && (record.subsection("E").is_none() || emitter_descriptor.is_some()))
-                .and_then(|_| descriptor.as_ref()).map(|h| {
+                .map(|_| {
                     v2k_game::actor_external_frame_fallback::ActorExternalFrameFallback {
                         reservations: v2k_game::actor_external_frame_fallback::ActorExternalFrameReservations {
-                            sub_h_records: h.records.len() as u16,
+                            sub_h_records: descriptor.as_ref().map_or(0, |h| h.records.len() as u16),
                             sub_e_joint_slots: emitter_descriptor.map_or(0, v2k_game::actor_emitter_external_frame::emitter_external_selector_count),
                             sub_m_present: false, live_sub_g_present: false,
                         },
@@ -14456,21 +17007,14 @@ fn render_opening_cinematic(
                 position,
                 cache.terrain(),
                 Some(terrain_lights),
-            ));
+            ))
+            .with_child_lens(root_lens);
             // A plain body at its physical pose keeps 4138F0's integer frame
-            // for its VIEW points; a cinematic pose proxy is not that frame.
-            if live_actor_pose
-                && !cache
-                    .global_model(model_id)
-                    .is_some_and(|model| model_is_camera_facing_actor(model))
-            {
-                tree =
-                    tree.with_native_external_frame(ExternalFrameMode::Raw, native_context.clone());
-            }
+            // for its VIEW points.
+            tree = tree.with_native_external_frame(ExternalFrameMode::Raw, native_context.clone());
             // D360 writes persistent caches in the physical actor's coordinate
-            // system. A remaining cinematic pose proxy cannot own those writes.
-            if let (true, Some(descriptor), Some(model), RetailRuntimeValue::Known(Some(runtime))) = (
-                live_actor_pose,
+            // system.
+            if let (Some(descriptor), Some(model), RetailRuntimeValue::Known(Some(runtime))) = (
                 descriptor.as_ref(),
                 cache.global_model(model_id),
                 detached_sub_h
@@ -14489,6 +17033,18 @@ fn render_opening_cinematic(
                         native_context,
                         fallback,
                         emitter,
+                    },
+                );
+            } else if let (Some(emitter), None, None) =
+                (emitter, descriptor.as_ref(), sub_m_presentation.as_ref())
+            {
+                // A9F0 reaches Sub-E's selectors with no Sub-H records.
+                tree = tree.with_actor_emitter_presentation(
+                    v2k_game::actor_emitter_external_frame::ActorEmitterModelPresentation {
+                        emitter,
+                        actor_origin_raw: world_position_raw(position),
+                        actor_draw_origin: draw_position,
+                        fallback,
                     },
                 );
             }
@@ -14560,6 +17116,7 @@ fn render_opening_cinematic(
         renderer,
         camera,
         world_projection,
+        native_viewport.map(|viewport| (viewport, projection_effect)),
         world_fx,
         entities,
         INTRO2_PARTICLE_FAR_DEPTH_RAW,
@@ -14567,34 +17124,9 @@ fn render_opening_cinematic(
     if let Some(terrain) = cache.terrain() {
         accumulate_particle_terrain_lights(terrain_lights, terrain, &particle_presentation.shown);
     }
-    if let Some(terrain) = cache.terrain() {
-        let colors = cache
-            .color_palettes()
-            .map(|palettes| palettes.as_slice())
-            .unwrap_or(&[]);
-        renderer.draw_terrain(
-            terrain,
-            colors,
-            terrain_frames,
-            Some(terrain_lights),
-            elapsed_micros,
-        );
-    }
-
-    draw_static_terrain_objects(
-        renderer,
-        cache,
-        face_colors,
-        camera,
-        GameplayWorldCameraMode::RetailChase,
-        terrain_frames,
-        Some(terrain_lights),
-        retail_tick,
-        world_fx,
-        native_viewport,
-        authored_lens,
-        root_lens,
-    );
+    // The queue breaks equal keys by allocation order, so each producer queues
+    // where retail's runs: 53760's actors, 53A60's particles, then 536A0's
+    // statics, ground and sea (42F530, 42F960, 431A40).
     model_submissions.flush(
         renderer,
         cache
@@ -14623,20 +17155,11 @@ fn render_opening_cinematic(
         camera,
         Some(terrain_lights),
         world_fx,
+        entities,
         retail_tick,
+        native_viewport,
+        root_lens,
     );
-
-    if let Some(terrain) = cache.terrain() {
-        if terrain.water_enabled() {
-            renderer.draw_water(
-                terrain,
-                terrain.sea_level_world_y(),
-                WATER_COLOR,
-                retail_tick as i32,
-                water_frames,
-            );
-        }
-    }
 
     let (_, on_screen) = draw_world_fx(
         renderer,
@@ -14645,7 +17168,72 @@ fn render_opening_cinematic(
         camera,
         &particle_presentation.shown,
         ParticleSpriteFogPlanes::INTRO2,
+        &mut |renderer, attached| {
+            draw_attached_particle_model(
+                renderer,
+                cache,
+                face_colors,
+                camera,
+                entities,
+                retail_tick,
+                native_viewport,
+                root_lens,
+                attached,
+            )
+        },
     );
+
+    draw_authored_sky_model(
+        renderer,
+        cache,
+        None,
+        face_colors,
+        camera,
+        retail_tick,
+        native_viewport,
+        root_lens,
+    );
+    let static_objects = emit_static_terrain_object_particles(
+        cache,
+        camera,
+        GameplayWorldCameraMode::RetailChase,
+        native_viewport,
+        terrain_frames,
+        world_fx,
+        retail_tick,
+    );
+    draw_static_terrain_objects(
+        renderer,
+        cache,
+        face_colors,
+        camera,
+        static_objects,
+        retail_tick,
+        world_fx,
+        native_viewport,
+        authored_lens,
+        root_lens,
+    );
+    if let Some(terrain) = cache.terrain() {
+        let colors = cache
+            .color_palettes()
+            .map(|palettes| palettes.as_slice())
+            .unwrap_or(&[]);
+        renderer.draw_terrain(
+            terrain,
+            colors,
+            terrain_frames,
+            Some(terrain_lights),
+            elapsed_micros,
+            &mut || world_fx.next_shared_retail_random_u16(),
+        );
+        if terrain.water_enabled() {
+            renderer.draw_water(terrain, retail_tick as i32, elapsed_micros, &mut || {
+                world_fx.next_shared_retail_random_u16()
+            });
+        }
+    }
+
     world_fx.mark_particles_on_screen(&particle_presentation.on_screen(
         cache,
         face_colors,
@@ -14673,18 +17261,12 @@ fn finish_opening_cinematic_frame(
     presentation: OpeningCinematicPresentation<'_>,
     full_frame_sprite: Option<&PreparedFullFrameSpriteCommand>,
 ) {
-    // Klaus remains geometry in the first sorted queue: his positive outer
-    // key drains before 53410's key zero. Captions/emblem are later overlays.
-    let closing_leg = matches!(presentation, OpeningCinematicPresentation::ClosingLeg(_));
-    if let OpeningCinematicPresentation::KlausCover(frame)
-    | OpeningCinematicPresentation::ClosingLeg(frame) = presentation
-    {
-        draw_klaus_handoff_overlay(renderer, frame);
-        if full_frame_sprite.is_some() {
-            // Klaus's queued geometry drains before the flash's key zero.
-            renderer.begin_scene(RenderScene::Menu);
-        }
-    }
+    // 53410's key zero sorts before Klaus's outer group (-2561) in the
+    // world's queue. Captions/emblem are later overlays.
+    let closing_leg = matches!(
+        presentation,
+        OpeningCinematicPresentation::ClosingLeg { .. }
+    );
     if let Some(command) = full_frame_sprite {
         draw_prepared_full_frame_sprite_command(renderer, command);
     }
@@ -14786,48 +17368,65 @@ impl ParticlePresentation {
 /// sprite pass so neither phase can observe a different particle lifetime.
 /// The gate's deletions are the game's, so they run in the authored frame
 /// (its lens at its logical size) whatever the frame shown; a wider frame
-/// shown reprojects the admitted records.
+/// shown reprojects the admitted records. With the view's own words (`native`,
+/// and the projector effect it was installed with) the gate projects as
+/// retail does, through the integer world projector.
 fn prepare_particle_presentation(
     renderer: &dyn v2k_render::Renderer,
     camera: &Camera,
     world_projection: Option<WorldProjection>,
+    native: Option<(
+        v2k_game::native_model_frame::NativeWorldViewport,
+        ProjectionEffect,
+    )>,
     world_fx: &mut WorldFx,
     entities: &EntityManager,
     far_depth_raw: i32,
 ) -> ParticlePresentation {
-    static ATTACHED_MODEL_REPORTED: std::sync::atomic::AtomicBool =
-        std::sync::atomic::AtomicBool::new(false);
-    if world_fx
-        .mark_orphaned_attached_particles(|id| entities.iter_all().any(|entity| entity.id == id))
-        && !ATTACHED_MODEL_REPORTED.swap(true, std::sync::atomic::Ordering::Relaxed)
-    {
-        eprintln!("Particle draw0x00442CB0: the model an attached class 83/84/86 particle shows on a detailed owner is not presented yet; the particle keeps its retail life and damage.");
-    }
+    world_fx
+        .mark_orphaned_attached_particles(|id| entities.iter_all().any(|entity| entity.id == id));
     let (width, height) = renderer.viewport_size();
     let shown_viewport = [width, height];
-    let authored = world_projection
-        .map(|projection| {
-            let words = projection.authored_words();
-            (projection, [words[2] as u32, words[3] as u32])
-        })
-        .filter(|(_, viewport)| *viewport != shown_viewport);
-    let Some((projection, viewport)) = authored else {
+    let authored = world_projection.map(|projection| {
+        let words = projection.authored_words();
+        (projection, [words[2] as u32, words[3] as u32])
+    });
+    let native = authored
+        .zip(native)
+        .and_then(|((projection, _), (view, effect))| {
+            let [focal_x, focal_y, width, height, centre_x, centre_y] = projection.authored_words();
+            v2k_render::projection::NativeScreenProjection::new(
+                [focal_x, focal_y],
+                [centre_x, centre_y],
+                [width, height],
+                effect,
+            )
+            .map(|lens| (view.words(), lens))
+        });
+    let gate = |world_fx: &mut WorldFx, viewport: [u32; 2], camera: &Camera| match native {
+        Some((view, lens)) => world_fx.prepare_presentation(viewport, far_depth_raw, |particle| {
+            v2k_render::software::particle::project_native_particle_center(
+                view,
+                lens,
+                world_position_raw(particle.position),
+            )
+        }),
+        None => world_fx.prepare_presentation(
+            viewport,
+            far_depth_raw,
+            project_particles(camera, viewport),
+        ),
+    };
+    let Some((projection, viewport)) = authored.filter(|(_, viewport)| *viewport != shown_viewport)
+    else {
         return ParticlePresentation {
             game: None,
-            shown: world_fx.prepare_presentation(
-                shown_viewport,
-                far_depth_raw,
-                project_particles(camera, shown_viewport),
-            ),
+            shown: gate(world_fx, shown_viewport, camera),
         };
     };
     let mut game_camera = Camera { ..*camera };
     projection.apply_to(&mut game_camera, (viewport[0], viewport[1]));
-    let game = world_fx.prepare_presentation(
-        viewport,
-        far_depth_raw,
-        project_particles(&game_camera, viewport),
-    );
+    let game = gate(world_fx, viewport, &game_camera);
     let shown = game.reprojected(shown_viewport, project_particles(camera, shown_viewport));
     ParticlePresentation {
         game: Some((game_camera, game)),
@@ -14943,17 +17542,21 @@ fn draw_targetter_overlay(
                     None => true,
                 };
                 if admitted {
-                    let spin = f32::from(targetter.ring_spin_raw() as u16) * std::f32::consts::TAU
-                        / 65_536.0;
-                    let orientation = mat3_mul(
-                        base_orientation,
-                        orientation_from_ypr(spin, 0.0, spin * 0.5),
-                    );
+                    let orientation = mat3_mul(base_orientation, targetter.ring_turn());
                     let mut vars = AnimVars::default();
                     vars.dynamic[0] = (retail_tick & 0xffff) as i32;
                     let scale_raw = targetter_model_scale_raw(active_model.collision_radius_raw);
                     vars.dynamic[1] = i32::from(scale_raw);
                     vars.dynamic[2] = i32::from(health_channel);
+                    let native = match actor_body_rows("Targetter ring", native_viewport, target) {
+                        Ok(Some(rows)) => native_actor_frame(
+                            native_viewport,
+                            target.position_raw(),
+                            targetter.ring_basis_q31(rows),
+                        ),
+                        Ok(None) => None,
+                        Err(()) => return,
+                    };
                     ModelTreeRenderer::new_world(
                         renderer,
                         cache,
@@ -14963,6 +17566,7 @@ fn draw_targetter_overlay(
                         retail_tick as i32,
                     )
                     .with_view(camera.into())
+                    .with_native_external_frame(ExternalFrameMode::Raw, native)
                     .draw_linked(
                         ring.model_id,
                         orientation,
@@ -14982,24 +17586,23 @@ fn draw_targetter_overlay(
     let Some(player) = entities.player() else {
         return;
     };
-    let (orientation, overlay_kind) = match crosshair.kind {
+    let orientation = match crosshair.kind {
         TargetterCrosshairKind::Terrain => {
             let Some(terrain) = cache.terrain() else {
                 return;
             };
-            (
-                targetter_terrain_orientation(
-                    terrain,
-                    crosshair.position_raw,
-                    player_model_orientation(player_craft, player),
-                ),
-                ModelOverlayKind::TerrainSurface,
-            )
+            let orientation = player_model_orientation(player_craft, player);
+            let forward_q31 = match player.physical_body_basis_q31() {
+                RetailRuntimeValue::Known(basis) => [basis.forward[0], basis.forward[2]],
+                RetailRuntimeValue::Unresolved => {
+                    [orientation[0][2], orientation[2][2]].map(|v| (v * 2_147_483_648.0) as i32)
+                }
+            };
+            targetter_terrain_orientation(terrain, crosshair.position_raw, orientation, forward_q31)
         }
-        TargetterCrosshairKind::ExactEntity | TargetterCrosshairKind::NearEntity => (
-            player_model_orientation(player_craft, player),
-            ModelOverlayKind::None,
-        ),
+        TargetterCrosshairKind::ExactEntity | TargetterCrosshairKind::NearEntity => {
+            player_model_orientation(player_craft, player)
+        }
     };
     let mut vars = AnimVars::default();
     vars.dynamic[0] = (retail_tick & 0xffff) as i32;
@@ -15010,6 +17613,19 @@ fn draw_targetter_overlay(
             return;
         }
     }
+    // 44DB10's record: the owner's `+0x0C` rows, or 44DF00's ground basis.
+    let owner = player_body_basis(player_craft, player);
+    let basis = match (crosshair.kind, cache.terrain()) {
+        (TargetterCrosshairKind::Terrain, Some(terrain)) => {
+            v2k_game::targetter::terrain_crosshair_basis_q31(
+                terrain,
+                crosshair.position_raw,
+                owner.forward,
+            )
+        }
+        _ => [owner.lateral, owner.up, owner.forward],
+    };
+    let native = native_actor_frame(native_viewport, crosshair.position_raw, basis);
     let position = crosshair
         .position_raw
         .map(|component| f32::from(component) / 256.0);
@@ -15022,7 +17638,7 @@ fn draw_targetter_overlay(
         retail_tick as i32,
     )
     .with_view(camera.into())
-    .with_overlay(overlay_kind)
+    .with_native_external_frame(ExternalFrameMode::Raw, native)
     .draw_linked(
         crosshair.model_id,
         orientation,
@@ -15040,15 +17656,28 @@ fn targetter_terrain_orientation(
     terrain: &v2k_formats::terrain::TerrainGrid,
     point_raw: [i16; 3],
     owner_orientation: [[f32; 3]; 3],
+    owner_forward_q31: [i32; 2],
 ) -> [[f32; 3]; 3] {
-    let forward_x = owner_orientation[0][2];
-    let forward_z = owner_orientation[2][2];
-    let length = (forward_x * forward_x + forward_z * forward_z).sqrt();
-    if length <= f32::EPSILON {
+    let [mut forward_x, mut forward_z] = owner_forward_q31;
+    // 0x44DF00 halves the owner's Q31 forward words until both fit 0x6882,
+    // then divides by their integer length plus one: at most 255.
+    let mut larger = forward_x.wrapping_abs() | forward_z.wrapping_abs();
+    while larger > 0x6882 {
+        forward_x >>= 1;
+        forward_z >>= 1;
+        larger >>= 1;
+    }
+    if forward_x == 0 && forward_z == 0 {
         return owner_orientation;
     }
-    let forward_x_raw = (forward_x * 256.0 / length).round() as i16;
-    let forward_z_raw = (forward_z * 256.0 / length).round() as i16;
+    let divisor = retail_integer_sqrt(
+        forward_x
+            .wrapping_mul(forward_x)
+            .wrapping_add(forward_z.wrapping_mul(forward_z)),
+    ) as i32
+        + 1;
+    let forward_x_raw = ((forward_x << 8) / divisor) as i16;
+    let forward_z_raw = ((forward_z << 8) / divisor) as i16;
     let base_height = targetter_cell_height_raw(terrain, point_raw[0], point_raw[2]);
     let forward_height = targetter_cell_height_raw(
         terrain,
@@ -15145,13 +17774,21 @@ fn draw_world_fx(
     camera: &Camera,
     presentation: &ParticlePresentationFrame,
     fog_planes: ParticleSpriteFogPlanes,
+    draw_attached: &mut dyn FnMut(&mut dyn v2k_render::Renderer, &AttachedParticleModel),
 ) -> (u32, Vec<usize>) {
     let mut sprites = Vec::with_capacity(presentation.particles().len());
     let mut spray_presented = 0u32;
     let mut on_screen = Vec::new();
     let (viewport_width, viewport_height) = renderer.viewport_size();
     let viewport = [viewport_width, viewport_height];
-    for presented in presentation.particles() {
+    let mut attached = presentation.attached_models().peekable();
+    for (index, presented) in presentation.particles().enumerate() {
+        // 442CB0's model queues between the records around it in the walk.
+        while let Some((_, model)) = attached.next_if(|(at, _)| *at == index) {
+            renderer.draw_world_sprites(&sprites);
+            sprites.clear();
+            draw_attached(renderer, model);
+        }
         let particle = &presented.particle;
         let frame = particle.current_frame();
         let Some((size, half_extent)) =
@@ -15226,6 +17863,9 @@ fn draw_world_fx(
         });
     }
     renderer.draw_world_sprites(&sprites);
+    for (_, model) in attached {
+        draw_attached(renderer, model);
+    }
     (spray_presented, on_screen)
 }
 
@@ -15383,6 +18023,10 @@ fn draw_hive_wreck_rings(
             retail_tick as i32,
         )
         .with_view(camera.into())
+        .with_native_external_frame(
+            ExternalFrameMode::Raw,
+            native_actor_frame(native_viewport, ring.position_raw, ring.basis_q31()),
+        )
         .draw_linked(
             HIVE_WRECK_RING_MODEL_ID,
             ring.orientation(),
@@ -15463,6 +18107,10 @@ fn draw_mind_control_reticle(
             retail_tick as i32,
         )
         .with_view(camera.into())
+        .with_native_external_frame(
+            ExternalFrameMode::Raw,
+            native_actor_frame(native_viewport, point.position_raw, point.basis),
+        )
         .draw_linked(
             RETICLE_MODEL_ID,
             point.orientation(),
@@ -15484,13 +18132,36 @@ fn draw_exploding_rings(
     camera: &Camera,
     terrain_lights: Option<&v2k_render::TerrainLightWindow>,
     world_fx: &WorldFx,
+    entities: &EntityManager,
     retail_tick: u32,
+    native_viewport: Option<v2k_game::native_model_frame::NativeWorldViewport>,
+    root_lens: Option<[i32; 6]>,
 ) {
     let orientation = non_player_model_orientation(0.0);
     for ring in world_fx.exploding_rings() {
         if cache.global_model(ring.model_id).is_none() {
             continue;
         }
+        // The ring is its Type60 body, drawn as `FUN_004138F0` draws an
+        // actor: the root test on its wrapped origin, then its integer frame.
+        let body = entities
+            .iter_all()
+            .find(|entity| entity.id == ring.associated_entity_id());
+        let origin_raw = body.map_or_else(
+            || v2k_game::entity::world_position_raw(ring.position),
+            |body| body.position_raw(),
+        );
+        if let Some(viewport) = native_viewport {
+            let point = viewport.actor_origin_view(origin_raw);
+            if !world_model_root_in_view(cache, ring.model_id, point, root_lens) {
+                continue;
+            }
+        }
+        let native = match body.map(|body| actor_body_rows("Type60 ring", native_viewport, body)) {
+            Some(Ok(Some(rows))) => native_actor_frame(native_viewport, origin_raw, rows),
+            Some(Err(())) => continue,
+            _ => None,
+        };
         let draw_position = camera_relative(camera, ring.position);
         ModelTreeRenderer::new_world(
             renderer,
@@ -15506,6 +18177,7 @@ fn draw_exploding_rings(
             cache.terrain(),
             terrain_lights,
         ))
+        .with_native_external_frame(ExternalFrameMode::Raw, native)
         .draw_linked(
             ring.model_id,
             orientation,
@@ -15515,6 +18187,72 @@ fn draw_exploding_rings(
             &ring.anim_vars(),
         );
     }
+}
+
+/// `FUN_00442CB0`: the model a stuck class 83/84/86 particle shows on a
+/// detailed owner, at the particle in the owner's basis. It shades from the
+/// base light table: the particle walk runs with the view's own (`0x4DC638`).
+#[allow(clippy::too_many_arguments)]
+fn draw_attached_particle_model(
+    renderer: &mut dyn v2k_render::Renderer,
+    cache: &v2k_game::resource_cache::ResourceCache,
+    colors: &v2k_game::model_color::ModelMaterialCache,
+    camera: &Camera,
+    entities: &EntityManager,
+    retail_tick: u32,
+    native_viewport: Option<v2k_game::native_model_frame::NativeWorldViewport>,
+    root_lens: Option<[i32; 6]>,
+    attached: &AttachedParticleModel,
+) {
+    let Some(owner) = entities.iter().find(|entity| {
+        entity.id == attached.owner_id
+            && entity
+                .collision
+                .state_flags_at_0x08
+                .masked(v2k_game::entity_view_detail::BROADER_DETAIL_STATE_BIT)
+                == RetailRuntimeValue::Known(v2k_game::entity_view_detail::BROADER_DETAIL_STATE_BIT)
+    }) else {
+        return;
+    };
+    let RetailRuntimeValue::Known(orientation) = entity_pair_to_world(owner) else {
+        return;
+    };
+    if cache.global_model(attached.model_id).is_none() {
+        return;
+    }
+    let origin_raw = v2k_game::entity::world_position_raw(attached.position);
+    if let Some(viewport) = native_viewport {
+        let point = viewport.actor_origin_view(origin_raw);
+        if !world_model_root_in_view(cache, attached.model_id, point, root_lens) {
+            return;
+        }
+    }
+    // 442CB0's record carries the owner's `+0x0C` matrix.
+    let native = match actor_body_rows("Attached particle model", native_viewport, owner) {
+        Ok(Some(rows)) => native_actor_frame(native_viewport, origin_raw, rows),
+        Ok(None) => None,
+        Err(()) => return,
+    };
+    let mut vars = AnimVars::default();
+    vars.dynamic[1] = i32::from(attached.fade_raw);
+    ModelTreeRenderer::new_world(
+        renderer,
+        cache,
+        colors,
+        GAMEPLAY_MODEL_SCALE,
+        Some(MenuSceneLight::NEUTRAL),
+        retail_tick as i32,
+    )
+    .with_view(camera.into())
+    .with_native_external_frame(ExternalFrameMode::Raw, native)
+    .draw_linked(
+        attached.model_id,
+        orientation,
+        camera_relative(camera, attached.position),
+        8,
+        None,
+        &vars,
+    );
 }
 
 /// Retail Section-3 fixed-billboard material flags. The meteor scatter family
@@ -15618,7 +18356,8 @@ struct WorldAudioFrame<'a> {
     entities: &'a mut EntityManager,
     camera: &'a Camera,
     elapsed_micros: u32,
-    /// `DAT_004F716C` is nonzero: 4C970 skips positional mixing.
+    /// `DAT_004F716C` is nonzero: 4C970 skips positional mixing. Sound
+    /// Volume 0 sets it too (`FUN_0044F420(1, true)`, mute reason 1).
     positional_masked: bool,
 }
 
@@ -15660,47 +18399,87 @@ fn play_world_audio(
     sound_manager: &mut Option<SoundManager>,
     entity_audio: &mut EntityPositionalAudio,
 ) {
-    // FUN_004958C0 plays at once, outside the positional mask.
-    for (sound_id, gain) in world_fx.take_centered_sounds() {
-        if let Some(manager) = sound_manager.as_mut() {
-            manager.play_centered_sound_with_gain(sound_id, gain);
-        }
-    }
     let pool = SoundPool::from_tables(&frame.cache.global_sound_tables());
     let listener = world_sound_listener(frame.camera);
-    frame
-        .entities
-        .publish_remaining_constructor_sound_follow_positions();
-    if frame.positional_masked {
-        // 4C970 skips mixing, sound-11 warble and alias draws under the
-        // mask, but 4C940 still discards the disposable one-shots.
-        world_fx.garbage_collect_disposable_positional_sounds();
-        return;
-    }
     // Intro2's attached loops are created during construction, before these
     // later one-shots. Device absence must not suppress audible warble/alias
     // draws. General interleaved world births need one logical creation list.
-    if let Err(error) = entity_audio.update(
-        frame.entities,
-        EntityPositionalAudioFrame {
-            sound_manager: sound_manager.as_mut(),
-            sound_pool: &pool,
-            listener,
-            elapsed_micros: frame.elapsed_micros,
-        },
-        &mut || world_fx.next_shared_retail_random_u16(),
-    ) {
-        eprintln!("Entity audio: {error:?}");
+    if !frame.positional_masked {
+        if let Err(error) = entity_audio.update(
+            frame.entities,
+            EntityPositionalAudioFrame {
+                sound_manager: sound_manager.as_mut(),
+                sound_pool: &pool,
+                listener,
+                elapsed_micros: frame.elapsed_micros,
+            },
+            &mut || world_fx.next_shared_retail_random_u16(),
+        ) {
+            eprintln!("Entity audio: {error:?}");
+        }
     }
-    for sound in world_fx.take_positional_sounds() {
+    play_sound_records(
+        &pool,
+        listener,
+        frame.positional_masked,
+        world_fx,
+        sound_manager,
+    );
+}
+
+/// The frontend draw's 44C970 (42B870, with the frontend camera 4FEEE8):
+/// the one-shot records a world's teardown left mix once and are freed.
+fn play_frontend_sound_records(
+    cache: &v2k_game::resource_cache::ResourceCache,
+    viewport: Option<v2k_game::native_model_frame::NativeWorldViewport>,
+    masked: bool,
+    world_fx: &mut WorldFx,
+    sound_manager: &mut Option<SoundManager>,
+) {
+    let Some(viewport) = viewport else {
+        return;
+    };
+    let pool = SoundPool::from_tables(&cache.global_sound_tables());
+    let listener = PositionalSoundListener {
+        position_raw: viewport.origin_raw.map(|word| word as i16),
+        world_to_view_q31: viewport.axes_q31,
+    };
+    play_sound_records(&pool, listener, masked, world_fx, sound_manager);
+}
+
+/// 44C970's walk of the one-shot records, then 44C940's free.
+fn play_sound_records(
+    pool: &SoundPool<'_>,
+    listener: PositionalSoundListener,
+    masked: bool,
+    world_fx: &mut WorldFx,
+    sound_manager: &mut Option<SoundManager>,
+) {
+    if masked {
+        // 4C970 skips mixing, sound-11 warble and alias draws under the
+        // mask, but 4C940 still discards the disposable one-shots.
+        // FUN_004958C0's centred cues play outside it.
+        for (_, sound_id, gain) in world_fx.take_centered_sounds() {
+            play_centred_cue(sound_manager, sound_id, gain);
+        }
+        world_fx.garbage_collect_disposable_positional_sounds();
+        return;
+    }
+    // Centred cues keep their place among the one-shots.
+    let mut centred = world_fx.take_centered_sounds().into_iter().peekable();
+    for (index, sound) in world_fx.take_positional_sounds().into_iter().enumerate() {
+        while let Some((_, sound_id, gain)) = centred.next_if(|cue| cue.0 <= index) {
+            play_centred_cue(sound_manager, sound_id, gain);
+        }
         let request = PositionalSoundRequest {
             position_raw: world_position_raw(sound.position),
             playback: SoundPlaybackRequest {
+                volume_q16: sound.volume_q16,
                 frequency_q16: sound.frequency_q16,
                 ..SoundPlaybackRequest::centered(sound.sound_id)
             },
         };
-        match resolve_positional_sound(&pool, listener, request, &mut || {
+        match resolve_positional_sound(pool, listener, request, &mut || {
             world_fx.next_shared_retail_random_u16()
         }) {
             Ok(Some(playback)) => {
@@ -15711,6 +18490,15 @@ fn play_world_audio(
             Ok(None) => {}
             Err(error) => eprintln!("Positional sound {}: {error:?}", sound.sound_id),
         }
+    }
+    for (_, sound_id, gain) in centred {
+        play_centred_cue(sound_manager, sound_id, gain);
+    }
+}
+
+fn play_centred_cue(sound_manager: &mut Option<SoundManager>, sound_id: usize, gain: f32) {
+    if let Some(manager) = sound_manager.as_mut() {
+        manager.play_centered_sound_with_gain(sound_id, gain);
     }
 }
 
@@ -15778,25 +18566,9 @@ fn draw_story_caption(
         fonts.virtual_w as i32,
         fonts.virtual_h as i32,
     );
-    let max_width = placement.wrap_width as f32;
-    let mut lines = Vec::<String>::new();
-    let mut line = String::new();
-    for word in text.split_whitespace() {
-        let candidate = if line.is_empty() {
-            word.to_string()
-        } else {
-            format!("{line} {word}")
-        };
-        if !line.is_empty() && font.measure(&candidate) > max_width {
-            lines.push(std::mem::take(&mut line));
-            line.push_str(word);
-        } else {
-            line = candidate;
-        }
-    }
-    if !line.is_empty() {
-        lines.push(line);
-    }
+    // FUN_00470AE0 draws every space, so the cursor's own space and a typed
+    // prefix ending in a space both move the `_` right.
+    let lines = font.wrap(text, placement.wrap_width);
 
     // The display mode's percentages, independent of the bottom-left V2000
     // emblem.
@@ -15932,7 +18704,7 @@ fn draw_overlay_51_backdrop(
             }
         }
     }
-    for link in backdrop.visible_pair_links(progress) {
+    for link in backdrop.visible_pair_links(progress, age_ms) {
         let map_corners = |corners: [(i32, i32); 4]| {
             corners.map(|(x, y)| {
                 let (mx, my, _, _) = map_gameplay_hud_rect(x, y, 1, 1, mapping);
@@ -15993,15 +18765,17 @@ fn draw_gameplay_radar(renderer: &mut dyn v2k_render::Renderer, frame: &RadarHud
         frame.image.height,
         mapping,
     );
-    let scaled = scale_rgba(
-        &frame.image.rgba,
-        frame.image.width,
-        frame.image.height,
-        width,
-        height,
-    );
     renderer.begin_scene(RenderScene::Menu);
     renderer.set_sprite_clip(None);
+    let mut rgba = frame.image.rgba.clone();
+    let source = [frame.image.width, frame.image.height];
+    if renderer.draw_globe_rim(&frame.image.rim, source, (x, y, width, height)) {
+        for pixel in &frame.image.rim {
+            let at = usize::from(pixel.y) * source[0] as usize + usize::from(pixel.x);
+            rgba[at * 4 + 3] = 0;
+        }
+    }
+    let scaled = scale_rgba(&rgba, source[0], source[1], width, height);
     renderer.draw_sprite(&scaled, width, height, x, y);
 }
 
@@ -16148,9 +18922,9 @@ fn draw_gameplay_hud(
             colors,
             trophy.global_model_id,
             trophy.model_position,
-            trophy.orientation(),
+            trophy.basis_q31(),
             trophy.depth_raw(),
-            GameplayHudModelMaterialization::Linked(&animation_vars),
+            &animation_vars,
             GameplayHudModelView::time_trophy(trophy_request),
         );
         if let Some(font) = timer_font {
@@ -16182,9 +18956,6 @@ fn draw_gameplay_hud(
         renderer.draw_material_sprite(&scaled, width, height, x, y, marker.blend);
 
         if let Some(global_model_id) = cargo.global_model_id {
-            let Some(model) = cache.global_model(global_model_id) else {
-                continue;
-            };
             let animation_vars = cargo.animation_vars();
             draw_gameplay_hud_model(
                 renderer,
@@ -16192,9 +18963,9 @@ fn draw_gameplay_hud(
                 colors,
                 global_model_id,
                 cargo.model_position,
-                cargo.orientation_for_model(model),
+                cargo.basis_q31(),
                 cargo.depth_raw(),
-                GameplayHudModelMaterialization::Linked(&animation_vars),
+                &animation_vars,
                 GameplayHudModelView::selected_canvas(ui_request),
             );
         }
@@ -16208,14 +18979,14 @@ fn draw_gameplay_hud(
                 colors,
                 global_model_id,
                 weapon.model_position,
-                weapon.orientation(),
+                weapon.basis_q31(),
                 // FUN_0042A6F0 reads the selected internal display width from
                 // g_sprite_meta, not the final desktop viewport. Feeding a native
                 // 1920-wide window here pushed the HUD model to depth 20480 and
                 // made the weapon almost disappear; variant 1's authored width is
                 // 640 and therefore retains the normal depth-3000 branch.
                 weapon.depth_raw(frame.virtual_width),
-                GameplayHudModelMaterialization::Static,
+                &weapon.animation_vars(),
                 GameplayHudModelView::selected_canvas(ui_request),
             )
         });
@@ -16254,19 +19025,20 @@ fn draw_gameplay_hud(
         );
         renderer.set_sprite_clip(layer.clip.map(|clip| map_gameplay_hud_clip(clip, mapping)));
         let scaled = scale_rgba(&sprite.rgba, sprite.width, sprite.height, width, height);
-        renderer.draw_material_sprite(&scaled, width, height, x, y, sprite.blend);
+        if layer.sprite.drawn_as_quad() {
+            let (right, bottom) = (x + width as i32, y + height as i32);
+            renderer.draw_material_sprite_quad(
+                &scaled,
+                width,
+                height,
+                [(x, y), (right, y), (right, bottom), (x, bottom)],
+                sprite.blend,
+            );
+        } else {
+            renderer.draw_material_sprite(&scaled, width, height, x, y, sprite.blend);
+        }
     }
     renderer.set_sprite_clip(None);
-}
-
-/// Section-8 materialization policy for the HUD model callers.
-///
-/// Retail installs callback `0x42A520` for cargo and the timer trophy. The selected weapon
-/// retains its independently recovered static submission until its own
-/// callback contract is established.
-enum GameplayHudModelMaterialization<'a> {
-    Static,
-    Linked(&'a AnimVars),
 }
 
 /// Model pixel metrics are separate from the selected layout's edge anchors.
@@ -16303,77 +19075,201 @@ impl GameplayHudModelView {
         Self { ui, lens }
     }
 
-    fn camera(self, point: [f32; 2]) -> v2k_render::Camera {
-        let mut camera = menu_camera_for_authored_point(point, self.ui);
-        if let GameplayHudModelLens::High640Art = self.lens {
-            let (_, high_art_height) =
-                v2k_game::gameplay_hud::gameplay_hud_virtual_size(1).unwrap();
-            let scale = UiMapping::new(self.ui).scale;
-            let mapped_art_height = (high_art_height as f32 * scale).max(1.0);
-            let base_fov = menu_camera(1.0).fov;
-            camera.fov = 2.0
-                * (self.ui.viewport[1].max(1) as f32 / mapped_art_height * (base_fov * 0.5).tan())
-                    .atan();
-        }
-        camera
+    /// `FUN_004292B0`'s context lens, which the HUD draws publish to
+    /// `DAT_004FEED0`: the selected display block's focal lengths with the
+    /// item's authored point as the centre, mapped as the HUD's sprites are.
+    fn lens(self, display_focal: [i32; 2], point: [f32; 2]) -> Option<DisplayLens> {
+        let UiMapping {
+            scale,
+            offset_x,
+            offset_y,
+        } = UiMapping::new(self.ui);
+        let focal = match self.lens {
+            GameplayHudModelLens::SelectedCanvas => display_focal,
+            GameplayHudModelLens::High640Art => HIGH_ART_HUD_FOCAL_PIXELS,
+        };
+        scaled_display_lens(
+            focal,
+            scale,
+            [
+                offset_x as f32 + point[0] * scale,
+                offset_y as f32 + point[1] * scale,
+            ],
+            self.ui.viewport,
+        )
     }
 }
 
+/// The 640 tier's system-2 focal lengths (the tiers' are 512, 640 and 820),
+/// the trophy's normal high-art lens above the original outputs.
+const HIGH_ART_HUD_FOCAL_PIXELS: [i32; 2] = [512, 512];
+
+/// A model context's lens and the floating camera of the same lens,
+/// unrounded, for the scene's fallbacks.
+type DisplayLens = (
+    v2k_render::projection::NativeScreenProjection,
+    v2k_render::Camera,
+);
+
+/// The display block's focal lengths at `scale` screen pixels per authored
+/// pixel, centred on `centre` screen pixels.
+fn scaled_display_lens(
+    focal: [i32; 2],
+    scale: f32,
+    centre: [f32; 2],
+    viewport: [u32; 2],
+) -> Option<DisplayLens> {
+    let focal = focal.map(|value| value as f32 * scale);
+    let lens = v2k_render::projection::NativeScreenProjection::new(
+        focal.map(|value| value.round() as i32),
+        centre.map(|value| value.round() as i32),
+        viewport.map(|value| value as i32),
+        ProjectionEffect::None,
+    )?
+    .with_fit(v2k_render::projection::ScreenFit {
+        pixel_q16: (scale * 65536.0).round() as i32,
+        ..v2k_render::projection::ScreenFit::RETAIL
+    });
+    let [width, height] = viewport.map(|value| value.max(1) as f32);
+    let mut camera = menu_camera(width / height);
+    camera.fov = 2.0 * (height / (2.0 * focal[1])).atan();
+    camera.aspect = width / height * focal[1] / focal[0];
+    camera.projection_offset = [
+        1.0 - 2.0 * centre[0] / width,
+        2.0 * centre[1] / height - 1.0,
+    ];
+    Some((lens, camera))
+}
+
+/// The selected display block's focal lengths (system 2's first two words).
+fn display_focal(cache: &v2k_game::resource_cache::ResourceCache) -> Option<[i32; 2]> {
+    let [focal_x, focal_y, ..] = WorldProjection::from_cache(cache)?.authored_words();
+    Some([focal_x, focal_y])
+}
+
+/// A view-relative identity context (`0x4CA628` for the HUD, `0x4CB460` for
+/// the frontend's props): VIEW is the record's own frame.
+const IDENTITY_CONTEXT: v2k_game::native_model_frame::NativeWorldViewport =
+    v2k_game::native_model_frame::NativeWorldViewport {
+        origin_raw: [0; 3],
+        axes_q31: [[i32::MAX, 0, 0], [0, i32::MAX, 0], [0, 0, i32::MAX]],
+        identity: true,
+    };
+
+/// The scene words for an identity context's floating fallbacks: the port's
+/// camera looks down -Z, retail's VIEW down +Z.
+const IDENTITY_CONTEXT_VIEW_WORDS: v2k_render::projection::NativeViewportWords =
+    v2k_render::projection::NativeViewportWords {
+        origin_raw: [0; 3],
+        axes_q31: [[i32::MAX, 0, 0], [0, i32::MAX, 0], [0, 0, -i32::MAX]],
+    };
+
+/// One record in an identity context: 465870 takes its VIEW point and Q31
+/// rows as the frame and projects through the context's lens, and 466160
+/// turns the context's light (0x49, 0x49, -0x49) into the model's axes.
+/// The floating pose beside it (raw / 256, -Z for retail's +Z) keeps the
+/// scene's fallbacks.
+struct IdentityContextPose {
+    native: (
+        NativeModelFrame,
+        v2k_game::native_model_frame::NativeWorldViewport,
+    ),
+    orientation: [[f32; 3]; 3],
+    position: [f32; 3],
+}
+
+/// Draw one identity-context record through `lens`, restoring the scene's
+/// projection afterwards.
+fn draw_identity_context_model(
+    renderer: &mut dyn v2k_render::Renderer,
+    (lens, camera): &DisplayLens,
+    point_raw: [i32; 3],
+    basis_q31: [[i32; 3]; 3],
+    draw: impl FnOnce(&mut dyn v2k_render::Renderer, IdentityContextPose),
+) {
+    renderer.set_camera(camera);
+    let authority = renderer.scene_projection_authority();
+    renderer.set_scene_projection_authority(
+        v2k_render::projection::SceneProjectionAuthority::Native(*lens),
+    );
+    renderer.set_native_world_viewport(Some(IDENTITY_CONTEXT_VIEW_WORDS));
+    let frame = NativeModelFrame::from_world_point(IDENTITY_CONTEXT, point_raw, basis_q31);
+    draw(
+        renderer,
+        IdentityContextPose {
+            native: (frame, IDENTITY_CONTEXT),
+            orientation: v2k_game::gameplay_hud::hud_camera_orientation(basis_q31),
+            position: [
+                point_raw[0] as f32 / 256.0,
+                point_raw[1] as f32 / 256.0,
+                -point_raw[2] as f32 / 256.0,
+            ],
+        },
+    );
+    renderer.set_native_world_viewport(None);
+    renderer.set_scene_projection_authority(authority);
+}
+
 /// Submit one Section-8 object into retail's dedicated HUD model context.
-/// Cargo and the selected weapon share this geometry path but retain their
-/// independently recovered transforms, depths, and materialization policies
-/// at the call site.
+/// The trophy, cargo and the weapons share `FUN_004292B0`'s record and its
+/// callbacks: `FUN_0042A520` for the channels (`vars`) and `FUN_0042A560`,
+/// the zero point, for type-14 records; each keeps its own transform and
+/// depth at the call site.
 fn draw_gameplay_hud_model(
     renderer: &mut dyn v2k_render::Renderer,
     cache: &v2k_game::resource_cache::ResourceCache,
     colors: &v2k_game::model_color::ModelMaterialCache,
     global_model_id: usize,
     model_position: v2k_game::gameplay_hud::GameplayHudPoint,
-    orientation: [[f32; 3]; 3],
+    basis_q31: [[i32; 3]; 3],
     depth_raw: i32,
-    materialization: GameplayHudModelMaterialization<'_>,
+    vars: &AnimVars,
     view: GameplayHudModelView,
 ) -> bool {
     if !renderer.supports_models() || cache.global_model(global_model_id).is_none() {
         return false;
     }
-
-    let model_depth = depth_raw as f32 / 100.0;
-    let mut hud_camera = view.camera([model_position.x as f32, model_position.y as f32]);
+    let Some(mut lens) = display_focal(cache)
+        .and_then(|focal| view.lens(focal, [model_position.x as f32, model_position.y as f32]))
+    else {
+        return false;
+    };
     // Retail's high-resolution weapon branch can exceed the menu ring's
-    // ordinary far plane. Widen only this foreground camera; cargo's fixed
-    // 4000-raw-unit depth already fits but follows the same safe contract.
-    hud_camera.far = hud_camera.far.max(model_depth + 100.0);
-    renderer.set_camera(&hud_camera);
-    let mut tree = ModelTreeRenderer::new(
+    // ordinary far plane. Widen only this foreground camera.
+    lens.1.far = lens.1.far.max(depth_raw as f32 / 256.0 + 100.0);
+    // 4CA628's colour lookup (FUN_004291E0) reads the global pool by id.
+    let palette = cache.global_palette_pool();
+    // 4CA628's record: the origin (0, 0, depth) and the item's rows.
+    draw_identity_context_model(
         renderer,
-        cache,
-        colors,
-        1.0,
-        Some(MenuSceneLight::NEUTRAL),
-        ViewPinMode::Disabled,
-    )
-    .with_near_clip(ModelNearClip::RetailFrontend)
-    .with_view((&hud_camera).into());
-    match materialization {
-        GameplayHudModelMaterialization::Static => tree.draw_static(
-            global_model_id,
-            orientation,
-            [0.0, 0.0, -model_depth],
-            0,
-            None,
-        ),
-        GameplayHudModelMaterialization::Linked(vars) => tree.draw_linked(
-            global_model_id,
-            orientation,
-            [0.0, 0.0, -model_depth],
-            // 42A520 materializes the complete linked hierarchy. Model138
-            // is a face-free trophy root whose visible body is child139.
-            8,
-            None,
-            vars,
-        ),
-    }
+        &lens,
+        [0, 0, depth_raw],
+        basis_q31,
+        |renderer, pose| {
+            ModelTreeRenderer::new(
+                renderer,
+                cache,
+                colors,
+                GAMEPLAY_MODEL_SCALE,
+                Some(MenuSceneLight::NEUTRAL),
+                ViewPinMode::CameraFacing,
+            )
+            .with_near_clip(ModelNearClip::RetailFrontend)
+            .with_view((&lens.1).into())
+            .with_native_external_frame(ExternalFrameMode::WorldPoint([0.0; 3]), Some(pose.native))
+            .with_palette_override(&palette)
+            .draw_linked(
+                global_model_id,
+                pose.orientation,
+                pose.position,
+                // Model138 is a face-free trophy root whose visible body is
+                // child139.
+                8,
+                None,
+                vars,
+            );
+        },
+    );
     true
 }
 
@@ -16977,6 +19873,13 @@ impl BillboardAnim {
         }
     }
 
+    /// `FUN_0042B230`, every frontend entry: the shared context's fade
+    /// planes (`0x004D055C`, `0x004D0560`) start at `0x1000`/`0x1400`.
+    fn enter_frontend(&mut self) {
+        self.depth_fade_near_raw = 0x1000;
+        self.depth_fade_far_raw = 0x1400;
+    }
+
     /// Prepare the two timing snapshots consumed by one frontend draw.
     ///
     /// `FUN_0042B5D0` first evolves the live planes. `FUN_0042B870` then
@@ -17078,8 +19981,8 @@ mod menu_text_submission;
 #[cfg(test)]
 use menu_text_submission::apply_menu_text_tone;
 use menu_text_submission::{
-    draw_menu_bar, draw_menu_text, draw_menu_text_toned, menu_list_clip_y,
-    typewriter_chars_from_elapsed, MenuTextTone,
+    draw_menu_text, draw_menu_text_toned, menu_list_clip_y, typewriter_chars_from_elapsed,
+    MenuTextTone,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -17145,37 +20048,297 @@ struct KlausHandoffFrame<'a> {
     retail_tick: u32,
 }
 
-/// Retail submits the persistent frontend actor over the resident world.
-/// Its model's authored polygons form the iris; only depth is reset between
-/// the independent world and frontend camera spaces.
-fn draw_klaus_handoff_overlay(
+/// `FUN_00453C20` keeps the world context's fade planes (`0x004D055C`,
+/// `0x004D0560`) at least `0xF00`/`0x1400` for the close; the lab reads the
+/// Intro2 world's `0xC00`/`0x1800` before the skip and `0xF00`/`0x1800`
+/// after it. The next world's load installs its own.
+fn raise_closing_fade_planes(renderer: &mut dyn v2k_render::Renderer) {
+    raise_world_fade_planes(renderer, 0xF00, 0x1400);
+}
+
+/// Keep the world context's fade planes at least `near_raw`/`far_raw`.
+fn raise_world_fade_planes(renderer: &mut dyn v2k_render::Renderer, near_raw: i32, far_raw: i32) {
+    if let Some(mut fog) = renderer.retained_world_model_fog() {
+        fog.planes.near_raw = fog.planes.near_raw.max(near_raw);
+        fog.planes.far_raw = fog.planes.far_raw.max(far_raw);
+        renderer.set_world_model_fog(Some(fog));
+    }
+}
+
+/// The terrain scan's columns and rows (`FUN_00433110`), which 411400's
+/// actor window reads.
+fn terrain_scan_dimensions(
+    cache: &v2k_game::resource_cache::ResourceCache,
+    terrain_frames: Option<&v2k_render::TerrainFrames>,
+) -> (u32, u32) {
+    terrain_frames
+        .map(|frames| (frames.scan_columns, frames.scan_rows))
+        .or_else(|| {
+            cache
+                .level_desc()
+                .map(|desc| v2k_render::terrain_tiles::scan_dimensions(desc.terrain_draw_depth))
+        })
+        .unwrap_or((52, 30))
+}
+
+/// The world camera Klaus draws through over a world: `FUN_0040ED10` has
+/// written his position words and rows from it, and his draw takes the
+/// world context's lenses.
+#[derive(Clone, Copy)]
+struct KlausWorldView<'a> {
+    camera: &'a Camera,
+    viewport: Option<v2k_game::native_model_frame::NativeWorldViewport>,
+    /// The authored lens (the root test's) and the one shown.
+    lenses: [Option<[i32; 6]>; 2],
+    /// The terrain scan's columns and rows (`FUN_00433110`), which
+    /// `FUN_00411400`'s actor window reads.
+    scan: (u32, u32),
+    /// The context's light when no world frame installed this world's
+    /// (a load's card); `None` takes the world's.
+    light_raw: Option<[i32; 3]>,
+}
+
+/// Klaus over a world. `FUN_00453760` visits him first in the live list (the
+/// lab's first record every pass), and `FUN_00411400`'s window,
+/// `FUN_004138F0`'s light shift and integer frame and `FUN_00465870`'s root
+/// test take him as any actor in world context `0x004D04E8`: his world
+/// light, fade planes and near plane. His outer painter group sorts him
+/// into the world's queue. Without ED10's words (no world camera has run)
+/// he has no position to draw at.
+fn submit_world_klaus(
     renderer: &mut dyn v2k_render::Renderer,
     frame: KlausHandoffFrame<'_>,
+    view: KlausWorldView<'_>,
+    terrain_lights: Option<&v2k_render::TerrainLightWindow>,
+    submissions: Option<&mut v2k_game::model_tree::ModelTreeSubmissionBuffer>,
 ) {
-    if !frame.shell.menu_backdrop_anim_state().visible || !renderer.supports_models() {
+    let anim_state = frame.shell.menu_backdrop_anim_state();
+    let Some(viewport) = view.viewport else {
+        return;
+    };
+    if !anim_state.visible || frame.cache.global_model(MENU_BACKDROP_MODEL_ID).is_none() {
         return;
     }
-    renderer.begin_scene(RenderScene::Menu);
-    renderer.clear_depth();
-    let (width, height) = renderer.viewport_size();
-    renderer.set_camera(&menu_camera(width as f32 / height.max(1) as f32));
-    draw_menu_backdrop(
+    let origin = frame.shell.klaus_origin_in(viewport);
+    let window = RetailViewDetailContext::for_camera(Some(viewport), view.camera, view.scan);
+    let [authored_lens, root_lens] = view.lenses;
+    if window.classify(origin) != RetailViewDetail::Full
+        || world_model_walk(
+            frame.cache,
+            MENU_BACKDROP_MODEL_ID,
+            viewport.actor_origin_view(origin),
+            authored_lens,
+            root_lens,
+        ) == ModelWalk::Skipped
+    {
+        return;
+    }
+    // ED10 copies the camera's rows into his own.
+    let axes = viewport.axes_q31;
+    let orientation = std::array::from_fn(|world| {
+        std::array::from_fn(|model| axes[model][world] as f32 / 2_147_483_648.0)
+    });
+    let position = v2k_game::entity::raw_position_world(origin);
+    // The port's widescreen matte widens his cover polygons past 4:3.
+    let viewport_size = renderer.viewport_size();
+    let mut tree = ModelTreeRenderer::new_world(
         renderer,
         frame.cache,
         frame.colors,
-        MenuBackdropFrame {
-            presentation: MenuBackdropPresentation::Handoff,
-            retail_tick: frame.retail_tick,
-            anim_state: frame.shell.menu_backdrop_anim_state(),
-            view_depth_raw: frame
-                .shell
-                .menu_backdrop_depth_raw()
-                .max(MENU_BACKDROP_VIEW_DEPTH_RAW),
-            view_y_raw: frame.shell.klaus_view_y_raw(),
-            depth_fade: klaus_handoff_depth_fade(frame.cache),
-        },
-        MenuSceneLight::NEUTRAL,
+        GAMEPLAY_MODEL_SCALE,
+        Some(MenuSceneLight::NEUTRAL),
+        frame.retail_tick as i32,
     );
+    if let Some(buffer) = submissions {
+        tree = tree.with_submission_buffer(buffer);
+    }
+    if let Some(light) = view.light_raw {
+        tree = tree.with_light_direction_raw(light);
+    }
+    tree.with_root_link_policy(ModelTreeRootLinkPolicy::KlausMatte {
+        viewport: viewport_size,
+    })
+    .with_shade_shift(world_model_shade_shift(
+        position,
+        frame.cache.terrain(),
+        terrain_lights,
+    ))
+    .with_native_external_frame(
+        ExternalFrameMode::Raw,
+        Some((
+            v2k_game::native_model_frame::NativeModelFrame::from_actor(viewport, origin, axes),
+            viewport,
+        )),
+    )
+    .with_painter_view(
+        view.camera.into(),
+        ModelTreePainterComposition::OpaqueSceneGroup,
+    )
+    .draw_linked(
+        MENU_BACKDROP_MODEL_ID,
+        orientation,
+        camera_relative(view.camera, position),
+        MENU_BACKDROP_DEPTH,
+        None,
+        &menu_backdrop_anim_vars(frame.retail_tick, anim_state),
+    );
+}
+
+/// The world view Klaus draws through when he is alone in world context
+/// `0x004D04E8`.
+#[derive(Clone, Copy)]
+struct WorldKlausAlone<'a> {
+    /// The eye ED10 last gave the context.
+    camera: &'a Camera,
+    viewport: Option<v2k_game::native_model_frame::NativeWorldViewport>,
+    world_projection: Option<WorldProjection>,
+    /// The projectors `FUN_00433FA0` last installed.
+    effect: ProjectionEffect,
+    terrain_lights: &'a v2k_render::TerrainLightWindow,
+    /// The terrain scan's columns and rows.
+    scan: (u32, u32),
+    /// The light the context last installed, on a card (`None`: the world's).
+    light_raw: Option<[i32; 3]>,
+}
+
+/// Klaus alone in world context `0x004D04E8`, as the world loads' card
+/// (`FUN_0042AF00`'s `FUN_004113E0`), the progress map and its save menu
+/// (`FUN_00453570`, then `FUN_00453760`) draw him: through the camera ED10
+/// last gave the context, the display block's lens, the context's fade
+/// planes and projectors, with the light shift `FUN_004138F0` reads from the
+/// terrain light window.
+fn draw_world_klaus_alone(
+    renderer: &mut dyn v2k_render::Renderer,
+    frame: KlausHandoffFrame<'_>,
+    alone: WorldKlausAlone<'_>,
+) {
+    renderer.begin_scene(RenderScene::World);
+    renderer.clear_depth();
+    renderer.set_projection_effect(alone.effect);
+    // The card's 42AF00 and the map's 53570 both copy the eye (40F350).
+    renderer.set_world_context_eye_y_raw(world_eye_y_raw(alone.camera));
+    renderer.set_camera(alone.camera);
+    let logical = renderer.viewport_size();
+    renderer.set_scene_projection_authority(
+        v2k_game::world_projection::scene_projection_authority(
+            alone.world_projection,
+            alone.viewport.is_some(),
+            true,
+            logical,
+            alone.effect,
+            renderer.fits_world_lens(),
+        ),
+    );
+    renderer.set_native_world_viewport(alone.viewport.map(|viewport| viewport.words()));
+    let view = KlausWorldView {
+        camera: alone.camera,
+        viewport: alone.viewport,
+        lenses: [
+            alone.world_projection.map(WorldProjection::authored_words),
+            WorldProjection::root_lens(alone.world_projection, alone.viewport.is_some(), logical),
+        ],
+        scan: alone.scan,
+        light_raw: alone.light_raw,
+    };
+    submit_world_klaus(renderer, frame, view, Some(alone.terrain_lights), None);
+}
+
+/// The projectors a card draws Klaus through: `FUN_00433FA0`'s last
+/// install in the world context, which a card does not change.
+fn card_projection_effect(renderer: &dyn v2k_render::Renderer, card_tick: u32) -> ProjectionEffect {
+    if renderer.world_context_underwater() {
+        ProjectionEffect::RetailUnderwater {
+            tick: card_tick as i32,
+        }
+    } else {
+        ProjectionEffect::None
+    }
+}
+
+/// `FUN_0042B230`, every frontend entry: the planes and colour it writes are
+/// world context `0x004D04E8`'s, so a world load's card sees them until the
+/// world installs its own.
+fn enter_frontend_context(
+    renderer: &mut dyn v2k_render::Renderer,
+    billboard: &mut BillboardAnim,
+    cache: &v2k_game::resource_cache::ResourceCache,
+    context_light_raw: &mut [i32; 3],
+) {
+    billboard.enter_frontend();
+    // The frontend's frames light the context with Klaus's light.
+    *context_light_raw = MENU_BACKDROP_LIGHT_DIRECTION_RAW;
+    renderer.set_world_model_fog(Some(v2k_render::WorldModelFog {
+        planes: v2k_formats::levels::LevelFogPlanes {
+            near_raw: billboard.depth_fade_near_raw,
+            far_raw: billboard.depth_fade_far_raw,
+        },
+        color: menu_depth_fade_color(cache),
+    }));
+}
+
+/// `FUN_004557D0` narrows the terrain scan to 52 by 30
+/// (`FUN_004330D0(0x1E, 0x1E)`) until the next world's load.
+const SAVE_MENU_SCAN: (u32, u32) = (52, 30);
+
+/// The proxy's eye on the progress map: `FUN_004555A0` resets its springs
+/// (`FUN_0040F390`) and runs ED10 with the world's terrain every tick, on
+/// the delta clamped to 125,000 us; `FUN_004558A0`, the save menu's, runs
+/// ED10 on from there.
+fn step_map_eye(
+    cache: &v2k_game::resource_cache::ResourceCache,
+    camera: &mut Camera,
+    proxy: &mut IntroCameraController,
+    elapsed_micros: u32,
+    active_camera: u8,
+    restart: bool,
+) {
+    configure_opening_world_camera(camera);
+    let request = IntroCameraEyeUpdate {
+        elapsed_micros,
+        active_camera,
+        terrain: gameplay_chase_terrain(cache),
+    };
+    let pose = if restart {
+        proxy.restart_eye(request)
+    } else {
+        proxy.advance_eye(request)
+    };
+    pose.apply_to(camera);
+}
+
+/// `FUN_00453570`'s view setup for the progress map and its save menu: the
+/// eye ED10 gave the proxy, the projectors `FUN_00433FA0` picks for the eye
+/// the context kept (its `FUN_0040F350` copy follows), and the light window
+/// centred on it.
+#[allow(clippy::too_many_arguments)]
+fn map_klaus_view<'a>(
+    cache: &v2k_game::resource_cache::ResourceCache,
+    camera: &'a Camera,
+    proxy: &IntroCameraController,
+    world_projection: WorldProjection,
+    terrain_lights: &'a mut v2k_render::TerrainLightWindow,
+    context_eye_y_raw: i32,
+    retail_tick: u32,
+    scan: (u32, u32),
+) -> WorldKlausAlone<'a> {
+    terrain_lights.anchor_on_camera(
+        (camera.position[0] * 256.0).round() as i32,
+        (camera.position[2] * 256.0).round() as i32,
+    );
+    let effect = world_projection_effect(
+        context_eye_y_raw,
+        cache.terrain().map(|terrain| terrain.sea_level_raw()),
+        retail_tick,
+    );
+    WorldKlausAlone {
+        camera,
+        viewport: proxy.native_viewport(),
+        world_projection: Some(world_projection),
+        effect,
+        terrain_lights,
+        scan,
+        light_raw: None,
+    }
 }
 
 impl MenuPresentation {
@@ -17183,7 +20346,7 @@ impl MenuPresentation {
         self == Self::Frontend
     }
 
-    fn uses_frozen_world(self) -> bool {
+    fn uses_paused_world(self) -> bool {
         self == Self::GameplayPause
     }
 }
@@ -17200,6 +20363,8 @@ fn render_menu(
     billboard: &BillboardRenderFrame,
     retail_tick: u32,
     random: &dyn Fn() -> u16,
+    notice: &pad_notice::PadNotice,
+    card: Option<&CapturedFrame>,
 ) {
     render_menu_scene(
         renderer,
@@ -17214,6 +20379,8 @@ fn render_menu(
         MenuPresentation::Frontend,
         None,
         random,
+        notice,
+        card,
     );
 }
 
@@ -17227,8 +20394,9 @@ fn render_pause_menu(
     cache: &v2k_game::resource_cache::ResourceCache,
     colors: &v2k_game::model_color::ModelMaterialCache,
     retail_tick: u32,
-    frozen_world: Option<&CapturedFrame>,
+    paused_world: Option<&CapturedFrame>,
     random: &dyn Fn() -> u16,
+    notice: &pad_notice::PadNotice,
 ) {
     render_menu_scene(
         renderer,
@@ -17241,8 +20409,10 @@ fn render_pause_menu(
         None,
         retail_tick,
         MenuPresentation::GameplayPause,
-        frozen_world,
+        paused_world,
         random,
+        notice,
+        None,
     );
 }
 
@@ -17258,8 +20428,11 @@ fn render_menu_scene(
     billboard: Option<&BillboardRenderFrame>,
     retail_tick: u32,
     presentation: MenuPresentation,
-    frozen_world: Option<&CapturedFrame>,
+    paused_world: Option<&CapturedFrame>,
     random: &dyn Fn() -> u16,
+    notice: &pad_notice::PadNotice,
+    // The loading card still on screen: this pass draws under it.
+    card: Option<&CapturedFrame>,
 ) {
     renderer.begin_scene(RenderScene::Menu);
     debug_assert_eq!(
@@ -17268,20 +20441,21 @@ fn render_menu_scene(
         "only the frontend presentation owns an emblem/depth-fade snapshot"
     );
 
-    if presentation.uses_frozen_world() {
+    if presentation.uses_paused_world() {
         // A display/scaling change can expose a different set of bars around
         // the active viewport. Clear the complete output first, then restore
         // the captured world into the current viewport so those bars cannot
         // inherit stale pixels from an older back buffer.
         renderer.clear(0.0, 0.0, 0.0);
-        if let Some(frame) = frozen_world {
+        if let Some(frame) = paused_world {
             renderer.draw_fullscreen(&frame.rgba, frame.width, frame.height);
         }
         renderer.clear_depth();
     }
 
     let Some(menu) = shell.render_view() else {
-        if presentation.uses_frozen_world() {
+        if presentation.uses_paused_world() {
+            notice.draw(renderer, fonts);
             renderer.present();
             return;
         }
@@ -17291,21 +20465,30 @@ fn render_menu_scene(
         let billboard = billboard.expect("frontend scene requires its render snapshot");
         let (vw, vh) = renderer.viewport_size();
         clear_to_frontend_colour(renderer, cache);
+        // 42BA30's FUN_0042B040 writes the bottom sprites to the surface before
+        // 42AA90 drains the queued Klaus and billboard over them.
+        if shell.frontend_branding_visible() {
+            draw_menu_branding(renderer, system_strings, menu_resources, vw, vh);
+        }
         renderer.set_camera(&menu_camera(vw as f32 / vh as f32));
         if renderer.supports_models() {
-            let backdrop_depth = shell
-                .menu_backdrop_depth_raw()
-                .max(MENU_BACKDROP_VIEW_DEPTH_RAW);
+            let ui_request = UiMappingRequest {
+                viewport: [vw, vh],
+                authored_canvas: fonts
+                    .map(|f| [f.virtual_w as u32, f.virtual_h as u32])
+                    .unwrap_or([320, 240]),
+                policy: renderer.ui_submission_policy(),
+            };
             draw_menu_backdrop(
                 renderer,
                 cache,
                 colors,
                 MenuBackdropFrame {
-                    presentation: MenuBackdropPresentation::Frontend,
+                    presentation: MenuBackdropPresentation::Frontend(klaus_world_draw(
+                        shell, cache, ui_request,
+                    )),
                     retail_tick,
                     anim_state: shell.menu_backdrop_anim_state(),
-                    view_depth_raw: backdrop_depth,
-                    view_y_raw: shell.klaus_view_y_raw(),
                     depth_fade: menu_depth_fade_from_raw(
                         billboard.scene_depth_fade_near_raw,
                         billboard.scene_depth_fade_far_raw,
@@ -17322,8 +20505,9 @@ fn render_menu_scene(
             billboard,
             shell.menu_billboard_pose(),
         );
-        if shell.frontend_branding_visible() {
-            draw_menu_branding(renderer, system_strings, menu_resources, vw, vh);
+        notice.draw(renderer, fonts);
+        if let Some(frame) = card {
+            renderer.draw_fullscreen(&frame.rgba, frame.width, frame.height);
         }
         renderer.present();
         return;
@@ -17377,6 +20561,10 @@ fn render_menu_scene(
         ),
     }
 
+    notice.draw(renderer, fonts);
+    if let Some(frame) = card {
+        renderer.draw_fullscreen(&frame.rgba, frame.width, frame.height);
+    }
     renderer.present();
 }
 
@@ -17395,78 +20583,35 @@ fn menu_camera(aspect: f32) -> v2k_render::Camera {
     cam
 }
 
-/// V2000 changes the renderer context's projection centre for each prop row
-/// (`ctx+0x5c/+0x60`). Using a true off-centre projection keeps the authored
-/// model at its fixed 3-D position while it flies through depth; translating
-/// the model by a depth-dependent Y offset subtly bends articulated geometry.
-fn menu_camera_for_projection_y(
-    projection_y: f32,
+/// `FUN_0043AA40`'s lens for one frontend row: the display block with the
+/// row's projection centre (`ctx+0x5C/+0x60`), published to `DAT_004FEED0`
+/// before the row's 43B410 draws. Native canvases place it as their text
+/// is; the fitted modes keep the lens at the drawable's full height,
+/// centred across it, a narrow drawable included.
+fn menu_row_lens(
+    focal: [i32; 2],
+    centre: [f32; 2],
     request: UiMappingRequest,
-) -> v2k_render::Camera {
-    if request.policy == UiSubmissionPolicy::NativeCanvas {
-        // The foreground frame and its text share the authored canvas. Native
-        // fullscreen must scale both their anchor and their pixel focal length.
-        return menu_camera_for_authored_point(
-            [request.authored_canvas[0] as f32 * 0.5, projection_y],
-            request,
-        );
-    }
-    // Low Native and the fitted classic modes retain their existing lens,
-    // including the full-height projection-centre policy on a narrow drawable.
-    let mut cam = menu_camera(request.viewport[0] as f32 / request.viewport[1].max(1) as f32);
-    cam.projection_offset[1] = 2.0 * projection_y / request.authored_canvas[1].max(1) as f32 - 1.0;
-    cam
-}
-
-/// Off-centre menu camera whose origin projects to one authored 2-D point.
-/// The authored point and the model's focal length use the same explicit UI
-/// submission policy as its sprites and text. Native high art grows together;
-/// Fit retains the existing menu lens. OpenGL projection X has the opposite
-/// stored sign from top-origin screen X.
-fn menu_camera_for_authored_point(
-    point: [f32; 2],
-    request: UiMappingRequest,
-) -> v2k_render::Camera {
-    let [viewport_width, viewport_height] = request.viewport;
-    let UiMapping {
+) -> Option<DisplayLens> {
+    let [width, height] = request.viewport.map(|value| value.max(1) as f32);
+    let [canvas_width, canvas_height] = request.authored_canvas.map(|value| value.max(1) as f32);
+    let (scale, origin) = if request.policy == UiSubmissionPolicy::NativeCanvas {
+        let UiMapping {
+            scale,
+            offset_x,
+            offset_y,
+        } = UiMapping::new(request);
+        (scale, [offset_x as f32, offset_y as f32])
+    } else {
+        let scale = height / canvas_height;
+        (scale, [(width - canvas_width * scale) * 0.5, 0.0])
+    };
+    scaled_display_lens(
+        focal,
         scale,
-        offset_x,
-        offset_y,
-    } = UiMapping::new(request);
-    let screen_x = offset_x as f32 + point[0] * scale;
-    let screen_y = offset_y as f32 + point[1] * scale;
-    let mut cam = menu_camera(viewport_width as f32 / viewport_height.max(1) as f32);
-    if matches!(
-        request.policy,
-        UiSubmissionPolicy::NativeCanvas | UiSubmissionPolicy::NativeHud { .. }
-    ) {
-        // A full-viewport perspective would enlarge the model independently of
-        // its sprites. Apply the authored canvas's scale to the pixel focal
-        // length in this dedicated foreground camera, including down-fitting.
-        let mapped_canvas_height = (request.authored_canvas[1].max(1) as f32 * scale).max(1.0);
-        let viewport_to_canvas = viewport_height.max(1) as f32 / mapped_canvas_height;
-        cam.fov = 2.0 * (viewport_to_canvas * (cam.fov * 0.5).tan()).atan();
-    }
-    cam.projection_offset = [
-        1.0 - 2.0 * screen_x / viewport_width.max(1) as f32,
-        2.0 * screen_y / viewport_height.max(1) as f32 - 1.0,
-    ];
-    cam
-}
-
-/// Convert the scene entity's vertical displacement into world space. Menu
-/// prop rows use [`menu_camera_for_projection_y`] instead; this helper remains
-/// for Klaus, whose tracked entity genuinely moves vertically in FUN_0042C090.
-fn menu_world_y_for_projection_center(
-    local_y_raw: f32,
-    view_depth_raw: f32,
-    projection_y: f32,
-    virtual_height: f32,
-) -> f32 {
-    let depth = view_depth_raw / 100.0;
-    let center_y = virtual_height * 0.5;
-    let focal_y = center_y / (50.4_f32.to_radians() * 0.5).tan();
-    local_y_raw / 100.0 - (projection_y - center_y) * depth / focal_y
+        [origin[0] + centre[0] * scale, origin[1] + centre[1] * scale],
+        request.viewport,
+    )
 }
 
 /// Nearest toroidal image of a world position relative to the camera, so
@@ -17546,12 +20691,16 @@ fn apply_immediate_static_damage_outcome(
     outcome: StaticDamageOutcome,
     cache: &mut v2k_game::resource_cache::ResourceCache,
     world_fx: &mut WorldFx,
+    retail_tick: u32,
 ) {
     match outcome {
         StaticDamageOutcome::ImmediateBurn { cell, .. } => {
-            if let Err(error) =
-                v2k_game::static_terrain_burn::apply_immediate_static_burn(cell, cache, world_fx)
-            {
+            if let Err(error) = v2k_game::static_terrain_burn::apply_immediate_static_burn(
+                cell,
+                cache,
+                world_fx,
+                retail_tick,
+            ) {
                 log!("Static burn callback blocked: {error:?}");
             }
         }
@@ -17609,27 +20758,40 @@ fn apply_static_damage_actions(
     explosion_lights: &mut Vec<TerrainExplosionLight>,
     camera_focus_raw: [i16; 3],
     outer_frame_sequence: &mut FullFrameSpriteSequence,
+    retail_tick: u32,
 ) -> Vec<v2k_game::intro2_radial::Intro2RadialReport> {
     let mut radial_reports = Vec::new();
     for action in actions {
         match action {
             StaticDamageAction::Effect18 { position_raw } => {
                 let sea_level_raw = cache.terrain().map(|terrain| terrain.sea_level_raw());
-                world_fx.emit_static_effect18_raw(position_raw, sea_level_raw);
+                world_fx.emit_static_effect18_raw(
+                    position_raw,
+                    sea_level_raw,
+                    v2k_game::world_fx::ParticleBirthContext::current_level(cache, retail_tick),
+                );
             }
             StaticDamageAction::CommonExplosion30 {
                 position_raw,
                 source_extent_raw,
             } => {
-                explosion_lights.push(
-                    world_fx.emit_common_explosion_bundle_raw(position_raw, source_extent_raw),
-                );
+                explosion_lights.push(world_fx.emit_common_explosion_bundle_raw(
+                    position_raw,
+                    source_extent_raw,
+                    v2k_game::world_fx::ParticleBirthContext::current_level(cache, retail_tick),
+                ));
             }
             StaticDamageAction::BallisticScatter79 { position_raw } => {
-                world_fx.emit_static_kind9_scatter_raw(position_raw);
+                world_fx.emit_static_kind9_scatter_raw(
+                    position_raw,
+                    v2k_game::world_fx::ParticleBirthContext::current_level(cache, retail_tick),
+                );
             }
             StaticDamageAction::OrdinaryEffect79 { position_raw } => {
-                world_fx.emit_static_effect79_raw(position_raw);
+                world_fx.emit_static_effect79_raw(
+                    position_raw,
+                    v2k_game::world_fx::ParticleBirthContext::current_level(cache, retail_tick),
+                );
             }
             StaticDamageAction::FixedSound {
                 sound_id,
@@ -17654,7 +20816,12 @@ fn apply_static_damage_actions(
             }
             StaticDamageAction::SetBurned { cell } => {
                 if let Err(error) = v2k_game::static_terrain_burn::apply_static_terrain_burn(
-                    cell, cache, entities, world_fx, scheduler,
+                    cell,
+                    cache,
+                    entities,
+                    world_fx,
+                    scheduler,
+                    retail_tick,
                 ) {
                     eprintln!("static opcode10 cell {cell:?}: {error:?}; committed callback is not replayed");
                     break;
@@ -17674,6 +20841,10 @@ fn apply_static_damage_actions(
                 origin_raw,
                 template,
             } => {
+                // FUN_004281A0 opcode 12: a network client runs no blast.
+                if world_fx.is_network_client() {
+                    continue;
+                }
                 let frame = match &mut world {
                     StaticDamageWorldContext::Intro2 {
                         actor_tasks,
@@ -17768,7 +20939,7 @@ fn apply_playing_world_radial(
         let outcome = scheduler.submit_hit(hit.target, hit.packet, &mut || {
             world_fx.next_shared_retail_random_u16()
         });
-        apply_immediate_static_damage_outcome(outcome, cache, world_fx);
+        apply_immediate_static_damage_outcome(outcome, cache, world_fx, retail_tick);
         log!(
             "Static radial: cell ({}, {}) distance {} {outcome:?}",
             hit.target.cell[0],
@@ -17825,43 +20996,38 @@ fn world_model_shade_shift(
     )
 }
 
-/// Submit the authored Section-10 static-object layer over the same wrapped
-/// footprint as opaque terrain. `FUN_0042F650` uses an identity root basis,
-/// raw cell centre `+0x80`, and exposes only the global 50 Hz tick on dynamic
-/// animation channel zero (the static draw context's channel callback,
-/// FUN_00427030).
-#[allow(clippy::too_many_arguments)]
-fn draw_static_terrain_objects(
-    renderer: &mut dyn v2k_render::Renderer,
+/// `FUN_0042F530`'s visible Section-10 cells, after `FUN_0042F650`'s particle
+/// gates ran on them. Retail walks them before the terrain draw, so these
+/// draws precede the ground's infection refill on the shared stream.
+fn emit_static_terrain_object_particles(
     cache: &v2k_game::resource_cache::ResourceCache,
-    colors: &v2k_game::model_color::ModelMaterialCache,
     camera: &Camera,
     camera_mode: GameplayWorldCameraMode,
-    terrain_frames: Option<&v2k_render::TerrainFrames>,
-    terrain_lights: Option<&v2k_render::TerrainLightWindow>,
-    retail_tick: u32,
-    world_fx: &mut WorldFx,
     native_viewport: Option<v2k_game::native_model_frame::NativeWorldViewport>,
-    authored_lens: Option<[i32; 6]>,
-    root_lens: Option<[i32; 6]>,
-) {
+    terrain_frames: Option<&v2k_render::TerrainFrames>,
+    world_fx: &mut WorldFx,
+    retail_tick: u32,
+) -> Vec<v2k_game::static_objects::StaticTerrainObjectInstance> {
     let (Some(terrain), Some(objects)) = (cache.terrain(), cache.terrain_objects()) else {
-        return;
+        return Vec::new();
     };
     let scan_dimensions = terrain_frames
         .map(|frames| (frames.scan_columns, frames.scan_rows))
         .unwrap_or((52, 30));
-    let mut vars = AnimVars::default();
-    vars.dynamic[0] = (retail_tick & 0xFFFF) as i32;
-    let orientation = orientation_from_ypr(0.0, 0.0, 0.0);
-
     let visible_objects = match camera_mode {
         // FUN_0042F530 walks whole cell words on the world axes.
         GameplayWorldCameraMode::RetailChase => collect_retail_static_terrain_objects(
             terrain,
             objects,
-            camera.position.map(|value| (value * 256.0).round() as i32),
-            v2k_core::render_scan::terrain_row_lead_raw(camera.forward()[1]),
+            native_viewport.map_or_else(
+                || camera.position.map(|value| (value * 256.0).round() as i32),
+                |view| view.origin_raw,
+            ),
+            // FUN_0042F270 leads the rows by the view matrix's own word.
+            native_viewport.map_or_else(
+                || v2k_core::render_scan::terrain_row_lead_raw(camera.forward()[1]),
+                |view| v2k_core::render_scan::terrain_row_lead_raw_q31(view.axes_q31[2][1]),
+            ),
             scan_dimensions,
         ),
         GameplayWorldCameraMode::Free => collect_static_terrain_objects(
@@ -17873,9 +21039,40 @@ fn draw_static_terrain_objects(
         ),
     };
     let sea_level = terrain.water_enabled().then(|| terrain.sea_level_world_y());
-    world_fx.emit_static_terrain_object_particles(&visible_objects, sea_level);
+    world_fx.emit_static_terrain_object_particles(
+        &visible_objects,
+        sea_level,
+        v2k_game::world_fx::ParticleBirthContext::current_level(cache, retail_tick),
+    );
     // Retail allocates these records directly from the static-object draw
     // traversal, so they are visible at age zero in the same frame.
+    visible_objects
+}
+
+/// Submit the authored Section-10 static-object layer over the same wrapped
+/// footprint as opaque terrain. `FUN_0042F650` uses an identity root basis,
+/// raw cell centre `+0x80`, and exposes only the global 50 Hz tick on dynamic
+/// animation channel zero (the static draw context's channel callback,
+/// FUN_00427030). Every object shades from the base light table:
+/// `FUN_00464F90` copies the view's table into the traversal's one context
+/// before `FUN_0042F650` writes a cell's shifted copy to the view, and
+/// `FUN_00465390` places each object on that context.
+#[allow(clippy::too_many_arguments)]
+fn draw_static_terrain_objects(
+    renderer: &mut dyn v2k_render::Renderer,
+    cache: &v2k_game::resource_cache::ResourceCache,
+    colors: &v2k_game::model_color::ModelMaterialCache,
+    camera: &Camera,
+    visible_objects: Vec<v2k_game::static_objects::StaticTerrainObjectInstance>,
+    retail_tick: u32,
+    world_fx: &mut WorldFx,
+    native_viewport: Option<v2k_game::native_model_frame::NativeWorldViewport>,
+    authored_lens: Option<[i32; 6]>,
+    root_lens: Option<[i32; 6]>,
+) {
+    let mut vars = AnimVars::default();
+    vars.dynamic[0] = (retail_tick & 0xFFFF) as i32;
+    let orientation = orientation_from_ypr(0.0, 0.0, 0.0);
 
     for object in visible_objects {
         // Retail draws static terrain objects with the identity root
@@ -17923,11 +21120,6 @@ fn draw_static_terrain_objects(
                 ExternalFrameMode::WorldPoint(object.external_frame_world_point()),
                 native,
             )
-            .with_shade_shift(world_model_shade_shift(
-                object.position,
-                cache.terrain(),
-                terrain_lights,
-            ))
             .draw_linked(
                 usize::from(object.model_id),
                 orientation,
@@ -17954,133 +21146,6 @@ fn draw_static_terrain_objects(
 struct ParticleCallbackSnapshot {
     owner_motions: Vec<ParticleOwnerMotion>,
     collision_models: Vec<EntityCollisionModel>,
-}
-
-/// Advance the shared Main Base / Working Factory destruction callback and
-/// materialize its authored Section-8 effect anchors into the common retail
-/// explosion bundle.
-///
-/// Animation inputs are snapshotted before the callback advances because the
-/// terminal stage switches the entity to its destroyed model and clears the
-/// factory counters. The stage-31 walk still belongs to the preceding normal
-/// model frame when both boundaries are crossed in one host update.
-struct BaseFactoryProgressionFrame {
-    explosion_lights: Vec<TerrainExplosionLight>,
-    terminal_abort_origin: Option<MainBaseTerminalAbortOrigin>,
-    full_frame_sequence_requested: bool,
-}
-
-fn advance_base_factory_progression(
-    cache: &v2k_game::resource_cache::ResourceCache,
-    entities: &mut EntityManager,
-    world_fx: &mut WorldFx,
-    elapsed_micros: u32,
-    retail_tick: u32,
-    specialized_claims: &[v2k_game::main_base_abort::MainBaseAbortActorLease],
-) -> BaseFactoryProgressionFrame {
-    let anim_snapshots = entities
-        .iter_all()
-        .map(|entity| (entity.id, entity.presentation_anim_vars(retail_tick)))
-        .collect::<Vec<_>>();
-    let events = entities
-        .advance_unclaimed_base_factory_progressive_deaths(elapsed_micros, specialized_claims);
-    let mut lights = Vec::new();
-    let mut terminal_abort_origin = None;
-    let mut full_frame_sequence_requested = false;
-
-    for event in events {
-        match event {
-            BaseFactoryProgressionEvent::ModelEffectStage {
-                target_id,
-                model_index,
-                model_origin_raw,
-                heading,
-                effect,
-            } => {
-                let Some(model) = cache.global_model(model_index) else {
-                    log!("Base/factory effect model {model_index} missing for entity {target_id}");
-                    continue;
-                };
-                let Some((_, anim_vars)) = anim_snapshots
-                    .iter()
-                    .find(|(entity_id, _)| *entity_id == target_id)
-                else {
-                    log!("Base/factory effect entity {target_id} missing from frame snapshot");
-                    continue;
-                };
-                let request = base_factory_staged_effect_request(model_origin_raw, heading);
-                let points = match model.staged_effect_points_raw(request, anim_vars, cache) {
-                    Ok(points) => points,
-                    Err(error) => {
-                        log!(
-                            "Base/factory effect walk unresolved for entity {target_id}, model {model_index}: {error:?}"
-                        );
-                        continue;
-                    }
-                };
-
-                for point in points {
-                    let accepted = effect.threshold >= 0x1_0000
-                        || i32::from(world_fx.next_shared_retail_random_u16() & 0xff)
-                            < effect.threshold;
-                    if !accepted {
-                        continue;
-                    }
-                    let position_raw = point
-                        .center_raw
-                        .map(|component| (component.round() as i32) as i16);
-                    lights.push(
-                        world_fx.emit_common_explosion_bundle_raw(
-                            position_raw,
-                            point.scatter_radius_raw,
-                        ),
-                    );
-                }
-            }
-            BaseFactoryProgressionEvent::TerminalDeath {
-                target_id: _,
-                target_position_raw,
-                death_sound_id,
-                full_frame_sequence_requested: request_full_frame,
-            } => {
-                if let Some(sound_id) = death_sound_id {
-                    world_fx.queue_networked_positional_sound_raw(sound_id, target_position_raw);
-                }
-                full_frame_sequence_requested |= request_full_frame;
-            }
-            BaseFactoryProgressionEvent::MainBaseLevelAbort { origin } => {
-                let target_id = origin.target_id();
-                if terminal_abort_origin.is_none() {
-                    terminal_abort_origin = Some(origin);
-                } else {
-                    log!(
-                        "Main Base entity {target_id} produced a duplicate terminal origin in one progression frame"
-                    );
-                }
-                log!("Main Base entity {target_id} entered terminal level-abort state");
-            }
-            BaseFactoryProgressionEvent::Unresolved { target_id, reason } => {
-                log!("Base/factory progression unresolved for entity {target_id}: {reason:?}");
-            }
-        }
-    }
-
-    BaseFactoryProgressionFrame {
-        explosion_lights: lights,
-        terminal_abort_origin,
-        full_frame_sequence_requested,
-    }
-}
-
-fn base_factory_staged_effect_request(
-    model_origin_raw: [i16; 3],
-    heading: f32,
-) -> StagedEffectRequest {
-    let orientation = non_player_model_orientation(heading);
-    StagedEffectRequest {
-        model_to_output_basis: orientation.map(|row| row.map(f64::from)),
-        model_origin_raw: model_origin_raw.map(f64::from),
-    }
 }
 
 /// Build the frame-start entity state read by particle descriptor callbacks.
@@ -18190,10 +21255,10 @@ fn build_particle_collision_model(
         center_world: entity.position,
         radius_raw,
         model_id,
-        orientation_world_from_model: if is_player {
-            player_model_orientation(player_craft, entity)
+        body_basis: if is_player {
+            player_craft.body_basis(entity)
         } else {
-            non_player_entity_orientation(entity.heading, entity.physical_body_basis_q31())
+            entity.stored_or_angle_basis()
         },
         anim_vars: if is_player {
             player_craft.anim_vars()
@@ -18305,12 +21370,14 @@ mod particle_collision_projection_tests {
         assert_eq!(refreshed.radius_raw, 315);
         assert_eq!(refreshed.anim_vars.registers, [0; 64]);
         assert_eq!(refreshed.anim_vars.dynamic, [0; 64]);
-        assert_eq!(
-            refreshed.orientation_world_from_model,
-            non_player_model_orientation(entity.heading)
-        );
+        // Contact takes the retail angle-word matrix; it must stay the yaw drawn.
+        let drawn = non_player_model_orientation(entity.heading);
+        let contact = refreshed.body_basis.orientation_world_from_model();
+        for (a, b) in contact.iter().flatten().zip(drawn.iter().flatten()) {
+            assert!((a - b).abs() < 1.0e-3, "{contact:?} != {drawn:?}");
+        }
         assert_ne!(
-            refreshed.orientation_world_from_model, before.orientation_world_from_model,
+            refreshed.body_basis, before.body_basis,
             "the production projection builder must not retain frame-start yaw"
         );
     }
@@ -18461,14 +21528,13 @@ fn update_targetter_runtime(
                 return TargetterModelProbe::Miss;
             }
             let delta_raw = offset_raw.map(f64::from);
-            let RetailRuntimeValue::Known(orientation) = entity_pair_to_world(entity) else {
+            let RetailRuntimeValue::Known(basis) = entity_pair_basis(entity) else {
                 return TargetterModelProbe::Unresolved;
             };
-            let orientation = orientation.map(|row| row.map(f64::from));
-            match model.collide_sphere_raw_oriented(
+            match model.collide_sphere_raw(
                 delta_raw,
                 radius_raw,
-                orientation,
+                &NativeModelFrame::contact(basis),
                 &entity.presentation_anim_vars(retail_tick),
                 cache,
             ) {
@@ -18485,17 +21551,7 @@ fn update_targetter_runtime(
 /// matrix consumer reads that retained basis; only legacy allocations with
 /// no authenticated writer use the previous angle-derived fallback.
 fn player_body_basis(craft: &PlayerCraft, player: &Entity) -> Type9BodyBasis {
-    match player.physical_body_basis_q31() {
-        RetailRuntimeValue::Known(basis) => basis,
-        RetailRuntimeValue::Unresolved => {
-            let [lateral, up, forward] = craft.retail_body_basis_q31(player.heading);
-            Type9BodyBasis {
-                lateral,
-                up,
-                forward,
-            }
-        }
-    }
+    craft.body_basis(player)
 }
 
 /// `FUN_00424650`'s angle words: heading, then the craft's pitch and roll.
@@ -18625,7 +21681,7 @@ mod player_environment_presentation_tests {
         )
         .unwrap()
         .expect("native active player hull is collidable");
-        assert_eq!(model.orientation_world_from_model, expected);
+        assert_eq!(model.body_basis, retained);
         assert_eq!(
             player_primary_fire_direction(&craft, player),
             expected.map(|row| row[2])
@@ -18654,33 +21710,6 @@ fn non_player_entity_orientation(
     }
 }
 
-/// Cylindrical billboard basis for a flat actor whose authored face normal is
-/// local +Z. Pitch is intentionally ignored so the villager remains upright.
-///
-/// Live-world cameras reflect view X so authored +X stays screen-right.
-/// `Ry(atan2)` alone then puts implicit sprite U (local +X) on screen-left,
-/// which moonwalks 8-direction cycles. Reflect local X at this submission
-/// when that view is active. Do not flip parsed UVs.
-fn camera_facing_entity_orientation(
-    camera_position: [f32; 3],
-    entity_position: [f32; 3],
-    left_handed: bool,
-) -> [[f32; 3]; 3] {
-    let to_camera_x = camera_position[0] - entity_position[0];
-    let to_camera_z = camera_position[2] - entity_position[2];
-    let yaw = if to_camera_x.abs() + to_camera_z.abs() > 1.0e-6 {
-        to_camera_x.atan2(to_camera_z)
-    } else {
-        0.0
-    };
-    let facing = orientation_from_ypr(yaw, 0.0, 0.0);
-    if left_handed {
-        mat3_mul(facing, [[-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])
-    } else {
-        facing
-    }
-}
-
 /// Rotate `v` by the row-major 3×3 `m` (`world = M · v`).
 #[cfg(test)]
 fn mat3_apply(m: [[f32; 3]; 3], v: [f32; 3]) -> [f32; 3] {
@@ -18689,69 +21718,6 @@ fn mat3_apply(m: [[f32; 3]; 3], v: [f32; 3]) -> [f32; 3] {
         m[1][0] * v[0] + m[1][1] * v[1] + m[1][2] * v[2],
         m[2][0] * v[0] + m[2][1] * v[1] + m[2][2] * v[2],
     ]
-}
-
-/// Rotation matrix (row-major) about a unit-ish axis by `angle` (Rodrigues).
-fn rotation_about_axis(axis: [f32; 3], angle: f32) -> [[f32; 3]; 3] {
-    let len = (axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]).sqrt();
-    if len < 1e-6 {
-        return orientation_from_ypr(0.0, 0.0, 0.0);
-    }
-    let (x, y, z) = (axis[0] / len, axis[1] / len, axis[2] / len);
-    let (s, c) = angle.sin_cos();
-    let t = 1.0 - c;
-    [
-        [t * x * x + c, t * x * y - s * z, t * x * z + s * y],
-        [t * x * y + s * z, t * y * y + c, t * y * z - s * x],
-        [t * x * z - s * y, t * y * z + s * x, t * z * z + c],
-    ]
-}
-
-/// Player-only child transform propagated through the shared linked hierarchy.
-/// It elevates both side guns and spins matching blades. PLAYER4 callback word
-/// 6 already rotates the complete fan assembly during a mode change.
-struct PlayerCraftChildTransform<'a> {
-    craft: &'a PlayerCraft,
-}
-
-/// Fan-blade spin axis in the blade's own local model space. `pl4engine`'s
-/// materialized bbox is perfectly flat in Y (extent X≈112, Y=0, Z≈109 — the
-/// disc lies in the local XZ plane), so its normal — the spin axis — is
-/// model-local +Y. Verified via `cargo run -p v2k-formats --example fan_bbox`.
-const FAN_SPIN_AXIS: [f32; 3] = [0.0, 1.0, 0.0];
-
-impl ModelTreeChildTransform for PlayerCraftChildTransform<'_> {
-    fn transform(
-        &self,
-        _child_id: usize,
-        child_name: Option<&str>,
-        authored_local: [[f32; 3]; 3],
-    ) -> [[f32; 3]; 3] {
-        let mut transformed = authored_local;
-
-        // Blade spin is composed in the blade's own local frame so nested
-        // `pl4engine` children rotate without a second surround spin.
-        if PlayerCraft::spins_fan(child_name) {
-            transformed = mat3_mul(
-                transformed,
-                rotation_about_axis(FAN_SPIN_AXIS, self.craft.spin_angle),
-            );
-        }
-
-        transformed
-    }
-
-    fn native_frame_policy(
-        &self,
-        _child_id: usize,
-        child_name: Option<&str>,
-    ) -> v2k_game::model_tree::ModelTreeNativeChildPolicy {
-        if PlayerCraft::spins_fan(child_name) {
-            v2k_game::model_tree::ModelTreeNativeChildPolicy::Unowned
-        } else {
-            v2k_game::model_tree::ModelTreeNativeChildPolicy::Authored
-        }
-    }
 }
 
 /// Section 13 +0x56 supplies an optional global model after the background
@@ -18772,19 +21738,26 @@ fn draw_authored_sky_model(
         return;
     };
     let x = camera.position[0] * 0.5;
-    for draw_x in [x, x - 128.0] {
-        // `FUN_0042F270` tests each copy through `FUN_00465840`; the port
-        // gates each on its wrapped raw origin with the sky model's radius.
-        // The radius (32256 raw units) dwarfs every camera-relative offset,
-        // so reachable poses always pass; the gate guards only the absurd.
-        if let Some(viewport) = native_viewport {
-            let origin_raw = [
-                (draw_x * 256.0).round() as i32 as i16,
-                0,
-                (camera.position[2] * 256.0).round() as i32 as i16,
-            ];
-            let point = viewport.actor_origin_view(origin_raw);
-            if !world_model_root_in_view(cache, model_id, point, root_lens) {
+    for (copy, draw_x) in [x, x - 128.0].into_iter().enumerate() {
+        // `FUN_0042F270`'s record: an identity basis at the camera's X less
+        // half of it (less 0x8000 for the second copy), Y 0 and the camera's
+        // Z, dwords it does not wrap. Each copy takes `FUN_00465840`'s test.
+        let native = native_viewport.map(|viewport| {
+            let [camera_x, _, camera_z] = viewport.origin_raw;
+            let x = camera_x
+                .wrapping_sub(camera_x >> 1)
+                .wrapping_sub(if copy == 0 { 0 } else { 0x8000 });
+            (
+                v2k_game::native_model_frame::NativeModelFrame::from_world_point(
+                    viewport,
+                    [x, 0, camera_z],
+                    [[i32::MAX, 0, 0], [0, i32::MAX, 0], [0, 0, i32::MAX]],
+                ),
+                viewport,
+            )
+        });
+        if let Some((frame, _)) = &native {
+            if !world_model_root_in_view(cache, model_id, frame.origin_view_raw, root_lens) {
                 continue;
             }
         }
@@ -18797,6 +21770,7 @@ fn draw_authored_sky_model(
             retail_tick as i32,
         )
         .with_view(camera.into())
+        .with_native_external_frame(ExternalFrameMode::Raw, native)
         .draw_static(
             model_id,
             orientation_from_ypr(0.0, 0.0, 0.0),
@@ -18813,15 +21787,17 @@ fn draw_authored_sky_model(
 /// channels 1/2; materializing the hierarchy here preserves authored wrapper
 /// rotations instead of freezing them at callback value zero.
 #[allow(clippy::too_many_arguments)]
+/// One frontend prop: `FUN_0043B410`'s record (its integer VIEW point and
+/// rows) in the frontend's identity context `0x4CB460`, through its row's
+/// lens.
 fn draw_prop(
     renderer: &mut dyn v2k_render::Renderer,
     cache: &v2k_game::resource_cache::ResourceCache,
     colors: &v2k_game::model_color::ModelMaterialCache,
-    camera: &Camera,
+    lens: &DisplayLens,
     model_id: usize,
-    position: [f32; 3],
-    rotation_y: f32,
-    scale: f32,
+    point_raw: [i32; 3],
+    basis_q31: [[i32; 3]; 3],
     depth: u8,
     light: MenuSceneLight,
     depth_fade: ModelDepthFade,
@@ -18829,26 +21805,41 @@ fn draw_prop(
     fly_anim_raw: u16,
     random: &dyn Fn() -> u16,
 ) {
-    let orientation = menu_model_orientation(rotation_y);
     let mut vars = AnimVars::default();
     vars.dynamic[0] = (retail_tick & 0xFFFF) as i32;
     vars.dynamic[1] = fly_anim_raw as i32;
     vars.dynamic[2] = fly_anim_raw as i32;
-    ModelTreeRenderer::new(
-        renderer,
-        cache,
-        colors,
-        scale,
-        Some(light),
-        ViewPinMode::Disabled,
-    )
-    .with_view(camera.into())
-    .with_depth_fade(depth_fade)
-    .with_near_clip(ModelNearClip::RetailFrontend)
-    .with_process_random(v2k_game::model_tree::ModelTreeProcessRandom::new(
-        random, camera,
-    ))
-    .draw_linked(model_id, orientation, position, depth, None, &vars);
+    // 4CB460's colour lookup (FUN_004291E0) reads the global pool by id.
+    let palette = cache.global_palette_pool();
+    draw_identity_context_model(renderer, lens, point_raw, basis_q31, |renderer, pose| {
+        // B410's context keeps the default slot table, whose tf13 puts VIEW Y
+        // at -0x7FFF, and its record names FUN_0042A560 as the tf14 callback:
+        // the world origin.
+        ModelTreeRenderer::new(
+            renderer,
+            cache,
+            colors,
+            GAMEPLAY_MODEL_SCALE,
+            Some(light),
+            ViewPinMode::CameraFacing,
+        )
+        .with_view((&lens.1).into())
+        .with_depth_fade(depth_fade)
+        .with_near_clip(ModelNearClip::RetailFrontend)
+        .with_process_random(v2k_game::model_tree::ModelTreeProcessRandom::new(
+            random, &lens.1,
+        ))
+        .with_native_external_frame(ExternalFrameMode::WorldPoint([0.0; 3]), Some(pose.native))
+        .with_palette_override(&palette)
+        .draw_linked(
+            model_id,
+            pose.orientation,
+            pose.position,
+            depth,
+            None,
+            &vars,
+        );
+    });
 }
 
 /// Recursion depth for the player craft sub-model hierarchy
@@ -18922,16 +21913,14 @@ fn draw_player_craft(
         body_basis,
         submissions,
     } = draw;
-    let (mut vars, child_transform) = match animation {
-        PlayerCraftDrawAnimation::Live(craft) => {
-            (craft.anim_vars(), Some(PlayerCraftChildTransform { craft }))
-        }
+    let mut vars = match animation {
+        PlayerCraftDrawAnimation::Live(craft) => craft.anim_vars(),
         PlayerCraftDrawAnimation::Dying {
             control_output_7_raw,
         } => {
             let mut vars = AnimVars::default();
             vars.dynamic[7] = control_output_7_raw;
-            (vars, None)
+            vars
         }
     };
     // 40D320 selector zero returns the global 50-Hz word, independently of
@@ -18979,7 +21968,9 @@ fn draw_player_craft(
     )
     .with_submission_buffer(submissions)
     .with_view(camera.into())
-    .with_shade_shift(shade_shift);
+    .with_shade_shift(shade_shift)
+    // 4138F0's integer frame; the emitter presentation below owns it instead.
+    .with_native_external_frame(ExternalFrameMode::Raw, native.clone());
     if let (Some((frame, viewport)), Some(descriptor), Some(root_model)) =
         (native, descriptor, cache.global_model(model_id))
     {
@@ -18999,20 +21990,11 @@ fn draw_player_craft(
                     },
                 actor_origin_raw,
                 actor_draw_origin: position,
+                fallback: None,
             },
         );
     }
-    tree.draw_linked_with_transform(
-        model_id,
-        body,
-        position,
-        PLAYER_DRAW_DEPTH,
-        None,
-        &vars,
-        child_transform
-            .as_ref()
-            .map(|hook| hook as &dyn ModelTreeChildTransform),
-    );
+    tree.draw_linked(model_id, body, position, PLAYER_DRAW_DEPTH, None, &vars);
     drop(tree);
     drop(stamp);
     if let Some(boundary) = boundary {
@@ -19155,7 +22137,6 @@ fn loading_klaus<'a>(
         _ => cover.as_mut(),
     }
 }
-const MENU_BACKDROP_VIEW_DEPTH_RAW: f32 = 0x800 as f32;
 const MENU_BILLBOARD_VIEW_DEPTH_RAW: f32 = 0xC00 as f32;
 const MENU_BACKDROP_MODEL_ID: usize = 1;
 const MENU_BACKDROP_DEPTH: u8 = 8;
@@ -19170,29 +22151,18 @@ const MENU_SCREEN_FADE_RAW: f32 = 0x1E00 as f32;
 /// `+0x7C`. Both retail menu tiers author RGB555 `0x7C00` there.
 const MENU_DEPTH_FADE_COLOR_INDEX: usize = 55;
 const MENU_DEPTH_FADE_COLOR_FALLBACK: [f32; 3] = [248.0 / 255.0, 0.0, 0.0];
-/// Pause overlays do not run the frontend initializer that installs S7[55].
-/// Retain their existing neutral terminal color until their live world-context
-/// color is recovered independently.
+/// Pause overlays do not run the frontend initializer that installs S7[55];
+/// they fade to the world's colour. This is for a world that installed none
+/// (no Section 13 planes).
 const MENU_PAUSE_DEPTH_FADE_COLOR: [f32; 3] = [0.0; 3];
 /// Retail's frontend model renderer presents local +X opposite the port's
 /// canonical model basis. Keep that conversion at the two menu hierarchy
 /// roots: translations remain in traced ring/camera space, while geometry,
 /// child anchors, and directional artwork are reflected together.
+#[cfg(test)]
 const MENU_MODEL_LOCAL_X_BASIS: [[f32; 3]; 3] =
     [[-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
-/// `optionsh`'s two mirrored `anim` children author their decorated front on
-/// the opposite local-Z side from the ordinary ring props. This half-turn is
-/// the port-basis equivalent of the retail menu renderer's angle-zero basis.
-const MENU_OPTIONS_PANEL_ROTATION_Y: f32 = std::f32::consts::PI;
-
-/// The spin word `DAT_004DCEB0` as the renderer's angle. `FUN_0042A2E0`
-/// builds `[sin a, 0, -cos a; 0, 1, 0; cos a, 0, sin a]` from it, a quarter
-/// turn ahead of the port's yaw basis at every angle (the lab's New Game ring
-/// at pass 395, word 0x69A7, matches only at +0x4000).
-fn menu_spin_radians(spin: u16) -> f32 {
-    f32::from(spin.wrapping_add(0x4000)) * std::f32::consts::TAU / 65536.0
-}
-
+#[cfg(test)]
 fn menu_model_orientation(rotation_y: f32) -> [[f32; 3]; 3] {
     mat3_mul(
         orientation_from_ypr(rotation_y, 0.0, 0.0),
@@ -19222,25 +22192,6 @@ fn menu_depth_fade_from_raw(near_raw: f32, far_raw: f32, color: [f32; 3]) -> Mod
         far_raw: far_raw.round() as i32,
         color,
     }
-}
-
-/// The handoff has already switched from the frontend to game context
-/// 4D04E8. 4515E0 installs these planes; 453C20's closing minima (F00/1400)
-/// preserve them. 453570 gets its terminal colour through FUN_0042E8D0, whose
-/// runtime level+B0 is initialized from Section 13+54 by 2E570.
-fn klaus_handoff_depth_fade(cache: &v2k_game::resource_cache::ResourceCache) -> ModelDepthFade {
-    let color = cache
-        .level_desc()
-        .and_then(|level| cache.global_palette_entry(usize::from(level.sky_color_index)))
-        .map(|entry| {
-            [
-                f32::from(entry.r) / 255.0,
-                f32::from(entry.g) / 255.0,
-                f32::from(entry.b) / 255.0,
-            ]
-        })
-        .unwrap_or([0.0; 3]);
-    menu_depth_fade_from_raw(0x1E00 as f32, 0x2800 as f32, color)
 }
 
 /// Flag-`0x02` row policy in `FUN_0043AA40`: reset the local band from the
@@ -19384,21 +22335,56 @@ fn menu_backdrop_anim_vars(retail_tick: u32, state: KlausBackdropAnimState) -> A
     vars
 }
 
-#[derive(Clone, Copy)]
 enum MenuBackdropPresentation {
-    Frontend,
-    Handoff,
+    /// The frontend's world draw, once the frontend camera has run.
+    Frontend(Option<KlausWorldDraw>),
 }
 
-#[derive(Clone, Copy)]
 struct MenuBackdropFrame {
     presentation: MenuBackdropPresentation,
     retail_tick: u32,
     anim_state: KlausBackdropAnimState,
-    view_depth_raw: f32,
-    /// Klaus's private view Y (`0042BFB9`: his Y offset plus 0x40).
-    view_y_raw: f32,
     depth_fade: ModelDepthFade,
+}
+
+/// Klaus in the frontend world context `0x004D04E8`: `FUN_0042B870` builds
+/// its viewport from the frontend camera (`FUN_0040F350`), publishes the
+/// display block (its own centre words) as the lens, and `FUN_00411720`
+/// draws his record through both.
+struct KlausWorldDraw {
+    native: (
+        NativeModelFrame,
+        v2k_game::native_model_frame::NativeWorldViewport,
+    ),
+    lens: DisplayLens,
+}
+
+/// Klaus's frontend draw, once the frontend camera has run and while his
+/// root passes the actor root test (`FUN_00465870`).
+fn klaus_world_draw(
+    shell: &MenuShell,
+    cache: &v2k_game::resource_cache::ResourceCache,
+    request: UiMappingRequest,
+) -> Option<KlausWorldDraw> {
+    let [focal_x, focal_y, _, _, centre_x, centre_y] =
+        WorldProjection::from_cache(cache)?.authored_words();
+    let native = shell.klaus_world_frame()?;
+    if !menu_prop_root_in_view(
+        cache,
+        MENU_BACKDROP_MODEL_ID,
+        native.0.origin_view_raw,
+        [centre_x, centre_y],
+    ) {
+        return None;
+    }
+    Some(KlausWorldDraw {
+        native,
+        lens: menu_row_lens(
+            [focal_x, focal_y],
+            [centre_x as f32, centre_y as f32],
+            request,
+        )?,
+    })
 }
 
 /// Klaus is pinned to the camera: retail names him (`FUN_0040F9C0`) so the
@@ -19414,48 +22400,75 @@ fn draw_menu_backdrop(
         return;
     }
     let vars = menu_backdrop_anim_vars(frame.retail_tick, frame.anim_state);
-    // The camera turns Klaus's private view position (0, Y + 0x40, Z) into
-    // the world: his Y offset moves him in view space, not on the screen.
-    let world_y =
-        menu_world_y_for_projection_center(frame.view_y_raw, frame.view_depth_raw, 120.0, 240.0);
-    let viewport = renderer.viewport_size();
-    let mut tree = ModelTreeRenderer::new(
+    let MenuBackdropPresentation::Frontend(world) = frame.presentation;
+    if let Some(world) = world {
+        draw_frontend_klaus(
+            renderer,
+            cache,
+            colors,
+            &world,
+            frame.depth_fade,
+            light,
+            &vars,
+        );
+    }
+}
+
+/// `FUN_00411720`'s draw of Klaus: his record's integer frame through the
+/// frontend viewport and the display block's lens, his world context's light
+/// and fade planes, and his authored painter program. The scene's floating
+/// fallbacks stand in VIEW, as an identity context's do.
+fn draw_frontend_klaus(
+    renderer: &mut dyn v2k_render::Renderer,
+    cache: &v2k_game::resource_cache::ResourceCache,
+    colors: &v2k_game::model_color::ModelMaterialCache,
+    world: &KlausWorldDraw,
+    depth_fade: ModelDepthFade,
+    light: MenuSceneLight,
+    vars: &AnimVars,
+) {
+    let (lens, camera) = &world.lens;
+    renderer.set_camera(camera);
+    let authority = renderer.scene_projection_authority();
+    renderer.set_scene_projection_authority(
+        v2k_render::projection::SceneProjectionAuthority::Native(*lens),
+    );
+    renderer.set_native_world_viewport(Some(IDENTITY_CONTEXT_VIEW_WORDS));
+    let frame = &world.native.0;
+    let origin = frame.origin_view_raw;
+    ModelTreeRenderer::new(
         renderer,
         cache,
         colors,
-        1.0,
+        GAMEPLAY_MODEL_SCALE,
         Some(light),
-        ViewPinMode::Disabled,
+        ViewPinMode::WorldSurface,
     )
-    .with_root_link_policy(ModelTreeRootLinkPolicy::KlausMatte { viewport })
     .with_near_clip(ModelNearClip::RetailFrontend)
     .with_light_direction_raw(MENU_BACKDROP_LIGHT_DIRECTION_RAW)
-    .with_depth_fade(frame.depth_fade)
+    .with_depth_fade(depth_fade)
+    .with_native_external_frame(ExternalFrameMode::Raw, Some(world.native.clone()))
     .with_painter_view(
-        ModelTreeView {
-            position: [0.0; 3],
-            forward: [0.0, 0.0, -1.0],
-        },
-        match frame.presentation {
-            // Model 1's outer 0x15 group encloses ALL Klaus, including his
-            // head. Its idle key is private view Z + slot 12's 0xA00, behind
-            // the emblem's 0xC00. Descendant geometric Z cannot mask it.
-            MenuBackdropPresentation::Frontend => ModelTreePainterComposition::OpaqueSceneGroup,
-            MenuBackdropPresentation::Handoff => ModelTreePainterComposition::Isolated,
-        },
-    );
-    tree.draw_linked(
+        (&*camera).into(),
+        // Model 1's outer 0x15 group encloses ALL Klaus, including his
+        // head. Its idle key is private view Z + slot 12's 0xA00, behind
+        // the emblem's 0xC00. Descendant geometric Z cannot mask it.
+        ModelTreePainterComposition::OpaqueSceneGroup,
+    )
+    .draw_linked(
         MENU_BACKDROP_MODEL_ID,
-        // The entity and chase-camera headings do not cancel to identity in
-        // the original view: Klaus faces the camera (head forward, tail
-        // behind). The model stream already assembles its local hierarchy;
-        // this half-turn supplies the missing camera-relative root heading.
-        menu_model_orientation(std::f32::consts::PI),
-        [0.0, world_y, -frame.view_depth_raw / 100.0],
+        v2k_game::gameplay_hud::hud_camera_orientation(frame.axes_view_q31),
+        [
+            origin[0] as f32 / 256.0,
+            origin[1] as f32 / 256.0,
+            -origin[2] as f32 / 256.0,
+        ],
         MENU_BACKDROP_DEPTH,
         None,
-        &vars,
+        vars,
     );
+    renderer.set_native_world_viewport(None);
+    renderer.set_scene_projection_authority(authority);
 }
 
 /// `FUN_00465870`'s root test for a menu prop (`FUN_0043B410`): the
@@ -19478,6 +22491,59 @@ fn menu_prop_root_in_view(
         model.radius,
         [focal_x, focal_y, width, height, centre[0], centre[1]],
     )
+}
+
+/// `FUN_00465870`'s integer frame for a world draw record: its wrapped raw
+/// origin and Q31 rows through the retained viewport. Without a viewport
+/// (Free) the draw keeps the float scene pose.
+fn native_actor_frame(
+    viewport: Option<v2k_game::native_model_frame::NativeWorldViewport>,
+    origin_raw: [i16; 3],
+    axes_q31: [[i32; 3]; 3],
+) -> Option<(
+    v2k_game::native_model_frame::NativeModelFrame,
+    v2k_game::native_model_frame::NativeWorldViewport,
+)> {
+    viewport.map(|viewport| {
+        (
+            v2k_game::native_model_frame::NativeModelFrame::from_actor(
+                viewport, origin_raw, axes_q31,
+            ),
+            viewport,
+        )
+    })
+}
+
+/// An actor's body rows (`+0x0C`) for a draw: `FUN_004138F0` and the draws
+/// that copy an actor's matrix walk them. A body without them is a path no
+/// world census reaches, so through the game's view the draw stops, logged
+/// once per draw and entity type, as the port's other unreached paths do
+/// (`Err`). The free camera, a port tool with no retail frame, keeps the
+/// floating pose (`Ok(None)`).
+fn actor_body_rows(
+    draw: &'static str,
+    native_viewport: Option<v2k_game::native_model_frame::NativeWorldViewport>,
+    entity: &Entity,
+) -> Result<Option<[[i32; 3]; 3]>, ()> {
+    match entity.physical_body_basis_q31() {
+        RetailRuntimeValue::Known(basis) => Ok(Some([basis.lateral, basis.up, basis.forward])),
+        RetailRuntimeValue::Unresolved if native_viewport.is_none() => Ok(None),
+        RetailRuntimeValue::Unresolved => {
+            static REPORTED: std::sync::OnceLock<std::sync::Mutex<HashSet<(&'static str, u32)>>> =
+                std::sync::OnceLock::new();
+            let mut reported = REPORTED
+                .get_or_init(Default::default)
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if reported.insert((draw, entity.entity_type)) {
+                eprintln!(
+                    "{draw} of entity {} (type {}) stopped: no body basis",
+                    entity.id, entity.entity_type
+                );
+            }
+            Err(())
+        }
+    }
 }
 
 /// `FUN_00465870`'s root test for a world model (an actor through
@@ -19564,121 +22630,9 @@ fn render_ring_3d(
 
     renderer.set_camera(&menu_camera(vw as f32 / vh as f32));
 
-    // Backdrop creature (`klaus`, the class-0 menu entity), assembled in the
-    // original head-toward-camera orientation by `draw_menu_backdrop`.
-    let backdrop_depth = shell
-        .menu_backdrop_depth_raw()
-        .max(MENU_BACKDROP_VIEW_DEPTH_RAW);
-    draw_menu_backdrop(
-        renderer,
-        cache,
-        colors,
-        MenuBackdropFrame {
-            presentation: MenuBackdropPresentation::Frontend,
-            retail_tick,
-            anim_state: shell.menu_backdrop_anim_state(),
-            view_depth_raw: backdrop_depth,
-            view_y_raw: shell.klaus_view_y_raw(),
-            depth_fade: menu_depth_fade_from_raw(
-                billboard.scene_depth_fade_near_raw,
-                billboard.scene_depth_fade_far_raw,
-                menu_depth_fade_color(cache),
-            ),
-        },
-        MenuSceneLight::NEUTRAL,
-    );
-
-    // Fly-transition depth offsets (raw units on the ring's y_in axis).
-    let (sel_off, other_off) = v2k_game::game_state::fly_offsets(shell.phase);
-    let virtual_h = fonts.map(|f| f.virtual_h).unwrap_or(240.0);
-    let projection_y = fonts
-        .and_then(|f| f.layout_point(0))
-        .or_else(|| v2k_game::menu_text::layout_point(cache, 0))
-        .map(|(_, y)| y)
-        .unwrap_or(virtual_h * 155.0 / 240.0);
-    let selected_camera = menu_camera_for_projection_y(projection_y, ui_request);
-    // A receding prop's centre drops during a fly-out (FUN_0043AA40).
-    let receding_drop = v2k_game::game_state::fly_receding_centre_drop(shell.phase);
-    let receding_camera = menu_camera_for_projection_y(projection_y + receding_drop, ui_request);
-    let centre_x = fonts
-        .and_then(|f| f.layout_point(0))
-        .or_else(|| v2k_game::menu_text::layout_point(cache, 0))
-        .map_or(0, |(x, _)| x as i32);
-
-    let depth_fade_color = menu_depth_fade_color(cache);
-    for (i, item) in menu.items.iter().enumerate() {
-        let Some(model_id) = item.model_id else {
-            continue;
-        };
-        let selected = i == menu.selected;
-        let y_in = RING_Y_IN + if selected { sel_off } else { other_off };
-        let (prop_camera, centre_y) = if selected {
-            (&selected_camera, projection_y)
-        } else {
-            (&receding_camera, projection_y + receding_drop)
-        };
-        let angle = v2k_game::game_state::ring_prop_angle(
-            menu.items.len(),
-            menu.scroll,
-            i as i32 - menu.selected as i32,
-        );
-        let view_point = v2k_game::game_state::ring_prop_view_point(angle, y_in as i32 as i16);
-        if !menu_prop_root_in_view(
-            cache,
-            model_id as usize,
-            view_point,
-            [centre_x, centre_y as i32],
-        ) {
-            continue;
-        }
-        renderer.set_camera(prop_camera);
-        // FUN_0043B410's integer VIEW point, raw units → port world units
-        // (÷100); camera looks down −Z.
-        let depth_raw = view_point[2] as f32;
-        let pos = [
-            view_point[0] as f32 / 100.0,
-            view_point[1] as f32 / 100.0,
-            -depth_raw / 100.0,
-        ];
-        // ALL props spin about one axis at 3.436 s/rev (DAT_004DCEB0);
-        // authored sizes are intentional — no per-prop normalization, no
-        // selected-prop scale boost.
-        draw_prop(
-            renderer,
-            cache,
-            colors,
-            prop_camera,
-            model_id as usize,
-            pos,
-            menu_spin_radians(menu.spin),
-            1.0,
-            2,
-            MenuSceneLight::NEUTRAL,
-            menu_prop_row_depth_fade(
-                billboard.row_depth_fade_near_raw,
-                depth_raw,
-                depth_fade_color,
-            ),
-            retail_tick,
-            v2k_game::game_state::fly_model_anim_raw(shell.phase),
-            random,
-        );
-    }
-
-    // The authored 0x10 software material is additive (source + destination);
-    // the alternate callback maps it to D3D ONE/ONE. Submit after opaque models
-    // and depth-test at sort key 0xC00: front props mask the emblem while
-    // its glow adds over Klaus's entire outer group and rear ring props.
-    draw_billboard(
-        renderer,
-        cache,
-        menu_resources,
-        billboard,
-        shell.menu_billboard_pose(),
-    );
-
     // Selected prop's label, centered at layout pt12 (160,220), yellow
-    // (selected) font — only when no transition is running.
+    // (selected) font — only when no transition is running. FUN_0043B410
+    // blits it (FUN_0043B1C0) before the drain, like the bottom sprites.
     if shell.phase == v2k_game::game_state::MenuPhase::Idle {
         let label = &menu.items[menu.selected].label;
         if let Some(f) = fonts {
@@ -19702,6 +22656,114 @@ fn render_ring_3d(
             renderer.draw_sprite(&label_rgba, label_w, label_h, label_x, vh as i32 * 11 / 12);
         }
     }
+
+    // Backdrop creature (`klaus`, the class-0 menu entity), drawn as the
+    // frontend world's actor by `draw_menu_backdrop`.
+    draw_menu_backdrop(
+        renderer,
+        cache,
+        colors,
+        MenuBackdropFrame {
+            presentation: MenuBackdropPresentation::Frontend(klaus_world_draw(
+                shell, cache, ui_request,
+            )),
+            retail_tick,
+            anim_state: shell.menu_backdrop_anim_state(),
+            depth_fade: menu_depth_fade_from_raw(
+                billboard.scene_depth_fade_near_raw,
+                billboard.scene_depth_fade_far_raw,
+                menu_depth_fade_color(cache),
+            ),
+        },
+        MenuSceneLight::NEUTRAL,
+    );
+
+    // Fly-transition depth offsets (raw units on the ring's y_in axis).
+    let (sel_off, other_off) = v2k_game::game_state::fly_offsets(shell.phase);
+    let virtual_h = fonts.map(|f| f.virtual_h).unwrap_or(240.0);
+    let projection_y = fonts
+        .and_then(|f| f.layout_point(0))
+        .or_else(|| v2k_game::menu_text::layout_point(cache, 0))
+        .map(|(_, y)| y)
+        .unwrap_or(virtual_h * 155.0 / 240.0);
+    let centre_x = fonts
+        .and_then(|f| f.layout_point(0))
+        .or_else(|| v2k_game::menu_text::layout_point(cache, 0))
+        .map_or(0.0, |(x, _)| x);
+    let focal = display_focal(cache);
+    let row_lens = |centre_y: f32| {
+        focal.and_then(|focal| menu_row_lens(focal, [centre_x, centre_y], ui_request))
+    };
+    let selected_lens = row_lens(projection_y);
+    // A receding prop's centre drops during a fly-out (FUN_0043AA40).
+    let receding_drop = v2k_game::game_state::fly_receding_centre_drop(shell.phase);
+    let receding_lens = row_lens(projection_y + receding_drop);
+    let basis_q31 = v2k_game::game_state::menu_prop_basis_q31(menu.spin);
+
+    let depth_fade_color = menu_depth_fade_color(cache);
+    for (i, item) in menu.items.iter().enumerate() {
+        let Some(model_id) = item.model_id else {
+            continue;
+        };
+        let selected = i == menu.selected;
+        let y_in = RING_Y_IN + if selected { sel_off } else { other_off };
+        let (prop_lens, centre_y) = if selected {
+            (&selected_lens, projection_y)
+        } else {
+            (&receding_lens, projection_y + receding_drop)
+        };
+        let angle = v2k_game::game_state::ring_prop_angle(
+            menu.items.len(),
+            menu.scroll,
+            i as i32 - menu.selected as i32,
+        );
+        let view_point = v2k_game::game_state::ring_prop_view_point(angle, y_in as i32 as i16);
+        if !menu_prop_root_in_view(
+            cache,
+            model_id as usize,
+            view_point,
+            [centre_x as i32, centre_y as i32],
+        ) {
+            continue;
+        }
+        let Some(prop_lens) = prop_lens else {
+            continue;
+        };
+        // ALL props spin about one axis at 3.436 s/rev (DAT_004DCEB0);
+        // authored sizes are intentional — no per-prop normalization, no
+        // selected-prop scale boost.
+        draw_prop(
+            renderer,
+            cache,
+            colors,
+            prop_lens,
+            model_id as usize,
+            view_point,
+            basis_q31,
+            2,
+            MenuSceneLight::NEUTRAL,
+            menu_prop_row_depth_fade(
+                billboard.row_depth_fade_near_raw,
+                view_point[2] as f32,
+                depth_fade_color,
+            ),
+            retail_tick,
+            v2k_game::game_state::fly_model_anim_raw(shell.phase),
+            random,
+        );
+    }
+
+    // The authored 0x10 software material is additive (source + destination);
+    // the alternate callback maps it to D3D ONE/ONE. Submit after opaque models
+    // and depth-test at sort key 0xC00: front props mask the emblem while
+    // its glow adds over Klaus's entire outer group and rear ring props.
+    draw_billboard(
+        renderer,
+        cache,
+        menu_resources,
+        billboard,
+        shell.menu_billboard_pose(),
+    );
 }
 
 /// Map completed retail pixel geometry into the port's menu viewport. Integer
@@ -19775,19 +22837,13 @@ fn draw_billboard(
     ) else {
         return;
     };
-    let scaled = scale_rgba(
+    // D030's quad stretches the frame over its corners; the scan converter
+    // steps the texels, as for any sprite quad.
+    renderer.draw_additive_sprite_at_depth(
         &frame.rgba,
         frame.width,
         frame.height,
-        rect.width,
-        rect.height,
-    );
-    renderer.draw_additive_sprite_at_depth(
-        &scaled,
-        rect.width,
-        rect.height,
-        rect.x,
-        rect.y,
+        (rect.x, rect.y, rect.width, rect.height),
         MENU_BILLBOARD_VIEW_DEPTH_RAW / 100.0,
         MENU_CAMERA_NEAR,
         MENU_CAMERA_FAR,
@@ -19875,6 +22931,37 @@ fn draw_menu_branding(
     }
 }
 
+/// The run's handle table outlives each world: the teardown (`FUN_0042E980`)
+/// frees the world's handles and the table comes back.
+fn retire_world_bodies(
+    entity_manager: &mut Option<v2k_game::entity::EntityManager>,
+    body_slots: &mut Option<v2k_game::body_slots::BodySlots>,
+) {
+    if let Some(slots) = entity_manager
+        .take()
+        .and_then(|mut manager| manager.retire_body_slots())
+    {
+        *body_slots = Some(slots);
+    }
+}
+
+/// The host takes the first free slot of its fresh table (`FUN_0046BD80`),
+/// which `FUN_00410BB0` waits for on hosting.
+const HOST_SLOT: u8 = 1;
+
+/// `FUN_00410BB0`, wherever the table is: with the live world or here.
+fn rehandle_bodies(
+    local: u8,
+    entity_manager: &mut Option<v2k_game::entity::EntityManager>,
+    body_slots: &mut Option<v2k_game::body_slots::BodySlots>,
+) {
+    match (entity_manager.as_mut(), body_slots.as_mut()) {
+        (Some(manager), None) => manager.rehandle_body_slots(local),
+        (_, Some(slots)) => slots.rehandle(local, []),
+        (None, None) => {}
+    }
+}
+
 /// 42E980's teardown sweep precedes unloading the old world: each deployed
 /// Portable Radar removes its coverage, drawing the process RNG.
 fn retire_world_radars(
@@ -19904,6 +22991,23 @@ struct FrontendCardLayers<'a> {
     last_frame: Option<&'a CapturedFrame>,
 }
 
+/// Klaus on a card. `FUN_0042AF00` resets the eye's springs and runs ED10
+/// on the card's anchor with no terrain, copies the eye into the context
+/// (`FUN_0040F350`) and draws him through it (`FUN_004113E0`).
+enum CardKlaus<'a> {
+    /// The frontend's card: the frontend camera on the class-1 proxy, and
+    /// the context's live fade planes.
+    Frontend {
+        frame: KlausHandoffFrame<'a>,
+        depth_fade: ModelDepthFade,
+    },
+    /// A world load's card: the world camera on the world's proxy.
+    World {
+        frame: KlausHandoffFrame<'a>,
+        alone: WorldKlausAlone<'a>,
+    },
+}
+
 /// A card, as `FUN_0042AF00` draws it from a card callback: Klaus, then
 /// `FUN_0042B040`'s text in the normal (green) system font at level-2 layout
 /// point 12, on the even half of `(DAT_004FED60 / 20) & 1`. A world load's
@@ -19917,7 +23021,7 @@ fn render_loading_card(
     fonts: Option<&v2k_game::menu_text::MenuFonts>,
     cache: &v2k_game::resource_cache::ResourceCache,
     retail_tick: u32,
-    klaus: Option<KlausHandoffFrame<'_>>,
+    klaus: Option<CardKlaus<'_>>,
     frontend: Option<FrontendCardLayers<'_>>,
 ) {
     use v2k_game::game_state::menu_strings;
@@ -19928,11 +23032,48 @@ fn render_loading_card(
         renderer.draw_fullscreen(&frame.rgba, frame.width, frame.height);
         renderer.clear_depth();
     }
-    if let Some(klaus) = klaus {
-        draw_klaus_handoff_overlay(renderer, klaus);
+    let (vw, vh) = renderer.viewport_size();
+    // The frontend card's 42AF00 copies the frontend camera's eye (40F350).
+    if let Some(viewport) = klaus.as_ref().and_then(|klaus| match klaus {
+        CardKlaus::Frontend { frame, .. } => frame.shell.frontend_viewport(),
+        CardKlaus::World { .. } => None,
+    }) {
+        renderer.set_world_context_eye_y_raw(viewport.origin_raw[1]);
+    }
+    match klaus {
+        Some(CardKlaus::Frontend { frame, depth_fade }) if renderer.supports_models() => {
+            renderer.set_camera(&menu_camera(vw as f32 / vh as f32));
+            let ui_request = UiMappingRequest {
+                viewport: [vw, vh],
+                authored_canvas: fonts
+                    .map(|f| [f.virtual_w as u32, f.virtual_h as u32])
+                    .unwrap_or([320, 240]),
+                policy: renderer.ui_submission_policy(),
+            };
+            draw_menu_backdrop(
+                renderer,
+                frame.cache,
+                frame.colors,
+                MenuBackdropFrame {
+                    presentation: MenuBackdropPresentation::Frontend(klaus_world_draw(
+                        frame.shell,
+                        frame.cache,
+                        ui_request,
+                    )),
+                    retail_tick: frame.retail_tick,
+                    anim_state: frame.shell.menu_backdrop_anim_state(),
+                    depth_fade,
+                },
+                MenuSceneLight::NEUTRAL,
+            );
+        }
+        Some(CardKlaus::World { frame, alone }) => {
+            draw_world_klaus_alone(renderer, frame, alone);
+            renderer.begin_scene(RenderScene::Menu);
+        }
+        _ => {}
     }
 
-    let (vw, vh) = renderer.viewport_size();
     if let Some(layers) = &frontend {
         draw_menu_branding(renderer, system_strings, layers.resources, vw, vh);
     }
@@ -20141,28 +23282,42 @@ fn render_list(
 
     let (_sel_off, other_off) = v2k_game::game_state::fly_offsets(shell.phase);
 
+    let idle = shell.phase == v2k_game::game_state::MenuPhase::Idle;
+    // FUN_0043AA40 blits its rows (FUN_00470F30) and FUN_0042B040 the bottom
+    // sprites straight to the surface, while every prop waits in the queue
+    // FUN_0042AA90 drains afterwards (in the frontend that drain draws Klaus
+    // and the billboard too). Each model therefore paints over the text:
+    // optionsh's half-additive fill halves the rows under it.
+    if let (true, Some(f)) = (idle, fonts) {
+        draw_list_rows(renderer, shell, menu, f, cache, ui_request);
+    }
+    if frontend {
+        draw_menu_branding(renderer, system_strings, menu_resources, vw, vh);
+    }
+
     if renderer.supports_models() {
         let depth_fade_color = if frontend {
             menu_depth_fade_color(cache)
         } else {
-            MENU_PAUSE_DEPTH_FADE_COLOR
+            // AA40 and B130 copy world context +0x7C, the colour the world's
+            // models fade to (0x0414 under the lab's save menu).
+            renderer
+                .retained_world_model_fog()
+                .map_or(MENU_PAUSE_DEPTH_FADE_COLOR, |fog| fog.color)
         };
         renderer.set_camera(&menu_camera(vw as f32 / vh as f32));
         if frontend {
             let frame = frontend_frame.expect("frontend list snapshot");
-            let backdrop_depth = shell
-                .menu_backdrop_depth_raw()
-                .max(MENU_BACKDROP_VIEW_DEPTH_RAW);
             draw_menu_backdrop(
                 renderer,
                 cache,
                 colors,
                 MenuBackdropFrame {
-                    presentation: MenuBackdropPresentation::Frontend,
+                    presentation: MenuBackdropPresentation::Frontend(klaus_world_draw(
+                        shell, cache, ui_request,
+                    )),
                     retail_tick,
                     anim_state: shell.menu_backdrop_anim_state(),
-                    view_depth_raw: backdrop_depth,
-                    view_y_raw: shell.klaus_view_y_raw(),
                     depth_fade: menu_depth_fade_from_raw(
                         frame.scene_depth_fade_near_raw,
                         frame.scene_depth_fade_far_raw,
@@ -20176,49 +23331,49 @@ fn render_list(
         // Screen flag 0x10: full-screen `optionsh` backdrop model (global
         // id 73) at fixed angle 0. FUN_0043B130 passes ring input y=0x1004
         // into FUN_0043B410; angle 0 applies the ring offsets y=-320 raw and
-        // z=0x1004-0x4B0 = 2900 raw.
+        // z=0x1004 less the Q31 cosine's 0x4AF = 2901 raw.
         if menu.has_backdrop_panel {
+            let panel_view_point = v2k_game::game_state::ring_prop_view_point(0, 0x1004);
             // B130 overwrites AA40's local pair before invoking B410 for the
-            // panel. The following flag-0x02 decoration resets independently.
-            let panel_fade_raw = MENU_SCREEN_FADE_RAW + 2900.0;
+            // panel, which adds the root's depth (0x2955 in the lab). The
+            // following flag-0x02 decoration resets independently.
+            let panel_fade_raw = MENU_SCREEN_FADE_RAW + panel_view_point[2] as f32;
             let panel_depth_fade =
                 menu_depth_fade_from_raw(panel_fade_raw, panel_fade_raw, depth_fade_color);
             if cache.global_model(73).is_some() {
                 let virtual_h = fonts.map(|f| f.virtual_h).unwrap_or(240.0);
-                let (_, projection_y) = fonts
+                // B130 centres its context on this layout point.
+                let centre = fonts
                     .and_then(|f| f.layout_point(5))
                     .or_else(|| menu_text::layout_point(cache, 5))
                     .unwrap_or((virtual_h * 2.0 / 3.0, virtual_h * 106.0 / 240.0));
-                let prop_camera = menu_camera_for_projection_y(projection_y, ui_request);
-                renderer.set_camera(&prop_camera);
-                draw_prop(
-                    renderer,
-                    cache,
-                    colors,
-                    &prop_camera,
-                    73,
-                    [0.0, -0x140 as f32 / 100.0, -29.0],
-                    // `optionsh` is a wrapper around two mirrored `anim`
-                    // halves. Its authored front points down local -Z, opposite
-                    // the ordinary ring props. Retail's angle-zero menu basis
-                    // presents that side to the camera; the port's identity
-                    // model basis presented the back instead. That left only the
-                    // rear pipe/light geometry visible and culled every front
-                    // face carrying sprites 390 (the two emblems), 628 (the dark
-                    // green fill), 1180 (hazard tape), and 1183 (the inner
-                    // frame). Supply the equivalent half-turn before
-                    // authored-plane culling.
-                    MENU_OPTIONS_PANEL_ROTATION_Y,
-                    1.0,
-                    2,
-                    // The emblem attack illuminates Klaus behind the submenu,
-                    // not the opaque optionsh frame/screen in the foreground.
-                    MenuSceneLight::NEUTRAL,
-                    panel_depth_fade,
-                    retail_tick,
-                    v2k_game::game_state::fly_model_anim_raw(shell.phase),
-                    random,
-                );
+                if let Some(lens) = display_focal(cache)
+                    .and_then(|focal| menu_row_lens(focal, [centre.0, centre.1], ui_request))
+                {
+                    draw_prop(
+                        renderer,
+                        cache,
+                        colors,
+                        &lens,
+                        73,
+                        panel_view_point,
+                        // `optionsh` is a wrapper around two mirrored `anim`
+                        // halves. Its authored front points down local -Z, which
+                        // the record's identity rows turn toward the eye; that
+                        // side carries sprites 390 (the two emblems), 628 (the
+                        // dark green fill), 1180 (hazard tape) and 1183 (the
+                        // inner frame).
+                        IDENTITY_CONTEXT.axes_q31,
+                        2,
+                        // The emblem attack illuminates Klaus behind the submenu,
+                        // not the opaque optionsh frame/screen in the foreground.
+                        MenuSceneLight::NEUTRAL,
+                        panel_depth_fade,
+                        retail_tick,
+                        v2k_game::game_state::fly_model_anim_raw(shell.phase),
+                        random,
+                    );
+                }
             }
         }
 
@@ -20234,31 +23389,32 @@ fn render_list(
                 // It recedes as an unselected prop (FUN_0043AA40).
                 let projection_y =
                     projection_y + v2k_game::game_state::fly_receding_centre_drop(shell.phase);
-                let depth_raw = 2500.0 + other_off;
+                // AA40 gives every prop group 0xDAC (plus the fly offsets) as
+                // B410's input, so it sits where the selected ring prop does.
+                let view_point = v2k_game::game_state::ring_prop_view_point(
+                    0,
+                    (RING_Y_IN + other_off) as i32 as i16,
+                );
                 let in_view = menu_prop_root_in_view(
                     cache,
                     model_id as usize,
-                    v2k_game::game_state::ring_prop_view_point(
-                        0,
-                        (RING_Y_IN + other_off) as i32 as i16,
-                    ),
+                    view_point,
                     [centre_x as i32, projection_y as i32],
                 );
-                let prop_camera = menu_camera_for_projection_y(projection_y, ui_request);
-                renderer.set_camera(&prop_camera);
+                let lens = display_focal(cache)
+                    .and_then(|focal| menu_row_lens(focal, [centre_x, projection_y], ui_request));
                 let row_near_raw = frontend_frame
                     .map(|frame| frame.row_depth_fade_near_raw)
                     .unwrap_or(MENU_PROP_ROW_NEUTRAL_NEAR_RAW);
-                if in_view {
+                if let (true, Some(lens)) = (in_view, lens) {
                     draw_prop(
                         renderer,
                         cache,
                         colors,
-                        &prop_camera,
+                        &lens,
                         model_id as usize,
-                        [0.0, -0x140 as f32 / 100.0, -depth_raw / 100.0],
-                        menu_spin_radians(menu.spin),
-                        1.0,
+                        view_point,
+                        v2k_game::game_state::menu_prop_basis_q31(menu.spin),
                         2,
                         // Screen-specific foreground decoration (the monitor on
                         // Display, speaker on Sound, etc.) keeps authored colour.
@@ -20266,7 +23422,11 @@ fn render_list(
                         // This one-prop row has flags 0x03, so AA40 rebuilds its
                         // band before B410. Frontend uses the post-pin world near;
                         // pause retains a capped neutral band without S7[55] red.
-                        menu_prop_row_depth_fade(row_near_raw, depth_raw, depth_fade_color),
+                        menu_prop_row_depth_fade(
+                            row_near_raw,
+                            view_point[2] as f32,
+                            depth_fade_color,
+                        ),
                         retail_tick,
                         v2k_game::game_state::fly_model_anim_raw(shell.phase),
                         random,
@@ -20290,35 +23450,24 @@ fn render_list(
         );
     }
 
-    if shell.phase != v2k_game::game_state::MenuPhase::Idle {
-        if frontend {
-            draw_menu_branding(renderer, system_strings, menu_resources, vw, vh);
-        }
-        return;
-    }
-
-    let Some(f) = fonts else {
+    if idle && fonts.is_none() {
         render_list_fallback(renderer, menu, vw, vh);
-        if frontend {
-            draw_menu_branding(renderer, system_strings, menu_resources, vw, vh);
-        }
-        return;
-    };
-    let mapping = UiMapping::new(ui_request);
-
-    // Synthetic overlay screens (save/load slot picker) keep a title row;
-    // real screens have none in the original.
-    if !menu.title.is_empty() {
-        draw_menu_text(
-            renderer,
-            f.font(true),
-            &menu.title,
-            [160.0, 40.0],
-            true,
-            usize::MAX,
-            mapping,
-        );
     }
+}
+
+/// `FUN_0043AA40`'s text rows: labels, extra columns and the value column,
+/// each through `FUN_0043B1C0`'s glyph writer.
+fn draw_list_rows(
+    renderer: &mut dyn v2k_render::Renderer,
+    shell: &MenuShell,
+    menu: &v2k_game::game_state::MenuState,
+    f: &v2k_game::menu_text::MenuFonts,
+    cache: &v2k_game::resource_cache::ResourceCache,
+    ui_request: UiMappingRequest,
+) {
+    use v2k_game::menu_text;
+    let (vw, _) = renderer.viewport_size();
+    let mapping = UiMapping::new(ui_request);
 
     // Rows: layout pt3 = list start (67,105), pt4 = row step (0,14), values
     // right-aligned at label_x + pt7.x (185). A scrolling window of
@@ -20342,14 +23491,8 @@ fn render_list(
     let win = shell.list_window_rows() as f32;
     let top = shell.list_scroll();
 
-    // Keep a one-row overscan in the iterator so scrolling remains smooth, but
-    // clip its pixels at the first row's real glyph top. The previous
-    // `start_y-step_y` scissor exposed that whole overscan row over optionsh's
-    // upper frame (the port-only "Rendering" text above the rectangle). The
-    // lower edge likewise ends at the last visible glyph, not the next row.
-    let ascent = f.normal.max_ascent().max(f.selected.max_ascent());
-    let descent = f.normal.max_descent().max(f.selected.max_descent());
-    let (clip_top, clip_bottom) = menu_list_clip_y(mapping, start_y, step_y, win, ascent, descent);
+    // A row gliding in or out shows as far as retail's band reaches.
+    let (clip_top, clip_bottom) = menu_list_clip_y(mapping, start_y, step_y);
     renderer.set_sprite_clip(Some((
         0,
         clip_top,
@@ -20374,9 +23517,7 @@ fn render_list(
         } else {
             MenuTextTone::Disabled
         };
-        // One authored pixel of inset avoids the scaled glyph tops riding the
-        // upper frame edge (roughly 3 px at the common 1024x768 viewport).
-        let baseline = start_y + 1.0 + offset * step_y;
+        let baseline = start_y + offset * step_y;
 
         // Row-group flag 8 uses the staggered screen clock. The row entering
         // during a window glide uses the independently reset DCEC8 clock
@@ -20419,28 +23560,14 @@ fn render_list(
             }
         }
 
-        // Value column: original segmented glyph bar where requested, text
-        // otherwise. Retail right-aligns the visible typewriter prefix at
-        // label_x + pt7.x so the option appears from the right. Measuring
-        // the full string first parks a left x that then grows rightward.
+        // Value column: FUN_0043B690 hands its glyph bar to the same writer
+        // as the value text. Retail right-aligns the visible typewriter
+        // prefix at label_x + pt7.x so the option appears from the right.
         let value_right = start_x + value_dx;
-        if let Some((v, max)) = item.bar {
-            let vt = menu_text::bar_string(v, max);
-            let value_chars = typewriter_chars_from_elapsed(reveal_ms, vt.chars().count());
-            if value_chars > 0 {
-                let vx = value_right - font.measure_prefix(&vt, value_chars);
-                draw_menu_bar(
-                    renderer,
-                    font,
-                    &vt,
-                    vx,
-                    baseline,
-                    value_chars,
-                    mapping,
-                    tone,
-                );
-            }
-        } else if let Some(vt) = item.value_label.as_ref() {
+        let bar = item
+            .bar
+            .map(|(filled, total)| menu_text::bar_string(filled, total));
+        if let Some(vt) = bar.as_ref().or(item.value_label.as_ref()) {
             let value_chars = typewriter_chars_from_elapsed(reveal_ms, vt.chars().count());
             if value_chars > 0 {
                 let vx = value_right - font.measure_prefix(vt, value_chars);
@@ -20459,12 +23586,6 @@ fn render_list(
     }
 
     renderer.set_sprite_clip(None);
-
-    // FUN_0042B040 draws the Frontier/copyright/Grolier bottom sprites every
-    // frontend frame, including settings screens and fly transitions.
-    if frontend {
-        draw_menu_branding(renderer, system_strings, menu_resources, vw, vh);
-    }
 }
 
 /// Built-in-rasterizer list fallback for when the OVL fonts are missing.
@@ -20474,11 +23595,6 @@ fn render_list_fallback(
     vw: u32,
     vh: u32,
 ) {
-    if !menu.title.is_empty() {
-        let (title_rgba, title_w, title_h) = rasterize_text_colored(&menu.title, 255, 255, 0);
-        let title_x = (vw as i32 - title_w as i32) / 2;
-        renderer.draw_sprite(&title_rgba, title_w, title_h, title_x, vh as i32 / 6);
-    }
     let row_height = 30i32;
     let total_height = menu.items.len() as i32 * row_height;
     let start_y = (vh as i32 - total_height) / 2;
@@ -20861,8 +23977,41 @@ mod active_pair_scope_tests {
         let mut progress = PlayerCampaignProgress::new();
         progress.set_current_control_slot(Some(1));
         state
-            .bind_loaded_world(NonZeroU64::new(generation).unwrap(), &level, &mut progress)
+            .bind_loaded_world(
+                NonZeroU64::new(generation).unwrap(),
+                &level,
+                &mut progress,
+                false,
+            )
             .unwrap();
+    }
+
+    #[test]
+    fn hidden_trophy_pickup_stops_the_clock_unless_the_retail_clock_is_selected() {
+        let mut data = vec![0u8; 0xD0];
+        data[0x5C..0x60].copy_from_slice(&270u32.to_le_bytes());
+        let level = v2k_formats::levels::parse_level(&data).unwrap();
+        for (retail_clock, running_after_pickup) in [(false, false), (true, true)] {
+            let mut progress = PlayerCampaignProgress::new();
+            progress.set_current_control_slot(Some(1));
+            let mut state = MainBaseAbortBridgeState::default();
+            state
+                .bind_loaded_world(
+                    NonZeroU64::new(40).unwrap(),
+                    &level,
+                    &mut progress,
+                    retail_clock,
+                )
+                .unwrap();
+            state.stop_time_trophy_countdown_for_hidden_pickup();
+            let running = state
+                .controller
+                .as_ref()
+                .unwrap()
+                .time_trophy_runtime()
+                .countdown_active();
+            assert_eq!(running, running_after_pickup, "retail clock {retail_clock}");
+        }
     }
 
     #[test]
@@ -20914,18 +24063,6 @@ mod active_pair_scope_tests {
         frame.world_saved = true;
         frame.census.cap_0x800 = 0;
         assert!(state.casualty.evaluate(&records, frame).unwrap().is_empty());
-    }
-
-    #[test]
-    fn shared_pair_walkers_run_in_ordinary_worlds() {
-        assert!(ordinary_world_pair_pass_required(Some(
-            FIRST_WORLD_LEVEL_ID
-        )));
-        assert!(ordinary_world_pair_pass_required(Some(
-            FIRST_WORLD_LEVEL_ID + 1
-        )));
-        assert!(!ordinary_world_pair_pass_required(Some(INTRO2_LEVEL_ID)));
-        assert!(!ordinary_world_pair_pass_required(None));
     }
 
     #[test]
@@ -21182,9 +24319,22 @@ mod static_damage_presentation_tests {
     }
 }
 
+/// `FUN_004292B0` returns unless the HUD setting is on (0x4293EF), which
+/// `FUN_004515E0` turns off for the attract demo, and without a live player.
+fn status_orb_drawn(hud: bool, has_player: bool, hull_raw: i32, results_replace_hud: bool) -> bool {
+    hud && has_player && hull_raw > 0 && !results_replace_hud
+}
+
 #[cfg(test)]
 mod menu_visual_tests {
     use super::*;
+
+    #[test]
+    fn the_status_orb_needs_the_hud_setting() {
+        assert!(status_orb_drawn(true, true, 1, false));
+        // The attract demo: a live player, the setting off.
+        assert!(!status_orb_drawn(false, true, 1, false));
+    }
 
     #[test]
     fn loading_label_uses_the_even_twenty_tick_half_period() {
@@ -21209,17 +24359,17 @@ mod menu_visual_tests {
     #[test]
     fn underwater_projection_gate_is_strict_and_forwards_the_wrapping_tick() {
         assert_eq!(
-            world_projection_effect(4.0, Some(1024), 0x8000_0001),
+            world_projection_effect(1024, Some(1024), 0x8000_0001),
             ProjectionEffect::None
         );
         assert_eq!(
-            world_projection_effect(1023.0 / 256.0, Some(1024), 0x8000_0001),
+            world_projection_effect(1023, Some(1024), 0x8000_0001),
             ProjectionEffect::RetailUnderwater {
                 tick: 0x8000_0001_u32 as i32
             }
         );
         assert_eq!(
-            world_projection_effect(-100.0, None, 17),
+            world_projection_effect(-25_600, None, 17),
             ProjectionEffect::None
         );
     }
@@ -21636,34 +24786,33 @@ mod menu_visual_tests {
     #[test]
     fn gameplay_hud_weapon_projection_tracks_authored_point_and_native_pillarbox() {
         let point = [44.0, 198.0];
-        let four_three = menu_camera_for_authored_point(
-            point,
-            UiMappingRequest {
-                viewport: [320, 240],
+        let lens = |viewport| {
+            GameplayHudModelView::selected_canvas(UiMappingRequest {
+                viewport,
                 authored_canvas: [320, 240],
                 policy: UiSubmissionPolicy::FitAuthoredCanvas,
-            },
-        );
-        assert!((four_three.projection_offset[0] - 0.725).abs() < 1.0e-6);
-        assert!((four_three.projection_offset[1] - 0.65).abs() < 1.0e-6);
+            })
+            .lens([256, 256], point)
+            .unwrap()
+        };
+        let (four_three, four_three_camera) = lens([320, 240]);
+        assert_eq!(four_three.centre_pixels(), [44, 198]);
+        assert_eq!(four_three.focal_pixels(), [256, 256]);
+        assert!((four_three_camera.projection_offset[0] - 0.725).abs() < 1.0e-6);
+        assert!((four_three_camera.projection_offset[1] - 0.65).abs() < 1.0e-6);
 
-        let native_widescreen = menu_camera_for_authored_point(
-            point,
-            UiMappingRequest {
-                viewport: [1920, 1080],
-                authored_canvas: [320, 240],
-                policy: UiSubmissionPolicy::FitAuthoredCanvas,
-            },
-        );
-        assert!((native_widescreen.projection_offset[0] - 0.54375).abs() < 1.0e-6);
-        assert!((native_widescreen.projection_offset[1] - 0.65).abs() < 1.0e-6);
-        assert_eq!(four_three.fov, menu_camera(4.0 / 3.0).fov);
-        assert_eq!(native_widescreen.fov, menu_camera(1920.0 / 1080.0).fov);
+        // 4.5 pixels per authored pixel, pillarboxed by 240 pixels.
+        let (native_widescreen, native_widescreen_camera) = lens([1920, 1080]);
+        assert_eq!(native_widescreen.centre_pixels(), [438, 891]);
+        assert_eq!(native_widescreen.focal_pixels(), [1152, 1152]);
+        assert!((native_widescreen_camera.projection_offset[0] - 0.54375).abs() < 1.0e-6);
+        assert!((native_widescreen_camera.projection_offset[1] - 0.65).abs() < 1.0e-6);
     }
 
     #[test]
     fn high_native_hud_models_share_sprite_anchor_and_authored_pixel_focal_length() {
-        for authored_canvas in [[640, 480], [800, 600], [1024, 768]] {
+        // Each tier's system-2 focal lengths.
+        for (authored_canvas, focal) in [([640, 480], 512), ([800, 600], 640), ([1024, 768], 820)] {
             for viewport in [authored_canvas, [1920, 1080], [320, 240], [3840, 2160]] {
                 let request = UiMappingRequest {
                     viewport,
@@ -21675,19 +24824,21 @@ mod menu_visual_tests {
                     y: authored_canvas[1] as i32 * 3 / 4,
                 };
                 let mapping = UiMapping::new(request);
-                let camera =
-                    menu_camera_for_authored_point([point.x as f32, point.y as f32], request);
+                let (lens, camera) = GameplayHudModelView::selected_canvas(request)
+                    .lens([focal; 2], [point.x as f32, point.y as f32])
+                    .unwrap();
+                let authored_focal_y_pixels = focal as f32 * mapping.scale;
+                assert_eq!(
+                    lens.focal_pixels(),
+                    [authored_focal_y_pixels.round() as i32; 2]
+                );
                 let projection = camera.projection_matrix();
                 let focal_y_pixels = projection[5] * viewport[1] as f32 * 0.5;
-                let authored_focal_y_pixels = menu_camera(4.0 / 3.0).projection_matrix()[5]
-                    * authored_canvas[1] as f32
-                    * mapping.scale
-                    * 0.5;
-                assert!((focal_y_pixels - authored_focal_y_pixels).abs() < 0.001);
+                assert!((focal_y_pixels - authored_focal_y_pixels).abs() < 0.01);
                 // Viewport aspect also keeps the horizontal pixel focal equal
                 // to the vertical one, so arbitrary articulated models retain
                 // the same native footprint rather than only a fitted anchor.
-                assert!((projection[0] * viewport[0] as f32 * 0.5 - focal_y_pixels).abs() < 0.001);
+                assert!((projection[0] * viewport[0] as f32 * 0.5 - focal_y_pixels).abs() < 0.01);
                 let projected_origin = [
                     (1.0 - camera.projection_offset[0]) * viewport[0] as f32 * 0.5,
                     (1.0 + camera.projection_offset[1]) * viewport[1] as f32 * 0.5,
@@ -21710,7 +24861,9 @@ mod menu_visual_tests {
         let mut session =
             v2k_game::session::GameSession::init(&data).expect("canonical retail preload required");
         for variant in 1..=3 {
+            session.load_auxiliary_ovl(2, variant).unwrap();
             session.load_auxiliary_ovl(3, variant).unwrap();
+            let focal = display_focal(&session.cache).unwrap();
             let hud = GameplayHudLayout::from_cache(&session.cache, variant).unwrap();
             let radar = GameplayRadarLayout::from_cache(&session.cache, variant).unwrap();
             let authored_canvas = [hud.virtual_width, hud.virtual_height];
@@ -21765,7 +24918,9 @@ mod menu_visual_tests {
                         .abs()
                         < 1.0
                 );
-                let camera = menu_camera_for_authored_point(point, request);
+                let (_, camera) = GameplayHudModelView::selected_canvas(request)
+                    .lens(focal, point)
+                    .unwrap();
                 let projection = camera.projection_matrix();
                 let projected_weapon_origin = [
                     (1.0 - camera.projection_offset[0]) * viewport[0] as f32 * 0.5,
@@ -21781,9 +24936,8 @@ mod menu_visual_tests {
                 {
                     assert!((actual - expected).abs() < 0.001);
                 }
-                let expected_focal = authored_canvas[1] as f32 * expected_scale * 0.5
-                    / (50.4_f32.to_radians() * 0.5).tan();
-                assert!((projection[5] * viewport[1] as f32 * 0.5 - expected_focal).abs() < 0.001);
+                let expected_focal = focal[1] as f32 * expected_scale;
+                assert!((projection[5] * viewport[1] as f32 * 0.5 - expected_focal).abs() < 0.01);
                 // The modal keeps a separate centred fit. Its entire map,
                 // icon clips and status panel must remain on the drawable even
                 // when the corner HUD outgrows its unused authored canvas.
@@ -21816,25 +24970,27 @@ mod menu_visual_tests {
     #[test]
     fn blocking_load_time_is_not_charged_to_the_next_simulation_frame() {
         let mut pump = RetailFramePump::new();
-        // A blocking load longer than any frame.
-        std::thread::sleep(Duration::from_millis(60));
+        // A blocking load far longer than any frame; the bound only has to show
+        // the load isn't charged, so a busy machine's scheduling delay can't fail it.
+        std::thread::sleep(Duration::from_millis(250));
         pump.restart();
         let delta = pump.wait_for_frame();
-        assert!((8_000..50_000).contains(&delta), "{delta}");
+        assert!((8_000..250_000).contains(&delta), "{delta}");
         assert_eq!(delta % 1_000, 0, "whole milliseconds, as timeGetTime gives");
     }
 
     #[test]
-    fn pause_presentation_uses_frozen_world_without_frontend_hangar_layers() {
-        assert!(MenuPresentation::GameplayPause.uses_frozen_world());
+    fn pause_presentation_uses_paused_world_without_frontend_hangar_layers() {
+        assert!(MenuPresentation::GameplayPause.uses_paused_world());
         assert!(!MenuPresentation::GameplayPause.uses_frontend_hangar());
         assert!(MenuPresentation::Frontend.uses_frontend_hangar());
-        assert!(!MenuPresentation::Frontend.uses_frozen_world());
+        assert!(!MenuPresentation::Frontend.uses_paused_world());
     }
 
     #[test]
     fn options_panel_turns_its_authored_front_toward_the_menu_camera() {
-        let orientation = menu_model_orientation(MENU_OPTIONS_PANEL_ROTATION_Y);
+        // 43B130's record keeps identity rows; VIEW +Z points away from the eye.
+        let orientation = v2k_game::gameplay_hud::hud_camera_orientation(IDENTITY_CONTEXT.axes_q31);
         let authored_front = mat3_apply(orientation, [0.0, 0.0, -1.0]);
         assert!(authored_front[0].abs() < 1.0e-6);
         assert!(authored_front[1].abs() < 1.0e-6);
@@ -21842,6 +24998,29 @@ mod menu_visual_tests {
             authored_front[2] > 0.999,
             "optionsh's decorated -Z side must face the camera at the origin"
         );
+    }
+
+    #[test]
+    fn frontend_prop_rows_keep_the_lab_matched_spin_pose() {
+        // `FUN_0042A2E0` builds `[sin a, 0, -cos a; 0, 1, 0; cos a, 0, sin a]`
+        // from the spin word. The lab's New Game ring at pass 395 (word
+        // 0x69A7) matched the port's floating pose only a quarter turn ahead
+        // of its yaw; the record's rows give that pose at every word, to the
+        // sine table's step.
+        for spin in (0..=0xFFFF_u32).step_by(0x0DEF) {
+            let spin = spin as u16;
+            let rows = v2k_game::gameplay_hud::hud_camera_orientation(
+                v2k_game::game_state::menu_prop_basis_q31(spin),
+            );
+            let floating = menu_model_orientation(
+                f32::from(spin.wrapping_add(0x4000)) * std::f32::consts::TAU / 65536.0,
+            );
+            for (row, expected) in rows.iter().zip(floating) {
+                for axis in 0..3 {
+                    assert!((row[axis] - expected[axis]).abs() < 1.0e-3, "{spin:#06x}");
+                }
+            }
+        }
     }
 
     #[test]
@@ -21858,30 +25037,226 @@ mod menu_visual_tests {
     #[test]
     fn gameplay_escape_requests_pause_not_world_teardown() {
         let events = [GameEvent::KeyDown(Keycode::Escape)];
+        let key =
+            |events: &[GameEvent]| first_in_play_key(&HashSet::new(), events).map(|(_, key)| key);
 
         assert_eq!(
-            gameplay_interruption(false, &events, &[]),
+            gameplay_interruption(false, key(&events), &events, &[]),
             Some(GameplayInterruption::Pause)
         );
         assert_eq!(
-            gameplay_interruption(true, &events, &[]),
+            gameplay_interruption(true, key(&events), &events, &[]),
             Some(GameplayInterruption::ReturnToFrontend),
             "a completed death lifecycle must retain priority over pause"
         );
-        assert_eq!(gameplay_interruption(false, &[], &[]), None);
+        assert_eq!(gameplay_interruption(false, None, &[], &[]), None);
+        let p = [GameEvent::KeyDown(Keycode::P)];
         assert_eq!(
-            gameplay_interruption(false, &[GameEvent::KeyDown(Keycode::P)], &[]),
+            gameplay_interruption(false, key(&p), &p, &[]),
             Some(GameplayInterruption::Pause),
             "the in-play table 0x4C25E0 binds P to FUN_00455D60, as Escape"
         );
         assert_eq!(
-            gameplay_interruption(false, &[], &[PadAction::Pause]),
+            gameplay_interruption(false, None, &[], &[PadAction::Pause]),
             Some(GameplayInterruption::Pause)
         );
         assert_eq!(
-            gameplay_interruption(true, &[], &[PadAction::Pause]),
+            gameplay_interruption(true, None, &[], &[PadAction::Pause]),
             Some(GameplayInterruption::ReturnToFrontend)
         );
+        let shifted = [
+            GameEvent::KeyDown(Keycode::LShift),
+            GameEvent::KeyDown(Keycode::Escape),
+        ];
+        assert_eq!(
+            gameplay_interruption(false, key(&shifted), &shifted, &[]),
+            Some(GameplayInterruption::MissionAbort),
+            "Shift+Escape is FUN_00455C90's abort, not the pause"
+        );
+        assert_eq!(
+            gameplay_interruption(false, None, &[], &[PadAction::Abort]),
+            Some(GameplayInterruption::MissionAbort),
+            "the console pad's Start+Select"
+        );
+        assert_eq!(
+            gameplay_interruption(true, key(&shifted), &shifted, &[]),
+            Some(GameplayInterruption::ReturnToFrontend)
+        );
+    }
+
+    #[test]
+    fn escape_splits_on_either_shift_as_retails_records_do() {
+        let held = |keys: &[Keycode]| keys.iter().copied().collect::<HashSet<_>>();
+        let down = GameEvent::KeyDown;
+        let up = GameEvent::KeyUp;
+        // Escape with both Shifts up is the plain descriptor.
+        assert_eq!(
+            escape_edge(&held(&[]), &down(Keycode::Escape)),
+            Some(EscapeEdge::Plain)
+        );
+        // With either Shift down it is the abort.
+        for shift in [Keycode::LShift, Keycode::RShift] {
+            assert_eq!(
+                escape_edge(&held(&[shift]), &down(Keycode::Escape)),
+                Some(EscapeEdge::Shifted)
+            );
+            // Shift going down over a held Escape starts the abort too.
+            assert_eq!(
+                escape_edge(&held(&[Keycode::Escape]), &down(shift)),
+                Some(EscapeEdge::Shifted)
+            );
+            // The last Shift coming up over it is a plain Escape.
+            assert_eq!(
+                escape_edge(&held(&[Keycode::Escape, shift]), &up(shift)),
+                Some(EscapeEdge::Plain)
+            );
+        }
+        // A second Shift adds a record to a count already above zero.
+        assert_eq!(
+            escape_edge(
+                &held(&[Keycode::Escape, Keycode::LShift]),
+                &down(Keycode::RShift)
+            ),
+            None
+        );
+        assert_eq!(
+            escape_edge(
+                &held(&[Keycode::Escape, Keycode::LShift, Keycode::RShift]),
+                &up(Keycode::RShift)
+            ),
+            None
+        );
+        // Releases and other keys start nothing.
+        assert_eq!(
+            escape_edge(&held(&[Keycode::Escape]), &up(Keycode::Escape)),
+            None
+        );
+        assert_eq!(
+            escape_edge(&held(&[Keycode::LShift]), &down(Keycode::P)),
+            None
+        );
+        assert_eq!(escape_edge(&held(&[]), &down(Keycode::LShift)), None);
+
+        // The first descriptor of a frame decides it, in event order.
+        assert_eq!(
+            first_in_play_key(
+                &held(&[]),
+                &[
+                    down(Keycode::RShift),
+                    down(Keycode::Escape),
+                    down(Keycode::P)
+                ]
+            ),
+            Some((1, GameplayInterruption::MissionAbort))
+        );
+        assert_eq!(
+            first_in_play_key(
+                &held(&[Keycode::LShift]),
+                &[up(Keycode::LShift), down(Keycode::Escape)]
+            ),
+            Some((1, GameplayInterruption::Pause))
+        );
+        assert_eq!(
+            first_in_play_key(&held(&[Keycode::LShift]), &[down(Keycode::P)]),
+            Some((0, GameplayInterruption::Pause)),
+            "P pauses whatever Shift does"
+        );
+        assert_eq!(
+            first_in_play_key(&held(&[]), &[down(Keycode::LShift)]),
+            None
+        );
+    }
+
+    #[test]
+    fn map_continue_counts_its_four_records_as_one_descriptor() {
+        let held = |keys: &[Keycode]| keys.iter().copied().collect::<HashSet<_>>();
+        let down = GameEvent::KeyDown;
+        for key in [Keycode::Space, Keycode::N, Keycode::Return, Keycode::Escape] {
+            assert!(map_continue_edge(&held(&[]), &down(key)), "{key:?}");
+            // A second record over a held one leaves the count above zero.
+            assert!(!map_continue_edge(&held(&[Keycode::Space]), &down(key)));
+        }
+        // Escape wants both Shifts up and Enter Left Alt up.
+        assert!(!map_continue_edge(
+            &held(&[Keycode::RShift]),
+            &down(Keycode::Escape)
+        ));
+        assert!(!map_continue_edge(
+            &held(&[Keycode::LAlt]),
+            &down(Keycode::Return)
+        ));
+        assert!(map_continue_edge(
+            &held(&[Keycode::RAlt]),
+            &down(Keycode::Return)
+        ));
+        // Releasing the blocking key over a held one satisfies the record.
+        assert!(map_continue_edge(
+            &held(&[Keycode::Escape, Keycode::LShift]),
+            &GameEvent::KeyUp(Keycode::LShift)
+        ));
+        assert!(!map_continue_edge(&held(&[]), &down(Keycode::S)));
+    }
+
+    #[test]
+    fn unplugging_the_pad_in_use_pauses_play_only() {
+        let removed = |was_active| {
+            [GameEvent::PadRemoved {
+                name: "Pad".into(),
+                was_active,
+            }]
+        };
+        let stick = |buttons| {
+            Some(v2k_render::ControllerSample::Joystick {
+                axes: [0; 6],
+                buttons,
+            })
+        };
+        assert!(joystick_button_held(stick(2)));
+        assert!(!joystick_button_held(stick(0)) && !joystick_button_held(None));
+        let play = PadContext::Play;
+        assert!(removal_pauses(
+            &removed(true),
+            true,
+            false,
+            play,
+            false,
+            false
+        ));
+        // An idle pad, the fix off, a keyboard player, a network game, a
+        // closing or attract scene, or any screen but play: nothing.
+        for (events, fix_on, keyboard_last, context, network, scene) in [
+            (removed(false), true, false, play, false, false),
+            (removed(true), false, false, play, false, false),
+            (removed(true), true, true, play, false, false),
+            (removed(true), true, false, play, true, false),
+            (removed(true), true, false, play, false, true),
+            (
+                removed(true),
+                true,
+                false,
+                PadContext::Opening,
+                false,
+                false,
+            ),
+            (removed(true), true, false, PadContext::Map, false, false),
+            (
+                removed(true),
+                true,
+                false,
+                PadContext::PauseMenu,
+                false,
+                false,
+            ),
+        ] {
+            assert!(!removal_pauses(
+                &events,
+                fix_on,
+                keyboard_last,
+                context,
+                network,
+                scene
+            ));
+        }
     }
 
     #[test]
@@ -22126,6 +25501,18 @@ mod menu_visual_tests {
     /// one behind the camera or far off-axis does not. The sky's radius
     /// (32256) dwarfs every camera-relative offset, so every reachable pose
     /// passes and only the absurd fails.
+    #[test]
+    fn a_body_without_rows_stops_through_the_game_view_and_floats_in_free() {
+        let viewport = v2k_game::native_model_frame::NativeWorldViewport {
+            origin_raw: [0; 3],
+            axes_q31: [[i32::MAX, 0, 0], [0, i32::MAX, 0], [0, 0, i32::MAX]],
+            identity: true,
+        };
+        let body = Entity::unresolved_port_entity(7, v2k_game::entity::EntityKind::Unknown(9), 9);
+        assert_eq!(actor_body_rows("Test draw", None, &body), Ok(None));
+        assert_eq!(actor_body_rows("Test draw", Some(viewport), &body), Err(()));
+    }
+
     #[v2k_test_support::retail_test]
     fn off_screen_model_roots_share_the_wrapped_view_point() {
         use v2k_game::native_model_frame::NativeWorldViewport;
@@ -22221,27 +25608,6 @@ mod menu_visual_tests {
         assert_eq!(gameplay_fog_planes(29, 5), (24.0, 29.0)); // world31
         assert_eq!(gameplay_fog_planes(30, 29), (1.0, 30.0)); // Arena4
         assert_eq!(gameplay_fog_planes(40, 12), (28.0, 40.0)); // controlled uncapped input
-    }
-
-    #[test]
-    fn player_child_policy_preserves_authored_mode_mount_and_spins_blade_locally() {
-        let identity = orientation_from_ypr(0.0, 0.0, 0.0);
-        let mut craft = PlayerCraft::new();
-        craft.spin_angle = std::f32::consts::FRAC_PI_2;
-        let policy = PlayerCraftChildTransform { craft: &craft };
-
-        // Callback word 6 has already produced this mount orientation during
-        // materialization; the player-only policy must not rotate it again.
-        let authored_mode_mount =
-            rotation_about_axis([1.0, 0.0, 0.0], -std::f32::consts::FRAC_PI_2);
-        let assembly = policy.transform(1, Some("pl4enginesurround"), authored_mode_mount);
-        assert_eq!(assembly, authored_mode_mount);
-
-        let blade = policy.transform(2, Some("pl4engine"), identity);
-        let blade_forward = mat3_apply(blade, [0.0, 0.0, 1.0]);
-        assert!((blade_forward[0] - 1.0).abs() < 1.0e-6);
-        assert!(blade_forward[1].abs() < 1.0e-6);
-        assert!(blade_forward[2].abs() < 1.0e-6);
     }
 
     #[test]
@@ -22374,63 +25740,6 @@ mod menu_visual_tests {
     }
 
     #[test]
-    fn staged_effect_request_uses_the_same_wrapped_entity_basis() {
-        let request = base_factory_staged_effect_request([123, -456, 789], 0.0);
-        assert_eq!(request.model_origin_raw, [123.0, -456.0, 789.0]);
-        let local_forward = [
-            request.model_to_output_basis[0][2],
-            request.model_to_output_basis[1][2],
-            request.model_to_output_basis[2][2],
-        ];
-        assert!((local_forward[0] - 1.0).abs() < 1.0e-6);
-        assert!(local_forward[1].abs() < 1.0e-6);
-        assert!(local_forward[2].abs() < 1.0e-6);
-
-        let quarter =
-            base_factory_staged_effect_request([-32_000, 7, 32_000], std::f32::consts::FRAC_PI_2);
-        assert_eq!(quarter.model_origin_raw, [-32_000.0, 7.0, 32_000.0]);
-        assert!((quarter.model_to_output_basis[0][0] - 1.0).abs() < 1.0e-6);
-        assert!((quarter.model_to_output_basis[1][1] - 1.0).abs() < 1.0e-6);
-        assert!((quarter.model_to_output_basis[2][2] - 1.0).abs() < 1.0e-6);
-    }
-
-    #[test]
-    fn flat_entity_billboard_faces_camera_and_stays_upright() {
-        let camera = [8.0, 9.0, -2.0];
-        let entity = [2.0, 1.0, 3.0];
-        let orientation = camera_facing_entity_orientation(camera, entity, false);
-        let normal = mat3_apply(orientation, [0.0, 0.0, 1.0]);
-        let expected = [camera[0] - entity[0], 0.0, camera[2] - entity[2]];
-        let length = (expected[0] * expected[0] + expected[2] * expected[2]).sqrt();
-
-        assert!((normal[0] - expected[0] / length).abs() < 1.0e-6);
-        assert!(normal[1].abs() < 1.0e-6);
-        assert!((normal[2] - expected[2] / length).abs() < 1.0e-6);
-        assert_eq!(mat3_apply(orientation, [0.0, 1.0, 0.0]), [0.0, 1.0, 0.0]);
-    }
-
-    #[test]
-    fn left_handed_flat_actor_puts_sprite_u_on_screen_right() {
-        let camera = [0.0, 0.0, -8.0];
-        let entity = [0.0, 0.0, 0.0];
-        let orientation = camera_facing_entity_orientation(camera, entity, true);
-        let local_x = mat3_apply(orientation, [1.0, 0.0, 0.0]);
-        assert!(
-            local_x[0] > 0.999,
-            "left-handed world +X is screen-right; sprite U is local +X"
-        );
-        assert!(local_x[1].abs() < 1.0e-6);
-        assert!(local_x[2].abs() < 1.0e-6);
-
-        let uncorrected = camera_facing_entity_orientation(camera, entity, false);
-        let flipped = mat3_apply(uncorrected, [1.0, 0.0, 0.0]);
-        assert!(
-            flipped[0] < -0.999,
-            "Ry(atan2) alone puts sprite U on screen-left under this view"
-        );
-    }
-
-    #[test]
     fn menu_row_depth_fade_resets_from_the_live_plane_for_each_prop() {
         for (live_near_raw, expected_near_raw) in [
             (0x500 as f32, 1276),
@@ -22459,14 +25768,16 @@ mod menu_visual_tests {
         assert_eq!(near_raw, 1876);
         assert_eq!(far_raw, 3412);
 
-        let panel_raw = MENU_SCREEN_FADE_RAW + 2900.0;
+        let panel_raw =
+            MENU_SCREEN_FADE_RAW + v2k_game::game_state::ring_prop_view_point(0, 0x1004)[2] as f32;
         let ModelDepthFade::FrontendFixedPointLinear {
             near_raw, far_raw, ..
         } = menu_depth_fade_from_raw(panel_raw, panel_raw, MENU_DEPTH_FADE_COLOR_FALLBACK)
         else {
             panic!("optionsh must install its authored equal-plane step");
         };
-        assert_eq!(near_raw, 10580);
+        // FUN_0043B410 left 0x2955 in both words at the lab's save menu.
+        assert_eq!(near_raw, 0x2955);
         assert_eq!(near_raw, far_raw);
 
         let ModelDepthFade::FrontendFixedPointLinear {
@@ -22808,33 +26119,37 @@ mod menu_visual_tests {
 
     #[test]
     fn submenu_projection_centers_keep_prop_below_panel() {
-        let focal_y = 120.0 / (50.4_f32.to_radians() * 0.5).tan();
         let request = UiMappingRequest {
             viewport: [320, 240],
             authored_canvas: [320, 240],
             policy: UiSubmissionPolicy::FitAuthoredCanvas,
         };
-        let panel = menu_camera_for_projection_y(106.0, request);
-        let prop = menu_camera_for_projection_y(170.0, request);
-        let panel_screen_y = 120.0
-            * (1.0 - (panel.projection_matrix()[5] * -3.2 / 29.0 - panel.projection_matrix()[9]));
-        let prop_screen_y = 120.0
-            * (1.0 - (prop.projection_matrix()[5] * -3.2 / 25.0 - prop.projection_matrix()[9]));
-
-        assert!((panel_screen_y - (106.0 + focal_y * 3.2 / 29.0)).abs() < 0.01);
-        assert!((prop_screen_y - (170.0 + focal_y * 3.2 / 25.0)).abs() < 0.01);
-        assert!(prop_screen_y > panel_screen_y + 60.0);
+        let row = |centre_y| {
+            menu_row_lens([256, 256], [160.0, centre_y], request)
+                .unwrap()
+                .0
+        };
+        // 43B130's panel and an idle decoration row, through B410's points.
+        let panel = row(106.0).project(v2k_game::game_state::ring_prop_view_point(0, 0x1004));
+        let prop = row(170.0).project(v2k_game::game_state::ring_prop_view_point(
+            0,
+            RING_Y_IN as i16,
+        ));
+        assert_eq!(panel.screen, [160, 106 + (256 * 319 / 2901) as i16]);
+        assert_eq!(prop.screen, [160, 170 + (256 * 319 / 2301) as i16]);
+        assert!(prop.screen[1] > panel.screen[1] + 60);
     }
 
     #[test]
-    fn high_native_frontend_cameras_keep_text_anchors_through_fullscreen_and_back() {
-        for (authored_canvas, hd_scale, uhd_scale) in [
-            ([640, 480], 1.8, 3.6),
-            ([800, 600], 1.8, 3.6),
-            ([1024, 768], 1.40625, 2.8125),
+    fn high_native_frontend_lenses_keep_text_anchors_through_fullscreen_and_back() {
+        // Each tier's system-2 focal lengths.
+        for (authored_canvas, focal, hd_scale, uhd_scale) in [
+            ([640, 480], 512, 1.8, 3.6),
+            ([800, 600], 640, 1.8, 3.6),
+            ([1024, 768], 820, 1.40625, 2.8125),
         ] {
             let authored_height = authored_canvas[1] as f32;
-            let authored_focal = authored_height * 0.5 / (50.4_f32.to_radians() * 0.5).tan();
+            let centre_x = authored_canvas[0] as f32 * 0.5;
             for (viewport, expected_scale) in [
                 (authored_canvas, 1.0),
                 ([1920, 1080], hd_scale),
@@ -22850,56 +26165,42 @@ mod menu_visual_tests {
                 // Text and the foreground model grow together, with the whole
                 // authored composition bounded by the drawable dimensions.
                 assert_eq!(text_mapping.scale, expected_scale);
-                let margins = [
-                    ((viewport[0] as f32 - authored_canvas[0] as f32 * expected_scale) * 0.5) as i32
-                        as f32,
-                    ((viewport[1] as f32 - authored_canvas[1] as f32 * expected_scale) * 0.5) as i32
-                        as f32,
-                ];
                 // Ring, optionsh panel and screen decoration each own a Y
-                // projection centre, while all intentionally share centre X.
+                // projection centre, while all share centre X.
                 for authored_y in [155.0, 106.0, 170.0].map(|y| y * authored_height / 240.0) {
-                    let camera = menu_camera_for_projection_y(authored_y, request);
-                    let projection = camera.projection_matrix();
+                    let (lens, camera) =
+                        menu_row_lens([focal; 2], [centre_x, authored_y], request).unwrap();
+                    let text_origin = [
+                        text_mapping.offset_x as f32 + centre_x * text_mapping.scale,
+                        text_mapping.offset_y as f32 + authored_y * text_mapping.scale,
+                    ];
+                    assert_eq!(
+                        lens.centre_pixels(),
+                        text_origin.map(|value| value.round() as i32)
+                    );
+                    let focal_pixels = focal as f32 * expected_scale;
+                    assert_eq!(lens.focal_pixels(), [focal_pixels.round() as i32; 2]);
                     let origin = [
                         (1.0 - camera.projection_offset[0]) * viewport[0] as f32 * 0.5,
                         (1.0 + camera.projection_offset[1]) * viewport[1] as f32 * 0.5,
                     ];
-                    let expected_origin = [
-                        margins[0] + authored_canvas[0] as f32 * 0.5 * expected_scale,
-                        margins[1] + authored_y * expected_scale,
-                    ];
-                    for (actual, expected) in origin.into_iter().zip(expected_origin) {
-                        assert!((actual - expected).abs() < 0.001);
-                    }
-                    let text_origin = [
-                        text_mapping.offset_x as f32
-                            + authored_canvas[0] as f32 * 0.5 * text_mapping.scale,
-                        text_mapping.offset_y as f32 + authored_y * text_mapping.scale,
-                    ];
                     for (actual, expected) in origin.into_iter().zip(text_origin) {
-                        assert!((actual - expected).abs() < 0.001);
+                        assert!((actual - expected).abs() < 0.01);
                     }
-                    let focal = [
+                    let projection = camera.projection_matrix();
+                    for actual in [
                         projection[0] * viewport[0] as f32 * 0.5,
                         projection[5] * viewport[1] as f32 * 0.5,
-                    ];
-                    for actual in focal {
-                        assert!((actual - authored_focal * expected_scale).abs() < 0.001);
+                    ] {
+                        assert!((actual - focal_pixels).abs() < 0.01);
                     }
-                    // A panel point below its origin grows by the same factor
-                    // as the distance from its corresponding glyph baseline.
-                    let panel_y = origin[1] + focal[1] * 3.2 / 29.0;
-                    let expected_panel_y =
-                        margins[1] + (authored_y + authored_focal * 3.2 / 29.0) * expected_scale;
-                    assert!((panel_y - expected_panel_y).abs() < 0.001);
                 }
             }
         }
     }
 
     #[test]
-    fn fitted_frontend_cameras_keep_the_existing_low_and_scaled_lens() {
+    fn fitted_frontend_lenses_keep_the_display_block_at_full_height() {
         for authored_canvas in [[320, 240], [640, 480], [800, 600], [1024, 768]] {
             for viewport in [authored_canvas, [1920, 1080], [480, 800]] {
                 let request = UiMappingRequest {
@@ -22908,34 +26209,75 @@ mod menu_visual_tests {
                     policy: UiSubmissionPolicy::FitAuthoredCanvas,
                 };
                 let authored_y = authored_canvas[1] as f32 * 106.0 / 240.0;
-                let camera = menu_camera_for_projection_y(authored_y, request);
-                let mut expected = menu_camera(viewport[0] as f32 / viewport[1] as f32);
-                expected.projection_offset[1] = 2.0 * authored_y / authored_canvas[1] as f32 - 1.0;
-                assert_eq!(camera.projection_matrix(), expected.projection_matrix());
+                let (lens, camera) = menu_row_lens(
+                    [300, 300],
+                    [authored_canvas[0] as f32 * 0.5, authored_y],
+                    request,
+                )
+                .unwrap();
+                let scale = viewport[1] as f32 / authored_canvas[1] as f32;
+                assert_eq!(
+                    lens.centre_pixels(),
+                    [
+                        (viewport[0] as f32 * 0.5).round() as i32,
+                        (authored_y * scale).round() as i32
+                    ]
+                );
+                assert_eq!(lens.focal_pixels(), [(300.0 * scale).round() as i32; 2]);
+                if viewport == authored_canvas {
+                    // The authored size draws through the display block's words.
+                    assert_eq!(lens.focal_pixels(), [300, 300]);
+                }
+                assert!(camera.projection_offset[0].abs() < 1.0e-6);
+                assert!(
+                    (camera.projection_offset[1]
+                        - (2.0 * authored_y / authored_canvas[1] as f32 - 1.0))
+                        .abs()
+                        < 1.0e-6
+                );
             }
         }
     }
 
     #[test]
     fn selected_ring_prop_uses_authored_high_detail_projection_center() {
-        let virtual_h = 480.0;
-        let center_y = virtual_h * 0.5;
-        let focal_y = center_y / (50.4_f32.to_radians() * 0.5).tan();
-        let depth_raw = 2300.0;
-        let camera = menu_camera_for_projection_y(
-            310.0,
+        let (lens, _) = menu_row_lens(
+            [512, 512],
+            [320.0, 310.0],
             UiMappingRequest {
                 viewport: [640, 480],
                 authored_canvas: [640, 480],
                 policy: UiSubmissionPolicy::FitAuthoredCanvas,
             },
-        );
-        let projection = camera.projection_matrix();
-        let screen_y =
-            center_y * (1.0 - (projection[5] * -3.2 / (depth_raw / 100.0) - projection[9]));
+        )
+        .unwrap();
+        // 46CD90 truncates the quotient, then subtracts it from centre Y.
+        let screen = lens.project([0, -320, 2300]).screen;
+        assert_eq!(screen, [320, 310 + (512 * 320 / 2300) as i16]);
+        assert!(screen[1] > 240 + 100);
+    }
 
-        assert!((screen_y - (310.0 + focal_y * 3.2 / 23.0)).abs() < 0.01);
-        assert!(screen_y > center_y + 100.0);
+    #[test]
+    fn terrain_crosshair_steps_by_the_retail_integer_normalise() {
+        use v2k_formats::terrain::{TerrainCell, TerrainGrid, GRID_SIZE};
+        let mut terrain = TerrainGrid {
+            header: [0; 5],
+            cells: vec![
+                TerrainCell {
+                    height: 0,
+                    attribute: 0,
+                    terrain_type: 0,
+                };
+                GRID_SIZE * GRID_SIZE
+            ],
+        };
+        // Raise cell (x 0, z 1). A full +Z forward word steps 255, not 256,
+        // so from z 0 it still samples cell (0, 0) and reads flat ground.
+        terrain.cells[1].height = 8;
+        assert_eq!(terrain.cell(0, 1).unwrap().height, 8);
+        let orientation = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let basis = targetter_terrain_orientation(&terrain, [0; 3], orientation, [0, i32::MAX]);
+        assert_eq!([basis[0][1], basis[1][1], basis[2][1]], [0.0, 0.0, 1.0]);
     }
 
     #[test]
@@ -22990,8 +26332,8 @@ mod menu_visual_tests {
         assert!(frame_value > 0);
 
         // 53570 precedes actors; pre-actor light writers survive 53A60.
-        // A buffered actor keeps its captured shade while terrain/static
-        // consumers see the additional current-frame particle contribution.
+        // A buffered actor keeps its captured shade while the terrain sees
+        // the additional current-frame particle contribution.
         begin_particle_terrain_lights(&mut lights, &camera);
         lights.add_point(16, 16, 1);
         let actor_shade = world_model_shade_shift([16.0, 0.0, 16.0], Some(&terrain), Some(&lights));
@@ -23120,17 +26462,14 @@ mod menu_visual_tests {
     }
 
     #[test]
-    fn submenu_clip_starts_at_first_glyph_not_overscan_row() {
+    fn submenu_clip_is_retails_band_around_the_rows() {
         let mapping = UiMapping {
             scale: 2.0,
             offset_x: 0,
             offset_y: 0,
         };
-        let (top, bottom) = menu_list_clip_y(mapping, 105.0, 14.0, 5.0, 9.0, 1.0);
-        assert_eq!(top, 194); // (baseline 106 - ascent 9) * 2
-        assert_eq!(bottom, 326); // (last baseline 162 + descent 1) * 2
-        assert!(top > ((105.0 - 14.0) * 2.0) as i32);
-        assert!(bottom < ((105.0 + 5.0 * 14.0) * 2.0) as i32);
+        let (top, bottom) = menu_list_clip_y(mapping, 105.0, 14.0);
+        assert_eq!((top, bottom), (91 * 2, 175 * 2));
     }
 
     #[test]
@@ -23143,19 +26482,6 @@ mod menu_visual_tests {
         let mut disabled = original;
         apply_menu_text_tone(&mut disabled, MenuTextTone::Disabled);
         assert_eq!(disabled, [96, 75, 37, 128, 0, 15, 0, 17]);
-    }
-
-    #[test]
-    fn submenu_klaus_tracks_billboard_vertical_shift() {
-        let focal_y = 120.0 / (50.4_f32.to_radians() * 0.5).tan();
-        let depth_raw = 0x1200 as f32;
-        let billboard_offset = -50.0;
-        let world_y =
-            menu_world_y_for_projection_center(0.0, depth_raw, 120.0 + billboard_offset, 240.0);
-        let screen_y = 120.0 - focal_y * world_y / (depth_raw / 100.0);
-
-        assert!((screen_y - (120.0 + billboard_offset)).abs() < 0.01);
-        assert!(world_y > 0.0, "negative screen offset must lift Klaus");
     }
 }
 

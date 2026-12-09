@@ -2528,7 +2528,10 @@ mod tests {
                 } => sub_a_direction_raw = direction_multiplier,
                 CommonDyingConstructorEffect::WriteSubATargetSpeed {
                     target_speed_raw, ..
-                } => sub_a_target_speed_raw = target_speed_raw,
+                }
+                | CommonDyingConstructorEffect::WriteSubATailTargetSpeed { target_speed_raw } => {
+                    sub_a_target_speed_raw = target_speed_raw
+                }
                 CommonDyingConstructorEffect::WriteOwnerVerticalVelocity { velocity_raw } => {
                     vertical_velocity_raw = velocity_raw
                 }

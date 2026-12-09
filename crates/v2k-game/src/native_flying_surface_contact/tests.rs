@@ -1,4 +1,5 @@
 use super::*;
+use crate::native_model_frame::NativeModelFrame;
 use crate::{
     common_mover::type9_attitude::Type9BodyBasis,
     entity::{Entity, EntityManager},
@@ -92,9 +93,7 @@ impl Fixture {
             .collide_terrain_raw_oriented(
                 self.session.cache.level_terrain().unwrap(),
                 entity.position_raw(),
-                basis
-                    .orientation_world_from_model()
-                    .map(|row| row.map(f64::from)),
+                &NativeModelFrame::contact(basis),
                 &entity.presentation_anim_vars(25),
             )
             .unwrap()
@@ -575,9 +574,7 @@ fn native_flying_mover_iterations_keep_solid_separation_across_runtime_rng_offse
                         .collide_terrain_raw_oriented(
                             f.session.cache.level_terrain().unwrap(),
                             actor.position_raw(),
-                            basis
-                                .orientation_world_from_model()
-                                .map(|row| row.map(f64::from)),
+                            &NativeModelFrame::contact(basis),
                             &actor.presentation_anim_vars(tick),
                         )
                         .unwrap();

@@ -632,6 +632,10 @@ impl MainBaseAbortControllerStorage {
         self.time_trophy.advance(elapsed_micros)
     }
 
+    pub fn restore_retail_hidden_trophy_clock(&mut self) {
+        self.time_trophy.restore_retail_hidden_trophy_clock();
+    }
+
     pub fn stop_time_trophy_countdown_for_hidden_pickup(&mut self) {
         self.time_trophy.stop_countdown_for_hidden_pickup();
     }

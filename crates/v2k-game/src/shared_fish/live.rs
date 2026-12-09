@@ -781,12 +781,18 @@ fn defecate_terrain(
             Err(Block::Runtime("class4 model extent"))
         }
         DefecateVirusCallbackPlan::DetailedParticle(emission) => {
-            frame.world_fx.emit_defecate_virus_particle_raw(emission);
+            frame.world_fx.emit_defecate_virus_particle_raw(
+                emission,
+                crate::world_fx::ParticleBirthContext::current_level(
+                    &*frame.resources,
+                    frame.retail_tick,
+                ),
+            );
             Ok(())
         }
         DefecateVirusCallbackPlan::CoarseTerrainMutation(write) => frame
             .resources
-            .apply_infection_write(write, frame.world_fx)
+            .apply_infection_write(write, frame.world_fx, frame.retail_tick)
             .map_err(|_| Block::Runtime("class4 infection terrain")),
     });
     let survived = entity.actor_tasks.finish_exact_visit(visit);

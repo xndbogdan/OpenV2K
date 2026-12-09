@@ -9,6 +9,7 @@ use super::*;
 use crate::{
     entity_behavior::{
         audited_behavior_style, BehaviorChoiceListSource, BehaviorDescriptorIdentity,
+        ReleaseCallbackPolicy,
     },
     entity_relation_release::relation_release_state_word_after,
     native_actor_attachment::{NativeActorAttachOutcome, NativeActorAttachmentPlan},
@@ -180,13 +181,19 @@ pub(crate) fn prepare_release(
     let entity = manager.iter_all().find(|entity| entity.id == id).unwrap();
     let (task_id, context, kind) = Intro2Type8Owner::published_graph(entity)
         .ok_or(Intro2Type8Block::Runtime("Type8 release graph"))?;
-    if !matches!(kind, TaskKind::Carried | TaskKind::Exploding)
-        || entity.attached_to != Some(parent)
-        || entity
-            .collision
-            .state_flags_at_0x08
-            .masked(crate::entity_collision_state::REMOTE_OWNED_STATE_BIT)
-            != RetailRuntimeValue::Known(0)
+    // 16750 has no parent test, and DC50 runs the current style's +0C: CE90
+    // on a carrying style; a free or class14 style has none, so only the
+    // release writes run (a worker another captor's drop already freed).
+    let reselect = match context.active_style().release_callback_policy() {
+        ReleaseCallbackPolicy::EnablePairAndReselect if kind == TaskKind::Carried => true,
+        ReleaseCallbackPolicy::None if kind != TaskKind::Carried => false,
+        _ => return Err(Intro2Type8Block::Runtime("Type8 release hook")),
+    };
+    if entity
+        .collision
+        .state_flags_at_0x08
+        .masked(crate::entity_collision_state::REMOTE_OWNED_STATE_BIT)
+        != RetailRuntimeValue::Known(0)
         || !manager.iter_all().any(|entity| {
             entity.id == parent
                 && entity.active
@@ -215,7 +222,7 @@ pub(crate) fn prepare_release(
         Type9CargoReleasePosition::Retained => entity.position_raw(),
         Type9CargoReleasePosition::Materialiser(raw) => raw,
     };
-    let callback = if kind == TaskKind::Carried {
+    let callback = if reselect {
         Type8ReleaseCallback::CarryingReselect(birth::plan_root(
             entity,
             &metadata,

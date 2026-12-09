@@ -609,7 +609,13 @@ pub(super) fn tick_virus(
     let plan = plan_defecate_virus_callback(request, || next_random(world_fx) as u16);
     match plan {
         DefecateVirusCallbackPlan::DetailedParticle(emission) => {
-            world_fx.emit_defecate_virus_particle_raw(emission);
+            world_fx.emit_defecate_virus_particle_raw(
+                emission,
+                crate::world_fx::ParticleBirthContext::current_level(
+                    frame.resources,
+                    frame.retail_tick,
+                ),
+            );
             Ok(None)
         }
         DefecateVirusCallbackPlan::CoarseTerrainMutation(write) => Ok(Some(write)),

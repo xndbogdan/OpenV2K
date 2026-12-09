@@ -119,6 +119,7 @@ pub(crate) fn apply_scaled_checked_damage(
                 ratio_denominator,
             },
             crate::entity::PlayerCheckedDamageFrame {
+                tasks: frame.scheduler,
                 hull: player_hull,
                 resources: frame.resources,
                 world_fx: frame.world_fx,

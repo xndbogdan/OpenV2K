@@ -295,6 +295,7 @@ fn type7_native_factory_ejection_materialiser_release_and_staffing_keep_one_allo
     );
     oracle.fx.next_shared_retail_random_u16(); //AD10 successful constructor.
     oracle.fx.next_shared_retail_random_u16(); //Type93 singleton selector.
+    oracle.fx.next_shared_retail_random_u16(); // The link's ADB0 None (06070).
     assert_eq!(
         world.fx.next_shared_retail_random_u16(),
         oracle.fx.next_shared_retail_random_u16()
@@ -506,6 +507,7 @@ fn type7_dynamic_class45_keeps_full_constructor_rng_and_live_notification_before
                 words.push(oracle.next_shared_retail_random_u16());
             }
             oracle.next_shared_retail_random_u16(); //Type93 singleton selector.
+            oracle.next_shared_retail_random_u16(); // The link's ADB0 None (06070).
             selected = Some((selector, words, oracle));
             break;
         }

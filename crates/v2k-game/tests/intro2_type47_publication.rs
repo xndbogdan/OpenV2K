@@ -85,7 +85,8 @@ fn captured_intro2_guard_acquires_type9_then_visits_new_aim_same_pass() {
     )
     .expect("published Intro2 Guard owner");
     let mut world_fx = v2k_game::world_fx::WorldFx::new();
-    let mut words = [1_u32, 0].into_iter();
+    // The handoff's 02220 and 03360 each reach 06070's Sub-A draw.
+    let mut words = [1_u32, 0, 0, 0].into_iter();
     let mut draws = Vec::new();
     let tick = tick_intro2_type47_scheduler_owner(
         &mut manager,
@@ -101,12 +102,12 @@ fn captured_intro2_guard_acquires_type9_then_visits_new_aim_same_pass() {
         &mut |_| {
             let word = words
                 .next()
-                .expect("Primary retarget then Secondary acquisition consume two words");
+                .expect("Primary retarget, Secondary acquisition, then two Sub-A words");
             draws.push(word);
             word
         },
     );
-    assert_eq!(draws, [1, 0]);
+    assert_eq!(draws, [1, 0, 0, 0]);
     assert_eq!(words.next(), None);
     let (candidate_id, same_pass_aim) = match tick.outcome {
         Intro2Type47SchedulerProductionOutcome::Primary {
@@ -235,7 +236,8 @@ fn intro2_aim_rejects_a_level1_type46_target_after_handoff() {
         .unwrap();
     let owner = Intro2Type47SchedulerOwner::adopt_published(source).unwrap();
     let mut world_fx = v2k_game::world_fx::WorldFx::new();
-    let mut words = [1_u32, 0].into_iter();
+    // The handoff's 02220 and 03360 each reach 06070's Sub-A draw.
+    let mut words = [1_u32, 0, 0, 0].into_iter();
     let first = tick_intro2_type47_scheduler_owner(
         &mut manager,
         owner,
@@ -341,7 +343,8 @@ fn intro2_pursuing_fixture() -> Intro2PursuingFixture {
     let source_id = source.id;
     let owner = Intro2Type47SchedulerOwner::adopt_published(source).unwrap();
     let mut world_fx = WorldFx::new();
-    let mut words = [1_u32, 0].into_iter();
+    // The handoff's 02220 and 03360 each reach 06070's Sub-A draw.
+    let mut words = [1_u32, 0, 0, 0].into_iter();
     let first = tick_intro2_type47_scheduler_owner(
         &mut manager,
         owner,

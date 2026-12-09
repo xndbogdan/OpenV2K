@@ -86,6 +86,7 @@ fn native_type16_defecate_zero_lifetime_and_suppression_preserve_rng() {
             &mut fx,
             mode,
             30_000_000,
+            0,
         )
         .unwrap();
     }
@@ -114,6 +115,7 @@ fn native_type16_defecate_rejected_gate_needs_no_basis_but_pass_preserves_late_p
         &mut fx,
         CommonMoverDispatchMode::Normal,
         0,
+        0,
     )
     .unwrap();
     // dt/4=65536 always passes a u16 gate; the subsequent basis read blocks.
@@ -125,7 +127,8 @@ fn native_type16_defecate_rejected_gate_needs_no_basis_but_pass_preserves_late_p
             &mut session.cache,
             &mut fx,
             CommonMoverDispatchMode::Normal,
-            262_144
+            262_144,
+            0
         ),
         Err(Block::Runtime("Defecate body basis"))
     );
@@ -165,6 +168,7 @@ fn native_type16_defecate_coarse_writes_wrapped_cell_z_then_x_without_geometry()
         &mut fx,
         CommonMoverDispatchMode::Restricted,
         20_000,
+        0,
     )
     .unwrap();
     let index = usize::from(cell[0]) * v2k_formats::terrain::GRID_SIZE + usize::from(cell[1]);

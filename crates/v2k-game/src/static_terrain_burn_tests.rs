@@ -172,6 +172,7 @@ fn burn_callback_matches_second_retail_crater_and_opens_foreground_water() {
         &mut manager,
         &mut fx,
         &mut scheduler,
+        0,
     )
     .unwrap();
     assert!(result.burn_changed && result.crater_applied && result.terrain_changed);
@@ -213,6 +214,7 @@ fn burn_callback_matches_second_retail_crater_and_opens_foreground_water() {
         &mut manager,
         &mut fx,
         &mut scheduler,
+        0,
     )
     .unwrap();
     assert_eq!(repeated, StaticTerrainBurnOutcome::default());
@@ -243,6 +245,7 @@ fn burned_static_suffix_uses_authored_class93_count_and_cached_surface_origin() 
         &mut manager,
         &mut fx,
         &mut StaticDamageScheduler::new(),
+        0,
     )
     .unwrap();
     assert!(result.crater_applied && result.burst_emitted);
@@ -333,6 +336,7 @@ fn shared_radial_kind4_fuel_burn_runs_listener_once_across_authored_worlds() {
             &mut fx,
             origin,
             template,
+            0,
         )
         .unwrap();
         assert!(reports.iter().any(|report| matches!(report,
@@ -362,7 +366,7 @@ fn shared_radial_kind4_fuel_burn_runs_listener_once_across_authored_worlds() {
             "kind4 does not own either crater"
         );
         let count = fx.particle_count();
-        let repeated = apply_immediate_static_burn(cell, &mut session.cache, &mut fx).unwrap();
+        let repeated = apply_immediate_static_burn(cell, &mut session.cache, &mut fx, 0).unwrap();
         assert_eq!(repeated, StaticTerrainBurnOutcome::default());
         assert_eq!(fx.particle_count(), count);
         assert!(fx.take_positional_sounds().is_empty());
@@ -413,6 +417,7 @@ fn secondary_crater_runs_null_program_listener_before_outer_burst_and_preserves_
         &mut manager,
         &mut fx,
         &mut scheduler,
+        0,
     )
     .unwrap();
     assert!(result.crater_applied && result.burst_emitted);
@@ -500,6 +505,7 @@ fn synchronous_crater_retains_in_flight_dedup_and_pre_crater_radial_origin() {
                     &mut manager,
                     &mut fx,
                     &mut scheduler,
+                    0,
                 )
                 .unwrap();
                 assert!(result.crater_applied);
@@ -564,6 +570,7 @@ fn catalog_has_one_authored_burn_crater_and_empty_cells_only_change_burn_bit() {
         &mut manager,
         &mut fx,
         &mut StaticDamageScheduler::new(),
+        0,
     )
     .unwrap();
     assert!(result.burn_changed && !result.crater_applied);

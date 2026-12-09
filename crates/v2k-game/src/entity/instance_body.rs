@@ -183,6 +183,7 @@ pub(crate) fn native_instance_body(
         native_type30_aim_runtime: None,
         native_type40_runtime: None,
         native_type40_aim_runtime: None,
+        native_type31_aim_runtime: None,
         native_type43_runtime: None,
         portable_radar_runtime: None,
         network_body: None,

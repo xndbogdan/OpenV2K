@@ -205,7 +205,6 @@ impl TrashFurnitureTick {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TrashFurnitureError<E> {
     Graph,
-    UnresolvedTargetY,
     Mover(E),
 }
 
@@ -269,7 +268,16 @@ pub(crate) fn tick_trash_furniture<E>(
             }
         }
         if task.target_y == RetailRuntimeValue::Unresolved {
-            return Err(TrashFurnitureError::UnresolvedTargetY);
+            // 1D30 leaves target Y as allocator residue and 1DA0 still runs the
+            // mover on it (lab 2026-12-02: no shipped-world run reached this
+            // read; the Y words seen at other furniture reads were heap
+            // pointers and terrain heights, unrelated to the actor). The
+            // leftover-memory read is replaced by the actor's own height, so
+            // the mover applies no vertical pull and the actor carries on.
+            let height = entity.position_raw()[1];
+            task.target.target_position_raw[1] = height;
+            task.target_y = RetailRuntimeValue::Known(height);
+            task.target_y_is_approximation = true;
         }
         let result = mover(entity, &mut task.target, next_random);
         task.target_y = RetailRuntimeValue::Known(task.target.target_position_raw[1]);

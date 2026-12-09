@@ -1383,7 +1383,6 @@ mod tests {
                 accepted_hit_presentation_sound_id: RetailRuntimeValue::Unresolved,
                 constructor_sound_attachment_id_at_0x8c: RetailRuntimeValue::Unresolved,
                 constructor_sound_follow_position_raw: RetailRuntimeValue::Unresolved,
-                constructor_sound_follow_published: false,
                 death_sound_id: RetailRuntimeValue::Unresolved,
                 generic_hit_sound_id: RetailRuntimeValue::Unresolved,
                 state_flags_at_0x08: RetailStateWord::exact(

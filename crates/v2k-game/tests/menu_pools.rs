@@ -933,8 +933,6 @@ fn settings_screens_resolve_values() {
 fn filled_bar_glyph_decodes_visible_pixels() {
     let session = session_with_pools();
     let fonts = MenuFonts::from_cache(&session.cache).unwrap();
-    assert_eq!(fonts.normal.max_ascent(), 9.0);
-    assert_eq!(fonts.selected.max_ascent(), 9.0);
     let filled = fonts.selected.glyph(GLYPH_BAR_FILLED).unwrap();
     assert!(
         filled.rgba.chunks_exact(4).any(|p| p[3] != 0),

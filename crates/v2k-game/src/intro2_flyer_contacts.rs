@@ -26,6 +26,8 @@ pub struct NativeFlyerContactOutcome {
     pub surface: Intro2FlyerContactOutcome,
     /// A Type10-family Class11 Tumble's own terrain/water/static walk.
     pub tumble: Option<crate::intro2_type10::contact::Intro2Type10ContactOutcome>,
+    /// The same walk of a Type57's own Tumble.
+    pub type57_tumble: Option<crate::intro2_type57::Intro2Type57ContactOutcome>,
     /// None means an earlier phase blocked or the Tumble walk owned static.
     pub static_contact: Option<NativeGroundContactOutcome>,
 }
@@ -34,6 +36,7 @@ impl NativeFlyerContactOutcome {
     const INELIGIBLE: Self = Self {
         surface: Intro2FlyerContactOutcome::Ineligible,
         tumble: None,
+        type57_tumble: None,
         static_contact: Some(NativeGroundContactOutcome::Ineligible),
     };
 
@@ -43,6 +46,10 @@ impl NativeFlyerContactOutcome {
             || matches!(
                 &self.tumble,
                 Some(crate::intro2_type10::contact::Intro2Type10ContactOutcome::Blocked { .. })
+            )
+            || matches!(
+                &self.type57_tumble,
+                Some(crate::intro2_type57::Intro2Type57ContactOutcome::Blocked { .. })
             )
             || matches!(
                 &self.static_contact,
@@ -80,7 +87,13 @@ pub fn resolve_native_flyer_contacts_with_playing(
             && entity
                 .intro2_type10_runtime
                 .is_some_and(|runtime| runtime.ordinary_allocation.is_some());
+    let native_type57 = entity.entity_type == 57
+        && entity
+            .intro2_type57_runtime
+            .is_some_and(|runtime| runtime.allocation.is_some());
     if !matches!(entity.entity_type, 14 | 15 | 39 | 41 | 87 | 108)
+        && !entity.is_attract_craft()
+        && !native_type57
         && !ordinary_type13
         && !ordinary_type10_family
     {
@@ -92,7 +105,7 @@ pub fn resolve_native_flyer_contacts_with_playing(
         }
         RetailRuntimeValue::Unresolved => None,
     };
-    let surface = if ordinary_type13 || ordinary_type10_family {
+    let surface = if ordinary_type13 || ordinary_type10_family || native_type57 {
         crate::native_flying_surface_contact::resolve_native_flying_surface_contact_with_playing(
             frame,
             id,
@@ -105,6 +118,9 @@ pub fn resolve_native_flyer_contacts_with_playing(
             playing.as_mut().map(PlayingPlayerContact::reborrow),
         )
     };
+    if native_type57 {
+        return type57_suffix(frame, id, surface, entry_model_id, playing);
+    }
     if ordinary_type10_family {
         return type10_family_suffix(frame, id, surface, entry_model_id, playing);
     }
@@ -127,6 +143,7 @@ pub fn resolve_native_flyer_contacts_with_playing(
     NativeFlyerContactOutcome {
         surface,
         tumble: None,
+        type57_tumble: None,
         static_contact,
     }
 }
@@ -200,6 +217,75 @@ fn type10_family_suffix(
     NativeFlyerContactOutcome {
         surface,
         tumble,
+        type57_tumble: None,
+        static_contact,
+    }
+}
+
+/// [`type10_family_suffix`] for a Type57 and its own Tumble.
+fn type57_suffix(
+    frame: &mut Intro2ContactFrame<'_>,
+    id: u32,
+    surface: Intro2FlyerContactOutcome,
+    entry_model_id: Option<usize>,
+    mut playing: Option<PlayingPlayerContact<'_>>,
+) -> NativeFlyerContactOutcome {
+    use crate::intro2_type57::contact::{
+        resolve_intro2_type57_tumble_contact_with_playing,
+        resolve_intro2_type57_tumble_static_continuation_with_playing,
+    };
+    use crate::native_ground_actor::contact::{
+        resolve_flying_static_contact_continuation_with_playing,
+        resolve_flying_static_contact_with_playing,
+    };
+    let (type57_tumble, static_contact) = match &surface {
+        Intro2FlyerContactOutcome::Blocked { .. } => (None, None),
+        Intro2FlyerContactOutcome::Applied { .. } => {
+            let entry_model_id = entry_model_id.expect("admitted flyer entry model");
+            let tumbling = frame.entities.iter_all().any(|entity| {
+                entity.id == id
+                    && matches!(entity.current_behavior_context,
+                        RetailRuntimeValue::Known(Some(context))
+                            if matches!(context.active_style().style_address(), 0x4c7f60 | 0x4c7fa8))
+            });
+            if tumbling {
+                let tumble = resolve_intro2_type57_tumble_static_continuation_with_playing(
+                    frame,
+                    id,
+                    entry_model_id,
+                    playing,
+                );
+                (Some(tumble), None)
+            } else {
+                let living = resolve_flying_static_contact_continuation_with_playing(
+                    frame,
+                    id,
+                    entry_model_id,
+                    playing,
+                );
+                (None, Some(living))
+            }
+        }
+        Intro2FlyerContactOutcome::Ineligible => {
+            let tumble = resolve_intro2_type57_tumble_contact_with_playing(
+                frame,
+                id,
+                playing.as_mut().map(PlayingPlayerContact::reborrow),
+            );
+            let living = matches!(
+                tumble,
+                crate::intro2_type57::Intro2Type57ContactOutcome::Ineligible
+            );
+            (
+                Some(tumble),
+                living.then(|| resolve_flying_static_contact_with_playing(frame, id, playing)),
+            )
+        }
+    };
+    NativeFlyerContactOutcome {
+        surface,
+        tumble: None,
+        type57_tumble,
         static_contact,
     }
 }
@@ -255,7 +341,10 @@ fn resolve(
         .iter_all()
         .find(|e| e.id == id)
         .ok_or(Block::Runtime("allocation"))?;
-    if !entity.active || !matches!(entity.entity_type, 14 | 15 | 39 | 41 | 87 | 108) {
+    if !entity.active
+        || !(matches!(entity.entity_type, 14 | 15 | 39 | 41 | 87 | 108)
+            || entity.is_attract_craft())
+    {
         return Ok(Intro2FlyerContactOutcome::Ineligible);
     }
     let entity_type = entity.entity_type;
@@ -282,19 +371,40 @@ fn resolve(
     let RetailRuntimeValue::Known(Some(style)) = entity.current_behavior_context else {
         return Err(Block::Runtime("current style"));
     };
-    // Type41's living and class12 styles hold null +0C/+10 hooks too.
-    if !matches!(
-        style.active_style().style_address(),
-        0x004c7a50 | 0x004c7a98 | 0x004c7420
-    ) && !(entity_type == 41
-        && matches!(
+    // Phase 4's wreck: the Dying bounce's +10/+14 are 447AF0.
+    let wreck = entity.is_attract_craft() && style.active_style().style_address() == 0x004c_daa8;
+    // 11AD0 has no dying test: a finished BAC0/BC90 corpse keeps class1's or
+    // class63's style, whose hooks are null too, until 14990.
+    let finished = crate::class49_death::finished_terminal_hit_authenticates(frame.entities, id);
+    // Styles whose +10/+14 solid/water hooks are null in the exe (40D7F0 and
+    // 40D860 then run only 141D0), whichever body runs them: Type39 wanders in
+    // 0x4C7930 as Type41 does; Type14 flocks in 0x4C7DF8 and 0x4C7E40.
+    if !wreck
+        && !matches!(
             style.active_style().style_address(),
-            0x004c7930 | 0x004c79c0 | 0x004c7e88 | 0x004c7618 | 0x004c7660 | 0x004c7ed0
-        ))
+            0x004c7a50
+                | 0x004c7a98
+                | 0x004c7420
+                | 0x004c7930
+                | 0x004c79c0
+                | 0x004c7df8
+                | 0x004c7e40
+                | 0x004c7e88
+                | 0x004c7618
+                | 0x004c7660
+                | 0x004c7ed0
+        )
+        && !(finished
+            && matches!(
+                style.active_style().style_address(),
+                0x004c7150 | 0x004c7198
+            ))
     {
         return Err(Block::Runtime("native flyer solid/water style hooks"));
     }
-    if style.active_style().style_address() == 0x004c7420 {
+    if finished {
+        // The finished receipt replaces the cleared task custody.
+    } else if style.active_style().style_address() == 0x004c7420 {
         if !crate::native_flying_surface_contact::native_flyer_quiet_death_authenticates(
             frame.entities,
             id,
@@ -315,24 +425,39 @@ fn resolve(
         .resources
         .global_entity_type(entity_type as usize)
         .ok_or(Block::Runtime("type record"))?;
-    if record.raw_header.get(0x86..0x8a) != Some(&[0, 0, 0, 0]) {
-        return Err(Block::Runtime("native flyer contact cues"));
-    }
+    let sound = |at| u16::from_le_bytes([record.raw_header[at], record.raw_header[at + 1]]);
+    let (solid_sound, water_sound) = (sound(0x86), sound(0x88));
     resolve_null_hook_flying_surface(
         frame,
         id,
         model_id,
-        0,
-        0,
+        solid_sound,
+        water_sound,
         playing,
         committed,
         |death_frame| {
             crate::native_flying_surface_contact::run_native_flying_standard_death(death_frame, id)
         },
         crate::native_flying_surface_contact::register_native_flying_death,
-        |_, _, _, _| Ok(()),
-        |_, _, _| Ok(()),
+        |frame, id, _, committed| bounce_wreck(wreck, frame, id, committed),
+        |frame, id, _, _, committed| bounce_wreck(wreck, frame, id, committed),
     )
+}
+
+fn bounce_wreck(
+    wreck: bool,
+    frame: &mut Intro2ContactFrame<'_>,
+    id: u32,
+    committed: &mut bool,
+) -> Result<(), crate::native_flying_surface_contact::NativeFlyingSurfaceDeathBlock> {
+    if !wreck {
+        return Ok(());
+    }
+    *committed = true;
+    frame
+        .entities
+        .bounce_attract_craft_wreck(id, frame.resources, frame.world_fx, frame.retail_tick)
+        .map_err(crate::native_flying_surface_contact::NativeFlyingSurfaceDeathBlock::Runtime)
 }
 
 #[cfg(test)]

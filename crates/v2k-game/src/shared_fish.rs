@@ -18,10 +18,12 @@ pub(crate) mod shark_contact;
 #[cfg(test)]
 mod shark_tests;
 mod surface;
+pub mod surface_contact;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod type21_tests;
+pub(crate) use dying::publish_possessed_shark_alternate;
 pub use live::{
     tick_shared_fish, SharedFishBlock, SharedFishFrame, SharedFishOutcome, SharedFishOwner,
     SharedFishTick,
@@ -353,8 +355,14 @@ pub(crate) fn publish_authored_fish(
     }
     // The detached initializer can already name a singleton choice (Type62).
     // That is not task publication: AC60 still draws after Sub-F construction.
+    // D4A0's bit20 placement would replace 09A80's +90 anchor; no swimmer
+    // row is known to set it.
     if metadata.sub_d_steering_descriptor != RetailRuntimeValue::Known(Some(sub_d.descriptor))
         || constructor_surface_bits & !SURFACE_STATE_MASK != 0
+        || metadata
+            .initializer
+            .as_ref()
+            .is_some_and(|init| init.initializer_state_flags_raw & 0x20 != 0)
     {
         return Err(SharedFishError::Metadata);
     }
@@ -397,13 +405,21 @@ pub(crate) fn publish_authored_fish(
     };
     let sub_f =
         SubFSwimmingRuntime::construct(f, next_random, &mut |selector| Some(selector as usize));
+    // 09A80 anchors +90 at the terrain plus Sub-F's clearance word.
+    let immutable_anchor_raw = [
+        x,
+        terrain
+            .bilinear_height_raw(x, z)
+            .wrapping_add(sub_f.clearance_raw as i16),
+        z,
+    ];
     entity.set_position_raw(spawn.position_raw);
     entity.shared_fish_runtime = Some(SharedFishRuntime {
         allocation,
         entity_type: entity.entity_type,
         spawn_index: spawn.authored_spawn_index,
         model_slots: entity.model_slots,
-        immutable_anchor_raw: spawn.position_raw,
+        immutable_anchor_raw,
         sub_d_runtime: sub_d.runtime,
         sub_d_owner: sub_d.frame_owner,
         sub_f,

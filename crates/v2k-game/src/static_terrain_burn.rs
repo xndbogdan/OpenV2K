@@ -6,16 +6,21 @@
 
 use crate::{
     entity::EntityManager,
-    resource_cache::ResourceCache,
+    resource_cache::{MainBaseAbortTerrainOutcome, ResourceCache},
     static_damage::StaticDamageScheduler,
     static_kind_catalog::static_kind_descriptor,
     terrain_crater::{
         apply_world_terrain_crater, crater_material_for_world_style, TerrainCraterRequest,
     },
-    world_fx::{ExplodeWithRingBurstRequest, WorldFx},
+    world_fx::{
+        ExplodeWithRingBurstRequest, ParticleBirthContext, ParticleEnvironment,
+        TerrainCollisionContext, WorldFx,
+    },
 };
 use v2k_formats::{
-    anim_frames::TerrainObjectTable, models::CollisionModelPool, terrain::TerrainGrid,
+    anim_frames::TerrainObjectTable,
+    models::CollisionModelPool,
+    terrain::{TerrainGrid, GRID_SIZE},
 };
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -41,6 +46,8 @@ pub(crate) fn apply_constructor_static_burn<P: CollisionModelPool + ?Sized>(
     objects: &TerrainObjectTable,
     models: &P,
     world_fx: &mut WorldFx,
+    level: Option<&v2k_formats::levels::LevelDescriptor>,
+    retail_tick: u32,
 ) -> Result<(), &'static str> {
     apply_borrowed_static_burn(
         cell,
@@ -52,6 +59,8 @@ pub(crate) fn apply_constructor_static_burn<P: CollisionModelPool + ?Sized>(
                 .map(|model| model.radius)
         },
         world_fx,
+        level,
+        retail_tick,
     )
 }
 
@@ -64,6 +73,8 @@ pub(crate) fn apply_borrowed_static_burn(
     objects: &TerrainObjectTable,
     model_extent: impl Fn(u16) -> Option<u16>,
     world_fx: &mut WorldFx,
+    level: Option<&v2k_formats::levels::LevelDescriptor>,
+    retail_tick: u32,
 ) -> Result<(), &'static str> {
     let current = *terrain
         .cell(cell[0] as usize, cell[1] as usize)
@@ -87,12 +98,24 @@ pub(crate) fn apply_borrowed_static_burn(
     if let Some(burst) = descriptor.burn_burst() {
         let extent = model_extent(object.model_id_for(current.terrain_type | 8))
             .ok_or("burn burst model")?;
+        // 440A60 classifies against the burned cell's own terrain.
+        let environment = level.map_or(ParticleEnvironment::Dry, |level| {
+            ParticleEnvironment::Terrain(TerrainCollisionContext::for_level(
+                terrain,
+                Some(objects),
+                level,
+            ))
+        });
         emit_static_burn_burst(
             world_fx,
             burn_position_raw(cell, current.height),
             extent,
             Some(terrain.sea_level_raw()),
             burst,
+            ParticleBirthContext {
+                environment,
+                retail_tick,
+            },
         );
     }
     Ok(())
@@ -112,6 +135,7 @@ fn emit_static_burn_burst(
     source_extent_raw: u16,
     sea_level_raw: Option<i16>,
     burst: crate::static_kind_catalog::StaticBurnBurst,
+    birth: ParticleBirthContext<'_>,
 ) {
     // 427760 passes network byte 1 on a network client, else 0.
     let emit = if world_fx.is_network_client() {
@@ -131,6 +155,7 @@ fn emit_static_burn_burst(
             scatter_classes: [burst.particle_class; 2],
             suppresses_impact_damage: false,
         },
+        birth,
     );
 }
 
@@ -142,6 +167,7 @@ pub fn apply_immediate_static_burn(
     cell: [u8; 2],
     resources: &mut ResourceCache,
     world_fx: &mut WorldFx,
+    retail_tick: u32,
 ) -> Result<StaticTerrainBurnOutcome, StaticTerrainBurnFailure> {
     let mut outcome = StaticTerrainBurnOutcome::default();
     let failure = |phase, outcome| StaticTerrainBurnFailure { phase, outcome };
@@ -180,6 +206,7 @@ pub fn apply_immediate_static_burn(
                 .level_terrain()
                 .map(|terrain| terrain.sea_level_raw()),
             burst,
+            ParticleBirthContext::current_level(resources, retail_tick),
         );
         outcome.burst_emitted = true;
     }
@@ -198,8 +225,17 @@ pub fn apply_static_terrain_burn(
     manager: &mut EntityManager,
     world_fx: &mut WorldFx,
     scheduler: &mut StaticDamageScheduler,
+    retail_tick: u32,
 ) -> Result<StaticTerrainBurnOutcome, StaticTerrainBurnFailure> {
-    apply_terrain_burn(cell, resources, manager, world_fx, scheduler, true)
+    apply_terrain_burn(
+        cell,
+        resources,
+        manager,
+        world_fx,
+        scheduler,
+        true,
+        retail_tick,
+    )
 }
 
 /// A burn bit a network record writes (`FUN_004379C0`, `FUN_00437B60`,
@@ -214,6 +250,7 @@ pub fn apply_network_terrain_burn(
     manager: &mut EntityManager,
     world_fx: &mut WorldFx,
     scheduler: &mut StaticDamageScheduler,
+    retail_tick: u32,
 ) -> Result<StaticTerrainBurnOutcome, StaticTerrainBurnFailure> {
     if !burned {
         let changed = resources.clear_level_terrain_burn(cell);
@@ -235,7 +272,106 @@ pub fn apply_network_terrain_burn(
             ..StaticTerrainBurnOutcome::default()
         });
     }
-    apply_terrain_burn(cell, resources, manager, world_fx, scheduler, !host_record)
+    apply_terrain_burn(
+        cell,
+        resources,
+        manager,
+        world_fx,
+        scheduler,
+        !host_record,
+        retail_tick,
+    )
+}
+
+/// Retail `FUN_00433E30`, the abort's one-shot pass over the live Section-10
+/// allocation, X outer. A cell whose attribute names an active-biome object of
+/// any kind but 8 burns through `4337E0` and its listeners; kind 10 then draws
+/// one word and repeats that burn `word % 6` times (a set bit notifies
+/// nothing). A lit cell then loses five light steps (floor 0) and `44A890`
+/// redraws its radar pixel. `None`: no level terrain, or it already ran.
+pub fn apply_abort_terrain_transform(
+    resources: &mut ResourceCache,
+    manager: &mut EntityManager,
+    world_fx: &mut WorldFx,
+    scheduler: &mut StaticDamageScheduler,
+    retail_tick: u32,
+) -> Result<Option<MainBaseAbortTerrainOutcome>, StaticTerrainBurnFailure> {
+    if !resources.claim_main_base_abort_terrain_transform() {
+        return Ok(None);
+    }
+    let mut outcome = MainBaseAbortTerrainOutcome {
+        darkened_light_cells: 0,
+        newly_activated_object_cells: 0,
+        object_activation_calls: 0,
+        kind_10_rng_draws: 0,
+    };
+    let failure = |phase| StaticTerrainBurnFailure {
+        phase,
+        outcome: StaticTerrainBurnOutcome::default(),
+    };
+    for index in 0..GRID_SIZE * GRID_SIZE {
+        let cell = [(index / GRID_SIZE) as u8, (index % GRID_SIZE) as u8];
+        let attribute = resources
+            .level_terrain()
+            .and_then(|terrain| terrain.cells.get(index))
+            .ok_or_else(|| failure("abort terrain"))?
+            .attribute;
+        let kind = (attribute != 0)
+            .then(|| resources.terrain_objects())
+            .flatten()
+            .and_then(|objects| objects.records.get(usize::from(attribute)))
+            .map(|object| object.kind_index);
+        if let Some(kind) = kind.filter(|&kind| kind != 8) {
+            let burn = apply_static_terrain_burn(
+                cell,
+                resources,
+                manager,
+                world_fx,
+                scheduler,
+                retail_tick,
+            )?;
+            outcome.object_activation_calls += 1;
+            outcome.newly_activated_object_cells += usize::from(burn.burn_changed);
+            if kind == 10 {
+                outcome.kind_10_rng_draws += 1;
+                for _ in 0..world_fx.next_shared_retail_random_u16() % 6 {
+                    apply_static_terrain_burn(
+                        cell,
+                        resources,
+                        manager,
+                        world_fx,
+                        scheduler,
+                        retail_tick,
+                    )?;
+                    outcome.object_activation_calls += 1;
+                }
+            }
+        }
+        let terrain_cell = &mut resources
+            .level_terrain_mut()
+            .ok_or_else(|| failure("abort terrain"))?
+            .cells[index];
+        let light = terrain_cell.terrain_type >> 5;
+        if light == 0 {
+            continue;
+        }
+        terrain_cell.terrain_type =
+            (light.saturating_sub(5) << 5) | (terrain_cell.terrain_type & 0x1f);
+        outcome.darkened_light_cells += 1;
+        // A world without a raster has no pixel to redraw.
+        if resources.level_terrain_radar().is_some() {
+            resources
+                .refresh_level_terrain_radar(
+                    &[[
+                        (u16::from(cell[0]) << 8) as i16,
+                        (u16::from(cell[1]) << 8) as i16,
+                    ]],
+                    &mut || world_fx.next_shared_retail_random_u16(),
+                )
+                .map_err(|_| failure("abort radar refresh"))?;
+        }
+    }
+    Ok(Some(outcome))
 }
 
 /// `FUN_0044AA50`, the radar's listener on the burn bit (`FUN_004337E0`) and
@@ -285,6 +421,7 @@ fn apply_terrain_burn(
     world_fx: &mut WorldFx,
     scheduler: &mut StaticDamageScheduler,
     allow_burst: bool,
+    retail_tick: u32,
 ) -> Result<StaticTerrainBurnOutcome, StaticTerrainBurnFailure> {
     let mut outcome = StaticTerrainBurnOutcome::default();
     let failure = |phase, outcome| StaticTerrainBurnFailure { phase, outcome };
@@ -332,6 +469,7 @@ fn apply_terrain_burn(
                 depth_height_units: crater.depth_height_units,
                 replacement_material: crater_material_for_world_style(world_style),
             },
+            retail_tick,
         )
         .map_err(|error| failure(error.phase, outcome))?;
         outcome.crater_applied = true;
@@ -352,6 +490,7 @@ fn apply_terrain_burn(
                 .level_terrain()
                 .map(|terrain| terrain.sea_level_raw()),
             burst,
+            ParticleBirthContext::current_level(resources, retail_tick),
         );
         outcome.burst_emitted = true;
     }

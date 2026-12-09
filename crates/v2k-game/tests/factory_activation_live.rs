@@ -1,6 +1,6 @@
 use v2k_game::actor_task_dispatcher::ActorTaskRuntime;
 use v2k_game::actor_task_owner::ActorTaskSlot;
-use v2k_game::entity::{EntityManager, MainBaseConversionDestroyQueueOutcome, PlayerUpdateRequest};
+use v2k_game::entity::{EntityManager, MainBaseConversionDestroyQueueOutcome};
 use v2k_game::entity_collision_state::{
     EntityTypeRuntimeMetadata, RetailRuntimeValue, RetailStateWord,
     DEFERRED_DESTROY_PENDING_STATE_BIT,
@@ -18,13 +18,11 @@ use v2k_game::factory_production_live::{
     FactoryRequestedEntityHandle, FactorySpawnedEntity,
 };
 use v2k_game::gameplay_notifications::{GameplayNotifications, TextTypewriterCadence};
-use v2k_game::hover::HoverFrameForces;
 use v2k_game::main_base_conversion::MainBaseReplacementSpawn;
 use v2k_game::main_base_conversion_runtime::{
     apply_prepared_first_world_main_base_replacement, prepare_first_world_main_base_replacement,
 };
 use v2k_game::session::GameSession;
-use v2k_game::vtol::{VehicleFrameForces, VtolBoost, VtolHeightPolicy};
 use v2k_game::world_fx::WorldFx;
 
 const FACTORY_SPAWN_INDEX: usize = 23;
@@ -409,20 +407,14 @@ fn real_level_one_arrivals_complete_delivery_and_both_finite_worker_ejections() 
             RetailRuntimeValue::Known(DEFERRED_DESTROY_PENDING_STATE_BIT)
         );
     }
-    entities.update(PlayerUpdateRequest {
-        body_pitch_roll_raw: [0; 2],
-        elapsed_micros: 0,
-        terrain: session.cache.terrain().expect("Level-1 terrain"),
-        sea_level: None,
-        retail_tick: 0,
-        water_response_selectors: [6; 8],
-        attached_cargo_mass: 0,
-        active_model_half_radius_raw: 0,
-        active_model_collision_radius_raw: 0,
-        frame: VehicleFrameForces::Hover(HoverFrameForces::default()),
-        vtol_boost: VtolBoost::Inactive,
-        vtol_height_policy: VtolHeightPolicy::RetailAttenuation,
-    });
+    // The next walk's closing FUN_00414990 sweep frees every mark in list
+    // order: the two natives Main Base converted, then the scientists.
+    let converted = entities.pending_main_base_conversion_destroy_ids().to_vec();
+    assert_eq!(converted.len(), 2);
+    assert_eq!(
+        entities.cleanup_pending_actor_deferred_destroys(),
+        [converted, vec![first_scientist, second_scientist]].concat()
+    );
     assert!(entities.pending_factory_scientist_destroy_ids().is_empty());
     assert!(entities
         .iter_all()
@@ -765,6 +757,8 @@ fn real_level_one_arrivals_complete_delivery_and_both_finite_worker_ejections() 
         let expected_constructor_word = production_rng_oracle.next_shared_retail_random_u16();
         let _expected_materialiser_selector_word =
             production_rng_oracle.next_shared_retail_random_u16();
+        // The Type-93 link's CD70/ADB0 builds the None through 06070.
+        production_rng_oracle.next_shared_retail_random_u16();
         let outcome = tick_level_one_factory_owner(
             &mut entities,
             terrain,
@@ -914,7 +908,7 @@ fn real_level_one_arrivals_complete_delivery_and_both_finite_worker_ejections() 
         assert_eq!(
             production_world_fx.next_shared_retail_random_u16(),
             production_rng_oracle.next_shared_retail_random_u16(),
-            "each successful ejection consumes Type-8 selector/suffix then Type-93 selector"
+            "each successful ejection consumes Type-8 selector/suffix, Type-93 selector, then the link's None"
         );
     }
 

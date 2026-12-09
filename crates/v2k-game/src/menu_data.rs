@@ -51,6 +51,10 @@ pub const START_WAIT: u32 = 0x4C1160;
 pub const ADDRESS_PROMPT: u32 = 1;
 /// Save/load entry screen ("Accessing Memory Card", slopt prop target).
 pub const MEMCARD_ACCESS: u32 = 0x4C1740;
+/// The Load list: fifteen slot rows and the slopt prop.
+pub const LOAD_SLOTS: u32 = 0x4C1D28;
+/// The Save list: fifteen slot rows, no prop.
+pub const SAVE_SLOTS: u32 = 0x4C1F08;
 /// Occupied-save confirmation ("Overwrite game?", Yes/No).
 pub const SAVE_OVERWRITE_CONFIRM: u32 = 0x4C1598;
 /// Save operation screen ("Saving game").
@@ -186,7 +190,7 @@ pub enum DrawKind {
     /// FUN_0043B650 — setting row: label string + value rendered from the
     /// bound setting (value-string convention depends on the setting).
     SettingRow { string_id: u32, setting: SettingId },
-    /// FUN_0043B690 — setting row with a direct segmented-bar value. Packed
+    /// FUN_0043B690 — setting row with a direct glyph-bar value. Packed
     /// id: lo16 = label string, hi16 = total bar glyph width.
     SettingRowNumeric {
         string_id: u32,
@@ -211,6 +215,9 @@ pub enum DrawKind {
     NetworkText { string_id: u32 },
     /// FUN_004510C0 / FUN_00452020 — player-status / results rows.
     StatusText { string_id: u32 },
+    /// A "Mission Briefing" / "World Summary" row (`FUN_00452020`); `row` is
+    /// its place on the screen, not a string id.
+    BriefingLine { row: u32 },
     /// FUN_00450EF0 — the progress map save menu's Save Game row:
     /// "label: name rank" from the live session, blank without one.
     SessionSaveRow { string_id: u32 },
@@ -266,8 +273,8 @@ pub enum SelectAction {
     CheatSkipWorld { max: u32 },
     /// FUN_0043BF30 — save-slot select (memory-card flow).
     SaveSlot,
-    /// FUN_0043BFC0 — load-slot select (contains the hidden scancode
-    /// easter-egg check, FUN_00496DE0).
+    /// FUN_0043BFC0 — load-slot select. Retail first checks the CD's track
+    /// lengths (FUN_00496DE0, docs/re/MENU_SYSTEM.md).
     LoadSlot,
     /// FUN_0043CB20 — fire advances the cursor (message screens).
     AdvanceCursor,
@@ -417,7 +424,8 @@ fn classify_draw(it: &RawItem) -> DrawKind {
         0x43BB20 => DrawKind::ColumnText { string_id: sid },
         0x43CF30 => DrawKind::DynamicText,
         0x43CEF0 => DrawKind::NetworkText { string_id: sid },
-        0x4510C0 | 0x452020 => DrawKind::StatusText { string_id: sid },
+        0x4510C0 => DrawKind::StatusText { string_id: sid },
+        0x452020 => DrawKind::BriefingLine { row: sid },
         0x450EF0 => DrawKind::SessionSaveRow { string_id: sid },
         0x450E80 => DrawKind::CheatSkipWorld { string_id: sid },
         addr => DrawKind::Unknown {

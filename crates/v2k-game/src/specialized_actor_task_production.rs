@@ -51,11 +51,14 @@ use crate::entity::EntityManager;
 use crate::entity_collision_state::RetailRuntimeValue;
 #[cfg(test)]
 use crate::entity_scheduler::SCHEDULER_RANDOM_WAIT_DISABLED_STATE_BIT;
+use crate::entity_scheduler::{
+    commit_common_scheduler_post_callback, CommonSchedulerPrefixFlow,
+    COMMON_SCHEDULER_CALLBACK_ENABLED_STATE_BIT,
+};
 use crate::entity_view_detail::RetailViewDetailContext;
 use crate::factory_arrival_production::{
-    apply_queued_arrival, tick_level_one_factory_arrival_owner, LevelOneFactoryArrivalFrame,
-    LevelOneFactoryArrivalOwner, LevelOneFactoryArrivalProductionDrop,
-    LevelOneFactoryArrivalProductionOutcome,
+    tick_level_one_factory_arrival_owner, LevelOneFactoryArrivalOwner,
+    LevelOneFactoryArrivalProductionDrop, LevelOneFactoryArrivalProductionOutcome,
 };
 use crate::gameplay_notifications::{GameplayNotificationPhase, GameplayNotifications};
 use crate::guard_location_owner::acquisition::GuardLocationEntityRef;
@@ -75,8 +78,9 @@ use crate::intro2_type26_defecate_virus::{
     Intro2Type26WorldOwner,
 };
 use crate::intro2_type47_live::world::{
-    tick_intro2_type47_world_owner, Intro2Type47WorldDrop, Intro2Type47WorldFrame,
-    Intro2Type47WorldOutcome, Intro2Type47WorldOwner,
+    finish_type71_drowning, tick_intro2_type47_world_owner, Intro2Type47WorldBlock,
+    Intro2Type47WorldDrop, Intro2Type47WorldFrame, Intro2Type47WorldOutcome,
+    Intro2Type47WorldOwner,
 };
 use crate::main_base_abort::MainBaseAbortActorLease;
 use crate::main_base_type54_abort::{
@@ -315,6 +319,11 @@ impl From<crate::entity::NativeHiveNewborn> for SpecializedActorTaskOwner {
             }
             crate::entity::NativeHiveNewborn::Type26(owner) => Self::Intro2Type26(owner),
             crate::entity::NativeHiveNewborn::Type18(owner) => Self::NativeType18(owner),
+            crate::entity::NativeHiveNewborn::Type28(owner) => Self::NativeType28(owner),
+            crate::entity::NativeHiveNewborn::Type30Family(owner) => Self::NativeType30(owner),
+            crate::entity::NativeHiveNewborn::Type31Family(owner) => {
+                Self::NativeType31Family(owner)
+            }
             crate::entity::NativeHiveNewborn::SharedFish(owner) => Self::SharedFish(owner),
             crate::entity::NativeHiveNewborn::Type38Family(owner) => {
                 Self::NativeType38Family(owner)
@@ -329,6 +338,19 @@ impl From<crate::entity::NativeHiveNewborn> for SpecializedActorTaskOwner {
 }
 
 impl SpecializedActorTaskOwner {
+    /// Whether this owner's tick runs `FUN_00412DA0`'s prefix itself; the
+    /// walk runs it for the others.
+    const fn runs_scheduler_prefix(&self) -> bool {
+        !matches!(
+            self,
+            Self::MainBaseType54SeaLevel(_)
+                | Self::Type60ExplodingRing(_)
+                // 10B70 clears only the callback bits: 12DA0 still visits the
+                // queued body and draws its two gate words until 14990.
+                | Self::DeliveredType9Contact { .. }
+        )
+    }
+
     /// Shared allocation identity for Type-9 simulation and presentation.
     fn type9_actor_lease(&self) -> Option<MainBaseAbortActorLease> {
         match self {
@@ -1278,11 +1300,6 @@ pub enum SpecializedActorTaskProductionBlock {
     CurrentLevelCollisionContextUnavailable,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LevelOneFactoryArrivalQueueError {
-    FactoryOwnerUnavailable { factory_id: u32 },
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SpecializedActorTaskProductionPass {
     pub block: Option<SpecializedActorTaskProductionBlock>,
@@ -1304,6 +1321,41 @@ pub struct SpecializedActorTaskProductionPass {
     pub terrain_flash: bool,
     /// A Megablast's `FUN_00456750` (session `+295`) in this pass.
     pub full_frame_flash: bool,
+    /// A Hive's forced death completed the world (`FUN_004567B0`).
+    pub hive_completion: bool,
+    /// What the Hives' mouth walks (`FUN_0041BEB0` from `41C54C`) did.
+    pub hive_mouth_events: Vec<crate::hive_mouth::HiveMouthEvent>,
+    /// A wreck's pull raised `FUN_00456D10`'s interior request.
+    pub hive_wreck_interior_request: bool,
+}
+
+impl SpecializedActorTaskProductionPass {
+    /// Join the walk's later span, after a controlled body's visit, to this one.
+    pub fn absorb(&mut self, later: Self) {
+        self.block = self.block.or(later.block);
+        self.outcomes.extend(later.outcomes);
+        self.surface_bubbles_materialized += later.surface_bubbles_materialized;
+        self.surface_bubbles_dropped += later.surface_bubbles_dropped;
+        self.sea_level_changed |= later.sea_level_changed;
+        self.explosion_lights.extend(later.explosion_lights);
+        self.progressive_death_presentation_requested |=
+            later.progressive_death_presentation_requested;
+        self.terrain_changed |= later.terrain_changed;
+        self.closing_scene = self.closing_scene.take().or(later.closing_scene);
+        self.terrain_flash |= later.terrain_flash;
+        self.full_frame_flash |= later.full_frame_flash;
+        self.hive_completion |= later.hive_completion;
+        self.hive_mouth_events.extend(later.hive_mouth_events);
+        self.hive_wreck_interior_request |= later.hive_wreck_interior_request;
+    }
+}
+
+/// The body `FUN_00413500` reached and the frame visits itself (the craft's
+/// `FUN_00446640`, a possessed body's), and its place when the walk stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ActorWalkStop {
+    pub entity_id: u32,
+    live_index: usize,
 }
 
 /// Receipt scheduler whose storage order is never execution order.
@@ -1320,6 +1372,12 @@ pub struct SpecializedActorTaskScheduler {
     /// The possessed craft's pair hook returned `0x4C20C0` this tick, which
     /// ends `FUN_00411A80`'s whole pair pass.
     pub possession_pair_pass_ended: bool,
+    /// The walk stopped at the craft's pair with a Power-Up: the caller runs
+    /// the pickup there and resumes the walk.
+    pub pending_power_up_pickup: Option<crate::native_actor_capture::pair::PendingPowerUpPickup>,
+    /// Bodies a peer's live list named this frame (`FUN_00417F60`), which
+    /// the next presentation puts in full detail.
+    pub requested_detail: Vec<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1333,6 +1391,71 @@ pub(crate) enum NativeType9HitCustody {
 }
 
 impl SpecializedActorTaskScheduler {
+    /// `FUN_00412DA0`'s prefix for a visit whose owner does not run it (a
+    /// Hive, a Power-Up, a body without a task, a Type 60 ring): its draws,
+    /// and its random wait, which skips the rest of the visit and carries
+    /// the time to the next one. Returns the visit's callback time, or
+    /// `None` when the visit ends here.
+    fn walk_scheduler_prefix(
+        &mut self,
+        manager: &mut EntityManager,
+        entity_id: u32,
+        elapsed_us: u32,
+        next_random: &mut impl FnMut() -> u32,
+    ) -> Option<u32> {
+        let entity = manager.entity_mut(entity_id)?;
+        if !entity.active {
+            // Only tests park a body; it takes no part in the simulation.
+            return Some(elapsed_us);
+        }
+        match entity
+            .collision
+            .advance_common_scheduler_prefix(elapsed_us, next_random)
+        {
+            RetailRuntimeValue::Known(CommonSchedulerPrefixFlow::Continue {
+                callback_elapsed_us,
+            }) => Some(callback_elapsed_us),
+            RetailRuntimeValue::Known(CommonSchedulerPrefixFlow::WaitingAtCallbackGate) => None,
+            RetailRuntimeValue::Unresolved => {
+                let body = if entity.authored_radial_emitter.is_some() {
+                    "Hive"
+                } else {
+                    "actor"
+                };
+                self.record_hive_diagnostics(vec![format!(
+                    "{body}{entity_id}: visit blocked: scheduler words unresolved"
+                )]);
+                None
+            }
+        }
+    }
+
+    /// `FUN_00412DA0`'s first test, before any owner runs: true when the
+    /// frame's load shedding ends the visit. Only a body in the run's table
+    /// has a handle to test.
+    fn shed_visit(
+        &mut self,
+        manager: &mut EntityManager,
+        entity_id: u32,
+        shed: crate::entity_scheduler::LoadShed,
+    ) -> bool {
+        let Some(handle) = manager.body_handle(entity_id) else {
+            return false;
+        };
+        let Some(entity) = manager.entity_mut(entity_id).filter(|entity| entity.active) else {
+            return false;
+        };
+        match entity.collision.shed_visit(handle, shed) {
+            RetailRuntimeValue::Known(shed) => shed,
+            RetailRuntimeValue::Unresolved => {
+                self.record_hive_diagnostics(vec![format!(
+                    "actor{entity_id}: visit blocked: view bit unresolved under load shedding"
+                )]);
+                true
+            }
+        }
+    }
+
     fn record_hive_diagnostics(&mut self, messages: Vec<String>) {
         for message in messages {
             if !self.hive_diagnostics.contains(&message) {
@@ -1559,6 +1682,8 @@ impl SpecializedActorTaskScheduler {
             possession: None,
             possession_released: None,
             possession_pair_pass_ended: false,
+            pending_power_up_pickup: None,
+            requested_detail: Vec::new(),
         }
     }
 
@@ -1582,6 +1707,8 @@ impl SpecializedActorTaskScheduler {
             possession: self.possession,
             possession_released: self.possession_released.clone(),
             possession_pair_pass_ended: self.possession_pair_pass_ended,
+            pending_power_up_pickup: self.pending_power_up_pickup.clone(),
+            requested_detail: self.requested_detail.clone(),
         }
     }
 
@@ -1727,10 +1854,38 @@ impl SpecializedActorTaskScheduler {
     /// `FUN_004480E0` replaces a Follow Beacons Type17's behavior with
     /// Player Control: its owner leaves custody. False when the body has no
     /// such owner, which the takeover then holds.
-    pub fn release_type17_for_possession(&mut self, entity_id: u32) -> bool {
+    pub fn release_body_for_possession(&mut self, entity_id: u32) -> bool {
         let Some(index) = self.owners.iter().position(|owner| match owner {
             SpecializedActorTaskOwner::Type17FollowBeacons(owner) => owner.entity_id() == entity_id,
             SpecializedActorTaskOwner::Intro2Type17(owner) => owner.entity_id() == entity_id,
+            SpecializedActorTaskOwner::Intro2Type53(owner) => owner.entity_id() == entity_id,
+            SpecializedActorTaskOwner::NativeType28(owner) => owner.entity_id() == entity_id,
+            SpecializedActorTaskOwner::Intro2Type26(owner) => owner.entity_id() == entity_id,
+            SpecializedActorTaskOwner::NativeType31Family(owner) => owner.entity_id() == entity_id,
+            SpecializedActorTaskOwner::NativeType56(owner) => owner.entity_id() == entity_id,
+            SpecializedActorTaskOwner::Intro2Type16(owner) => owner.entity_id() == entity_id,
+            SpecializedActorTaskOwner::NativeType18(owner) => owner.entity_id() == entity_id,
+            SpecializedActorTaskOwner::Intro2Type58(owner) => owner.entity_id() == entity_id,
+            SpecializedActorTaskOwner::NativeType76Family(owner) => owner.entity_id() == entity_id,
+            SpecializedActorTaskOwner::Intro2Type94(owner) => owner.entity_id() == entity_id,
+            SpecializedActorTaskOwner::NativeType122(owner) => owner.entity_id() == entity_id,
+            SpecializedActorTaskOwner::NativeType12Family(owner) => owner.entity_id() == entity_id,
+            SpecializedActorTaskOwner::NativeType30(owner) => owner.entity_id() == entity_id,
+            SpecializedActorTaskOwner::NativeType38Family(owner) => owner.entity_id() == entity_id,
+            SpecializedActorTaskOwner::Intro2Type47Scheduler(owner) => {
+                owner.entity_id() == entity_id
+            }
+            SpecializedActorTaskOwner::NativeType40(owner) => owner.entity_id() == entity_id,
+            SpecializedActorTaskOwner::NativeType43(owner) => owner.entity_id() == entity_id,
+            SpecializedActorTaskOwner::SharedFish(owner) => owner.entity_id() == entity_id,
+            SpecializedActorTaskOwner::Intro2Type10(owner) => owner.entity_id() == entity_id,
+            SpecializedActorTaskOwner::Intro2Type57(owner) => owner.entity_id() == entity_id,
+            SpecializedActorTaskOwner::Intro2FlyerScheduler(owner) => {
+                owner.entity_id() == entity_id
+            }
+            SpecializedActorTaskOwner::Intro2Type13SearchAttack(owner) => {
+                owner.entity_id() == entity_id
+            }
             _ => false,
         }) else {
             return false;
@@ -1745,25 +1900,447 @@ impl SpecializedActorTaskScheduler {
         self.owners.retain(|owner| owner.entity_id() != entity_id);
     }
 
-    /// `FUN_00446D70`'s `FUN_0040AC60` on a released Type17 the native
-    /// owner held before the takeover: its own behavior chosen afresh
-    /// (`FUN_0040C690`'s path), and the new task back in custody.
-    pub fn release_possessed_intro2_type17(
+    /// `FUN_00446D70`'s `FUN_0040AC60` on a released body its native owner
+    /// held before the takeover (a Player Control type): its own behavior chosen
+    /// afresh (`FUN_0040C690`'s path), and the new task back in custody.
+    pub fn release_possessed_native(
         &mut self,
         manager: &mut EntityManager,
+        resources: &crate::resource_cache::ResourceCache,
         entity_id: u32,
         retail_tick: u32,
         world_fx: &mut WorldFx,
-    ) -> Result<(), crate::intro2_type17::Intro2Type17Block> {
-        crate::intro2_type17::behavior::reselect(
-            manager,
-            entity_id,
-            retail_tick,
-            world_fx,
-            crate::intro2_type17::behavior::ReselectionEntry::Impact,
-        )?;
-        let owner = crate::intro2_type17::Intro2Type17Owner::adopt(manager, entity_id)?;
-        self.register_intro2_type17(owner);
+    ) -> Result<(), String> {
+        use crate::native_ground_actor::behavior::{reselect, ReselectionEntry};
+        let entity_type = manager
+            .iter_all()
+            .find(|entity| entity.id == entity_id)
+            .ok_or("the body is gone")?
+            .entity_type;
+        let owner = match entity_type {
+            5 | 10 | 11 | 29 | 55 | 80 | 81 | 126 => {
+                let owner = crate::intro2_type10::release_possessed(
+                    manager,
+                    entity_id,
+                    retail_tick,
+                    world_fx,
+                )
+                .map_err(|block| format!("{block:?}"))?;
+                self.register_intro2_type10(owner);
+                return Ok(());
+            }
+            57 => {
+                let owner = crate::intro2_type57::release_possessed(manager, entity_id, world_fx)
+                    .map_err(|block| format!("{block:?}"))?;
+                self.register_intro2_type57(owner);
+                return Ok(());
+            }
+            13 => {
+                crate::intro2_type13_live::impact::release_possessed(manager, entity_id, world_fx)
+                    .map_err(|block| format!("{block:?}"))?;
+                let owner = Intro2Type13WorldOwner::adopt_entity(manager, entity_id)
+                    .map_err(|block| format!("{block:?}"))?;
+                self.register_intro2_type13_search_attack(owner);
+                return Ok(());
+            }
+            14 | 15 | 39 | 41 | 87 | 108 => {
+                let metadata = manager
+                    .type_runtime_metadata(entity_type)
+                    .cloned()
+                    .ok_or("flyer metadata")?;
+                let entity = manager.entity_mut(entity_id).ok_or("the body is gone")?;
+                crate::intro2_flyers_live::reselect_flyer(
+                    entity,
+                    &metadata,
+                    retail_tick,
+                    &mut || u32::from(world_fx.next_shared_retail_random_u16()),
+                )
+                .map_err(|block| format!("{block:?}"))?;
+                let owner =
+                    crate::intro2_flyers_live::Intro2FlyerSchedulerOwner::adopt_published(entity)
+                        .map_err(|block| format!("{block:?}"))?;
+                self.register_intro2_flyer(owner);
+                return Ok(());
+            }
+            16 | 128 => {
+                crate::intro2_type16::behavior::reselect(
+                    manager,
+                    entity_id,
+                    retail_tick,
+                    world_fx,
+                    crate::intro2_type16::behavior::ReselectionEntry::Impact,
+                )
+                .map_err(|block| format!("{block:?}"))?;
+                let owner = crate::intro2_type16::Intro2Type16Owner::adopt(manager, entity_id)
+                    .map_err(|block| format!("{block:?}"))?;
+                self.register_intro2_type16(owner);
+                return Ok(());
+            }
+            31 => {
+                reselect::<crate::native_type31::profile::Type31Profile>(
+                    manager,
+                    entity_id,
+                    retail_tick,
+                    world_fx,
+                    Some(resources),
+                    ReselectionEntry::Impact,
+                )
+                .map_err(|block| format!("{block:?}"))?;
+                crate::native_type31::Type31FamilyOwner::adopt(manager, entity_id)
+                    .map(SpecializedActorTaskOwner::NativeType31Family)
+            }
+            109 => {
+                reselect::<crate::native_type31::profile::Type109Profile>(
+                    manager,
+                    entity_id,
+                    retail_tick,
+                    world_fx,
+                    Some(resources),
+                    ReselectionEntry::Impact,
+                )
+                .map_err(|block| format!("{block:?}"))?;
+                crate::native_type31::Type31FamilyOwner::adopt(manager, entity_id)
+                    .map(SpecializedActorTaskOwner::NativeType31Family)
+            }
+            105 => {
+                reselect::<crate::native_type31::profile::Type105Profile>(
+                    manager,
+                    entity_id,
+                    retail_tick,
+                    world_fx,
+                    Some(resources),
+                    ReselectionEntry::Impact,
+                )
+                .map_err(|block| format!("{block:?}"))?;
+                crate::native_type31::Type31FamilyOwner::adopt(manager, entity_id)
+                    .map(SpecializedActorTaskOwner::NativeType31Family)
+            }
+            56 => {
+                reselect::<crate::native_type56::profile::Type56Profile>(
+                    manager,
+                    entity_id,
+                    retail_tick,
+                    world_fx,
+                    Some(resources),
+                    ReselectionEntry::Impact,
+                )
+                .map_err(|block| format!("{block:?}"))?;
+                crate::native_type56::Type56Owner::adopt(manager, entity_id)
+                    .map(SpecializedActorTaskOwner::NativeType56)
+            }
+            40 => {
+                reselect::<crate::native_type40::profile::Type40Profile>(
+                    manager,
+                    entity_id,
+                    retail_tick,
+                    world_fx,
+                    Some(resources),
+                    ReselectionEntry::Impact,
+                )
+                .map_err(|block| format!("{block:?}"))?;
+                crate::native_type40::Type40Owner::adopt(manager, entity_id)
+                    .map(SpecializedActorTaskOwner::NativeType40)
+            }
+            19 | 20 | 21 | 25 | 37 | 117 => {
+                let metadata = manager
+                    .type_runtime_metadata(entity_type)
+                    .cloned()
+                    .ok_or("fish metadata")?;
+                crate::shared_fish_tasks::reselect_behavior(
+                    manager,
+                    entity_id,
+                    &metadata,
+                    retail_tick,
+                    &mut || u32::from(world_fx.next_shared_retail_random_u16()),
+                )
+                .map_err(|block| format!("{block:?}"))?;
+                let owner = crate::shared_fish::SharedFishOwner::adopt(manager, entity_id)
+                    .map_err(|block| format!("{block:?}"))?;
+                self.register_shared_fish(owner);
+                return Ok(());
+            }
+            43 => {
+                let metadata = manager
+                    .type_runtime_metadata(entity_type)
+                    .cloned()
+                    .ok_or("Type43 metadata")?;
+                crate::native_type43::reselect(manager, entity_id, &metadata, world_fx)
+                    .map_err(|block| format!("{block:?}"))?;
+                let owner = crate::native_type43::Type43Owner::adopt(manager, entity_id)
+                    .map_err(|block| format!("{block:?}"))?;
+                self.owners
+                    .push(SpecializedActorTaskOwner::NativeType43(owner));
+                return Ok(());
+            }
+            47 | 71 => {
+                crate::type47_impact_live::release_possessed_gunner(manager, entity_id, world_fx)
+                    .map_err(|block| format!("{block:?}"))?;
+                let owner = Intro2Type47WorldOwner::adopt(manager, entity_id)
+                    .map_err(|block| format!("{block:?}"))?;
+                self.owners
+                    .push(SpecializedActorTaskOwner::Intro2Type47Scheduler(owner));
+                return Ok(());
+            }
+            18 => {
+                reselect::<crate::native_type18::profile::Type18Profile>(
+                    manager,
+                    entity_id,
+                    retail_tick,
+                    world_fx,
+                    Some(resources),
+                    ReselectionEntry::Impact,
+                )
+                .map_err(|block| format!("{block:?}"))?;
+                crate::native_type18::Type18Owner::adopt(manager, entity_id)
+                    .map(SpecializedActorTaskOwner::NativeType18)
+            }
+            58 => {
+                crate::intro2_type58::behavior::reselect(
+                    manager,
+                    entity_id,
+                    resources,
+                    world_fx,
+                    crate::intro2_type58::behavior::ReselectionEntry::DirectCallback,
+                )
+                .map_err(|block| format!("{block:?}"))?;
+                let owner = crate::intro2_type58::Intro2Type58Owner::adopt(manager, entity_id)
+                    .map_err(|block| format!("{block:?}"))?;
+                self.register_intro2_type58(owner);
+                return Ok(());
+            }
+            94 => {
+                crate::intro2_type94::behavior::reselect(
+                    manager,
+                    entity_id,
+                    world_fx,
+                    crate::intro2_type94::behavior::ReselectionEntry::DirectCallback,
+                )
+                .map_err(|block| format!("{block:?}"))?;
+                let owner = crate::intro2_type94::Intro2Type94Owner::adopt(manager, entity_id)
+                    .map_err(|block| format!("{block:?}"))?;
+                self.register_intro2_type94(owner);
+                return Ok(());
+            }
+            76 => {
+                reselect::<crate::native_type76::profile::Type76Profile>(
+                    manager,
+                    entity_id,
+                    retail_tick,
+                    world_fx,
+                    Some(resources),
+                    ReselectionEntry::Impact,
+                )
+                .map_err(|block| format!("{block:?}"))?;
+                crate::native_type76::Type76FamilyOwner::adopt(manager, entity_id)
+                    .map(SpecializedActorTaskOwner::NativeType76Family)
+            }
+            77 => {
+                reselect::<crate::native_type76::profile::Type77Profile>(
+                    manager,
+                    entity_id,
+                    retail_tick,
+                    world_fx,
+                    Some(resources),
+                    ReselectionEntry::Impact,
+                )
+                .map_err(|block| format!("{block:?}"))?;
+                crate::native_type76::Type76FamilyOwner::adopt(manager, entity_id)
+                    .map(SpecializedActorTaskOwner::NativeType76Family)
+            }
+            122 => {
+                reselect::<crate::native_type122::profile::Type122Profile>(
+                    manager,
+                    entity_id,
+                    retail_tick,
+                    world_fx,
+                    Some(resources),
+                    ReselectionEntry::Impact,
+                )
+                .map_err(|block| format!("{block:?}"))?;
+                crate::native_type122::Type122Owner::adopt(manager, entity_id)
+                    .map(SpecializedActorTaskOwner::NativeType122)
+            }
+            17 => {
+                crate::intro2_type17::behavior::reselect(
+                    manager,
+                    entity_id,
+                    retail_tick,
+                    world_fx,
+                    crate::intro2_type17::behavior::ReselectionEntry::Impact,
+                )
+                .map_err(|block| format!("{block:?}"))?;
+                let owner = crate::intro2_type17::Intro2Type17Owner::adopt(manager, entity_id)
+                    .map_err(|block| format!("{block:?}"))?;
+                self.register_intro2_type17(owner);
+                return Ok(());
+            }
+            26 => {
+                let owner = crate::intro2_type26_defecate_virus::reselect_on_impact(
+                    manager, entity_id, resources, world_fx,
+                )?;
+                self.register_intro2_type26(owner);
+                return Ok(());
+            }
+            73 => {
+                reselect::<crate::native_type31::profile::Type73Profile>(
+                    manager,
+                    entity_id,
+                    retail_tick,
+                    world_fx,
+                    Some(resources),
+                    ReselectionEntry::Impact,
+                )
+                .map_err(|block| format!("{block:?}"))?;
+                crate::native_type31::Type31FamilyOwner::adopt(manager, entity_id)
+                    .map(SpecializedActorTaskOwner::NativeType31Family)
+            }
+            28 => {
+                reselect::<crate::native_type28::profile::Type28Profile>(
+                    manager,
+                    entity_id,
+                    retail_tick,
+                    world_fx,
+                    Some(resources),
+                    ReselectionEntry::Impact,
+                )
+                .map_err(|block| format!("{block:?}"))?;
+                crate::native_type28::Type28Owner::adopt(manager, entity_id)
+                    .map(SpecializedActorTaskOwner::NativeType28)
+            }
+            53 => {
+                reselect::<crate::intro2_type53::profile::Type53Profile>(
+                    manager,
+                    entity_id,
+                    retail_tick,
+                    world_fx,
+                    Some(resources),
+                    ReselectionEntry::Impact,
+                )
+                .map_err(|block| format!("{block:?}"))?;
+                crate::intro2_type53::Intro2Type53Owner::adopt(manager, entity_id)
+                    .map(SpecializedActorTaskOwner::Intro2Type53)
+            }
+            12 => {
+                reselect::<crate::native_type12::profile::Type12Profile>(
+                    manager,
+                    entity_id,
+                    retail_tick,
+                    world_fx,
+                    Some(resources),
+                    ReselectionEntry::Impact,
+                )
+                .map_err(|block| format!("{block:?}"))?;
+                crate::native_type12::Type12FamilyOwner::adopt(manager, entity_id)
+                    .map(SpecializedActorTaskOwner::NativeType12Family)
+            }
+            127 => {
+                reselect::<crate::native_type12::profile::Type127Profile>(
+                    manager,
+                    entity_id,
+                    retail_tick,
+                    world_fx,
+                    Some(resources),
+                    ReselectionEntry::Impact,
+                )
+                .map_err(|block| format!("{block:?}"))?;
+                crate::native_type12::Type12FamilyOwner::adopt(manager, entity_id)
+                    .map(SpecializedActorTaskOwner::NativeType12Family)
+            }
+            30 => {
+                reselect::<crate::native_type30::profile::Type30Profile>(
+                    manager,
+                    entity_id,
+                    retail_tick,
+                    world_fx,
+                    Some(resources),
+                    ReselectionEntry::Impact,
+                )
+                .map_err(|block| format!("{block:?}"))?;
+                crate::native_type30::Type30FamilyOwner::adopt(manager, entity_id)
+                    .map(SpecializedActorTaskOwner::NativeType30)
+            }
+            33 => {
+                reselect::<crate::native_type30::profile::Type33Profile>(
+                    manager,
+                    entity_id,
+                    retail_tick,
+                    world_fx,
+                    Some(resources),
+                    ReselectionEntry::Impact,
+                )
+                .map_err(|block| format!("{block:?}"))?;
+                crate::native_type30::Type30FamilyOwner::adopt(manager, entity_id)
+                    .map(SpecializedActorTaskOwner::NativeType30)
+            }
+            2 => {
+                reselect::<crate::native_type38::profile::Type2Profile>(
+                    manager,
+                    entity_id,
+                    retail_tick,
+                    world_fx,
+                    Some(resources),
+                    ReselectionEntry::Impact,
+                )
+                .map_err(|block| format!("{block:?}"))?;
+                crate::native_type38::Type38FamilyOwner::adopt(manager, entity_id)
+                    .map(SpecializedActorTaskOwner::NativeType38Family)
+            }
+            32 => {
+                reselect::<crate::native_type38::profile::Type32Profile>(
+                    manager,
+                    entity_id,
+                    retail_tick,
+                    world_fx,
+                    Some(resources),
+                    ReselectionEntry::Impact,
+                )
+                .map_err(|block| format!("{block:?}"))?;
+                crate::native_type38::Type38FamilyOwner::adopt(manager, entity_id)
+                    .map(SpecializedActorTaskOwner::NativeType38Family)
+            }
+            38 => {
+                reselect::<crate::native_type38::profile::Type38Profile>(
+                    manager,
+                    entity_id,
+                    retail_tick,
+                    world_fx,
+                    Some(resources),
+                    ReselectionEntry::Impact,
+                )
+                .map_err(|block| format!("{block:?}"))?;
+                crate::native_type38::Type38FamilyOwner::adopt(manager, entity_id)
+                    .map(SpecializedActorTaskOwner::NativeType38Family)
+            }
+            119 => {
+                reselect::<crate::native_type38::profile::Type119Profile>(
+                    manager,
+                    entity_id,
+                    retail_tick,
+                    world_fx,
+                    Some(resources),
+                    ReselectionEntry::Impact,
+                )
+                .map_err(|block| format!("{block:?}"))?;
+                crate::native_type38::Type38FamilyOwner::adopt(manager, entity_id)
+                    .map(SpecializedActorTaskOwner::NativeType38Family)
+            }
+            129 => {
+                reselect::<crate::native_type38::profile::Type129Profile>(
+                    manager,
+                    entity_id,
+                    retail_tick,
+                    world_fx,
+                    Some(resources),
+                    ReselectionEntry::Impact,
+                )
+                .map_err(|block| format!("{block:?}"))?;
+                crate::native_type38::Type38FamilyOwner::adopt(manager, entity_id)
+                    .map(SpecializedActorTaskOwner::NativeType38Family)
+            }
+            other => return Err(format!("Type{other} has no release")),
+        }
+        .map_err(|block| format!("{block:?}"))?;
+        self.owners.push(owner);
         Ok(())
     }
 
@@ -1872,6 +2449,21 @@ impl SpecializedActorTaskScheduler {
         1
     }
 
+    /// A lab's memory write to a wandering selected Type9 between visits.
+    #[cfg(test)]
+    pub(crate) fn observe_written_type9_for_test(
+        &mut self,
+        manager: &EntityManager,
+        id: u32,
+    ) -> bool {
+        self.owners.iter_mut().any(|owner| match owner {
+            SpecializedActorTaskOwner::OrdinaryType9Wander(owner) if owner.entity_id() == id => {
+                owner.observe_written_body_for_test(manager)
+            }
+            _ => false,
+        })
+    }
+
     /// Drop the live Level-1 factory arrival/production owner so abort can
     /// publish the replacement Working Factory Primary on the same allocation.
     pub(crate) fn release_level_one_factory_arrival(
@@ -1891,65 +2483,52 @@ impl SpecializedActorTaskScheduler {
         }
     }
 
-    /// Apply one already-queued factory arrival without ticking production.
-    ///
-    /// The pair walker uses this after `FUN_00411A80` contact so intake happens
-    /// in the pair pass, not on the next factory-task frame.
-    pub fn apply_pending_level_one_factory_arrival(
+    /// `FUN_00425850` in the pair walk, the factory touching a 0x400 worker:
+    /// `Ok(true)` when `FUN_00418D30` took the worker (its operation 0x33,
+    /// event 5, staffing and deferred destroy written), `Ok(false)` when it
+    /// refused. `Err` names a stop: a factory without its task owner here,
+    /// or a worker or factory state the delivery cannot read.
+    pub fn deliver_factory_pair_in_walk(
         &mut self,
         manager: &mut EntityManager,
         world_fx: &mut WorldFx,
         notifications: &mut GameplayNotifications,
-        retail_tick: u32,
-    ) -> Option<LevelOneFactoryArrivalFrame> {
-        let owner = self.owners.iter_mut().find_map(|owner| match owner {
-            SpecializedActorTaskOwner::LevelOneFactoryArrival(owner) => Some(owner),
-            _ => None,
-        })?;
-        let scientist_id = owner.take_pending_scientist()?;
-        let factory_id = owner.entity_id();
-        Some(apply_queued_arrival(
-            manager,
-            factory_id,
-            scientist_id,
-            world_fx,
-            notifications,
-            retail_tick,
-        ))
-    }
-
-    /// Queue one explicit factory/scientist pair. Does not infer arrival from
-    /// proximity or from a Go-To-Job tagged result.
-    pub fn queue_explicit_level_one_factory_arrival(
-        &mut self,
         factory_id: u32,
         scientist_id: u32,
-    ) -> Result<(), LevelOneFactoryArrivalQueueError> {
-        let Some(owner) = self.owners.iter_mut().find_map(|owner| match owner {
-            SpecializedActorTaskOwner::LevelOneFactoryArrival(owner)
-                if owner.entity_id() == factory_id =>
-            {
-                Some(owner)
-            }
-            _ => None,
-        }) else {
-            return Err(LevelOneFactoryArrivalQueueError::FactoryOwnerUnavailable { factory_id });
+        retail_tick: u32,
+    ) -> Result<bool, String> {
+        use crate::entity_collision_state::{DYING_STATE_BIT, REMOTE_OWNED_STATE_BIT};
+        let state = |id: u32| {
+            manager
+                .iter_all()
+                .find(|entity| entity.id == id)
+                .map(|entity| entity.collision.state_flags_at_0x08)
         };
-        owner.queue_explicit_scientist(scientist_id);
-        Ok(())
-    }
-
-    /// Apply an actual pair-pass intake while the factory's task owner remains
-    /// in this scheduler. Native production stays with its existing Type66 owner.
-    pub fn apply_factory_pair_arrival(
-        &mut self,
-        manager: &mut EntityManager,
-        world_fx: &mut WorldFx,
-        notifications: &mut GameplayNotifications,
-        factory_id: u32,
-        scientist_id: u32,
-        retail_tick: u32,
-    ) -> Option<LevelOneFactoryArrivalFrame> {
+        let (Some(factory), Some(scientist)) = (state(factory_id), state(scientist_id)) else {
+            return Err(format!(
+                "factory {factory_id} or worker {scientist_id} gone"
+            ));
+        };
+        // 418D30 refuses a remote, dying or stateless factory, and a dying or
+        // stateless worker, before reading the factory's staffing.
+        let refused = |state: crate::entity_collision_state::RetailStateWord, mask: u32| match state
+            .masked(mask)
+        {
+            RetailRuntimeValue::Known(bits) => Ok(bits != 0 || state.known_value_bits() == 0),
+            RetailRuntimeValue::Unresolved => Err(()),
+        };
+        match (
+            refused(factory, DYING_STATE_BIT | REMOTE_OWNED_STATE_BIT),
+            refused(scientist, DYING_STATE_BIT),
+        ) {
+            (Ok(false), Ok(false)) => {}
+            (Ok(_), Ok(_)) => return Ok(false),
+            _ => {
+                return Err(format!(
+                    "factory {factory_id} or worker {scientist_id} state unknown"
+                ))
+            }
+        }
         let owns_factory = self.owners.iter().any(|owner| match owner {
             SpecializedActorTaskOwner::Intro2Type66(owner) => {
                 owner.entity_id() == factory_id && owner.completed_pair_boundary(manager)
@@ -1959,23 +2538,26 @@ impl SpecializedActorTaskScheduler {
             }
             _ => false,
         });
+        if !owns_factory {
+            return Err(format!("factory {factory_id} has no task owner here"));
+        }
         let native_worker = manager
             .iter_all()
             .find(|entity| entity.id == scientist_id)
             .is_some_and(|entity| entity.intro2_type8_runtime.is_some());
         if native_worker && !self.begin_intro2_type8_external_mutation(manager, scientist_id) {
-            return None;
+            return Err(format!("worker {scientist_id}'s task owner is not at rest"));
         }
-        owns_factory.then(|| {
-            apply_queued_arrival(
-                manager,
-                factory_id,
-                scientist_id,
-                world_fx,
-                notifications,
-                retail_tick,
-            )
-        })
+        crate::factory_activation_live::deliver_in_pair_walk(
+            manager,
+            world_fx,
+            notifications,
+            retail_tick,
+            factory_id,
+            scientist_id,
+        )
+        .map(|delivered| delivered.is_some())
+        .map_err(|error| format!("{error:?}"))
     }
 
     /// Adopt Intro2 spawn0 and every ordinary Type13 receipt once.
@@ -2399,7 +2981,16 @@ impl SpecializedActorTaskScheduler {
     /// A fish's quiet death or class63 retires its owner; the shark's class12
     /// keeps ticking under its fresh dying receipt.
     pub(crate) fn retire_shared_fish(&mut self, manager: &EntityManager, entity_id: u32) {
-        if let Some(owner) = crate::shared_fish::dying_shark_owner(manager, entity_id) {
+        let dying_shark = crate::shared_fish::dying_shark_owner(manager, entity_id);
+        self.retire_shared_fish_with(entity_id, dying_shark);
+    }
+    /// [`Self::retire_shared_fish`] with the dying shark's owner already read.
+    pub(crate) fn retire_shared_fish_with(
+        &mut self,
+        entity_id: u32,
+        dying_shark: Option<crate::shared_fish::SharedFishOwner>,
+    ) {
+        if let Some(owner) = dying_shark {
             return self.register_shared_fish(owner);
         }
         self.owners.retain(|owner| {
@@ -2591,6 +3182,20 @@ impl SpecializedActorTaskScheduler {
         };
         self.owners.iter().any(|present|
             matches!(present, SpecializedActorTaskOwner::Class0Actor(owner) if owner.holds(current)))
+    }
+    /// A Change Sea Level task holds `id`'s dying class38 body.
+    pub(crate) fn holds_main_base_type54_sea_level(
+        &self,
+        manager: &EntityManager,
+        id: u32,
+    ) -> bool {
+        let lease = manager
+            .main_base_abort_actor_observation(id)
+            .map(|obs| obs.lease);
+        self.owners.iter().any(|present| {
+            matches!(present, SpecializedActorTaskOwner::MainBaseType54SeaLevel(receipt)
+                if Some(receipt.lease().actor()) == lease)
+        })
     }
     pub(crate) fn take_class0_actor_external_mutation(
         &mut self,
@@ -4503,6 +5108,17 @@ impl SpecializedActorTaskScheduler {
         manager: &mut EntityManager,
         context: RetailViewDetailContext,
     ) {
+        let requested = std::mem::take(&mut self.requested_detail);
+        // A possessed body has no owner below; retail publishes every live one.
+        if let Some(entity) = self
+            .possession
+            .and_then(|custody| manager.entity_mut(custody.state.body))
+        {
+            context.requesting(requested.contains(&entity.id)).publish(
+                entity.position_raw(),
+                &mut entity.collision.state_flags_at_0x08,
+            );
+        }
         for owner in &mut self.owners {
             if owner.is_native_contact_prefix() {
                 continue;
@@ -4518,7 +5134,7 @@ impl SpecializedActorTaskScheduler {
                 {
                     if let Some(entity) = manager.entity_mut(class0.entity_id()) {
                         if entity.active {
-                            context.publish(
+                            context.requesting(requested.contains(&entity.id)).publish(
                                 entity.position_raw(),
                                 &mut entity.collision.state_flags_at_0x08,
                             );
@@ -4529,7 +5145,7 @@ impl SpecializedActorTaskScheduler {
             if let SpecializedActorTaskOwner::Intro2Meteor(meteor) = owner {
                 if let Some(entity) = manager.entity_mut(meteor.entity_id()) {
                     if Intro2MeteorOwner::adopt_published(entity).as_ref() == Ok(meteor) {
-                        context.publish(
+                        context.requesting(requested.contains(&entity.id)).publish(
                             entity.position_raw(),
                             &mut entity.collision.state_flags_at_0x08,
                         );
@@ -4539,7 +5155,7 @@ impl SpecializedActorTaskScheduler {
             if let SpecializedActorTaskOwner::SharedFish(fish) = owner {
                 if fish.completed_mutation_boundary(manager) {
                     if let Some(entity) = manager.entity_mut(fish.entity_id()) {
-                        context.publish(
+                        context.requesting(requested.contains(&entity.id)).publish(
                             entity.position_raw(),
                             &mut entity.collision.state_flags_at_0x08,
                         );
@@ -4549,7 +5165,7 @@ impl SpecializedActorTaskScheduler {
             if let SpecializedActorTaskOwner::CleansingVehicle(vehicle) = owner {
                 if vehicle.completed_mutation_boundary(manager) {
                     if let Some(entity) = manager.entity_mut(vehicle.entity_id()) {
-                        context.publish(
+                        context.requesting(requested.contains(&entity.id)).publish(
                             entity.position_raw(),
                             &mut entity.collision.state_flags_at_0x08,
                         );
@@ -4588,7 +5204,7 @@ impl SpecializedActorTaskScheduler {
                             let position_raw = entity.position_raw();
                             let previous_state = entity.collision.state_flags_at_0x08;
                             if matches!(
-                                context.publish(
+                                context.requesting(requested.contains(&entity.id)).publish(
                                     position_raw,
                                     &mut entity.collision.state_flags_at_0x08
                                 ),
@@ -4612,6 +5228,7 @@ impl SpecializedActorTaskScheduler {
                 }
             }
             if let SpecializedActorTaskOwner::Type17CommonDying(owner) = owner {
+                let context = context.requesting(requested.contains(&owner.entity_id()));
                 publish_type17_common_dying_owner_presented_view_detail(manager, *owner, context);
             }
         }
@@ -4652,7 +5269,7 @@ impl SpecializedActorTaskScheduler {
                 continue;
             }
             if let Some(entity) = manager.entity_mut(id).filter(|entity| entity.active) {
-                context.publish(
+                context.requesting(requested.contains(&entity.id)).publish(
                     entity.position_raw(),
                     &mut entity.collision.state_flags_at_0x08,
                 );
@@ -4671,9 +5288,28 @@ impl SpecializedActorTaskScheduler {
         frame: SpecializedActorTaskProductionFrame<'_>,
         notifications: &mut GameplayNotifications,
     ) -> SpecializedActorTaskProductionPass {
-        self.tick_with_random(manager, frame, notifications, |world_fx| {
-            u32::from(world_fx.next_shared_retail_random_u16())
-        })
+        self.tick_span(manager, frame, notifications, None, &[]).0
+    }
+
+    /// One span of the walk: from the head, or after `resume`, up to the first
+    /// body in `stop_before`, whose visit the frame runs itself before resuming.
+    /// Every owner stays in the scheduler while the walk is stopped.
+    pub fn tick_span(
+        &mut self,
+        manager: &mut EntityManager,
+        frame: SpecializedActorTaskProductionFrame<'_>,
+        notifications: &mut GameplayNotifications,
+        resume: Option<ActorWalkStop>,
+        stop_before: &[u32],
+    ) -> (SpecializedActorTaskProductionPass, Option<ActorWalkStop>) {
+        self.tick_with_random(
+            manager,
+            frame,
+            notifications,
+            |world_fx| u32::from(world_fx.next_shared_retail_random_u16()),
+            resume,
+            stop_before,
+        )
     }
 
     #[cfg(test)]
@@ -4687,7 +5323,15 @@ impl SpecializedActorTaskScheduler {
         next_shared_random: &mut impl FnMut() -> u32,
     ) -> SpecializedActorTaskProductionPass {
         let mut notifications = GameplayNotifications::new();
-        self.tick_with_random(manager, frame, &mut notifications, |_| next_shared_random())
+        self.tick_with_random(
+            manager,
+            frame,
+            &mut notifications,
+            |_| next_shared_random(),
+            None,
+            &[],
+        )
+        .0
     }
 
     fn tick_with_random(
@@ -4696,7 +5340,9 @@ impl SpecializedActorTaskScheduler {
         frame: SpecializedActorTaskProductionFrame<'_>,
         notifications: &mut GameplayNotifications,
         mut next_shared_random: impl FnMut(&mut WorldFx) -> u32,
-    ) -> SpecializedActorTaskProductionPass {
+        resume: Option<ActorWalkStop>,
+        stop_before: &[u32],
+    ) -> (SpecializedActorTaskProductionPass, Option<ActorWalkStop>) {
         let SpecializedActorTaskProductionFrame {
             mut world,
             mut hive_components,
@@ -4709,6 +5355,7 @@ impl SpecializedActorTaskScheduler {
             notification_phase,
             main_base_abort_active,
         } = frame;
+        let shed = world_fx.load_shed();
         // Beams a Type2 drain linked tick from here too.
         for owner in manager.take_born_native_type69() {
             self.register_native_type69(owner);
@@ -4722,20 +5369,26 @@ impl SpecializedActorTaskScheduler {
                 );
             }
         }
-        if self.owners.is_empty() && hive_components.is_none() {
-            return SpecializedActorTaskProductionPass {
-                block: None,
-                outcomes: Vec::new(),
-                surface_bubbles_materialized: 0,
-                surface_bubbles_dropped: 0,
-                sea_level_changed: false,
-                explosion_lights: Vec::new(),
-                progressive_death_presentation_requested: false,
-                terrain_changed: false,
-                closing_scene: None,
-                terrain_flash: false,
-                full_frame_flash: false,
-            };
+        if self.owners.is_empty() && hive_components.is_none() && stop_before.is_empty() {
+            return (
+                SpecializedActorTaskProductionPass {
+                    block: None,
+                    outcomes: Vec::new(),
+                    surface_bubbles_materialized: 0,
+                    surface_bubbles_dropped: 0,
+                    sea_level_changed: false,
+                    explosion_lights: Vec::new(),
+                    progressive_death_presentation_requested: false,
+                    terrain_changed: false,
+                    closing_scene: None,
+                    terrain_flash: false,
+                    full_frame_flash: false,
+                    hive_completion: false,
+                    hive_mouth_events: Vec::new(),
+                    hive_wreck_interior_request: false,
+                },
+                None,
+            );
         }
         let actor_resource_block = if resources.level_terrain().is_none() {
             Some(SpecializedActorTaskProductionBlock::CurrentLevelTerrainUnavailable)
@@ -4755,6 +5408,16 @@ impl SpecializedActorTaskScheduler {
                     .map(|entity| entity.id)
                     .collect::<Vec<_>>();
                 for entity_id in ids {
+                    if self.shed_visit(manager, entity_id, shed) {
+                        continue;
+                    }
+                    let mut random = || next_shared_random(&mut *world_fx);
+                    let Some(visit_elapsed_us) =
+                        self.walk_scheduler_prefix(manager, entity_id, elapsed_micros, &mut random)
+                    else {
+                        continue;
+                    };
+                    let mut newborns = Vec::new();
                     let hive_pass = hive::tick_hive_component(
                         manager,
                         entity_id,
@@ -4762,26 +5425,62 @@ impl SpecializedActorTaskScheduler {
                         world_fx,
                         context,
                         notifications,
-                        elapsed_micros,
+                        visit_elapsed_us,
                         retail_tick,
                         notification_phase,
                         main_base_abort_active,
+                        // No death branch or mouth walk runs without the
+                        // level's terrain.
+                        &mut |step, _, _, _, _| {
+                            if let hive::HiveVisitStep::Mouth(born) = step {
+                                newborns.extend(born);
+                            }
+                        },
                     );
                     pass.terrain_changed |= hive_pass.terrain_changed;
+                    if let Some(entity) = manager.entity_mut(entity_id) {
+                        commit_common_scheduler_post_callback(&mut entity.collision);
+                    }
                     self.record_hive_diagnostics(hive_pass.diagnostics);
                     self.owners.extend(
-                        hive_pass
-                            .newborn_owners
+                        newborns
                             .into_iter()
+                            .chain(hive_pass.newborn_owners)
                             .map(SpecializedActorTaskOwner::from),
                     );
                 }
             }
-            return pass;
+            return (pass, None);
         }
 
-        let mut pending = std::mem::take(&mut self.owners);
-        let mut retained = Vec::with_capacity(pending.len());
+        let mut pending = Vec::with_capacity(self.owners.len());
+        let mut retained = Vec::with_capacity(self.owners.len());
+        // 13500 reloads current->next after 12DA0 returns, including new tails.
+        let mut previous_id = None;
+        match resume {
+            None => pending = std::mem::take(&mut self.owners),
+            Some(stop) => {
+                // The stopped body's own visit may have freed it; the walk then
+                // reads next from the body before it.
+                previous_id = if manager
+                    .retail_live_order_ids()
+                    .any(|id| id == stop.entity_id)
+                {
+                    Some(stop.entity_id)
+                } else {
+                    stop.live_index
+                        .checked_sub(1)
+                        .and_then(|index| manager.retail_live_order_ids().nth(index))
+                };
+                match previous_id {
+                    Some(visited) => {
+                        self.return_lent_owners(manager, visited, &mut pending, &mut retained)
+                    }
+                    None => pending = std::mem::take(&mut self.owners),
+                }
+            }
+        }
+        let mut stopped = None;
         let mut outcomes = Vec::with_capacity(pending.len());
         let mut surface_bubbles_materialized = 0;
         let mut surface_bubbles_dropped = 0;
@@ -4792,9 +5491,10 @@ impl SpecializedActorTaskScheduler {
         let mut full_frame_flash = false;
         let mut terrain_changed = false;
         let mut closing_scene = None;
+        let mut hive_completion = false;
+        let mut hive_mouth_events = Vec::new();
+        let mut hive_wreck_interior_request = false;
 
-        // 13500 reloads current->next after 12DA0 returns, including new tails.
-        let mut previous_id = None;
         loop {
             let entity_id = match previous_id {
                 None => manager.retail_live_order_ids().next(),
@@ -4809,6 +5509,17 @@ impl SpecializedActorTaskScheduler {
             let Some(entity_id) = entity_id else {
                 break;
             };
+            if stop_before.contains(&entity_id) {
+                let live_index = manager
+                    .retail_live_order_ids()
+                    .position(|id| id == entity_id)
+                    .expect("the successor read returned a live body");
+                stopped = Some(ActorWalkStop {
+                    entity_id,
+                    live_index,
+                });
+                break;
+            }
             previous_id = Some(entity_id);
             // FUN_00412DA0 runs none of a peer's body's callbacks (state bit 31).
             if manager
@@ -4817,19 +5528,144 @@ impl SpecializedActorTaskScheduler {
             {
                 continue;
             }
+            let owner_index = pending
+                .iter()
+                .position(|owner| owner.entity_id() == entity_id);
+            if self.shed_visit(manager, entity_id, shed) {
+                if let Some(index) = owner_index {
+                    retained.push(pending.remove(index));
+                }
+                continue;
+            }
+            let ownerless = owner_index.is_none();
+            let mut visit_elapsed_us = elapsed_micros;
+            if owner_index.is_none_or(|index| !pending[index].runs_scheduler_prefix()) {
+                let mut random = || next_shared_random(&mut *world_fx);
+                match self.walk_scheduler_prefix(manager, entity_id, elapsed_micros, &mut random) {
+                    Some(callback_elapsed_us) => visit_elapsed_us = callback_elapsed_us,
+                    None => {
+                        // The wait ends the visit; an owner keeps its custody.
+                        if let Some(index) = owner_index {
+                            retained.push(pending.remove(index));
+                        }
+                        continue;
+                    }
+                }
+            }
             if let Some(context) = hive_components.as_mut() {
-                let hive_pass = hive::tick_hive_component(
+                let mut death_diagnostic = None;
+                let mut host =
+                    |step,
+                     manager: &mut EntityManager,
+                     resources: &mut ResourceCache,
+                     world_fx: &mut WorldFx,
+                     notifications: &mut GameplayNotifications| {
+                        // The rows' newborns are tails: their visits follow.
+                        let death = match step {
+                            hive::HiveVisitStep::Death(due) => Some(due),
+                            hive::HiveVisitStep::Mouth(newborns) => {
+                                pending.extend(
+                                    newborns.into_iter().map(SpecializedActorTaskOwner::from),
+                                );
+                                None
+                            }
+                        };
+                        let name = if death.is_some() {
+                            "death branch"
+                        } else {
+                            "mouth walk"
+                        };
+                        let SpecializedActorTaskWorld::Playing {
+                            player_hull,
+                            extra_lives,
+                        } = &mut world
+                        else {
+                            // An empty mouth has nothing to walk.
+                            if death.is_some() || manager.hive_mouth_occupied(entity_id) {
+                                death_diagnostic =
+                                    Some(format!("{name} blocked: no playing world"));
+                            }
+                            return;
+                        };
+                        // The craft's death in the walk needs the lives.
+                        let lives = match *extra_lives {
+                            RetailRuntimeValue::Known(lives) => lives,
+                            RetailRuntimeValue::Unresolved if death.is_some() => 0,
+                            RetailRuntimeValue::Unresolved => {
+                                death_diagnostic =
+                                    Some(format!("{name} blocked: extra lives unresolved"));
+                                return;
+                            }
+                        };
+                        // Both steps reach every actor's owner.
+                        self.owners.append(&mut pending);
+                        self.owners.append(&mut retained);
+                        if let Some(due) = death {
+                            let result = hive::run_hive_walk_death(
+                                due,
+                                entity_id,
+                                crate::main_base_abort_production::GenericDeathFrame {
+                                    entities: &mut *manager,
+                                    resources,
+                                    static_damage: &mut *static_damage,
+                                    player_hull,
+                                    world_fx,
+                                    scheduler: &mut *self,
+                                    notifications,
+                                    retail_tick,
+                                    extra_lives: *extra_lives,
+                                },
+                            );
+                            match result {
+                                Ok(outcome) => {
+                                    terrain_changed |= outcome.terrain_changed;
+                                    hive_completion |= outcome.completion;
+                                }
+                                Err(block) => {
+                                    death_diagnostic = Some(format!("{name} blocked: {block}"))
+                                }
+                            }
+                        } else {
+                            let mouth = crate::hive_mouth::apply_hive_mouth(
+                                entity_id,
+                                crate::hive_mouth::HiveMouthFrame {
+                                    entities: &mut *manager,
+                                    resources,
+                                    static_damage: &mut *static_damage,
+                                    player_hull,
+                                    world_fx,
+                                    scheduler: &mut *self,
+                                    notifications,
+                                    retail_tick,
+                                    elapsed_us: visit_elapsed_us,
+                                    extra_lives: lives,
+                                    session_aborted: main_base_abort_active,
+                                },
+                            );
+                            terrain_changed |= mouth.terrain_changed;
+                            hive_wreck_interior_request |= mouth.interior_request;
+                            hive_mouth_events.extend(mouth.events);
+                        }
+                        self.return_lent_owners(manager, entity_id, &mut pending, &mut retained);
+                    };
+                let mut hive_pass = hive::tick_hive_component(
                     manager,
                     entity_id,
                     resources,
                     world_fx,
                     context,
                     notifications,
-                    elapsed_micros,
+                    visit_elapsed_us,
                     retail_tick,
                     notification_phase,
                     main_base_abort_active,
+                    &mut host,
                 );
+                if let Some(block) = death_diagnostic {
+                    hive_pass
+                        .diagnostics
+                        .push(format!("Hive{entity_id}: {block}"));
+                }
                 terrain_changed |= hive_pass.terrain_changed;
                 self.record_hive_diagnostics(hive_pass.diagnostics);
                 pending.extend(
@@ -4838,6 +5674,26 @@ impl SpecializedActorTaskScheduler {
                         .into_iter()
                         .map(SpecializedActorTaskOwner::from),
                 );
+            }
+            if ownerless {
+                // The visit's tail: +0xB2, then 44C920's sound follow, then
+                // master motion, which needs the callback's zero result: only
+                // a disabled callback gives one without a port callback.
+                if let Some(entity) = manager.entity_mut(entity_id) {
+                    commit_common_scheduler_post_callback(&mut entity.collision);
+                    crate::entity_positional_audio::publish_constructor_sound_follow_position(
+                        entity,
+                    );
+                    if entity
+                        .collision
+                        .state_flags_at_0x08
+                        .masked(COMMON_SCHEDULER_CALLBACK_ENABLED_STATE_BIT)
+                        == RetailRuntimeValue::Known(0)
+                    {
+                        crate::entity::commit_known_common_master_motion(entity, visit_elapsed_us);
+                    }
+                }
+                continue;
             }
             // External writer hosts receive a fresh suffix at this callback.
             let live_order = manager.retail_live_order_ids().collect::<Vec<_>>();
@@ -4900,9 +5756,12 @@ impl SpecializedActorTaskScheduler {
                             manager,
                             receipt,
                             terrain,
-                            elapsed_micros,
+                            visit_elapsed_us,
                         )
                     };
+                    if let Some(entity) = manager.entity_mut(entity_id) {
+                        commit_common_scheduler_post_callback(&mut entity.collision);
+                    }
                     let sea_after = resources
                         .level_terrain()
                         .expect("Type 54 cannot remove strict Section 10")
@@ -5401,6 +6260,11 @@ impl SpecializedActorTaskScheduler {
                             elapsed_micros,
                             global_elapsed_micros,
                             retail_tick,
+                            waves_enabled: resources
+                                .level_desc()
+                                .and_then(|level| level.raw_u32(0x84))
+                                .unwrap_or(0)
+                                != 0,
                         }),
                         _ => None,
                     };
@@ -5442,7 +6306,8 @@ impl SpecializedActorTaskScheduler {
                     ));
                 }
                 SpecializedActorTaskOwner::Intro2Type47Scheduler(owner) => {
-                    let tick = {
+                    let entity_id = owner.entity_id();
+                    let mut tick = {
                         let terrain_collision =
                             TerrainCollisionContext::from_current_level_cache(resources);
                         let gunner = manager
@@ -5484,8 +6349,85 @@ impl SpecializedActorTaskScheduler {
                         )
                     };
                     let replacement_common_dying = tick.outcome.replacement_common_dying_owner();
+                    if let Some((drowning, owner)) = tick
+                        .drowning
+                        .and_then(|drowning| Some((drowning, tick.retained_owner.take()?)))
+                    {
+                        // 162B0 runs the class63 terminal inside the visit:
+                        // lend it every owner, as Type38's drowning.
+                        self.lend_owners(
+                            &mut pending,
+                            &mut retained,
+                            SpecializedActorTaskOwner::Intro2Type47Scheduler(owner),
+                        );
+                        // E370 keeps its entry model extent across 162B0.
+                        let extent = manager
+                            .iter_all()
+                            .find(|entity| entity.id == entity_id)
+                            .and_then(|entity| entity.model_index)
+                            .and_then(|model| resources.global_model(model))
+                            .map_or(0, |model| model.radius);
+                        let player = match &mut world {
+                            SpecializedActorTaskWorld::Playing {
+                                player_hull,
+                                extra_lives,
+                            } => Some(crate::native_actor_capture::pair::PlayingPlayerContact {
+                                craft: None,
+                                hull: player_hull,
+                                extra_lives: *extra_lives,
+                            }),
+                            SpecializedActorTaskWorld::Cinematic => None,
+                        };
+                        let drowned = crate::class49_terminal::run_class49_standard_death(
+                            crate::class49_terminal::Class49TerminalFrame {
+                                entities: manager,
+                                resources,
+                                world_fx,
+                                static_damage,
+                                notifications,
+                                retail_tick,
+                                world: crate::class49_terminal::Class49WorldContext::for_contact(
+                                    self, player,
+                                ),
+                            },
+                            entity_id,
+                        )
+                        .map_err(|error| {
+                            Intro2Type47WorldBlock::Surface(
+                                crate::intro2_common_dying::Intro2CommonDyingBlock::Terminal(
+                                    Box::new(error),
+                                ),
+                            )
+                        })
+                        .and_then(|_| {
+                            let terrain =
+                                TerrainCollisionContext::from_current_level_cache(resources)
+                                    .ok_or(Intro2Type47WorldBlock::FrameUnavailable)?;
+                            finish_type71_drowning(
+                                manager,
+                                entity_id,
+                                drowning,
+                                terrain,
+                                extent,
+                                retail_tick,
+                                world_fx,
+                            )
+                        });
+                        self.owners.retain(|owner| owner.entity_id() != entity_id);
+                        self.return_lent_owners(manager, entity_id, &mut pending, &mut retained);
+                        if let Err(reason) = drowned {
+                            tick.outcome = Intro2Type47WorldOutcome::Blocked { entity_id, reason };
+                        }
+                    }
                     if let Some(owner) = tick.retained_owner {
                         retained.push(SpecializedActorTaskOwner::Intro2Type47Scheduler(owner));
+                    }
+                    if let Intro2Type47WorldOutcome::Task {
+                        surface_death: Some(owner),
+                        ..
+                    } = &tick.outcome
+                    {
+                        retained.push(SpecializedActorTaskOwner::Intro2CommonDying(*owner));
                     }
                     if let Some(owner) = replacement_common_dying {
                         // Native and explicit Intro2 allocations use the same complete
@@ -5531,9 +6473,12 @@ impl SpecializedActorTaskScheduler {
                     {
                         // The callback's last action, so its listeners run
                         // here; the flyer frame already required the terrain.
-                        if let Err(listener) =
-                            crate::infection_listeners::write_infection(resources, world_fx, write)
-                        {
+                        if let Err(listener) = crate::infection_listeners::write_infection(
+                            resources,
+                            world_fx,
+                            write,
+                            retail_tick,
+                        ) {
                             eprintln!("Intro2 flyer infection write blocked: {listener}");
                         }
                     }
@@ -6313,6 +7258,7 @@ impl SpecializedActorTaskScheduler {
                                         world_fx,
                                         origin_raw,
                                         template,
+                                        retail_tick,
                                     )
                                     .map_err(|error| {
                                         eprintln!(
@@ -6396,6 +7342,21 @@ impl SpecializedActorTaskScheduler {
                     );
                     terrain_flash |= tick.terrain_flash;
                     full_frame_flash |= tick.full_frame_flash;
+                    // A dropped owner ran no prefix; the body's visit still takes it.
+                    if matches!(
+                        tick.outcome,
+                        crate::entity::Class0ActorOutcome::Dropped { .. }
+                    ) {
+                        let mut random = || next_shared_random(&mut *world_fx);
+                        if self
+                            .walk_scheduler_prefix(manager, entity_id, elapsed_micros, &mut random)
+                            .is_some()
+                        {
+                            if let Some(entity) = manager.entity_mut(entity_id) {
+                                commit_common_scheduler_post_callback(&mut entity.collision);
+                            }
+                        }
+                    }
                     if world_reach {
                         let live_order: Vec<_> = manager.retail_live_order_ids().collect();
                         let current = live_order.iter().position(|&id| id == owner.entity_id());
@@ -6654,9 +7615,12 @@ impl SpecializedActorTaskScheduler {
                     let tick = tick_type60_exploding_ring_production_owner(
                         manager,
                         owner,
-                        elapsed_micros,
+                        visit_elapsed_us,
                         world_fx,
                     );
+                    if let Some(entity) = manager.entity_mut(entity_id) {
+                        commit_common_scheduler_post_callback(&mut entity.collision);
+                    }
                     if let Some(owner) = tick.retained_owner {
                         retained.push(SpecializedActorTaskOwner::Type60ExplodingRing(owner));
                     }
@@ -6685,446 +7649,458 @@ impl SpecializedActorTaskScheduler {
             }
         }
 
-        // A delivered child missing from the live list has already been freed.
-        pending.retain(|owner| !owner.is_delivered_type9_contact());
-        outcomes.extend(pending.into_iter().map(|owner| match owner {
-            SpecializedActorTaskOwner::DeliveredType9Contact { .. } => {
-                unreachable!("missing contact-only receipt was discarded")
-            }
-            owner @ SpecializedActorTaskOwner::NativeContactPrefix { .. } => {
-                let outcome = owner.native_contact_prefix_outcome();
-                retained.push(owner);
-                outcome
-            }
-            SpecializedActorTaskOwner::OrdinaryType9Carried(owner) => {
-                SpecializedActorTaskProductionOutcome::OrdinaryType9Carried(
-                    Type9CarriedProductionOutcome::Dropped {
-                        entity_id: owner.entity_id(),
-                        reason: Type9CarriedProductionDrop::EntityUnavailable,
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::MainBaseType54SeaLevel(receipt) => {
-                SpecializedActorTaskProductionOutcome::MainBaseType54SeaLevel(
-                    MainBaseType54SeaLevelProductionOutcome::Dropped {
-                        entity_id: receipt.lease().actor().entity_id,
-                        reason: MainBaseType54SeaLevelTickBlock::EntityMissing,
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::MainBaseType9Exploding(owner) => {
-                SpecializedActorTaskProductionOutcome::MainBaseType9Exploding(
-                    MainBaseType9ExplodingProductionOutcome::Dropped {
-                        entity_id: owner.entity_id(),
-                        reason: MainBaseType9ExplodingProductionDrop::EntityUnavailable,
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::MainBaseType66Production(owner) => {
-                SpecializedActorTaskProductionOutcome::MainBaseType66Production(
-                    MainBaseType66ProductionOutcome::Dropped {
-                        entity_id: owner.entity_id(),
-                        reason: MainBaseType66ProductionDrop::EntityUnavailable,
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::OrdinaryType9GoToJob(owner) => {
-                SpecializedActorTaskProductionOutcome::OrdinaryType9GoToJob(
-                    OrdinaryType9GoToJobProductionOutcome::Dropped {
-                        entity_id: owner.entity_id(),
-                        reason: OrdinaryType9GoToJobProductionDrop::EntityUnavailable,
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::OrdinaryType9RunAway(owner) => {
-                SpecializedActorTaskProductionOutcome::OrdinaryType9RunAway(
-                    OrdinaryType9RunAwayProductionOutcome::Dropped {
-                        entity_id: owner.entity_id(),
-                        reason: OrdinaryType9RunAwayProductionDrop::EntityUnavailable,
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::OrdinaryType9AttractAttention(owner) => {
-                SpecializedActorTaskProductionOutcome::OrdinaryType9AttractAttention(
-                    OrdinaryType9AttractAttentionProductionOutcome::Dropped {
-                        entity_id: owner.entity_id(),
-                        reason: OrdinaryType9AttractAttentionProductionDrop::EntityUnavailable,
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::OrdinaryType9Class14(owner) => {
-                SpecializedActorTaskProductionOutcome::OrdinaryType9Class14(
-                    MainBaseType9ExplodingProductionOutcome::Dropped {
-                        entity_id: owner.entity_id(),
-                        reason: MainBaseType9ExplodingProductionDrop::EntityUnavailable,
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::OrdinaryType9Wander(owner) => {
-                SpecializedActorTaskProductionOutcome::OrdinaryType9Wander(
-                    OrdinaryType9WanderProductionOutcome::Dropped {
-                        entity_id: owner.entity_id(),
-                        reason: OrdinaryType9WanderProductionDrop::EntityUnavailable,
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::Type17CommonDying(owner) => {
-                SpecializedActorTaskProductionOutcome::Type17CommonDying(
-                    Type17CommonDyingProductionOutcome::Dropped {
-                        entity_id: owner.entity_id(),
-                        reason: Type17CommonDyingProductionDrop::EntityUnavailable,
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::Type17FollowBeacons(owner) => {
-                SpecializedActorTaskProductionOutcome::Type17FollowBeacons(
-                    Type17FollowBeaconsSchedulerProductionOutcome::Dropped {
-                        entity_id: owner.entity_id(),
-                        reason: Type17FollowBeaconsSchedulerProductionDrop::EntityUnavailable,
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::Type8GoToJob(owner) => {
-                SpecializedActorTaskProductionOutcome::Type8GoToJob(
-                    Type8GoToJobSchedulerProductionOutcome::Dropped {
-                        entity_id: owner.entity_id(),
-                        reason: Type8GoToJobSchedulerProductionDrop::EntityUnavailable,
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::LevelOneFactoryArrival(owner) => {
-                SpecializedActorTaskProductionOutcome::LevelOneFactoryArrival(
-                    LevelOneFactoryArrivalProductionOutcome::Dropped {
-                        factory_id: owner.entity_id(),
-                        reason: LevelOneFactoryArrivalProductionDrop::EntityUnavailable,
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::Type47CommonDying(owner) => {
-                SpecializedActorTaskProductionOutcome::Type47CommonDying(
-                    Type47CommonDyingProductionOutcome::Dropped {
-                        entity_id: owner.entity_id(),
-                        reason: Type47CommonDyingProductionDrop::EntityUnavailable,
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::OrdinaryType47Scheduler(owner) => {
-                SpecializedActorTaskProductionOutcome::OrdinaryType47Scheduler(
-                    OrdinaryType47SchedulerProductionOutcome::Dropped {
-                        entity_id: owner.entity_id(),
-                        reason: OrdinaryType47SchedulerProductionDrop::EntityUnavailable,
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::Intro2Type13SearchAttack(owner) => {
-                SpecializedActorTaskProductionOutcome::Intro2Type13SearchAttack(
-                    Intro2Type13WorldOutcome::Dropped {
-                        entity_id: owner.entity_id(),
-                        reason: Intro2Type13WorldDrop::EntityUnavailable,
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::Intro2Type26(owner) => {
-                SpecializedActorTaskProductionOutcome::Intro2Type26(
-                    Intro2Type26WorldOutcome::Dropped {
-                        entity_id: owner.entity_id(),
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::Intro2Type47Scheduler(owner) => {
-                SpecializedActorTaskProductionOutcome::Intro2Type47Scheduler(
-                    Intro2Type47WorldOutcome::Dropped {
-                        entity_id: owner.entity_id(),
-                        reason: Intro2Type47WorldDrop::EntityUnavailable,
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::Intro2FlyerScheduler(owner) => {
-                SpecializedActorTaskProductionOutcome::Intro2FlyerScheduler(
-                    Intro2FlyerSchedulerProductionOutcome::Dropped {
-                        entity_id: owner.entity_id(),
-                        reason: Intro2FlyerSchedulerProductionDrop::EntityUnavailable,
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::Intro2Type8(owner) => {
-                SpecializedActorTaskProductionOutcome::Intro2Type8(
-                    crate::intro2_type8::Intro2Type8Outcome::Dropped {
-                        entity_id: owner.entity_id(),
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::Intro2Type53(owner) => {
-                SpecializedActorTaskProductionOutcome::Intro2Type53(
-                    crate::intro2_type53::Intro2Type53Outcome::Dropped {
-                        entity_id: owner.entity_id(),
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::NativeType122(owner) => {
-                SpecializedActorTaskProductionOutcome::NativeType122(
-                    crate::native_type122::Type122Outcome::Dropped {
-                        entity_id: owner.entity_id(),
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::NativeType18(owner) => {
-                SpecializedActorTaskProductionOutcome::NativeType18(
-                    crate::native_type18::Type18Outcome::Dropped {
-                        entity_id: owner.entity_id(),
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::NativeType28(owner) => {
-                SpecializedActorTaskProductionOutcome::NativeType28(
-                    crate::native_type28::Type28Outcome::Dropped {
-                        entity_id: owner.entity_id(),
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::NativeType76Family(owner) => {
-                SpecializedActorTaskProductionOutcome::NativeType76Family(
-                    crate::native_type76::Type76Outcome::Dropped {
-                        entity_id: owner.entity_id(),
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::NativeType30(owner) => {
-                SpecializedActorTaskProductionOutcome::NativeType30(
-                    crate::native_type30::Type30Outcome::Dropped {
-                        entity_id: owner.entity_id(),
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::RollingBoulder(owner) => {
-                SpecializedActorTaskProductionOutcome::RollingBoulder(
-                    crate::rolling_boulder::RollingBoulderOutcome::Dropped {
-                        entity_id: owner.entity_id(),
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::NativeType40(owner) => {
-                SpecializedActorTaskProductionOutcome::NativeType40(
-                    crate::native_type40::Type40Outcome::Dropped {
-                        entity_id: owner.entity_id(),
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::NativeType56(owner) => {
-                SpecializedActorTaskProductionOutcome::NativeType56(
-                    crate::native_type56::Type56Outcome::Dropped {
-                        entity_id: owner.entity_id(),
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::NativeType43(owner) => {
-                SpecializedActorTaskProductionOutcome::NativeType43(
-                    crate::native_type43::Type43Outcome::Dropped {
-                        entity_id: owner.entity_id(),
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::NativeType38Family(owner) => {
-                SpecializedActorTaskProductionOutcome::NativeType38Family(
-                    crate::native_type38::Type38Outcome::Dropped {
-                        entity_id: owner.entity_id(),
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::NativeType12Family(owner) => {
-                SpecializedActorTaskProductionOutcome::NativeType12Family(
-                    crate::native_type12::Type12Outcome::Dropped {
-                        entity_id: owner.entity_id(),
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::NativeType31Family(owner) => {
-                SpecializedActorTaskProductionOutcome::NativeType31Family(
-                    crate::native_type31::Type31Outcome::Dropped {
-                        entity_id: owner.entity_id(),
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::NativeType69(owner) => {
-                SpecializedActorTaskProductionOutcome::NativeType69(
-                    crate::native_type69::Type69Outcome::Dropped {
-                        entity_id: owner.entity_id(),
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::NativeType123(owner) => {
-                SpecializedActorTaskProductionOutcome::NativeType123(
-                    crate::native_type123::Type123Outcome::Dropped {
-                        entity_id: owner.entity_id(),
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::NativeType86(owner) => {
-                SpecializedActorTaskProductionOutcome::NativeType86(
-                    crate::native_type86::Type86Outcome::Dropped {
-                        entity_id: owner.entity_id(),
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::SharedFish(owner) => {
-                SpecializedActorTaskProductionOutcome::SharedFish(
-                    crate::shared_fish::SharedFishOutcome::Dropped {
-                        entity_id: owner.entity_id(),
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::CleansingVehicle(owner) => {
-                SpecializedActorTaskProductionOutcome::CleansingVehicle(
-                    crate::cleansing_vehicle::CleansingVehicleOutcome::Dropped {
-                        entity_id: owner.entity_id(),
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::Intro2Type16(owner) => {
-                SpecializedActorTaskProductionOutcome::Intro2Type16(
-                    crate::intro2_type16::Intro2Type16Outcome::Dropped {
-                        entity_id: owner.entity_id(),
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::Intro2Type58(owner) => {
-                SpecializedActorTaskProductionOutcome::Intro2Type58(
-                    crate::intro2_type58::Intro2Type58Outcome::Dropped {
-                        entity_id: owner.entity_id(),
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::Intro2Type94(owner) => {
-                SpecializedActorTaskProductionOutcome::Intro2Type94(
-                    crate::intro2_type94::Intro2Type94Outcome::Dropped {
-                        entity_id: owner.entity_id(),
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::Intro2Type66(owner) => {
-                SpecializedActorTaskProductionOutcome::Intro2Type66(
-                    crate::intro2_type66::Intro2Type66Outcome::Dropped {
-                        entity_id: owner.entity_id(),
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::MainBase(owner) => {
-                SpecializedActorTaskProductionOutcome::MainBase(
-                    crate::main_base_runtime::MainBaseOutcome::Dropped {
-                        entity_id: owner.entity_id(),
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::Class0Actor(owner) => {
-                SpecializedActorTaskProductionOutcome::Class0Actor(
-                    crate::entity::Class0ActorOutcome::Dropped {
-                        entity_id: owner.entity_id(),
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::PortableRadar(owner) => {
-                SpecializedActorTaskProductionOutcome::PortableRadar(
-                    crate::portable_radar::PortableRadarActorOutcome::Dropped {
-                        entity_id: owner.entity_id(),
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::Intro2Type10(owner) => {
-                SpecializedActorTaskProductionOutcome::Intro2Type10(
-                    crate::intro2_type10::Intro2Type10Outcome::Dropped {
-                        entity_id: owner.entity_id(),
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::Intro2Type57(owner) => {
-                SpecializedActorTaskProductionOutcome::Intro2Type57(
-                    crate::intro2_type57::Intro2Type57Outcome::Dropped {
-                        entity_id: owner.entity_id(),
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::Intro2GunTurret(owner) => {
-                SpecializedActorTaskProductionOutcome::Intro2GunTurret(
-                    crate::intro2_gun_turret::Intro2GunTurretOutcome::Dropped {
-                        entity_id: owner.entity_id(),
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::Intro2Type10Tumble(owner) => {
-                SpecializedActorTaskProductionOutcome::Intro2Type10Tumble(
-                    crate::intro2_type10::Intro2Type10TumbleOutcome::Dropped {
-                        entity_id: owner.entity_id(),
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::Intro2Type57Tumble(owner) => {
-                SpecializedActorTaskProductionOutcome::Intro2Type57Tumble(
-                    crate::intro2_type57::Intro2Type57TumbleOutcome::Dropped {
-                        entity_id: owner.entity_id(),
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::Intro2Type17(owner) => {
-                SpecializedActorTaskProductionOutcome::Intro2Type17(
-                    crate::intro2_type17::Intro2Type17Outcome::Dropped {
-                        entity_id: owner.entity_id(),
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::Intro2CommonDying(owner) => {
-                SpecializedActorTaskProductionOutcome::Intro2CommonDying(
-                    crate::intro2_common_dying::Intro2CommonDyingOutcome::Dropped {
-                        entity_id: owner.entity_id(),
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::Intro2Type9Class14(owner) => {
-                SpecializedActorTaskProductionOutcome::Intro2Type9Class14(
-                    crate::intro2_type9_class14::Intro2Type9Class14Outcome::Dropped {
-                        entity_id: owner.entity_id(),
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::Intro2Meteor(owner) => {
-                SpecializedActorTaskProductionOutcome::Intro2Meteor {
-                    outcome: Intro2MeteorOutcome::Dropped {
-                        entity_id: owner.entity_id(),
-                    },
-                    death: None,
+        if stopped.is_some() {
+            // The unvisited owners wait for the resumed span.
+            self.owners.append(&mut pending);
+            self.owners.append(&mut retained);
+        } else {
+            // A delivered child missing from the live list has already been freed.
+            pending.retain(|owner| !owner.is_delivered_type9_contact());
+            outcomes.extend(pending.into_iter().map(|owner| match owner {
+                SpecializedActorTaskOwner::DeliveredType9Contact { .. } => {
+                    unreachable!("missing contact-only receipt was discarded")
                 }
-            }
-            SpecializedActorTaskOwner::Type60ExplodingRing(owner) => {
-                SpecializedActorTaskProductionOutcome::Type60ExplodingRing(
-                    Type60ExplodingRingProductionOutcome::Dropped {
-                        entity_id: owner.entity_id(),
-                        reason: Type60ExplodingRingProductionDrop::EntityUnavailable,
-                    },
-                )
-            }
-            SpecializedActorTaskOwner::NativeWeapon(owner) => {
-                SpecializedActorTaskProductionOutcome::NativeWeapon(
-                    NativeWeaponProductionOutcome::Dropped {
-                        entity_id: owner.entity_id(),
-                        kind: owner.kind(),
-                    },
-                )
-            }
-        }));
-        self.owners = retained;
-
-        SpecializedActorTaskProductionPass {
-            block: None,
-            outcomes,
-            surface_bubbles_materialized,
-            surface_bubbles_dropped,
-            sea_level_changed,
-            explosion_lights,
-            progressive_death_presentation_requested,
-            terrain_flash,
-            full_frame_flash,
-            terrain_changed,
-            closing_scene,
+                owner @ SpecializedActorTaskOwner::NativeContactPrefix { .. } => {
+                    let outcome = owner.native_contact_prefix_outcome();
+                    retained.push(owner);
+                    outcome
+                }
+                SpecializedActorTaskOwner::OrdinaryType9Carried(owner) => {
+                    SpecializedActorTaskProductionOutcome::OrdinaryType9Carried(
+                        Type9CarriedProductionOutcome::Dropped {
+                            entity_id: owner.entity_id(),
+                            reason: Type9CarriedProductionDrop::EntityUnavailable,
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::MainBaseType54SeaLevel(receipt) => {
+                    SpecializedActorTaskProductionOutcome::MainBaseType54SeaLevel(
+                        MainBaseType54SeaLevelProductionOutcome::Dropped {
+                            entity_id: receipt.lease().actor().entity_id,
+                            reason: MainBaseType54SeaLevelTickBlock::EntityMissing,
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::MainBaseType9Exploding(owner) => {
+                    SpecializedActorTaskProductionOutcome::MainBaseType9Exploding(
+                        MainBaseType9ExplodingProductionOutcome::Dropped {
+                            entity_id: owner.entity_id(),
+                            reason: MainBaseType9ExplodingProductionDrop::EntityUnavailable,
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::MainBaseType66Production(owner) => {
+                    SpecializedActorTaskProductionOutcome::MainBaseType66Production(
+                        MainBaseType66ProductionOutcome::Dropped {
+                            entity_id: owner.entity_id(),
+                            reason: MainBaseType66ProductionDrop::EntityUnavailable,
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::OrdinaryType9GoToJob(owner) => {
+                    SpecializedActorTaskProductionOutcome::OrdinaryType9GoToJob(
+                        OrdinaryType9GoToJobProductionOutcome::Dropped {
+                            entity_id: owner.entity_id(),
+                            reason: OrdinaryType9GoToJobProductionDrop::EntityUnavailable,
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::OrdinaryType9RunAway(owner) => {
+                    SpecializedActorTaskProductionOutcome::OrdinaryType9RunAway(
+                        OrdinaryType9RunAwayProductionOutcome::Dropped {
+                            entity_id: owner.entity_id(),
+                            reason: OrdinaryType9RunAwayProductionDrop::EntityUnavailable,
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::OrdinaryType9AttractAttention(owner) => {
+                    SpecializedActorTaskProductionOutcome::OrdinaryType9AttractAttention(
+                        OrdinaryType9AttractAttentionProductionOutcome::Dropped {
+                            entity_id: owner.entity_id(),
+                            reason: OrdinaryType9AttractAttentionProductionDrop::EntityUnavailable,
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::OrdinaryType9Class14(owner) => {
+                    SpecializedActorTaskProductionOutcome::OrdinaryType9Class14(
+                        MainBaseType9ExplodingProductionOutcome::Dropped {
+                            entity_id: owner.entity_id(),
+                            reason: MainBaseType9ExplodingProductionDrop::EntityUnavailable,
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::OrdinaryType9Wander(owner) => {
+                    SpecializedActorTaskProductionOutcome::OrdinaryType9Wander(
+                        OrdinaryType9WanderProductionOutcome::Dropped {
+                            entity_id: owner.entity_id(),
+                            reason: OrdinaryType9WanderProductionDrop::EntityUnavailable,
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::Type17CommonDying(owner) => {
+                    SpecializedActorTaskProductionOutcome::Type17CommonDying(
+                        Type17CommonDyingProductionOutcome::Dropped {
+                            entity_id: owner.entity_id(),
+                            reason: Type17CommonDyingProductionDrop::EntityUnavailable,
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::Type17FollowBeacons(owner) => {
+                    SpecializedActorTaskProductionOutcome::Type17FollowBeacons(
+                        Type17FollowBeaconsSchedulerProductionOutcome::Dropped {
+                            entity_id: owner.entity_id(),
+                            reason: Type17FollowBeaconsSchedulerProductionDrop::EntityUnavailable,
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::Type8GoToJob(owner) => {
+                    SpecializedActorTaskProductionOutcome::Type8GoToJob(
+                        Type8GoToJobSchedulerProductionOutcome::Dropped {
+                            entity_id: owner.entity_id(),
+                            reason: Type8GoToJobSchedulerProductionDrop::EntityUnavailable,
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::LevelOneFactoryArrival(owner) => {
+                    SpecializedActorTaskProductionOutcome::LevelOneFactoryArrival(
+                        LevelOneFactoryArrivalProductionOutcome::Dropped {
+                            factory_id: owner.entity_id(),
+                            reason: LevelOneFactoryArrivalProductionDrop::EntityUnavailable,
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::Type47CommonDying(owner) => {
+                    SpecializedActorTaskProductionOutcome::Type47CommonDying(
+                        Type47CommonDyingProductionOutcome::Dropped {
+                            entity_id: owner.entity_id(),
+                            reason: Type47CommonDyingProductionDrop::EntityUnavailable,
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::OrdinaryType47Scheduler(owner) => {
+                    SpecializedActorTaskProductionOutcome::OrdinaryType47Scheduler(
+                        OrdinaryType47SchedulerProductionOutcome::Dropped {
+                            entity_id: owner.entity_id(),
+                            reason: OrdinaryType47SchedulerProductionDrop::EntityUnavailable,
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::Intro2Type13SearchAttack(owner) => {
+                    SpecializedActorTaskProductionOutcome::Intro2Type13SearchAttack(
+                        Intro2Type13WorldOutcome::Dropped {
+                            entity_id: owner.entity_id(),
+                            reason: Intro2Type13WorldDrop::EntityUnavailable,
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::Intro2Type26(owner) => {
+                    SpecializedActorTaskProductionOutcome::Intro2Type26(
+                        Intro2Type26WorldOutcome::Dropped {
+                            entity_id: owner.entity_id(),
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::Intro2Type47Scheduler(owner) => {
+                    SpecializedActorTaskProductionOutcome::Intro2Type47Scheduler(
+                        Intro2Type47WorldOutcome::Dropped {
+                            entity_id: owner.entity_id(),
+                            reason: Intro2Type47WorldDrop::EntityUnavailable,
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::Intro2FlyerScheduler(owner) => {
+                    SpecializedActorTaskProductionOutcome::Intro2FlyerScheduler(
+                        Intro2FlyerSchedulerProductionOutcome::Dropped {
+                            entity_id: owner.entity_id(),
+                            reason: Intro2FlyerSchedulerProductionDrop::EntityUnavailable,
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::Intro2Type8(owner) => {
+                    SpecializedActorTaskProductionOutcome::Intro2Type8(
+                        crate::intro2_type8::Intro2Type8Outcome::Dropped {
+                            entity_id: owner.entity_id(),
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::Intro2Type53(owner) => {
+                    SpecializedActorTaskProductionOutcome::Intro2Type53(
+                        crate::intro2_type53::Intro2Type53Outcome::Dropped {
+                            entity_id: owner.entity_id(),
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::NativeType122(owner) => {
+                    SpecializedActorTaskProductionOutcome::NativeType122(
+                        crate::native_type122::Type122Outcome::Dropped {
+                            entity_id: owner.entity_id(),
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::NativeType18(owner) => {
+                    SpecializedActorTaskProductionOutcome::NativeType18(
+                        crate::native_type18::Type18Outcome::Dropped {
+                            entity_id: owner.entity_id(),
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::NativeType28(owner) => {
+                    SpecializedActorTaskProductionOutcome::NativeType28(
+                        crate::native_type28::Type28Outcome::Dropped {
+                            entity_id: owner.entity_id(),
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::NativeType76Family(owner) => {
+                    SpecializedActorTaskProductionOutcome::NativeType76Family(
+                        crate::native_type76::Type76Outcome::Dropped {
+                            entity_id: owner.entity_id(),
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::NativeType30(owner) => {
+                    SpecializedActorTaskProductionOutcome::NativeType30(
+                        crate::native_type30::Type30Outcome::Dropped {
+                            entity_id: owner.entity_id(),
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::RollingBoulder(owner) => {
+                    SpecializedActorTaskProductionOutcome::RollingBoulder(
+                        crate::rolling_boulder::RollingBoulderOutcome::Dropped {
+                            entity_id: owner.entity_id(),
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::NativeType40(owner) => {
+                    SpecializedActorTaskProductionOutcome::NativeType40(
+                        crate::native_type40::Type40Outcome::Dropped {
+                            entity_id: owner.entity_id(),
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::NativeType56(owner) => {
+                    SpecializedActorTaskProductionOutcome::NativeType56(
+                        crate::native_type56::Type56Outcome::Dropped {
+                            entity_id: owner.entity_id(),
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::NativeType43(owner) => {
+                    SpecializedActorTaskProductionOutcome::NativeType43(
+                        crate::native_type43::Type43Outcome::Dropped {
+                            entity_id: owner.entity_id(),
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::NativeType38Family(owner) => {
+                    SpecializedActorTaskProductionOutcome::NativeType38Family(
+                        crate::native_type38::Type38Outcome::Dropped {
+                            entity_id: owner.entity_id(),
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::NativeType12Family(owner) => {
+                    SpecializedActorTaskProductionOutcome::NativeType12Family(
+                        crate::native_type12::Type12Outcome::Dropped {
+                            entity_id: owner.entity_id(),
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::NativeType31Family(owner) => {
+                    SpecializedActorTaskProductionOutcome::NativeType31Family(
+                        crate::native_type31::Type31Outcome::Dropped {
+                            entity_id: owner.entity_id(),
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::NativeType69(owner) => {
+                    SpecializedActorTaskProductionOutcome::NativeType69(
+                        crate::native_type69::Type69Outcome::Dropped {
+                            entity_id: owner.entity_id(),
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::NativeType123(owner) => {
+                    SpecializedActorTaskProductionOutcome::NativeType123(
+                        crate::native_type123::Type123Outcome::Dropped {
+                            entity_id: owner.entity_id(),
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::NativeType86(owner) => {
+                    SpecializedActorTaskProductionOutcome::NativeType86(
+                        crate::native_type86::Type86Outcome::Dropped {
+                            entity_id: owner.entity_id(),
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::SharedFish(owner) => {
+                    SpecializedActorTaskProductionOutcome::SharedFish(
+                        crate::shared_fish::SharedFishOutcome::Dropped {
+                            entity_id: owner.entity_id(),
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::CleansingVehicle(owner) => {
+                    SpecializedActorTaskProductionOutcome::CleansingVehicle(
+                        crate::cleansing_vehicle::CleansingVehicleOutcome::Dropped {
+                            entity_id: owner.entity_id(),
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::Intro2Type16(owner) => {
+                    SpecializedActorTaskProductionOutcome::Intro2Type16(
+                        crate::intro2_type16::Intro2Type16Outcome::Dropped {
+                            entity_id: owner.entity_id(),
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::Intro2Type58(owner) => {
+                    SpecializedActorTaskProductionOutcome::Intro2Type58(
+                        crate::intro2_type58::Intro2Type58Outcome::Dropped {
+                            entity_id: owner.entity_id(),
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::Intro2Type94(owner) => {
+                    SpecializedActorTaskProductionOutcome::Intro2Type94(
+                        crate::intro2_type94::Intro2Type94Outcome::Dropped {
+                            entity_id: owner.entity_id(),
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::Intro2Type66(owner) => {
+                    SpecializedActorTaskProductionOutcome::Intro2Type66(
+                        crate::intro2_type66::Intro2Type66Outcome::Dropped {
+                            entity_id: owner.entity_id(),
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::MainBase(owner) => {
+                    SpecializedActorTaskProductionOutcome::MainBase(
+                        crate::main_base_runtime::MainBaseOutcome::Dropped {
+                            entity_id: owner.entity_id(),
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::Class0Actor(owner) => {
+                    SpecializedActorTaskProductionOutcome::Class0Actor(
+                        crate::entity::Class0ActorOutcome::Dropped {
+                            entity_id: owner.entity_id(),
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::PortableRadar(owner) => {
+                    SpecializedActorTaskProductionOutcome::PortableRadar(
+                        crate::portable_radar::PortableRadarActorOutcome::Dropped {
+                            entity_id: owner.entity_id(),
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::Intro2Type10(owner) => {
+                    SpecializedActorTaskProductionOutcome::Intro2Type10(
+                        crate::intro2_type10::Intro2Type10Outcome::Dropped {
+                            entity_id: owner.entity_id(),
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::Intro2Type57(owner) => {
+                    SpecializedActorTaskProductionOutcome::Intro2Type57(
+                        crate::intro2_type57::Intro2Type57Outcome::Dropped {
+                            entity_id: owner.entity_id(),
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::Intro2GunTurret(owner) => {
+                    SpecializedActorTaskProductionOutcome::Intro2GunTurret(
+                        crate::intro2_gun_turret::Intro2GunTurretOutcome::Dropped {
+                            entity_id: owner.entity_id(),
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::Intro2Type10Tumble(owner) => {
+                    SpecializedActorTaskProductionOutcome::Intro2Type10Tumble(
+                        crate::intro2_type10::Intro2Type10TumbleOutcome::Dropped {
+                            entity_id: owner.entity_id(),
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::Intro2Type57Tumble(owner) => {
+                    SpecializedActorTaskProductionOutcome::Intro2Type57Tumble(
+                        crate::intro2_type57::Intro2Type57TumbleOutcome::Dropped {
+                            entity_id: owner.entity_id(),
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::Intro2Type17(owner) => {
+                    SpecializedActorTaskProductionOutcome::Intro2Type17(
+                        crate::intro2_type17::Intro2Type17Outcome::Dropped {
+                            entity_id: owner.entity_id(),
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::Intro2CommonDying(owner) => {
+                    SpecializedActorTaskProductionOutcome::Intro2CommonDying(
+                        crate::intro2_common_dying::Intro2CommonDyingOutcome::Dropped {
+                            entity_id: owner.entity_id(),
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::Intro2Type9Class14(owner) => {
+                    SpecializedActorTaskProductionOutcome::Intro2Type9Class14(
+                        crate::intro2_type9_class14::Intro2Type9Class14Outcome::Dropped {
+                            entity_id: owner.entity_id(),
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::Intro2Meteor(owner) => {
+                    SpecializedActorTaskProductionOutcome::Intro2Meteor {
+                        outcome: Intro2MeteorOutcome::Dropped {
+                            entity_id: owner.entity_id(),
+                        },
+                        death: None,
+                    }
+                }
+                SpecializedActorTaskOwner::Type60ExplodingRing(owner) => {
+                    SpecializedActorTaskProductionOutcome::Type60ExplodingRing(
+                        Type60ExplodingRingProductionOutcome::Dropped {
+                            entity_id: owner.entity_id(),
+                            reason: Type60ExplodingRingProductionDrop::EntityUnavailable,
+                        },
+                    )
+                }
+                SpecializedActorTaskOwner::NativeWeapon(owner) => {
+                    SpecializedActorTaskProductionOutcome::NativeWeapon(
+                        NativeWeaponProductionOutcome::Dropped {
+                            entity_id: owner.entity_id(),
+                            kind: owner.kind(),
+                        },
+                    )
+                }
+            }));
+            self.owners = retained;
         }
+
+        (
+            SpecializedActorTaskProductionPass {
+                block: None,
+                outcomes,
+                surface_bubbles_materialized,
+                surface_bubbles_dropped,
+                sea_level_changed,
+                explosion_lights,
+                progressive_death_presentation_requested,
+                terrain_flash,
+                full_frame_flash,
+                hive_completion,
+                hive_mouth_events,
+                hive_wreck_interior_request,
+                terrain_changed,
+                closing_scene,
+            },
+            stopped,
+        )
     }
 }
 
@@ -7633,8 +8609,10 @@ fn prepare_intro2_radial_actor_mutation(
                 if owner.entity_id() == entity_id && owner.completed_contact_boundary(manager))
             });
     }
+    // Phase 4's craft keeps the same flyer custody.
     if (crate::intro2_flyers_live::flyer_explodes(entity.entity_type)
-        || matches!(entity.entity_type, 15 | 87 | 108 | 41))
+        || matches!(entity.entity_type, 15 | 87 | 108 | 41)
+        || entity.is_attract_craft())
         && entity.intro2_flyer_frame_owner.is_some()
     {
         // A completed class1 corpse keeps only its Finished receipt until the sweep.
@@ -8198,6 +9176,9 @@ fn blocked_production_pass(
         closing_scene: None,
         terrain_flash: false,
         full_frame_flash: false,
+        hive_completion: false,
+        hive_mouth_events: Vec::new(),
+        hive_wreck_interior_request: false,
     }
 }
 
@@ -8242,6 +9223,9 @@ mod intro2_type13_tests;
 
 #[cfg(test)]
 mod native_type9_hit_tests;
+
+#[cfg(test)]
+mod walk_span_tests;
 
 #[cfg(test)]
 mod tests {
@@ -8618,6 +9602,7 @@ mod tests {
                     .unwrap()
                     .radius,
                 Some(session.cache.level_terrain().unwrap().sea_level_raw()),
+                crate::world_fx::ParticleBirthContext::DRY,
             );
             for _ in 0..5 {
                 rng_oracle.next_shared_retail_random_u16();
@@ -8857,6 +9842,7 @@ mod tests {
                 LEVEL_ONE_TYPE54_MODEL_EXTENT_RAW,
                 MainBaseType54NetworkSession::SoloNetworkingDisabled,
                 &mut abort_fx,
+                crate::world_fx::ParticleBirthContext::DRY,
             )
             .unwrap()
         {
@@ -10394,6 +11380,11 @@ mod tests {
         let [type17_id, type47_id, type54_id, type9_id] = other_ids.as_slice() else {
             unreachable!()
         };
+        manager
+            .entity_mut_for_test(*type54_id)
+            .unwrap()
+            .collision
+            .zero_scheduler_words_in_view();
         let type54_actor = manager
             .main_base_abort_actor_observation(*type54_id)
             .unwrap()
@@ -11468,17 +12459,11 @@ mod tests {
             ),
             &mut || panic!("an evidence block consumes no shared RNG"),
         );
-        assert_eq!(
-            blocked.outcomes,
-            [
-                SpecializedActorTaskProductionOutcome::MainBaseType54SeaLevel(
-                    MainBaseType54SeaLevelProductionOutcome::Blocked {
-                        entity_id: 54,
-                        reason: MainBaseType54SeaLevelTickBlock::DeferredDestroyStateUnresolved,
-                    },
-                ),
-            ]
-        );
+        // 12DA0's own read of the state word stops the visit first.
+        assert!(blocked.outcomes.is_empty());
+        assert!(scheduler
+            .hive_diagnostics
+            .contains(&"actor54: visit blocked: scheduler words unresolved".to_owned()));
         assert_eq!(scheduler.registered_len(), 1);
         assert_eq!(resources.level_terrain().unwrap().header[0], 10_000);
         assert_unblocked_without_surface_bubbles(&blocked);
@@ -11488,7 +12473,7 @@ mod tests {
             .entity_mut_for_test(54)
             .unwrap()
             .collision
-            .state_flags_at_0x08 = RetailStateWord::exact(0);
+            .state_flags_at_0x08 = RetailStateWord::exact(0x0200_0000);
         let resumed = scheduler.tick_with_scripted_random(
             &mut manager,
             production_frame(
@@ -11651,6 +12636,9 @@ mod tests {
                 closing_scene: None,
                 terrain_flash: false,
                 full_frame_flash: false,
+                hive_completion: false,
+                hive_mouth_events: Vec::new(),
+                hive_wreck_interior_request: false,
             }
         );
         assert_eq!(
@@ -11727,6 +12715,19 @@ mod tests {
         let mut static_damage = crate::static_damage::StaticDamageScheduler::new();
         let (mut manager, owner) = exact_type66_post_abort_owner();
         let task_lease = owner.task_lease();
+        // The rest of the base in full view: their own 12DA0 prefixes draw
+        // nothing, so the stream shows the blocked owner's draws alone.
+        let others: Vec<_> = manager
+            .retail_live_order_ids()
+            .filter(|&id| id != owner.entity_id())
+            .collect();
+        for id in others {
+            manager
+                .entity_mut_for_test(id)
+                .unwrap()
+                .collision
+                .zero_scheduler_words_in_view();
+        }
         let mut scheduler = SpecializedActorTaskScheduler::new();
         scheduler
             .register_main_base_type66_production(task_lease)
@@ -12232,7 +13233,8 @@ mod tests {
                 .iter()
                 .map(SpecializedActorTaskProductionOutcome::entity_id)
                 .collect::<Vec<_>>(),
-            [54, 55]
+            [54],
+            "12DA0 stops at 55's unknown state word"
         );
         assert_eq!(resources.level_terrain().unwrap().header[0], 9_200);
         assert_unblocked_without_surface_bubbles(&pass);

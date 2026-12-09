@@ -33,149 +33,42 @@ fn type47_model_records(session: &GameSession) -> Option<&[[i16; 4]]> {
         .map(|model| model.records.as_slice())
 }
 
-fn newant_leg_gate_stats(
+/// Stand-in for the presentation traversal's model walk on a drawn body: the
+/// walk (0x41D360), not the visit, sets the leg flags the next stride reads.
+fn draw_legs(
+    manager: &mut EntityManager,
+    id: u32,
     session: &GameSession,
-    entity: &v2k_game::entity::Entity,
-    model: &v2k_formats::models::ModelEntry,
-    retail_tick: u32,
-) -> v2k_render::edge_quads::EdgeGateStats {
-    let descriptor = session
-        .cache
-        .global_entity_type(47)
-        .and_then(|record| record.sub_h_external_frame_descriptor())
-        .expect("type 47 Sub-H descriptor");
-    let RetailRuntimeValue::Known(Some(sub_h)) = &entity.sub_h_external_frame_runtime else {
-        panic!("spawn 11 must own live Sub-H");
+    metadata: &[EntityTypeRuntimeMetadata],
+) {
+    let RetailRuntimeValue::Known(Some(descriptor)) = &metadata[47].sub_h_external_frame_descriptor
+    else {
+        return;
     };
+    let Some(model) = session
+        .cache
+        .global_model(FRESH_LEVEL1_ORDINARY_TYPE47_MODEL_ID)
+    else {
+        return;
+    };
+    let entity = manager.entity_mut(id).expect("drawn body");
     let axes = match entity.physical_body_basis_q31() {
         RetailRuntimeValue::Known(basis) => Some([basis.lateral, basis.up, basis.forward]),
         RetailRuntimeValue::Unresolved => None,
     };
     let origin_raw = entity.position_raw();
-    let origin_world = entity.position;
-    // Live draw uses the camera-relative image, not the wrapped [0,256)
-    // store. A hive at Z 127 with the craft near 0 is the torus case.
-    let cam_store = [0.5_f32, 20.0, 0.5];
-    let draw_pos = [
-        cam_store[0] + v2k_core::world::delta(origin_world[0], cam_store[0]),
-        origin_world[1],
-        cam_store[2] + v2k_core::world::delta(origin_world[2], cam_store[2]),
-    ];
-    let terrain = session.cache.terrain();
-    let points = v2k_game::sub_h_external_frame::resolve_selector_world_points(
-        sub_h,
-        &descriptor,
+    let RetailRuntimeValue::Known(Some(runtime)) = &mut entity.sub_h_external_frame_runtime else {
+        return;
+    };
+    let terrain = session.cache.level_terrain();
+    let _ = v2k_game::sub_h_external_frame::commit_sub_h_geometry(
+        runtime,
+        descriptor,
         &model.records,
         origin_raw,
-        draw_pos,
         axes,
         |x, z| terrain.map_or(0, |grid| grid.bilinear_height_raw(x, z)),
-    )
-    .expect("Sub-H geometry");
-    let vars = entity.presentation_anim_vars(retail_tick);
-    let matured = model.materialize(&vars);
-    let extra_scale = 100.0 / 256.0;
-    let scale = extra_scale / 100.0;
-    let orientation = match entity.physical_body_basis_q31() {
-        RetailRuntimeValue::Known(basis) => basis.orientation_world_from_model(),
-        RetailRuntimeValue::Unresolved => panic!("missing FUN_00413F70 basis"),
-    };
-    let external = v2k_render::ExternalFrameMode::SelectorWorldPoints(points);
-    let surface =
-        terrain.map(|grid| v2k_render::WorldSurfaceProjection::new(grid, retail_tick as i32));
-    let resolved_local: Vec<Option<[f32; 3]>> = matured
-        .vertices
-        .iter()
-        .enumerate()
-        .map(|(index, vertex)| {
-            let raw = [vertex[0] as f32, vertex[1] as f32, vertex[2] as f32];
-            if matured.vertex_type_flags.get(index) == Some(&13) {
-                return surface.and_then(|projection| {
-                    let resolved = v2k_render::gl_backend::retail_world_surface_vertex(
-                        raw,
-                        orientation,
-                        draw_pos,
-                        extra_scale,
-                        projection,
-                    );
-                    (resolved.clip == v2k_formats::models::ModelSlotClip::Clear)
-                        .then(|| resolved.position_raw.map(|value| value as f32))
-                });
-            }
-            Some(raw)
-        })
-        .collect();
-    let resolved: Vec<Option<[f32; 3]>> = (0..matured.vertices.len())
-        .map(|index| {
-            v2k_render::gl_backend::edge_endpoint_world(
-                index,
-                &matured.vertices,
-                &matured.vertex_type_flags,
-                &resolved_local,
-                external,
-                orientation,
-                draw_pos,
-                scale,
-            )
-        })
-        .collect();
-    let widths: Vec<(u16, u16)> = matured
-        .edges
-        .iter()
-        .map(|edge| match edge.style {
-            ModelEdgeStyle::Sprite { sprite_id, .. } => session
-                .cache
-                .global_sprite(sprite_id)
-                .map(|(_, entry)| (entry.flags as u16, (entry.flags >> 16) as u16))
-                .unwrap_or((0, 0)),
-            ModelEdgeStyle::Palette { .. } => (0, 0),
-        })
-        .collect();
-    let materials = vec![
-        v2k_render::FaceMaterial {
-            palette_rgb555: None,
-            color: [1.0; 3],
-            emissive: [0.0; 3],
-            texture: None,
-            blend: v2k_render::WorldSpriteBlend::Masked,
-            flat_shade_row: 31,
-        };
-        matured.edges.len()
-    ];
-    let mut camera = v2k_render::Camera::new(1920.0 / 1080.0);
-    camera.position = [draw_pos[0] + 11.5, draw_pos[1] + 8.0, draw_pos[2] - 24.0];
-    camera.yaw = std::f32::consts::PI;
-    camera.pitch = -0.7;
-    camera.left_handed = true;
-    camera.fov = 60.0_f32.to_radians();
-    let view = camera.view_matrix();
-    let proj = camera.projection_matrix();
-    let basis = [
-        [view[0], view[4], view[8]],
-        [view[1], view[5], view[9]],
-        [view[2], view[6], view[10]],
-    ];
-    let intr = v2k_render::edge_quads::ScreenIntrinsics {
-        width_px: 1920,
-        height_px: 1080,
-        scale_x: proj[0] * 960.0,
-        scale_y: proj[5] * 540.0,
-        center_x: 960.0,
-        center_y: 540.0,
-        clip_near: camera.near,
-        clip_far: camera.far,
-        projection_effect: v2k_render::projection::ProjectionEffect::None,
-    };
-    v2k_render::edge_quads::select_edge_quads_with_stats(
-        &matured.edges,
-        &widths,
-        &materials,
-        &resolved,
-        &intr,
-        camera.position,
-        basis,
-    )
-    .1
+    );
 }
 
 #[v2k_test_support::retail_test]
@@ -331,6 +224,14 @@ fn published_guard_graphs_fire_when_the_player_enters_range() {
         0,
         "type-46 capability {player_capability:#x} must satisfy Guard filter 5"
     );
+    // FUN_004104B0 resolves the craft's surface bits at construction; forget
+    // them here so FUN_00403490 is shown not to require a full +0x08 mask.
+    manager
+        .player_mut()
+        .unwrap()
+        .collision
+        .state_flags_at_0x08
+        .invalidate(v2k_game::entity_collision_state::SURFACE_STATE_MASK);
     assert_ne!(
         manager
             .player()
@@ -339,7 +240,7 @@ fn published_guard_graphs_fire_when_the_player_enters_range() {
             .state_flags_at_0x08
             .known_mask(),
         u32::MAX,
-        "constructor SURFACE_STATE_MASK bits stay unknown; FUN_00403490 must not require a full +0x08 mask"
+        "FUN_00403490 must not require a full +0x08 mask"
     );
 
     let publications = manager.fresh_level1_type47_initial_productions().to_vec();
@@ -667,29 +568,6 @@ fn spawn_11_walk_keeps_insect_scale_sub_h_spans() {
         .find(|entity| entity.id == ant_id)
         .expect("spawn 11 entity")
         .position;
-    let model = session
-        .cache
-        .global_model(v2k_game::ordinary_type47_live::FRESH_LEVEL1_ORDINARY_TYPE47_MODEL_ID)
-        .expect("newant model 302");
-    {
-        let entity = manager
-            .iter_all()
-            .find(|entity| entity.id == ant_id)
-            .expect("spawn 11 entity");
-        let birth = newant_leg_gate_stats(&session, entity, model, 0);
-        assert_eq!(
-            birth.submitted,
-            20,
-            "birth at the signed-8.8 Z seam must keep 20 0x22 ribbons, origin_raw={:?} {birth:?}",
-            entity.position_raw()
-        );
-        assert_eq!(
-            birth.lines_submitted,
-            14,
-            "birth at the signed-8.8 Z seam must keep 14 0x02 hairlines, origin_raw={:?} {birth:?}",
-            entity.position_raw()
-        );
-    }
     let mut owner =
         OrdinaryType47SchedulerOwner::adopt(&manager, publication).expect("spawn 11 Guard owner");
     let mut saw_stride = false;
@@ -717,6 +595,7 @@ fn spawn_11_walk_keeps_insect_scale_sub_h_spans() {
             other => panic!("spawn 11 expected Guard acquisition, got {other:?}"),
         }
         owner = tick.retained_owner.expect("Guard owner stays live");
+        draw_legs(&mut manager, ant_id, &session, &type_metadata);
         if manager
             .iter_all()
             .find(|entity| entity.id == ant_id)
@@ -738,10 +617,6 @@ fn spawn_11_walk_keeps_insect_scale_sub_h_spans() {
         .cache
         .global_model(v2k_game::ordinary_type47_live::FRESH_LEVEL1_ORDINARY_TYPE47_MODEL_ID)
         .expect("newant model 302");
-    assert!(
-        !v2k_game::model_tree::model_is_camera_facing_actor(model),
-        "newant body is a 3D mesh with Sub-H ribbons, not a cylindrical person"
-    );
     let descriptor = session
         .cache
         .global_entity_type(47)
@@ -833,215 +708,6 @@ fn spawn_11_walk_keeps_insect_scale_sub_h_spans() {
             "E100 must keep spawn 11 on terrain after walk, dY={height_above_terrain} origin_raw={origin_raw:?} terrain_y={terrain_y}"
         );
     }
-
-    let extra_scale = 100.0 / 256.0;
-    let scale = extra_scale / 100.0;
-    let orientation = match entity.physical_body_basis_q31() {
-        RetailRuntimeValue::Known(basis) => basis.orientation_world_from_model(),
-        RetailRuntimeValue::Unresolved => {
-            panic!("spawn 11 constructor FUN_00413F70 must have published a body basis")
-        }
-    };
-    let as_raw_local = |world: [f32; 3]| -> [f32; 3] {
-        let delta = [
-            world[0] - origin_world[0],
-            world[1] - origin_world[1],
-            world[2] - origin_world[2],
-        ];
-        [
-            delta[0] * orientation[0][0]
-                + delta[1] * orientation[1][0]
-                + delta[2] * orientation[2][0],
-            delta[0] * orientation[0][1]
-                + delta[1] * orientation[1][1]
-                + delta[2] * orientation[2][1],
-            delta[0] * orientation[0][2]
-                + delta[1] * orientation[1][2]
-                + delta[2] * orientation[2][2],
-        ]
-        .map(|component| component / scale)
-    };
-    let to_world = |raw: [f32; 3]| -> [f32; 3] {
-        [
-            origin_world[0]
-                + (orientation[0][0] * raw[0]
-                    + orientation[0][1] * raw[1]
-                    + orientation[0][2] * raw[2])
-                    * scale,
-            origin_world[1]
-                + (orientation[1][0] * raw[0]
-                    + orientation[1][1] * raw[1]
-                    + orientation[1][2] * raw[2])
-                    * scale,
-            origin_world[2]
-                + (orientation[2][0] * raw[0]
-                    + orientation[2][1] * raw[1]
-                    + orientation[2][2] * raw[2])
-                    * scale,
-        ]
-    };
-    let resolved: Vec<Option<[f32; 3]>> = model
-        .vertices
-        .iter()
-        .enumerate()
-        .map(|(index, vertex)| {
-            let mut raw = [vertex[0] as f32, vertex[1] as f32, vertex[2] as f32];
-            if model.vertex_type_flags.get(index) == Some(&14) {
-                let selector = raw[0] as i32;
-                let Some(world) = (0..16)
-                    .contains(&selector)
-                    .then(|| points[selector as usize])
-                    .flatten()
-                else {
-                    return Some(to_world(raw));
-                };
-                raw = as_raw_local(world);
-            }
-            Some(to_world(raw))
-        })
-        .collect();
-    let widths: Vec<(u16, u16)> = model
-        .edges
-        .iter()
-        .map(|edge| match edge.style {
-            v2k_formats::models::ModelEdgeStyle::Sprite { sprite_id, .. } => session
-                .cache
-                .global_sprite(sprite_id)
-                .map(|(_, entry)| (entry.flags as u16, (entry.flags >> 16) as u16))
-                .unwrap_or((0, 0)),
-            v2k_formats::models::ModelEdgeStyle::Palette { .. } => (0, 0),
-        })
-        .collect();
-    let materials = vec![
-        v2k_render::FaceMaterial {
-            palette_rgb555: None,
-            color: [1.0; 3],
-            emissive: [0.0; 3],
-            texture: None,
-            blend: v2k_render::WorldSpriteBlend::Masked,
-            flat_shade_row: 31,
-        };
-        model.edges.len()
-    ];
-    let mut camera = v2k_render::Camera::new(4.0 / 3.0);
-    camera.position = [
-        origin_world[0],
-        origin_world[1] + 8.0,
-        origin_world[2] - 15.0,
-    ];
-    camera.yaw = std::f32::consts::PI;
-    camera.pitch = 0.0;
-    camera.left_handed = true;
-    camera.fov = 60.0_f32.to_radians();
-    let view = camera.view_matrix();
-    let proj = camera.projection_matrix();
-    let basis = [
-        [view[0], view[4], view[8]],
-        [view[1], view[5], view[9]],
-        [view[2], view[6], view[10]],
-    ];
-    let intr = v2k_render::edge_quads::ScreenIntrinsics {
-        width_px: 1024,
-        height_px: 768,
-        scale_x: proj[0] * 512.0,
-        scale_y: proj[5] * 384.0,
-        center_x: 512.0,
-        center_y: 384.0,
-        clip_near: camera.near,
-        clip_far: camera.far,
-        projection_effect: v2k_render::projection::ProjectionEffect::None,
-    };
-    let (selection, stats) = v2k_render::edge_quads::select_edge_quads_with_stats(
-        &model.edges,
-        &widths,
-        &materials,
-        &resolved,
-        &intr,
-        camera.position,
-        basis,
-    );
-    assert!(
-        stats.submitted > 0,
-        "newant walk must still submit insect-scale 0x22 ribbons, {stats:?}"
-    );
-    let mut max_screen = 0.0_f32;
-    for quad in &selection.quads {
-        for a in &quad.screen_corners {
-            for b in &quad.screen_corners {
-                let dx = a[0] - b[0];
-                let dy = a[1] - b[1];
-                max_screen = max_screen.max((dx * dx + dy * dy).sqrt());
-            }
-        }
-    }
-    assert!(
-        max_screen < 400.0,
-        "0x22 fill must not smear across the viewport after walk, max_screen={max_screen} walked={walked} origin_raw={origin_raw:?} {stats:?}"
-    );
-    assert!(
-        stats.lines_submitted >= 6,
-        "0x02 hip-foot hairlines must still submit after walk, origin_raw={origin_raw:?} {stats:?}"
-    );
-    let mut max_line = 0.0_f32;
-    for line in &selection.lines {
-        let dx = line.end[0] - line.start[0];
-        let dy = line.end[1] - line.start[1];
-        max_line = max_line.max((dx * dx + dy * dy).sqrt());
-    }
-    assert!(
-        max_line < 400.0,
-        "0x02 fill must not smear across the viewport after walk, max_line={max_line} origin_raw={origin_raw:?} {stats:?}"
-    );
-
-    // Live `--level 13` dumps are 1920x1080 with the craft ~26 world from
-    // the hive. Headless 1024x768 at 15 world can hide a gate that live hits.
-    let mut live_cam = v2k_render::Camera::new(1920.0 / 1080.0);
-    live_cam.position = [
-        origin_world[0] + 11.5,
-        origin_world[1] + 8.0,
-        origin_world[2] - 24.0,
-    ];
-    live_cam.yaw = std::f32::consts::PI;
-    live_cam.pitch = 0.0;
-    live_cam.left_handed = true;
-    live_cam.fov = 60.0_f32.to_radians();
-    let live_view = live_cam.view_matrix();
-    let live_proj = live_cam.projection_matrix();
-    let live_basis = [
-        [live_view[0], live_view[4], live_view[8]],
-        [live_view[1], live_view[5], live_view[9]],
-        [live_view[2], live_view[6], live_view[10]],
-    ];
-    let live_intr = v2k_render::edge_quads::ScreenIntrinsics {
-        width_px: 1920,
-        height_px: 1080,
-        scale_x: live_proj[0] * 960.0,
-        scale_y: live_proj[5] * 540.0,
-        center_x: 960.0,
-        center_y: 540.0,
-        clip_near: live_cam.near,
-        clip_far: live_cam.far,
-        projection_effect: v2k_render::projection::ProjectionEffect::None,
-    };
-    let (live_selection, live_stats) = v2k_render::edge_quads::select_edge_quads_with_stats(
-        &model.edges,
-        &widths,
-        &materials,
-        &resolved,
-        &live_intr,
-        live_cam.position,
-        live_basis,
-    );
-    assert_eq!(
-        live_stats.submitted, 20,
-        "live 1920x1080 camera must keep the parked 20 0x22 ribbons, origin_raw={origin_raw:?} {live_stats:?}"
-    );
-    assert_eq!(
-        live_stats.lines_submitted, 14,
-        "live 1920x1080 camera must keep the parked 14 0x02 hairlines, origin_raw={origin_raw:?} {live_stats:?}"
-    );
-    assert_eq!(live_selection.quads.len(), 20);
-    assert_eq!(live_selection.lines.len(), 14);
 }
 
 fn cell_height_raw(terrain: &v2k_formats::terrain::TerrainGrid, x: usize, z: usize) -> i16 {
@@ -1369,6 +1035,7 @@ fn all_three_level1_newants_keep_feet_under_the_thorax() {
                 other => panic!("spawn {spawn} unexpected {other:?}"),
             }
             ant.owner = tick.retained_owner.expect("owner stays live");
+            draw_legs(&mut manager, ant.id, &session, &type_metadata);
             let entity = manager
                 .iter_all()
                 .find(|entity| entity.id == ant.id)

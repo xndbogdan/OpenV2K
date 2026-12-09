@@ -4,18 +4,17 @@ pub mod config;
 pub mod edge_quads;
 mod gl;
 pub mod gl_backend;
-mod gouraud_solid;
-mod model_fog;
+pub mod hardware;
 mod model_near;
 pub mod music;
 pub mod projection;
 pub mod renderer;
+mod scene_queue;
 pub mod software;
 pub mod sound;
 pub mod sw_backend;
 mod sw_model;
 mod sw_painter;
-mod terrain_footprint;
 pub mod terrain_light;
 pub mod terrain_tiles;
 pub mod ui_mapping;
@@ -36,11 +35,11 @@ pub use projection::{
 pub use renderer::{
     mat3_mul, orientation_f32, orientation_from_ypr, BillboardMaterial, CapturedFrame,
     ExternalFrameMode, FaceMaterial, FrameCaptureSource, IndexedModelTexture, ModelBillboardDraw,
-    ModelDepthFade, ModelDepthPolicy, ModelDraw, ModelMesh, ModelNearClip, ModelOverlayKind,
-    ModelPainterNode, ModelTransform, NativeModelFogPass, NativePalette, NativeParticle,
-    NativeParticleShadow, NativeSprite, NativeTexels, OverlayDepthPolicy, RenderBackend,
-    RenderScene, Renderer, SpriteFog, TextureId, ViewPinMode, WorldModelFog, WorldSprite,
-    WorldSpriteBlend, WorldSurfaceProjection, EXTERNAL_FRAME_SELECTORS, HALF_ADDITIVE_ALPHA,
+    ModelDepthFade, ModelDepthPolicy, ModelDraw, ModelMesh, ModelNearClip, ModelPainterNode,
+    ModelTransform, NativeModelFogPass, NativePalette, NativeParticle, NativeParticleShadow,
+    NativeSprite, NativeTexels, RenderBackend, RenderScene, Renderer, SpriteFog, TextureId,
+    ViewPinMode, WorldModelFog, WorldSprite, WorldSpriteBlend, WorldSurfaceProjection,
+    EXTERNAL_FRAME_SELECTORS, HALF_ADDITIVE_ALPHA,
 };
 pub use sound::{
     original_positional_mix, LoopingVoiceParams, PositionalMix, SoundListener, SoundManager,
@@ -49,10 +48,10 @@ pub use sound::{
 pub use terrain_light::TerrainLightWindow;
 pub use terrain_tiles::TerrainFrames;
 pub use ui_mapping::{UiAnchor, UiMapping, UiMappingRequest, UiSubmissionPolicy};
-pub use water::WaterFrames;
 pub use window::{
-    apply_app_window_icon, declare_dpi_awareness, ControllerSample, GameEvent, GameWindow,
-    KeyEventTimes, PadButton, PadSnapshot, PointerMode, WindowPlacement,
+    apply_app_window_icon, declare_dpi_awareness, set_window_keeps_monitor, ControllerSample,
+    GameEvent, GameWindow, KeyEventTimes, PadButton, PadFamily, PadSnapshot, PointerMode,
+    WindowPlacement,
 };
 
 pub use gl_backend::{authored_face_plane_visible, GlRenderer};

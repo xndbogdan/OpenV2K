@@ -37,7 +37,8 @@ fn intro2_class12_type17_preserves_native_components_mass_and_sound_through_deta
         entity.collision.last_hit_presentation_tick_at_0x34 = RetailRuntimeValue::Known(321);
         let mut fx = WorldFx::new();
         let mut control = WorldFx::new();
-        let constructor_word = control.next_shared_retail_random_u16();
+        // FUN_00406070's speed draw; FUN_00404120's tail then writes speed 1.
+        control.next_shared_retail_random_u16();
         let owner = publish_intro2_common_standard_death(&mut manager, id, &mut fx)
             .unwrap()
             .unwrap();
@@ -59,10 +60,7 @@ fn intro2_class12_type17_preserves_native_components_mass_and_sound_through_deta
         let RetailRuntimeValue::Known(Some(sub_a)) = entity.sub_a_propulsion_runtime else {
             panic!("native Sub-A custody")
         };
-        assert_eq!(
-            sub_a.target_speed_raw(),
-            RetailRuntimeValue::Known(250 + i32::from(constructor_word >> 8) * 250 / 0xA00)
-        );
+        assert_eq!(sub_a.target_speed_raw(), RetailRuntimeValue::Known(1));
         let RetailRuntimeValue::Known(Some(sub_h)) = &entity.sub_h_external_frame_runtime else {
             panic!("native Sub-H custody")
         };

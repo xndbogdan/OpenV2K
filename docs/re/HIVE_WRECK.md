@@ -93,30 +93,54 @@ word deltas, signed low-word integer length, asymmetric `0x7FFF` saturation,
 the wrapping dot product and both strict thresholds. The native pair adapter
 keeps `0x0C00` consumption explicitly unsupported and admits no unowned
 physical suffix. In the ordinary authored overlays13–48, the `0x2000`
-counterparts are Type3/27 rolling boulders in overlays27/31/35. Their class20
-construction, tasks, contacts, hits, deaths and player pairs are native
-([Rolling Boulder](ROLLING_BOULDER.md)), but their pairs with other actors are
-not, so real pair attempts return `UnsupportedHiveImpactCounterpart` before
-callback writes. Corpus
-controls retain both boulder types, the consume boundary and a null native
-gunner callback. This is a guarded source foundation, not accepted ram play.
+counterparts are Type3/27 rolling boulders in overlays27/31/35, and the walk
+admits both ([Rolling Boulder](ROLLING_BOULDER.md)): the impact only reads the
+boulder. Corpus controls retain both boulder types, the consume boundary and a
+null native gunner callback.
 
 The following live `1BEB0` visit bypasses locked health when `+0x44` is
-nonzero. After infection, its component death branch conditionally calls
+nonzero. The same death branch runs on any visit that finds a nonzero
+controller word and health at or below zero: a Hive killed since its last
+visit (a hit, a radial, or `42E440` killing a completed world's Hive at load).
+`10C10`'s `425F60` installs the dying slot 0 and runs its own burst and
+`0x004C9748` radial at the hit, taking the dying model within state bit
+`0x2000` (model slot 0 to 1, slot 2 to 3, so a Hive with the bit clear, like
+World 25's second, dies too), but leaves the controller word, so that visit
+runs the branch a second time. The retail lab shows both: World 14, a kill
+through `414E90`, then hint 3 at `41C090`, a burst at `41C177` and a radial at
+`41C199` on the Hive's next visit, and the completion word stamped only then;
+World 18 revisited after Complete All Worlds, the same pair at load and on
+the first tick (2026-12-05). After infection, the branch conditionally calls
 `4568B0(3) -> 0041D050(objective_hostile) -> 4567B0`: forced death while objective
-actors remain skips this completion prefix. It then writes controller0 and
+actors remain skips this completion prefix. `0041D050` walks every
+capability-`0x10` body: with no hostile it turns each controller word 1 into
+2 (each such Hive announces its unlock on its next visit) and returns 0; with
+one it returns 1 if any word is still 1. It runs before the branch clears
+this Hive's word, so a Hive killed while still locked (the revisit) keeps the
+world open while a hostile lives. It then writes controller0 and
 health0, plays the authored Sub-N cue at the current entity position, emits
 `40950` scatter and `4566E0` radial at the retained `+0x54` anchor using the
 currently selected model extent, and arms marker-backed `+0x48=-6_000_000`.
+The branch's radial template is built on the stack: channels `[1,4]`, amounts
+`[10000,8000]`, where `0x004C9748` has `[1,3]`, `[8000,8000]`.
 Spit resets and no state1 creature row is visited. `425EA0` ignores the
 callback's health-zero return; this visit does not publish a dying model or
 task. The next state-zero visit requests `10C10` only for a resolved entity
 with nonzero state flags and clear `0x4000`, before its marker clock advances.
 That later `25F60` initializer has its own current-position/dying-model burst.
 The [component policy and controls](../../crates/v2k-game/src/hive_death/component.rs)
-retain these two visits and the completion matrix; the complete forced-effect
-host remains blocked with the unowned boulder route. The billion-health lock
+retain these two visits and the completion matrix. The billion-health lock
 therefore does not establish immunity to every retail contact.
+
+An open Hive (health 2,000, mass 1,000, fixed) also dies to a hard enough
+ram. In the retail lab (World 13, the hostiles killed, the craft dived from
+y 900 at vertical velocity -4,000) the pair's collision damage was 4,001: the
+Hive ran `425F60`'s burst and radial, the craft took nothing from the pair
+(channel-1 threshold 6,000) and went from 40,000 to 20,561 in that blast, and
+the Hive's next visit ran the death branch. A hidden port probe's level hover
+tops out near 3,000 and its falls reach about 7,155, so play reaches it. The
+craft's pair runs in the port's player adapter, which hands every other
+type's lethal `15040` to the pair walk.
 
 Live `FUN_00425760` and dying `FUN_00425790` clear task slots 2 then 1 before
 publishing slot 0. Both retain the component table. Live `FUN_00425EA0` writes
@@ -250,6 +274,20 @@ flyer that shoots through method 20, with Type108's two choices. The first
 births land on ticks 1501 (world 19) and 1001 (world 38), a tick before
 retail's 1502 and 1002.
 
+Types 28, 31 and 30 take their placed constructors from the same record: A's
+word (`20450`), `25680`'s word and the selected `06070` words, after which the
+`104B0` wrapper builds the body matrix (Type30 and Type33 lacked that step in
+the port, placed bodies included). World16's Type28 row first births 120 s
+after the arrival and World38's Type31 row 100 s after it. World38's Type30
+row has total cap 1 and retained-child cap 0, so retail never births it; its
+newborn was checked in a tampered run with that cap raised to 1. Draws,
+ejection and every visit's pose match retail up to the newborn's first
+contact with another body (79 visits for Type28, 42 for Type31, 59 for
+Type30). A newborn's first visit reads allocator residue in `+B2` (`0x2000`
+in the Type28 and Type30 runs, which rounds that visit's air drag to
+nothing). The port keeps its zero there and so can end that visit one
+velocity unit away from retail.
+
 The reset consumes one shared RNG word and is exactly:
 
 ```text
@@ -342,8 +380,8 @@ An absent marker does not enable the wreck's suction/contact walk. Sub-N does
 not store the marker subtype or destination; normal routes use the actual
 static-model contact stamp described below.
 
-Marker-backed death writes Sub-N `+0x48` (controller word `0x12`) to
-`-6_000_000`. Each admitted dead callback adds its elapsed microseconds before
+The death branch writes marker-backed Sub-N `+0x48` (controller word `0x12`)
+to `-6_000_000` after its radial. Each admitted state-zero callback adds its elapsed microseconds before
 walking potential contacts, even if no eligible player exists. The signed
 dword addition wraps; if the result is strictly greater than `600_000_000`,
 one subtraction of `600_000_000` follows. Suction and the abort-only interior request require the result
@@ -433,9 +471,8 @@ three-axis `< 8000` bound whose signed word offset from the mouth (Sub-N
   bit `0x1000` is swallowed: the controller's own body (`FUN_00443AF0`), other
   than a Type98, is released (`FUN_00448760` sets `+70` to 1 while it is
   nonzero, and the next Player Control visit releases it), and any other body
-  is staged for the deferred sweep (`FUN_00410B70`). The port runs this for
-  every body after the controlled visits, before the craft's suction; a
-  staged body leaves its owner's custody.
+  is staged for the deferred sweep (`FUN_00410B70`). A staged body leaves
+  its owner's custody.
 - On a live Hive, a body without capability bit 3 dies (`FUN_00410C10`, which
   does nothing to a remote or already dying body), and then every body in the
   mouth, bit 3 or not, is thrown back out by the births' ejection
@@ -477,12 +514,19 @@ positions, speeds, deaths, slots and final word; a port run that starts the
 craft in the mouth kills and throws it out on its first frame, and its world
 ends 151 ticks later.
 
-The port runs the walk after the actor pass and the craft's movement, so it
-tests the craft where retail's walk sees it (the craft leads retail's live
-list), and its draws come after the rest of the actor pass. The Hive's own
-visit has already run its `FUN_0041CA90` by then: the walk still treats the
-bodies that visit restored as held (their slots occupied, the bodies not yet
-admitted), and a new launch ages by the visit's time at once, as in retail.
+The walk is the tail of the Hive's own visit: `FUN_0041BEB0` runs it after
+the creature rows and before its final `FUN_0041CA90`, at the Hive's place in
+`FUN_00413500`'s live-list walk. Bodies earlier in the list have had their
+visit this tick, later ones not; its draws fall at that place in the shared
+stream, and the visit's `FUN_0041CA90` ages a new launch with the others (and
+restores an expired slot's body only after the walk has skipped it). The port
+runs it there too: the Hive's visit in the actor pass lends the scheduler's
+owners to the walk, as it does for the death branch. The wreck's pull on the
+craft (below) is part of the same per-body walk; it reaches only a body with
+capability bit 0, which neither branch above takes (a live Hive's state word
+fails the pull's dead-or-null gate), so the port runs it after the in-mouth
+steps of the same walk. Until the craft's own visit takes its list slot, the
+port's craft has not yet moved this tick when the walk tests it.
 
 ## Player and hive update order
 
@@ -500,6 +544,9 @@ death (index 23) and wreck contact (indices 22/21). In that capture's
 identities and ordering. Thus player integration precedes the hive suction
 write for this proven scene. Preserve that relative order; do not infer a
 global task-before-all-integration ordering from the separate contact pass.
+The port's suction now runs in the Hive's visit, so this order holds once
+the craft's visit sits at its list slot; until then the craft integrates
+after the pull of the same frame.
 
 ## Wreck ring presentation
 
@@ -508,11 +555,11 @@ renderer submission contract belong here; model-mouth Sub-K animation and
 the suction force above do not substitute for that render path.
 The pure submission program is
 [`hive_wreck_presentation.rs`](../../crates/v2k-game/src/hive_wreck_presentation.rs),
-from retail `LAB_0041CB10` (`0x0041CB10..0x0041CE0F`).
+from retail `0x0041CB10` (`0x0041CB10..0x0041CE0F`).
 
 `FUN_00438080` special-cases type 67 after successful construction: it copies
-the nineteen-dword shared type vtable to `DAT_004DC690`, changes presentation
-slot `+0x20` to `LAB_0041CB10`, then installs the copied table on the type.
+the nineteen-dword shared type vtable to `0x004DC690`, changes presentation
+slot `+0x20` to `0x0041CB10`, then installs the copied table on the type.
 The ordinary loader's null presentation callback is therefore superseded.
 The previous port drew the selected hive mesh but omitted this suffix, so
 opening the four `dh1flap` petals could not create the descending rings.

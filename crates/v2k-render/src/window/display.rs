@@ -1,6 +1,8 @@
 //! Making an SDL window what a [`DisplayRequest`] asks for, in physical
 //! pixels, or leaving it as it was.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use sdl2::pixels::PixelFormatEnum;
 use sdl2::video::{DisplayMode, FullscreenType, Window, WindowPos};
 use sdl2::VideoSubsystem;
@@ -97,11 +99,23 @@ fn configure(window: &mut Window, request: DisplayRequest) -> Result<(), String>
     }
 }
 
+static WINDOW_KEEPS_MONITOR: AtomicBool = AtomicBool::new(true);
+
+/// `PortFixes::window_keeps_monitor`.
+pub fn set_window_keeps_monitor(keep: bool) {
+    WINDOW_KEEPS_MONITOR.store(keep, Ordering::Relaxed);
+}
+
 /// `FUN_004A8D90`'s windowed placement: keep the window's corner, then
 /// shift its frame onto the work area's right and bottom edges, then its
 /// left and top ones, so an oversized window keeps its title bar visible.
 fn keep_inside_work_area(window: &mut Window) -> Result<(), String> {
-    let display = window.display_index()?;
+    // Retail asks for the primary monitor's work area (SDL's display 0).
+    let display = if WINDOW_KEEPS_MONITOR.load(Ordering::Relaxed) {
+        window.display_index()?
+    } else {
+        0
+    };
     let area = window.subsystem().display_usable_bounds(display)?;
     let (top, left, bottom, right) = window.border_size().unwrap_or((0, 0, 0, 0));
     let (x, y) = window.position();

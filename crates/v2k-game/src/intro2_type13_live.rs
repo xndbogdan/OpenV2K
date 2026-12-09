@@ -206,6 +206,8 @@ pub struct Intro2Type13PrimaryFrame<'a> {
     pub elapsed_micros: u32,
     pub global_elapsed_micros: u32,
     pub retail_tick: u32,
+    /// Level descriptor `+0x84`, the Sub-G surface wave flag.
+    pub waves_enabled: bool,
 }
 
 /// Intro2's captured spawn0, or an ordinary 104B0 birth carrying its own
@@ -467,6 +469,7 @@ fn tick_intro2_type13_shared_retarget_primary(
             self_mass_raw: entity.mass_raw,
             attached_cargo_mass: frame.attached_cargo_mass,
             capability_flags: entity.capability_flags,
+            waves_enabled: frame.waves_enabled,
             retail_tick: frame.retail_tick,
             elapsed_micros: frame.elapsed_micros,
             global_elapsed_micros: frame.global_elapsed_micros,
@@ -2167,6 +2170,7 @@ fn tick_intro2_type13_pursuing_chase(
                     self_mass_raw: entity.mass_raw,
                     attached_cargo_mass: frame.attached_cargo_mass,
                     capability_flags: entity.capability_flags,
+                    waves_enabled: frame.waves_enabled,
                     retail_tick: frame.retail_tick,
                     elapsed_micros: frame.elapsed_micros,
                     global_elapsed_micros: frame.global_elapsed_micros,

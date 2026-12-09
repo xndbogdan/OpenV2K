@@ -94,29 +94,19 @@ fn callback_policy(style: ActiveBehaviorStyle, entry: HitEntry) -> Option<Impact
 pub(crate) struct Type16AutoPilotWorld<'a> {
     pub resources: &'a mut ResourceCache,
     pub static_damage: &'a mut crate::static_damage::StaticDamageScheduler,
-    pub notifications: &'a mut crate::gameplay_notifications::GameplayNotifications,
     pub player: Option<crate::native_actor_capture::pair::PlayingPlayerContact<'a>>,
 }
 
 enum HitResources<'a> {
-    Shared(
-        &'a ResourceCache,
-        &'a mut crate::gameplay_notifications::GameplayNotifications,
-    ),
+    Shared(&'a ResourceCache),
     AutoPilot(Type16AutoPilotWorld<'a>),
 }
 
 impl HitResources<'_> {
     fn cache(&self) -> &ResourceCache {
         match self {
-            Self::Shared(resources, _) => resources,
+            Self::Shared(resources) => resources,
             Self::AutoPilot(world) => world.resources,
-        }
-    }
-    fn notifications(&mut self) -> &mut crate::gameplay_notifications::GameplayNotifications {
-        match self {
-            Self::Shared(_, notifications) => notifications,
-            Self::AutoPilot(world) => world.notifications,
         }
     }
 }
@@ -132,9 +122,10 @@ pub(crate) fn apply_intro2_type16_particle_hit(
 ) -> Intro2Type16ImpactOutcome {
     apply(
         manager,
-        HitResources::Shared(resources, notifications),
+        HitResources::Shared(resources),
         world_fx,
         scheduler,
+        notifications,
         impact,
         retail_tick,
     )
@@ -150,7 +141,6 @@ pub(crate) fn apply_playing_type16_family_particle_hit(
         HitResources::AutoPilot(Type16AutoPilotWorld {
             resources: frame.resources,
             static_damage: frame.static_damage,
-            notifications: frame.notifications,
             player: Some(crate::native_actor_capture::pair::PlayingPlayerContact {
                 craft: None,
                 hull: frame.player_hull,
@@ -159,6 +149,7 @@ pub(crate) fn apply_playing_type16_family_particle_hit(
         }),
         frame.world_fx,
         frame.scheduler,
+        frame.notifications,
         impact,
         frame.retail_tick,
     )
@@ -169,6 +160,7 @@ fn apply(
     resources: HitResources<'_>,
     world_fx: &mut WorldFx,
     scheduler: &mut SpecializedActorTaskScheduler,
+    notifications: &mut crate::gameplay_notifications::GameplayNotifications,
     impact: ParticleEntityImpact,
     retail_tick: u32,
 ) -> Intro2Type16ImpactOutcome {
@@ -184,6 +176,7 @@ fn apply(
         resources,
         world_fx,
         scheduler,
+        notifications,
         impact,
         retail_tick,
         &mut committed,
@@ -208,6 +201,7 @@ fn run(
     mut resources: HitResources<'_>,
     world_fx: &mut WorldFx,
     scheduler: &mut SpecializedActorTaskScheduler,
+    notifications: &mut crate::gameplay_notifications::GameplayNotifications,
     impact: ParticleEntityImpact,
     retail_tick: u32,
     committed: &mut bool,
@@ -250,6 +244,10 @@ fn run(
         entity.collision.last_hit_presentation_tick_at_0x34 =
             RetailRuntimeValue::Known(retail_tick);
         *committed = true;
+        if crate::shared_actor_impact::static_route_hit(&impact) {
+            crate::shared_actor_impact::play_static_route_cue(manager, world_fx, id)
+                .map_err(Block::Runtime)?;
+        }
     }
     let entity = manager.entity_mut(id).unwrap();
     let RetailRuntimeValue::Known(Some(context)) = entity.current_behavior_context else {
@@ -293,7 +291,7 @@ fn run(
                     resources: None,
                     tasks: scheduler,
                     world_fx,
-                    notifications: resources.notifications(),
+                    notifications,
                     retail_tick,
                     result_screen:
                         crate::main_base_type9_abort::MainBaseType9ResultScreenState::NotShown,
@@ -334,7 +332,7 @@ fn run(
     apply_impact_reaction(
         &mut body,
         id,
-        delivery.packet.impact_sum_raw(),
+        crate::shared_actor_impact::impact_strength(&impact, delivery.packet.impact_sum_raw()),
         impact.velocity_raw,
         || u32::from(world_fx.next_shared_retail_random_u16()),
     )
@@ -347,12 +345,16 @@ fn run(
         LiveActorDamageRequest {
             ratio_numerator: 0,
             ratio_denominator: 0,
-            feedback: None,
+            feedback: Some(crate::live_actor_checked_damage::LiveActorDamageFeedback {
+                notifications: &mut *notifications,
+                retail_tick: retail_tick,
+            }),
             entity_id: id,
             delivery,
             entry: LiveActorDamageEntry::Checked,
         },
-        |manager, world_fx, _feedback| {
+        |manager, world_fx, feedback| {
+            let notifications = crate::live_actor_checked_damage::death_sink(feedback);
             if row.alternate_behavior_class() == 63 {
                 let HitResources::AutoPilot(world) = &mut resources else {
                     return Err(Intro2CommonDyingBlock::Runtime("class63 radial owner"));
@@ -363,7 +365,7 @@ fn run(
                         resources: &mut *world.resources,
                         world_fx,
                         static_damage: &mut *world.static_damage,
-                        notifications: &mut *world.notifications,
+                        notifications,
                         retail_tick,
                         world: crate::class49_terminal::Class49WorldContext::for_contact(
                             &mut *scheduler,
@@ -388,7 +390,7 @@ fn run(
                     resources: None,
                     tasks: &mut *scheduler,
                     world_fx,
-                    notifications: resources.notifications(),
+                    notifications,
                     retail_tick,
                     result_screen:
                         crate::main_base_type9_abort::MainBaseType9ResultScreenState::NotShown,
@@ -416,7 +418,11 @@ fn run(
     // 10EB0 tests the signed nonzero 15040 return, before buffer absorption.
     // Dying suppresses +80 sound only; capability8's class5 suffix still runs.
     // 11250/11320 never execute this primary-only suffix and never stamps +34.
-    if !infected && !cured && checked.filtered_damage_raw != 0 {
+    if !infected
+        && !cured
+        && !crate::shared_actor_impact::static_route_hit(&impact)
+        && checked.filtered_damage_raw != 0
+    {
         let entity = manager.entity_mut(id).unwrap();
         let flags = state_bits(entity, DYING_STATE_BIT | 0x2000 | 0x4000 | 0x8000_0000)?;
         if flags & DYING_STATE_BIT == 0 {
@@ -438,16 +444,22 @@ fn run(
                 .radius;
             let mut position = entity.position_raw();
             position[2] = position[2].wrapping_sub(extent as i16);
-            world_fx.emit_primary_hit_capability_follow_up_raw(PrimaryHitCapabilityEmission {
-                target_handle: id,
-                target_allocation_identity: u64::from(id),
-                selected_model_slot: slot,
-                selected_global_model_id: model as u16,
-                position_raw: position,
-                particle_class: 5,
-                particle_scale_raw: 0x800,
-                owner_sign: flags >> 31,
-            });
+            world_fx.emit_primary_hit_capability_follow_up_raw(
+                PrimaryHitCapabilityEmission {
+                    target_handle: id,
+                    target_allocation_identity: u64::from(id),
+                    selected_model_slot: slot,
+                    selected_global_model_id: model as u16,
+                    position_raw: position,
+                    particle_class: 5,
+                    particle_scale_raw: 0x800,
+                    owner_sign: flags >> 31,
+                },
+                crate::world_fx::ParticleBirthContext::current_level(
+                    resources.cache(),
+                    retail_tick,
+                ),
+            );
         }
     }
     Ok(checked)

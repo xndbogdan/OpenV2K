@@ -271,6 +271,10 @@ impl OrdinaryType9SelectedComponentRuntime {
         Self { components, kind }
     }
 
+    pub(crate) fn sub_d_frame_owner_mut(&mut self) -> &mut Type9SubDFrameOwner {
+        &mut self.components.sub_d_frame_owner
+    }
+
     pub const fn components(self) -> OrdinaryType9PendingInitialSelection {
         self.components
     }

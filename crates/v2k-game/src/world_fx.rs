@@ -4,6 +4,8 @@
 //! positional sounds through shared world systems.  Keeping this state out of
 //! the opening renderer lets Intro2 use the same path as later gameplay.
 
+use crate::common_mover::type9_attitude::Type9BodyBasis;
+use crate::native_model_frame::NativeModelFrame;
 use std::borrow::Cow;
 use std::collections::{BTreeSet, VecDeque};
 
@@ -19,13 +21,16 @@ mod combat_projectiles;
 pub use combat_projectiles::{CombatGroundProgramRequest, CombatProjectileBirth};
 mod intro2_meteors;
 mod presentation;
+pub use presentation::AttachedParticleModel;
 mod projectile_sweep;
 mod shell_surface;
 use projectile_sweep::{
     detect_damage_projectile_sweep, ProjectileModelSweepProgram, ProjectileSweepFrame,
 };
 mod surface_transition;
-use surface_transition::uses_projectile_surface_callback;
+use surface_transition::{
+    uses_direct_replacement_surface_callback, uses_projectile_surface_callback,
+};
 mod traversal;
 pub use traversal::{
     ParticleTerrainEvent, ParticleTerrainPublication, ParticleTerrainResponse,
@@ -69,7 +74,9 @@ use crate::static_objects::StaticTerrainObjectInstance;
 use v2k_formats::anim_frames::TerrainObjectTable;
 use v2k_formats::fixed_math::retail_sine_q15;
 use v2k_formats::models::{AnimVars, CollisionModelPool, ModelEntry};
-use v2k_formats::terrain::{wave_surface_raw, TerrainGrid};
+#[cfg(test)]
+use v2k_formats::terrain::wave_surface_raw;
+use v2k_formats::terrain::{water_surface_raw, TerrainGrid, WaterAnimation};
 
 pub use crate::particle_descriptors::ParticleFrame;
 
@@ -108,6 +115,12 @@ const CLEANSING_LANDSCAPE_SURFACE_CALLBACK_VA: u32 = 0x0043_E1A0;
 const PLAYER_SURFACE_PROBE_CALLBACK_VA: u32 = 0x0043_E8A0;
 const DOWNWASH_DEBRIS_UPDATE_CALLBACK_VA: u32 = 0x0044_23C0;
 const BALLISTIC_TRAIL_UPDATE_CALLBACK_VA: u32 = 0x0043_ECD0;
+/// Destroyed power-up debris (classes 94/95): smoke trail and half gravity.
+const POWER_UP_DEBRIS_UPDATE_CALLBACK_VA: u32 = 0x0043_ED80;
+/// Fire scatter and fireballs (classes 38, 39, 85, 93): class-40 trail with gravity.
+const FIRE_TRAIL_UPDATE_CALLBACK_VA: u32 = 0x0043_F350;
+/// Death-scatter debris (class 37): puff trail, gravity, then 0x43E230.
+const DEATH_SCATTER_UPDATE_CALLBACK_VA: u32 = 0x0043_F4B0;
 const BALLISTIC_SURFACE_CALLBACK_VA: u32 = 0x0043_E4F0;
 const BALLISTIC_ENTITY_CALLBACK_VA: u32 = 0x0043_F590;
 const BALLISTIC_DAMAGE_PACKET_VA: u32 = 0x004C_C000;
@@ -178,9 +191,6 @@ pub const UPGRADED_PRIMARY_ABOVE_SURFACE_CLASS: u8 = 75;
 pub const UPGRADED_PRIMARY_SURFACE_VELOCITY_RAW: [i32; 3] = [0, 200, 0];
 /// Alien-Hive component particle emitted by `FUN_0041BEB0` (class 5).
 pub const ALIEN_HIVE_PARTICLE_CLASS: u8 = 5;
-/// Smooth equivalent of the underwater class-1 callback damping factor
-/// `1 - (dt_us >> 7) / 32768`.
-pub const PRIMARY_BULLET_UNDERWATER_DRAG_PER_SECOND: f32 = 1_000_000.0 / 4_194_304.0;
 /// Class-1 frees itself when every raw velocity component is below 400.
 pub const PRIMARY_BULLET_MIN_SPEED_COMPONENT_WORLD_PER_SECOND: f32 =
     400.0 * (1_000_000.0 / 1_048_576.0) / 256.0;
@@ -274,8 +284,10 @@ pub const PLAYER_SUBMERGED_DOWNWASH_PARTICLE_CLASS: u8 = 44;
 /// class 14, deliberately distinct from E230's class-13 impact splash.
 pub const PLAYER_WATER_DOWNWASH_PARTICLE_CLASS: u8 = 14;
 /// `FUN_0043E8A0` maps the live Section-13 response selector through this
-/// exact class table. Selectors 6 and 7 deliberately have no terrain debris.
-pub const PLAYER_DOWNWASH_CLASS_BY_SELECTOR: [u8; 8] = [60, 61, 62, 63, 60, 64, 0, 0];
+/// exact class table (13 entries at 0x4CD750). Selectors 6 and 7 deliberately
+/// have no terrain debris.
+pub const PLAYER_DOWNWASH_CLASS_BY_SELECTOR: [u8; 13] =
+    [60, 61, 62, 63, 60, 64, 0, 0, 65, 66, 66, 63, 60];
 /// Ordinary-frame `DAT_004F72CC == 0x10000` yields eight children per probe.
 pub const PLAYER_DOWNWASH_RESPONSE_COUNT: usize = 8;
 /// Ordinary-frame `DAT_004F72CC == 0x10000` also yields eight selector-six
@@ -505,7 +517,12 @@ fn is_emitted_primary_projectile(source_class: u8) -> bool {
     particle_descriptor(source_class).is_some_and(|descriptor| {
         matches!(
             descriptor.raw_u32(0x1c),
-            FUN_0043F590_HIT_VA | FUN_0043F6E0_HIT_VA | FUN_0043F780_HIT_VA | FUN_0043F7C0_HIT_VA
+            FUN_0043F590_HIT_VA
+                | FUN_0043F6E0_HIT_VA
+                | FUN_0043F780_HIT_VA
+                | FUN_0043F7C0_HIT_VA
+                // Seedpods' class-50 carrier (selector 0x10).
+                | 0x0044_1FA0
         )
     })
 }
@@ -775,9 +792,23 @@ pub struct Class38ParticleBirth {
 /// not copy particle `+0x18`. The port caller snapshots that current handle
 /// together with the entity type which `FUN_00440A60` would resolve. `None`
 /// represents the unresolved retail sentinel.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ParticleEmitterContext {
     pub current_owner: Option<ParticleOwnerAtBirth>,
+}
+
+impl Default for ParticleEmitterContext {
+    /// `DAT_004DCA00` lies in `.data`'s zero-filled tail and no instruction
+    /// stores to it: every reader sees the null handle, whose failed lookup
+    /// gives `FUN_00440A60` birth type zero.
+    fn default() -> Self {
+        Self {
+            current_owner: Some(ParticleOwnerAtBirth {
+                entity_id: 0,
+                entity_type: 0,
+            }),
+        }
+    }
 }
 
 /// A group of particles which share one world-space origin.
@@ -793,6 +824,8 @@ pub struct PositionalSoundEvent {
     /// Global Section-11 sound-pool id.
     pub sound_id: usize,
     pub position: [f32; 3],
+    /// Volume in unsigned 16.16 units; full except for the ground contact cue.
+    pub volume_q16: u32,
     /// Playback frequency in original unsigned 16.16 units. Callers own any
     /// random pitch selection before creating this logical sound record;
     /// later audible playback separately resolves Section-11 aliases.
@@ -802,7 +835,7 @@ pub struct PositionalSoundEvent {
 /// One active entity's selected Section-8 collision model.
 ///
 /// `radius_raw` comes from the active Section-8 model header at `+0x0A` and
-/// remains in retail unsigned 8.8 units. `orientation_world_from_model` is the
+/// remains in retail unsigned 8.8 units. `body_basis` is the
 /// entity's live local-to-world basis; retail stores the equivalent matrix as
 /// signed Q31 and uses it to forward-transform authored primitive centers.
 #[derive(Debug, Clone)]
@@ -811,7 +844,7 @@ pub struct EntityCollisionModel {
     pub center_world: [f32; 3],
     pub radius_raw: u16,
     pub model_id: usize,
-    pub orientation_world_from_model: [[f32; 3]; 3],
+    pub body_basis: Type9BodyBasis,
     pub anim_vars: AnimVars,
     /// Live state word at `+0x08` for state-gated callbacks (attached-follow
     /// branch selection). `None` when the projection could not resolve it.
@@ -843,6 +876,8 @@ pub struct TerrainCollisionContext<'a> {
     pub terrain_objects: Option<&'a TerrainObjectTable>,
     pub ground_response_selectors: [u8; 8],
     pub water_response_selectors: [u8; 8],
+    /// Runtime `DAT_004FECE4`: the level descriptor's `+0x84` is nonzero.
+    pub waves_enabled: bool,
 }
 
 impl<'a> TerrainCollisionContext<'a> {
@@ -857,12 +892,43 @@ impl<'a> TerrainCollisionContext<'a> {
         let level = cache.level()?;
         let terrain = cache.level_terrain()?;
         let descriptor = level.level.as_ref()?;
-        Some(Self {
+        Some(Self::for_level(
             terrain,
-            terrain_objects: cache.terrain_objects(),
+            cache.terrain_objects(),
+            descriptor,
+        ))
+    }
+
+    /// The context a level's own descriptor gives its terrain.
+    pub fn for_level(
+        terrain: &'a TerrainGrid,
+        terrain_objects: Option<&'a TerrainObjectTable>,
+        descriptor: &v2k_formats::levels::LevelDescriptor,
+    ) -> Self {
+        Self {
+            terrain,
+            terrain_objects,
             ground_response_selectors: descriptor.ground_response_selectors(),
             water_response_selectors: descriptor.water_response_selectors(),
-        })
+            waves_enabled: descriptor.raw_u32(0x84).is_some_and(|word| word != 0),
+        }
+    }
+
+    /// `FUN_00445920` where no ground maximum follows it (the particle
+    /// sites): the sea itself in a world without waves and wherever the sea is
+    /// not above `floor_raw`.
+    fn wave_helper_raw(&self, x_raw: i16, z_raw: i16, floor_raw: i16, tick: u32) -> i16 {
+        let animation = if self.waves_enabled {
+            WaterAnimation::Animated { tick: tick as i32 }
+        } else {
+            WaterAnimation::Static
+        };
+        water_surface_raw(
+            [x_raw, z_raw],
+            self.terrain.sea_level_raw(),
+            floor_raw,
+            animation,
+        )
     }
 }
 
@@ -879,6 +945,11 @@ pub enum ParticleEnvironment<'a> {
 }
 
 impl<'a> ParticleEnvironment<'a> {
+    /// The current level's terrain, or dry without one.
+    pub fn current_level(cache: &'a ResourceCache) -> Self {
+        TerrainCollisionContext::from_current_level_cache(cache).map_or(Self::Dry, Self::Terrain)
+    }
+
     fn terrain_context(self) -> Option<TerrainCollisionContext<'a>> {
         match self {
             Self::Terrain(context) => Some(context),
@@ -1157,6 +1228,25 @@ pub struct ParticleBirthContext<'a> {
     pub retail_tick: u32,
 }
 
+#[cfg(test)]
+impl ParticleBirthContext<'static> {
+    /// A dry birth at tick 0, for tests without a level.
+    pub(crate) const DRY: Self = Self {
+        environment: ParticleEnvironment::Dry,
+        retail_tick: 0,
+    };
+}
+
+impl<'a> ParticleBirthContext<'a> {
+    /// A birth in the current level (dry without one) at this frame's tick.
+    pub fn current_level(cache: &'a ResourceCache, retail_tick: u32) -> Self {
+        Self {
+            environment: ParticleEnvironment::current_level(cache),
+            retail_tick,
+        }
+    }
+}
+
 enum PrimaryImpactEffect {
     /// Shared `FUN_0043F610` burst used by entity and solid static-model hits.
     HitBurst([f32; 3]),
@@ -1381,6 +1471,7 @@ impl PositionalSoundEvent {
         Self {
             sound_id,
             position,
+            volume_q16: 0x1_0000,
             frequency_q16: 0x1_0000,
         }
     }
@@ -1446,9 +1537,6 @@ pub struct WorldParticle {
     /// Particle `+0x1D` bit `0x10`: allocation sets it, the draw sweep clears
     /// it and `FUN_0043D410` sets it again for a sprite on screen.
     pub on_screen: bool,
-    /// Particle `+0x18`, the ground height `FUN_0043DB60` caches on its
-    /// first sample (bit `0x20`); read by class 35's update.
-    pub ground_sample_raw: Option<i16>,
 }
 
 /// Live type-60 `Exploding Ring` presentation.
@@ -1745,6 +1833,8 @@ impl PreparedParticle {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ParticlePresentationFrame {
     particles: Vec<PreparedParticle>,
+    /// `FUN_00442CB0`'s models, each after the first `at` sprite records.
+    attached: Vec<(usize, AttachedParticleModel)>,
     viewport: [u32; 2],
     far_depth_raw: i32,
 }
@@ -1752,6 +1842,11 @@ pub struct ParticlePresentationFrame {
 impl ParticlePresentationFrame {
     pub fn particles(&self) -> impl ExactSizeIterator<Item = &PreparedParticle> {
         self.particles.iter()
+    }
+
+    /// The attached models, in walk order, with how many records precede each.
+    pub fn attached_models(&self) -> impl Iterator<Item = &(usize, AttachedParticleModel)> {
+        self.attached.iter()
     }
 
     /// The logical viewport the records were projected into.
@@ -1777,6 +1872,7 @@ impl ParticlePresentationFrame {
                     ..*prepared
                 })
                 .collect(),
+            attached: self.attached.clone(),
             viewport,
             far_depth_raw: self.far_depth_raw,
         }
@@ -1920,6 +2016,8 @@ struct ParticlePool {
     /// callback before it unlinks the record.
     defer_tails: bool,
     pending_tails: Vec<usize>,
+    /// A free record's leftover age byte (`+0x1B`) is not zero.
+    free_aged: [bool; MAX_WORLD_PARTICLES],
 }
 
 impl Default for ParticlePool {
@@ -1931,6 +2029,7 @@ impl Default for ParticlePool {
             live_count: 0,
             defer_tails: false,
             pending_tails: Vec::new(),
+            free_aged: [false; MAX_WORLD_PARTICLES],
         };
 
         // FUN_0043D290 appends physical slots 0..199 to the free-list tail.
@@ -1952,6 +2051,7 @@ impl ParticlePool {
             live_count: self.live_count,
             defer_tails: self.defer_tails,
             pending_tails: self.pending_tails.clone(),
+            free_aged: self.free_aged,
         }
     }
 
@@ -2102,13 +2202,27 @@ impl ParticlePool {
     }
 
     fn release(&mut self, slot: usize) {
-        if self.slots[slot].is_none() {
+        let Some(particle) = self.slots[slot] else {
             return;
-        }
+        };
+        self.free_aged[slot] = particle.retail_age_byte() != 0;
         self.remove(slot);
         self.slots[slot] = None;
         self.live_count -= 1;
         self.push_front(0, slot);
+    }
+
+    /// `FUN_00440A60` asked for class 0 (priority 0): it takes the free list's
+    /// tail only when that record's leftover age is not zero, clears the age
+    /// and links the still-blank record back at the head.
+    fn allocate_blank(&mut self) {
+        let Some(slot) = self.lists[0].tail else {
+            return;
+        };
+        if std::mem::take(&mut self.free_aged[slot]) {
+            self.remove(slot);
+            self.push_front(0, slot);
+        }
     }
 
     fn clear_active(&mut self) {
@@ -2332,14 +2446,17 @@ pub struct WorldFx {
     wind_phase: crate::common_mover::environment::GustPhase,
     /// Process-global 203D0 seed, retained across level and New Game teardown.
     sub_d_allocation_counter: crate::common_mover::sub_d::SubDAllocationCounter,
+    /// `FUN_00401BB0`'s write to a flyer type's shared Sub-G `+0x1C`, by
+    /// entity type: the type tables outlive every body, world and demo.
+    flyer_sub_g_target_limits: std::collections::BTreeMap<u32, i32>,
     /// Retail's process-global cursor into the fixed 100-vector scatter table.
     /// `FUN_00440DC0` advances it once before every attempted particle spawn,
     /// including attempts rejected by the fixed-size allocator.
     direction_cursor: usize,
-    /// Last process-global 50-Hz tick observed by the particle traversal.
-    /// `None` establishes a reset/loading boundary without aging particles by
-    /// an arbitrary absolute clock value on the first update.
-    last_retail_tick: Option<u32>,
+    /// `DAT_004FE6D0`: the process-global 50-Hz tick the particle traversal
+    /// last saw. It starts at zero and outlives every world, so a new world's
+    /// first walk, on a clock restarted below it, frees every record.
+    last_retail_tick: u32,
     /// Eight-frame process-global particle-density governor. Level teardown
     /// clears live effects but deliberately does not reset this state.
     frame_pacing: ParticleFramePacing,
@@ -2368,11 +2485,13 @@ pub struct WorldFx {
     /// A `FUN_00456750` flash requested where the frame's sequence owner is
     /// out of reach; the frame loop starts it before its next presentation.
     full_frame_flash_requested: bool,
+    firing_hint_requested: bool,
     /// `DAT_004DE85C`, the player damage modifier's low-hull cue latch.
     damage_modifier_hull_cue: crate::player_hull::DamageModifierHullCue,
     /// Non-positional global cues (`FUN_004958C0`) submitted from owners
     /// without the sound device, with their Q16 gain, in submission order.
-    centered_sounds: Vec<(usize, f32)>,
+    /// Centred cues as (ready positional sounds before it, sample, gain).
+    centered_sounds: Vec<(usize, usize, f32)>,
 }
 
 /// What these effects send to the other machines of a network game.
@@ -2437,6 +2556,9 @@ impl InfectionEvolutionEffects for WorldFx {
     }
 }
 
+/// The headless component-only adapter (`advance_authored_hive_components`):
+/// it has no level, so its births classify against none. The production
+/// scheduler's hive effects classify against the level's terrain.
 impl AuthoredHiveComponentEffects for WorldFx {
     fn queue_hive_detailed_sound(&mut self, sound_id: u16, position_raw: [i16; 3]) {
         self.queue_networked_positional_sound_raw(sound_id, position_raw);
@@ -2444,7 +2566,14 @@ impl AuthoredHiveComponentEffects for WorldFx {
 
     fn emit_authored_radial(&mut self, emission: AuthoredRadialEmission) {
         debug_assert_eq!(emission.particle_class, ALIEN_HIVE_PARTICLE_CLASS);
-        self.emit_alien_hive_particle_raw(emission.position_raw, emission.source_id);
+        self.emit_alien_hive_particle_raw(
+            emission.position_raw,
+            emission.source_id,
+            ParticleBirthContext {
+                environment: ParticleEnvironment::Dry,
+                retail_tick: 0,
+            },
+        );
     }
 }
 
@@ -2465,6 +2594,15 @@ impl WorldFx {
         self.wind_phase.advance(elapsed_micros)
     }
 
+    /// The flyer type's shared Sub-G `+0x1C` once a body of it wrote it.
+    pub(crate) fn flyer_sub_g_target_limit(&self, entity_type: u32) -> Option<i32> {
+        self.flyer_sub_g_target_limits.get(&entity_type).copied()
+    }
+
+    pub(crate) fn set_flyer_sub_g_target_limit(&mut self, entity_type: u32, limit: i32) {
+        self.flyer_sub_g_target_limits.insert(entity_type, limit);
+    }
+
     /// Deep-copy the process effect/RNG owner only for the isolated Main Base
     /// abort transaction.
     ///
@@ -2480,6 +2618,7 @@ impl WorldFx {
             rng_state: self.rng_state,
             wind_phase: self.wind_phase,
             sub_d_allocation_counter: self.sub_d_allocation_counter,
+            flyer_sub_g_target_limits: self.flyer_sub_g_target_limits.clone(),
             direction_cursor: self.direction_cursor,
             last_retail_tick: self.last_retail_tick,
             frame_pacing: self.frame_pacing.clone(),
@@ -2493,9 +2632,16 @@ impl WorldFx {
             wind_trail_stop_reported: self.wind_trail_stop_reported,
             terrain_ripples: self.terrain_ripples.clone(),
             full_frame_flash_requested: self.full_frame_flash_requested,
+            firing_hint_requested: self.firing_hint_requested,
             damage_modifier_hull_cue: self.damage_modifier_hull_cue,
             centered_sounds: self.centered_sounds.clone(),
         }
+    }
+
+    /// Put the particle walk's tick latch (`DAT_004FE6D0`) at `tick`.
+    #[cfg(test)]
+    pub(crate) fn set_last_retail_tick(&mut self, tick: u32) {
+        self.last_retail_tick = tick;
     }
 
     /// Put the shared random stream at a recorded retail state.
@@ -2534,13 +2680,36 @@ impl WorldFx {
     pub(crate) fn emit_client_explode_with_ring_burst_raw(
         &mut self,
         request: ExplodeWithRingBurstRequest,
+        birth: ParticleBirthContext<'_>,
     ) {
         self.client_births = true;
-        self.emit_explode_with_ring_burst_raw(ExplodeWithRingBurstRequest {
-            suppresses_impact_damage: true,
-            ..request
-        });
+        self.emit_explode_with_ring_burst_raw(
+            ExplodeWithRingBurstRequest {
+                suppresses_impact_damage: true,
+                ..request
+            },
+            birth,
+        );
         self.client_births = false;
+    }
+
+    /// A static effect's network byte (`FUN_004281A0`, `FUN_0042F650`,
+    /// `FUN_00419D90`): a network client's are [`Self::peer_births`].
+    fn static_births<T>(&mut self, births: impl FnOnce(&mut Self) -> T) -> T {
+        if self.network_client {
+            self.peer_births(births)
+        } else {
+            births(self)
+        }
+    }
+
+    /// `FUN_00440A60` with network byte 1: the particles do no damage, are not
+    /// sent, and no class whose descriptor flags hold 2 is born.
+    pub(crate) fn peer_births<T>(&mut self, births: impl FnOnce(&mut Self) -> T) -> T {
+        let outer = std::mem::replace(&mut self.client_births, true);
+        let result = births(self);
+        self.client_births = outer;
+        result
     }
 
     /// The sends since the last call, in call order.
@@ -2632,7 +2801,12 @@ impl WorldFx {
 
     /// `FUN_0043A020` -> `FUN_00440950` with network byte 2: a peer's burst,
     /// owned by no body, its particles harmless and not sent on again.
-    pub fn materialize_network_burst(&mut self, request: [u16; 6], sea_level_raw: Option<i16>) {
+    pub fn materialize_network_burst(
+        &mut self,
+        request: [u16; 6],
+        sea_level_raw: Option<i16>,
+        birth: ParticleBirthContext<'_>,
+    ) {
         let sending = self.network_sends.take();
         let position_raw = [request[1] as i16, request[2] as i16, request[3] as i16];
         self.emit_direction_table_scatter_raw(
@@ -2646,8 +2820,16 @@ impl WorldFx {
                 source_entity_type_at_birth: None,
                 suppresses_impact_damage: true,
             },
+            birth,
         );
-        self.emit_scatter_surface_sound_tail_raw(position_raw, sea_level_raw, None, None, true);
+        self.emit_scatter_surface_sound_tail_raw(
+            position_raw,
+            sea_level_raw,
+            None,
+            None,
+            true,
+            birth,
+        );
         self.network_sends = sending;
     }
 
@@ -2725,6 +2907,7 @@ impl WorldFx {
         position_raw: [i16; 3],
         velocity_raw: [i16; 3],
         owner_id: u32,
+        birth: ParticleBirthContext<'_>,
     ) {
         let burst = single_descriptor_particle_burst(
             raw_position_to_world(position_raw),
@@ -2732,7 +2915,7 @@ impl WorldFx {
             velocity_raw.map(i32::from),
             Some(owner_id),
         );
-        self.materialize_particle_burst(burst);
+        self.materialize_particle_burst(burst, birth);
     }
 
     /// Class69's `5E10` bubble through `440A60`: the bitten body's position,
@@ -2743,6 +2926,7 @@ impl WorldFx {
         velocity_raw: [i16; 3],
         owner_id: u32,
         owner_sign: bool,
+        birth: ParticleBirthContext<'_>,
     ) {
         let mut burst = single_descriptor_particle_burst(
             raw_position_to_world(position_raw),
@@ -2751,7 +2935,7 @@ impl WorldFx {
             Some(owner_id),
         );
         burst.particles[0].suppresses_impact_damage = owner_sign;
-        self.materialize_particle_burst(burst);
+        self.materialize_particle_burst(burst, birth);
     }
 
     /// Read and reset the splash-path diagnostics counters, snapshotting the
@@ -2788,6 +2972,14 @@ impl WorldFx {
     /// governor. Simulation continues to use its independently capped delta.
     pub fn advance_frame_pacing(&mut self, uncapped_elapsed_micros: u32) {
         self.frame_pacing.advance(uncapped_elapsed_micros);
+    }
+
+    /// The shed `FUN_0044FFA0` hands this frame's walk.
+    pub fn load_shed(&self) -> crate::entity_scheduler::LoadShed {
+        crate::entity_scheduler::LoadShed::from_frame_average(
+            self.frame_pacing.count_scale_q16,
+            self.frame_pacing.frame_counter,
+        )
     }
 
     /// Consume one word from the process-wide retail random stream.
@@ -2846,13 +3038,18 @@ impl WorldFx {
     /// pacing governor, promoting an exact zero result to one. It advances the
     /// shared 100-vector cursor before every attempted allocation, including
     /// attempts rejected by the fixed particle pool, and consumes no RNG.
-    pub fn emit_terrain_contact_particle_raw(&mut self, emission: DefecateVirusParticleEmission) {
+    pub fn emit_terrain_contact_particle_raw(
+        &mut self,
+        emission: DefecateVirusParticleEmission,
+        birth: ParticleBirthContext<'_>,
+    ) {
         self.emit_fun_00440dc0_raw(
             emission.position_raw(),
             emission.particle_class(),
             emission.scale_raw(),
             emission.owner_entity_handle(),
             emission.suppress_impact_damage(),
+            birth,
         );
     }
 
@@ -2869,6 +3066,7 @@ impl WorldFx {
     pub fn emit_primary_hit_capability_follow_up_raw(
         &mut self,
         emission: PrimaryHitCapabilityEmission,
+        birth: ParticleBirthContext<'_>,
     ) {
         assert_eq!(
             emission.particle_class, PRIMARY_HIT_CAPABILITY_PARTICLE_CLASS,
@@ -2892,6 +3090,7 @@ impl WorldFx {
             u32::from(emission.particle_scale_raw),
             emission.target_handle,
             emission.owner_sign != 0,
+            birth,
         );
     }
 
@@ -2907,6 +3106,7 @@ impl WorldFx {
         scale_raw: u32,
         owner_entity_handle: u32,
         suppress_impact_damage: bool,
+        birth: ParticleBirthContext<'_>,
     ) {
         let attempt_count = self
             .frame_pacing
@@ -2927,7 +3127,7 @@ impl WorldFx {
                 Some(owner_entity_handle),
             );
             burst.particles[0].suppresses_impact_damage = suppress_impact_damage;
-            self.materialize_particle_burst(burst);
+            self.materialize_particle_burst(burst, birth);
         }
     }
 
@@ -2936,13 +3136,17 @@ impl WorldFx {
     /// This named wrapper rejects accidental use of class 6 at the
     /// class-4-only call site. Cleansing Landscape uses the shared emitter
     /// directly after its distinct owner transaction has selected mode 6.
-    pub fn emit_defecate_virus_particle_raw(&mut self, emission: DefecateVirusParticleEmission) {
+    pub fn emit_defecate_virus_particle_raw(
+        &mut self,
+        emission: DefecateVirusParticleEmission,
+        birth: ParticleBirthContext<'_>,
+    ) {
         assert_eq!(
             emission.terrain_contact_mode(),
             TerrainContactMode::Infect,
             "class-4 Defecate Virus emission cannot carry cleansing mode"
         );
-        self.emit_terrain_contact_particle_raw(emission);
+        self.emit_terrain_contact_particle_raw(emission, birth);
     }
 
     /// `FUN_00427C30`'s `FUN_00440DC0` request for an infected or cured
@@ -2952,9 +3156,10 @@ impl WorldFx {
         position_raw: [i16; 3],
         particle_class: u8,
         scale_raw: u32,
+        birth: ParticleBirthContext<'_>,
     ) {
         let harmless = self.is_network_client();
-        self.emit_fun_00440dc0_raw(position_raw, particle_class, scale_raw, 0, harmless);
+        self.emit_fun_00440dc0_raw(position_raw, particle_class, scale_raw, 0, harmless, birth);
     }
 
     /// Emit one native Alien-Hive class-5 particle synchronously.
@@ -2965,7 +3170,12 @@ impl WorldFx {
     /// survive a rejected fixed-pool allocation. The descriptor allocator
     /// subsequently applies class 5's zero `+0x2A` spawn-velocity bias. The
     /// signed -100 in descriptor word `+0x12` is its sort bias, not velocity.
-    pub fn emit_alien_hive_particle_raw(&mut self, position_raw: [i16; 3], source_id: u32) {
+    pub fn emit_alien_hive_particle_raw(
+        &mut self,
+        position_raw: [i16; 3],
+        source_id: u32,
+        birth: ParticleBirthContext<'_>,
+    ) {
         let angle = self.next_shared_retail_random_u16();
         let radius = i32::from(self.next_shared_retail_random_u16() % 0x640);
         let vertical_velocity_raw =
@@ -2976,12 +3186,15 @@ impl WorldFx {
             (retail_sine_q15(u32::from(angle.wrapping_add(0x4000))) * radius) >> 16,
         ];
 
-        self.materialize_particle_burst(single_descriptor_particle_burst(
-            raw_position_to_world(position_raw),
-            ALIEN_HIVE_PARTICLE_CLASS,
-            raw_velocity,
-            Some(source_id),
-        ));
+        self.materialize_particle_burst(
+            single_descriptor_particle_burst(
+                raw_position_to_world(position_raw),
+                ALIEN_HIVE_PARTICLE_CLASS,
+                raw_velocity,
+                Some(source_id),
+            ),
+            birth,
+        );
     }
 
     /// `FUN_00442950` attached-class allocation (83 for source 52, 84 for 68,
@@ -2994,6 +3207,7 @@ impl WorldFx {
     pub fn emit_attached_static_particle_raw(
         &mut self,
         emission: AttachedStaticEmission,
+        birth: ParticleBirthContext<'_>,
     ) -> Option<AttachedParticleBirth> {
         debug_assert!(
             matches!(emission.particle_class, 83 | 84 | 86),
@@ -3006,11 +3220,15 @@ impl WorldFx {
         );
         spawn.attached_owner_handle = Some(emission.target_handle);
         spawn.attached_offset_raw = emission.offset_raw;
-        self.materialize_particle_spawn_with_birth_context(emission.position_world, spawn, None)
-            .map(|slot| AttachedParticleBirth {
-                slot,
-                particle_class: emission.particle_class,
-            })
+        self.materialize_particle_spawn_with_birth_context(
+            emission.position_world,
+            spawn,
+            Some(birth),
+        )
+        .map(|slot| AttachedParticleBirth {
+            slot,
+            particle_class: emission.particle_class,
+        })
     }
 
     /// Emit kind 9's exact opcode-13 class-79 scatter synchronously.
@@ -3018,9 +3236,16 @@ impl WorldFx {
     /// The authored 20-byte payload at `0x004C9B58` requests two particles,
     /// stores zero extent (clamped by retail to 16), selects class 79 in both
     /// alternating class bytes, uses the known zero owner sentinel, and passes
-    /// velocity scale one to `FUN_004407D0`. The supported single-player path
-    /// leaves impact suppression clear.
-    pub fn emit_static_kind9_scatter_raw(&mut self, position_raw: [i16; 3]) {
+    /// velocity scale one to `FUN_004407D0`.
+    pub fn emit_static_kind9_scatter_raw(
+        &mut self,
+        position_raw: [i16; 3],
+        birth: ParticleBirthContext<'_>,
+    ) {
+        self.static_births(|fx| fx.kind9_scatter(position_raw, birth));
+    }
+
+    fn kind9_scatter(&mut self, position_raw: [i16; 3], birth: ParticleBirthContext<'_>) {
         self.emit_direction_table_scatter_raw(
             position_raw,
             DirectionTableScatterEmission {
@@ -3035,6 +3260,7 @@ impl WorldFx {
                 source_entity_type_at_birth: Some(0),
                 suppresses_impact_damage: false,
             },
+            birth,
         );
     }
 
@@ -3049,6 +3275,7 @@ impl WorldFx {
         &mut self,
         position_raw: [i16; 3],
         emission: DirectionTableScatterEmission,
+        birth: ParticleBirthContext<'_>,
     ) {
         let extent_raw = i32::from(emission.extent_raw.max(0x10));
         let attempt_count = self
@@ -3086,7 +3313,7 @@ impl WorldFx {
             burst.particles[0].suppresses_impact_damage = emission.suppresses_impact_damage;
             let spawn = burst.particles[0];
             if self
-                .materialize_particle_spawn_with_birth_context(burst.origin, spawn, None)
+                .materialize_particle_spawn_with_birth_context(burst.origin, spawn, Some(birth))
                 .is_none()
             {
                 break;
@@ -3111,6 +3338,16 @@ impl WorldFx {
         &mut self,
         position_raw: [i16; 3],
         source_extent_raw: u16,
+        birth: ParticleBirthContext<'_>,
+    ) -> TerrainExplosionLight {
+        self.static_births(|fx| fx.common_explosion_bundle(position_raw, source_extent_raw, birth))
+    }
+
+    fn common_explosion_bundle(
+        &mut self,
+        position_raw: [i16; 3],
+        source_extent_raw: u16,
+        birth: ParticleBirthContext<'_>,
     ) -> TerrainExplosionLight {
         self.emit_direction_table_scatter_raw(
             position_raw,
@@ -3126,6 +3363,7 @@ impl WorldFx {
                 source_entity_type_at_birth: Some(0),
                 suppresses_impact_damage: false,
             },
+            birth,
         );
 
         // FUN_00441200 computes class 22/24 from this word but overwrites the
@@ -3138,7 +3376,8 @@ impl WorldFx {
             position_raw[1].wrapping_add(COMMON_EXPLOSION_DEBRIS_Y_LIFT_RAW),
             position_raw[2],
         ];
-        self.ready_sounds.push(PositionalSoundEvent {
+        self.push_ready_sound(PositionalSoundEvent {
+            volume_q16: 0x1_0000,
             sound_id: COMMON_EXPLOSION_SOUND_ID,
             position: raw_position_to_world(debris_origin_raw),
             frequency_q16: sound_rate_q16,
@@ -3168,7 +3407,11 @@ impl WorldFx {
             );
             burst.particles[0].source_entity_type_at_birth = Some(0);
             let spawn = burst.particles[0];
-            let _ = self.materialize_particle_spawn_with_birth_context(burst.origin, spawn, None);
+            let _ = self.materialize_particle_spawn_with_birth_context(
+                burst.origin,
+                spawn,
+                Some(birth),
+            );
         }
 
         TerrainExplosionLight {
@@ -3182,12 +3425,14 @@ impl WorldFx {
     ///
     /// Above the static sea word this creates one invisible class-19 probe.
     /// At or below it, retail substitutes a strength-scaled class-44 spray.
-    /// Both branches consume the pre-force pose captured by the controller;
-    /// later gravity, drag, and position integration must not leak into it.
+    /// Both branches consume the pose the controller captured (Hover's after
+    /// its lift, Fly's before its forces); later gravity, drag, and position
+    /// integration must not leak into it.
     pub fn emit_player_surface_effect_raw(
         &mut self,
         emission: PlayerSurfaceEffectEmission,
         sea_level_raw: i16,
+        birth: ParticleBirthContext<'_>,
     ) {
         if sea_level_raw < emission.position_raw[1] {
             let velocity_raw = std::array::from_fn(|axis| {
@@ -3200,7 +3445,7 @@ impl WorldFx {
                     velocity_raw.map(i32::from),
                     Some(emission.owner_entity_id),
                 ),
-                None,
+                Some(birth),
             );
             if allocated.is_some() {
                 self.splash_path_counters.probes_spawned += 1;
@@ -3254,12 +3499,15 @@ impl WorldFx {
                 i32::from(base_velocity_raw[1].wrapping_add(vertical_jitter)),
                 i32::from(velocity_z_raw),
             ];
-            self.materialize_particle_burst(single_descriptor_particle_burst(
-                raw_position_to_world(position_raw),
-                PLAYER_SUBMERGED_DOWNWASH_PARTICLE_CLASS,
-                raw_velocity,
-                Some(emission.owner_entity_id),
-            ));
+            self.materialize_particle_burst(
+                single_descriptor_particle_burst(
+                    raw_position_to_world(position_raw),
+                    PLAYER_SUBMERGED_DOWNWASH_PARTICLE_CLASS,
+                    raw_velocity,
+                    Some(emission.owner_entity_id),
+                ),
+                birth,
+            );
         }
     }
 
@@ -3277,6 +3525,7 @@ impl WorldFx {
         surface_y_raw: i16,
         response_selector: u8,
         owner_entity_id: u32,
+        birth: ParticleBirthContext<'_>,
     ) {
         let Some(&source_class) =
             WHOLE_BODY_WATER_ENTRY_CLASS_BY_SELECTOR.get(usize::from(response_selector))
@@ -3300,7 +3549,7 @@ impl WorldFx {
             &mut self.direction_cursor,
             attempt_count,
         );
-        self.materialize_particle_burst(burst);
+        self.materialize_particle_burst(burst, birth);
     }
 
     /// Materialize an authored descriptor through `FUN_00440A60`.
@@ -3561,6 +3810,8 @@ impl WorldFx {
         source_extent_raw: u16,
         sea_level_raw: Option<i16>,
         owner_entity_id: u32,
+        owner_entity_type: u8,
+        birth: ParticleBirthContext<'_>,
     ) {
         self.emit_direction_table_scatter_raw(
             position_raw,
@@ -3570,9 +3821,11 @@ impl WorldFx {
                 source_classes: [METEOR_SCATTER_CLASS; 2],
                 velocity_scale_raw: 8,
                 owner_id: Some(owner_entity_id),
-                source_entity_type_at_birth: None,
+                // A hit's delivery record needs the owner's type.
+                source_entity_type_at_birth: Some(owner_entity_type),
                 suppresses_impact_damage: false,
             },
+            birth,
         );
         self.send_network_burst([
             METEOR_IMPACT_SCATTER_COUNT as u16,
@@ -3586,8 +3839,9 @@ impl WorldFx {
             position_raw,
             sea_level_raw,
             Some(owner_entity_id),
-            None,
+            Some(owner_entity_type),
             false,
+            birth,
         );
     }
 
@@ -3598,6 +3852,7 @@ impl WorldFx {
     pub(crate) fn emit_explode_with_ring_burst_raw(
         &mut self,
         request: ExplodeWithRingBurstRequest,
+        birth: ParticleBirthContext<'_>,
     ) {
         self.emit_direction_table_scatter_raw(
             request.position_raw,
@@ -3610,6 +3865,7 @@ impl WorldFx {
                 source_entity_type_at_birth: Some(request.logical_owner_entity_type),
                 suppresses_impact_damage: request.suppresses_impact_damage,
             },
+            birth,
         );
         if !request.suppresses_impact_damage {
             self.send_network_burst([
@@ -3627,6 +3883,7 @@ impl WorldFx {
             Some(request.logical_owner_entity_id),
             Some(request.logical_owner_entity_type),
             request.suppresses_impact_damage,
+            birth,
         );
     }
 
@@ -3642,6 +3899,7 @@ impl WorldFx {
         owner_entity_id: Option<u32>,
         source_entity_type_at_birth: Option<u8>,
         suppresses_impact_damage: bool,
+        birth: ParticleBirthContext<'_>,
     ) {
         let mut sound_position_raw = position_raw;
         if sea_level_raw.is_none_or(|sea_level| sea_level < position_raw[1]) {
@@ -3652,6 +3910,7 @@ impl WorldFx {
                 owner_entity_id,
                 source_entity_type_at_birth,
                 suppresses_impact_damage,
+                Some(birth),
             );
         } else {
             self.materialize_descriptor_particle_raw(
@@ -3661,6 +3920,7 @@ impl WorldFx {
                 owner_entity_id,
                 source_entity_type_at_birth,
                 suppresses_impact_damage,
+                Some(birth),
             );
             // 440A20 mutates 440950's local request even if either allocation
             // fails. The later sound62 reads that same displaced position.
@@ -3672,25 +3932,28 @@ impl WorldFx {
                 owner_entity_id,
                 source_entity_type_at_birth,
                 suppresses_impact_damage,
+                Some(birth),
             );
         }
 
         let randomized_rate =
             METEOR_IMPACT_RATE_MIN_16_16 + u32::from(self.next_shared_retail_random_u16() >> 3);
-        self.ready_sounds.push(PositionalSoundEvent {
+        self.push_ready_sound(PositionalSoundEvent {
+            volume_q16: 0x1_0000,
             sound_id: METEOR_IMPACT_SOUND_ID,
             position: raw_position_to_world(sound_position_raw),
             frequency_q16: randomized_rate,
         });
     }
 
-    fn materialize_owned_descriptor_particle_raw(
+    pub(crate) fn materialize_owned_descriptor_particle_raw(
         &mut self,
         position_raw: [i16; 3],
         source_class: u8,
         raw_velocity: [i32; 3],
         owner_entity_id: u32,
         source_entity_type_at_birth: Option<u8>,
+        birth: ParticleBirthContext<'_>,
     ) {
         self.materialize_descriptor_particle_raw(
             position_raw,
@@ -3699,9 +3962,11 @@ impl WorldFx {
             Some(owner_entity_id),
             source_entity_type_at_birth,
             false,
+            Some(birth),
         );
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn materialize_descriptor_particle_raw(
         &mut self,
         position_raw: [i16; 3],
@@ -3710,6 +3975,7 @@ impl WorldFx {
         owner_entity_id: Option<u32>,
         source_entity_type_at_birth: Option<u8>,
         suppresses_impact_damage: bool,
+        birth: Option<ParticleBirthContext<'_>>,
     ) {
         let mut burst = single_descriptor_particle_burst(
             raw_position_to_world(position_raw),
@@ -3719,7 +3985,7 @@ impl WorldFx {
         );
         burst.particles[0].source_entity_type_at_birth = source_entity_type_at_birth;
         burst.particles[0].suppresses_impact_damage = suppresses_impact_damage;
-        self.materialize_particle_burst(burst);
+        self.materialize_particle_burst_with_birth_context(burst, birth);
     }
 
     /// Emit type 46's delayed `FUN_004475F0` wreck presentation immediately.
@@ -3732,12 +3998,16 @@ impl WorldFx {
         source_extent_raw: u16,
         sea_level_raw: Option<i16>,
         owner_entity_id: u32,
+        owner_entity_type: u8,
+        birth: ParticleBirthContext<'_>,
     ) {
         self.emit_scatter_surface_burst_raw(
             position_raw,
             source_extent_raw,
             sea_level_raw,
             owner_entity_id,
+            owner_entity_type,
+            birth,
         );
         let origin = raw_position_to_world(position_raw);
         self.send_network_sound(
@@ -3745,11 +4015,34 @@ impl WorldFx {
             position_raw,
             PLAYER_WRECK_FIXED_RATE_16_16,
         );
-        self.ready_sounds.push(PositionalSoundEvent {
+        self.push_ready_sound(PositionalSoundEvent {
+            volume_q16: 0x1_0000,
             sound_id: PLAYER_WRECK_SOUND_ID,
             position: origin,
             frequency_q16: PLAYER_WRECK_FIXED_RATE_16_16,
         });
+    }
+
+    /// The F780/F7C0 entity test for a particle as a retail capture gives it:
+    /// born by `request`, `age_ticks` old, stepping to it from `from_raw`.
+    #[cfg(test)]
+    pub(crate) fn test_model_switch_entity_hit(
+        &mut self,
+        request: DescriptorParticleRequest,
+        from_raw: [i16; 3],
+        age_ticks: f32,
+        retail_tick: u32,
+        collision: ParticleCollisionContext<'_>,
+    ) -> Option<ParticleEntityImpact> {
+        self.materialize_descriptor_particle_request(
+            request,
+            ParticleEnvironment::Dry,
+            retail_tick,
+        )?;
+        let mut particle = *self.particles.test_iter_in_virgin_birth_order().last()?;
+        particle.step_start_position = from_raw.map(|axis| f32::from(axis) / 256.0);
+        particle.age_ticks = age_ticks;
+        detect_model_switch_particle_entity_hit(0, &particle, collision)
     }
 
     #[cfg(test)]
@@ -3774,6 +4067,16 @@ impl WorldFx {
         &mut self,
         objects: impl IntoIterator<Item = &'a StaticTerrainObjectInstance>,
         sea_level: Option<f32>,
+        birth: ParticleBirthContext<'_>,
+    ) {
+        self.static_births(|fx| fx.terrain_object_particles(objects, sea_level, birth));
+    }
+
+    fn terrain_object_particles<'a>(
+        &mut self,
+        objects: impl IntoIterator<Item = &'a StaticTerrainObjectInstance>,
+        sea_level: Option<f32>,
+        birth: ParticleBirthContext<'_>,
     ) {
         for object in objects {
             if object.terrain_type & 8 == 0 || object.kind_index == 9 {
@@ -3798,12 +4101,10 @@ impl WorldFx {
                         STATIC_PUFF_UNDERWATER_VELOCITY_ARGUMENT_RAW,
                     )
                 };
-                self.materialize_particle_burst(single_descriptor_particle_burst(
-                    position,
-                    source_class,
-                    raw_velocity,
-                    None,
-                ));
+                self.materialize_particle_burst_with_birth_context(
+                    single_descriptor_particle_burst(position, source_class, raw_velocity, None),
+                    Some(birth),
+                );
             }
 
             if object.kind_index == 0 && retail_random_u16(&mut self.rng_state) & 0x0f == 0 {
@@ -3815,12 +4116,15 @@ impl WorldFx {
                 } else {
                     STATIC_FLAME_UNDERWATER_CLASS
                 };
-                self.materialize_particle_burst(single_descriptor_particle_burst(
-                    position,
-                    source_class,
-                    STATIC_FLAME_VELOCITY_ARGUMENT_RAW,
-                    None,
-                ));
+                self.materialize_particle_burst_with_birth_context(
+                    single_descriptor_particle_burst(
+                        position,
+                        source_class,
+                        STATIC_FLAME_VELOCITY_ARGUMENT_RAW,
+                        None,
+                    ),
+                    Some(birth),
+                );
             }
         }
     }
@@ -3840,6 +4144,7 @@ impl WorldFx {
         body_forward_q31: [i32; 3],
         source_id: u32,
         sea_level_raw: Option<i16>,
+        birth: ParticleBirthContext<'_>,
     ) {
         let x_jitter = ((self.next_shared_retail_random_u16() >> 9) as i16).wrapping_sub(0x40);
         let z_jitter = ((self.next_shared_retail_random_u16() >> 9) as i16).wrapping_sub(0x40);
@@ -3875,12 +4180,15 @@ impl WorldFx {
                 )
             };
 
-        self.materialize_particle_burst(single_descriptor_particle_burst(
-            raw_position_to_world(effect_position_raw),
-            source_class,
-            raw_velocity,
-            Some(source_id),
-        ));
+        self.materialize_particle_burst_with_birth_context(
+            single_descriptor_particle_burst(
+                raw_position_to_world(effect_position_raw),
+                source_class,
+                raw_velocity,
+                Some(source_id),
+            ),
+            Some(birth),
+        );
     }
 
     /// Move queued events into live particle/audio state without advancing
@@ -3942,8 +4250,12 @@ impl WorldFx {
         }
     }
 
-    fn materialize_particle_burst(&mut self, burst: ParticleBurst) {
-        self.materialize_particle_burst_with_birth_context(burst, None);
+    fn materialize_particle_burst(
+        &mut self,
+        burst: ParticleBurst,
+        birth: ParticleBirthContext<'_>,
+    ) {
+        self.materialize_particle_burst_with_birth_context(burst, Some(birth));
     }
 
     fn materialize_particle_burst_with_birth_context(
@@ -3971,6 +4283,7 @@ impl WorldFx {
             return None;
         }
         let mut particle = world_particle(origin, spawn);
+        particle.suppresses_impact_damage |= self.client_births;
         if let Some(context) = birth_context {
             initialize_particle_water_state(
                 &mut particle,
@@ -4091,9 +4404,10 @@ impl WorldFx {
                     // FUN_0043E060 consumes sound choice before playback rate,
                     // then attempts the response allocation immediately.
                     self.emit_special_surface_sound(sound_position);
-                    self.materialize_particle_burst_with_birth_context(
+                    self.materialize_impact_children(
                         special_surface_response_burst(effect_position, response_selector),
-                        Some(birth_context),
+                        suppresses_impact_damage,
+                        birth_context,
                     );
                 } else {
                     let attempt_count = self
@@ -4106,10 +4420,15 @@ impl WorldFx {
                         &mut self.direction_cursor,
                         attempt_count,
                     );
-                    self.materialize_particle_burst_with_birth_context(burst, Some(birth_context));
+                    self.materialize_impact_children(
+                        burst,
+                        suppresses_impact_damage,
+                        birth_context,
+                    );
                     let rate = PRIMARY_TERRAIN_IMPACT_RATE_MIN_16_16
                         + u32::from(retail_random_u16(&mut self.rng_state) >> 2);
-                    self.ready_sounds.push(PositionalSoundEvent {
+                    self.push_ready_sound(PositionalSoundEvent {
+                        volume_q16: 0x1_0000,
                         sound_id: PRIMARY_TERRAIN_IMPACT_SOUND_ID,
                         position: sound_position,
                         frequency_q16: rate,
@@ -4127,14 +4446,15 @@ impl WorldFx {
                         }
                     },
                 );
-                self.materialize_particle_burst_with_birth_context(
+                self.materialize_impact_children(
                     single_descriptor_particle_burst(
                         position,
                         source_class,
                         UPGRADED_PRIMARY_SURFACE_VELOCITY_RAW,
                         None,
                     ),
-                    Some(birth_context),
+                    suppresses_impact_damage,
+                    birth_context,
                 );
             }
         }
@@ -4153,7 +4473,18 @@ impl WorldFx {
             ParticleEnvironment::FlatWater { sea_level } => Some(sea_level),
             ParticleEnvironment::Terrain(context) => Some(context.terrain.sea_level_world_y()),
         };
-        let mut burst = primary_entity_impact_burst(position, flat_sea_level);
+        let burst = primary_entity_impact_burst(position, flat_sea_level);
+        self.materialize_impact_children(burst, suppresses_impact_damage, birth_context);
+    }
+
+    /// An impact's children copy their parent's `+1D` bit 0, so a peer's
+    /// shot stays harmless on this machine.
+    fn materialize_impact_children(
+        &mut self,
+        mut burst: ParticleBurst,
+        suppresses_impact_damage: bool,
+        birth_context: ParticleBirthContext<'_>,
+    ) {
         for child in &mut burst.particles {
             child.suppresses_impact_damage = suppresses_impact_damage;
         }
@@ -4170,7 +4501,8 @@ impl WorldFx {
     fn emit_fun_0044f450_hit_sound(&mut self, sound_id: usize, position: [f32; 3]) {
         let sample = retail_random_u16(&mut self.rng_state);
         let rate = 0x1_0000 + u32::from(sample >> 3);
-        self.ready_sounds.push(PositionalSoundEvent {
+        self.push_ready_sound(PositionalSoundEvent {
+            volume_q16: 0x1_0000,
             sound_id,
             position,
             frequency_q16: rate,
@@ -4285,7 +4617,7 @@ impl WorldFx {
     ) -> bool {
         if particle.step_start_water_state == 2
             && particle.water_state < 2
-            && displaced_water_surface(context, particle.position, retail_tick).is_some()
+            && particle_water_level(context, particle, retail_tick).is_some()
         {
             let material_code = nearest_material_code(context.terrain, particle.position);
             let selector = context.water_response_selectors[usize::from(material_code)];
@@ -4300,11 +4632,7 @@ impl WorldFx {
             }
         }
 
-        let collision_surface_y = context
-            .terrain
-            .height_at(particle.position[0], particle.position[2]);
-        let radius = f32::from(particle.collision_radius_raw) / 256.0;
-        if particle.position[1] - radius <= collision_surface_y {
+        if virus_projectile::mode_three_touches_ground(context.terrain, particle) {
             let material_code = nearest_material_code(context.terrain, particle.position);
             let selector = context.ground_response_selectors[usize::from(material_code)];
             return Self::apply_terrain_contact_surface_response(
@@ -4382,7 +4710,7 @@ impl WorldFx {
     ) -> bool {
         if particle.step_start_water_state == 2 && particle.water_state < 2 {
             if let Some(surface_y) =
-                displaced_water_surface(context, particle.position, birth_context.retail_tick)
+                particle_water_level(context, particle, birth_context.retail_tick)
             {
                 let position_raw = world_position_to_raw(particle.position);
                 let material_code =
@@ -4399,18 +4727,17 @@ impl WorldFx {
             }
         }
 
-        let position_raw = world_position_to_raw(particle.position);
-        let surface_raw =
-            bilinear_terrain_height_raw(context.terrain, position_raw[0], position_raw[2]);
-        let radius_raw = particle.collision_radius_raw as i32;
-        if i32::from(position_raw[1]) - radius_raw <= i32::from(surface_raw) {
+        // 0044051A's coarse band, then the bilinear test; the callback gets
+        // 43DB60's height.
+        if virus_projectile::mode_three_touches_ground(context.terrain, particle) {
+            let position_raw = world_position_to_raw(particle.position);
             let material_code =
                 nearest_material_code_raw(context.terrain, position_raw[0], position_raw[2]);
             let selector = context.ground_response_selectors[usize::from(material_code)];
             self.emit_player_surface_probe_response(
                 particle,
                 selector,
-                surface_raw,
+                particle_ground_response_raw(context.terrain, particle),
                 context,
                 birth_context,
             );
@@ -4456,6 +4783,7 @@ impl WorldFx {
                 .copied()
                 .unwrap_or(0);
             if source_class == 0 {
+                self.particles.allocate_blank();
                 continue;
             }
             let raw_velocity = [
@@ -4489,7 +4817,7 @@ impl WorldFx {
             context,
             birth_context,
             self.frame_pacing.shifted_count(13),
-            false,
+            particle.suppresses_impact_damage,
         );
     }
 
@@ -4515,13 +4843,8 @@ impl WorldFx {
             let z_raw = parent_raw[2].wrapping_add(z_offset);
             let terrain_y_raw = bilinear_terrain_height_raw(context.terrain, x_raw, z_raw);
             let wave_floor_raw = coarse_terrain_height_raw(context.terrain, x_raw, z_raw);
-            let wave_y_raw = wave_surface_raw(
-                x_raw,
-                z_raw,
-                birth_context.retail_tick as i32,
-                context.terrain.sea_level_raw(),
-                wave_floor_raw,
-            );
+            let wave_y_raw =
+                context.wave_helper_raw(x_raw, z_raw, wave_floor_raw, birth_context.retail_tick);
             if terrain_y_raw <= wave_y_raw {
                 let mut burst = single_descriptor_particle_burst(
                     raw_position_to_world([x_raw, wave_y_raw, z_raw]),
@@ -4570,7 +4893,7 @@ impl WorldFx {
     ) -> bool {
         if particle.step_start_water_state == 2 && particle.water_state < 2 {
             if let Some(surface_y) =
-                displaced_water_surface(context, particle.position, birth_context.retail_tick)
+                particle_water_level(context, particle, birth_context.retail_tick)
             {
                 let material_code = nearest_material_code(context.terrain, particle.position);
                 let selector = context.water_response_selectors[usize::from(material_code)];
@@ -4587,15 +4910,10 @@ impl WorldFx {
             }
         }
 
-        let collision_surface_y = context
-            .terrain
-            .height_at(particle.position[0], particle.position[2]);
-        let radius = f32::from(particle.collision_radius_raw) / 256.0;
-        if particle.position[1] - radius <= collision_surface_y {
+        if virus_projectile::mode_three_touches_ground(context.terrain, particle) {
             let material_code = nearest_material_code(context.terrain, particle.position);
             let selector = context.ground_response_selectors[usize::from(material_code)];
-            let response_surface_y =
-                coarse_particle_ground_response_y(context.terrain, particle.position);
+            let response_surface_y = particle_ground_response_y(context.terrain, particle);
             return self.apply_ballistic_surface_response(
                 slot,
                 particle,
@@ -4677,7 +4995,7 @@ impl WorldFx {
         // the endpoint terrain test and may invoke E230 a second time.
         if particle.step_start_water_state == 2 && particle.water_state < 2 {
             if let Some(surface_y) =
-                displaced_water_surface(context, particle.position, birth_context.retail_tick)
+                particle_water_level(context, particle, birth_context.retail_tick)
             {
                 let material_code = nearest_material_code(context.terrain, particle.position);
                 let selector = context.water_response_selectors[usize::from(material_code)];
@@ -4693,18 +5011,10 @@ impl WorldFx {
             }
         }
 
-        // FUN_00440120's near-surface test uses the four-corner interpolated
-        // terrain height. Only the later FUN_0043DB60 response chooses this
-        // descriptor family's coarse current-cell snap height.
-        let collision_surface_y = context
-            .terrain
-            .height_at(particle.position[0], particle.position[2]);
-        let radius = f32::from(particle.collision_radius_raw) / 256.0;
-        if particle.position[1] - radius <= collision_surface_y {
+        if virus_projectile::mode_three_touches_ground(context.terrain, particle) {
             let material_code = nearest_material_code(context.terrain, particle.position);
             let selector = context.ground_response_selectors[usize::from(material_code)];
-            let response_surface_y =
-                coarse_particle_ground_response_y(context.terrain, particle.position);
+            let response_surface_y = particle_ground_response_y(context.terrain, particle);
             return self.apply_mode_one_surface_response(
                 slot,
                 particle,
@@ -4756,7 +5066,8 @@ impl WorldFx {
         };
         let rate =
             SPECIAL_SURFACE_RATE_MIN_16_16 + u32::from(retail_random_u16(&mut self.rng_state) >> 2);
-        self.ready_sounds.push(PositionalSoundEvent {
+        self.push_ready_sound(PositionalSoundEvent {
+            volume_q16: 0x1_0000,
             sound_id,
             position,
             frequency_q16: rate,
@@ -4783,15 +5094,24 @@ impl WorldFx {
         self.ready_sounds.clear();
     }
 
+    /// `FUN_0044FEB0`'s teardown frees the world but not 4F7160's one-shot
+    /// records: the frontend draw's 44C970 mixes them (lab g120-sndfe).
+    pub fn clear_keeping_sound_records(&mut self) {
+        self.flush_queued_sounds();
+        let sounds = std::mem::take(&mut self.ready_sounds);
+        self.clear();
+        self.ready_sounds = sounds;
+    }
+
     pub fn clear(&mut self) {
         self.pending.clear();
         self.particles.clear_active();
         self.exploding_rings.clear();
         self.ready_sounds.clear();
-        self.last_retail_tick = None;
         // FUN_00437470 frees the ripples with the world.
         self.terrain_ripples.clear();
         self.full_frame_flash_requested = false;
+        self.firing_hint_requested = false;
     }
 
     /// `FUN_00437390`'s deferred branch: append one ripple record.
@@ -4825,13 +5145,36 @@ impl WorldFx {
             .damage_modifier_hull_cue
             .poll(health_raw, pre_health_buffer_raw, damage_raw, tick)
         {
-            self.centered_sounds
-                .push((HULL_LOW_SOUND_ID, HULL_LOW_SOUND_GAIN));
+            self.flush_queued_sounds();
+            self.centered_sounds.push((
+                self.ready_sounds.len(),
+                HULL_LOW_SOUND_ID,
+                HULL_LOW_SOUND_GAIN,
+            ));
         }
     }
 
-    /// The non-positional cues submitted since the last call.
-    pub fn take_centered_sounds(&mut self) -> Vec<(usize, f32)> {
+    /// Retail dispatches each sound where it is emitted, so sounds still
+    /// queued go ahead of one submitted now.
+    fn flush_queued_sounds(&mut self) {
+        let ready = &mut self.ready_sounds;
+        self.pending.retain(|event| match event {
+            WorldEvent::PositionalSound(sound) => {
+                ready.push(*sound);
+                false
+            }
+            _ => true,
+        });
+    }
+
+    fn push_ready_sound(&mut self, sound: PositionalSoundEvent) {
+        self.flush_queued_sounds();
+        self.ready_sounds.push(sound);
+    }
+
+    /// The non-positional cues submitted since the last call, each with the
+    /// count of positional one-shots emitted before it.
+    pub fn take_centered_sounds(&mut self) -> Vec<(usize, usize, f32)> {
         std::mem::take(&mut self.centered_sounds)
     }
 
@@ -4839,8 +5182,49 @@ impl WorldFx {
         std::mem::take(&mut self.full_frame_flash_requested)
     }
 
+    /// `FUN_004147A0`'s event 9, which the session's notifications take.
+    pub(crate) fn request_firing_hint(&mut self) {
+        self.firing_hint_requested = true;
+    }
+
+    pub fn take_firing_hint_request(&mut self) -> bool {
+        std::mem::take(&mut self.firing_hint_requested)
+    }
+
     /// Enqueue one full-gain, fixed-rate positional sound at signed-word
     /// retail coordinates.
+    /// `FUN_004141D0`'s own cue on a ground hit (type `+86`): none unless the
+    /// body was moving into the surface, quieter under speed `0x400`, and
+    /// local only (`FUN_0044F450`).
+    pub(crate) fn queue_ground_contact_sound_raw(
+        &mut self,
+        sound_id: u16,
+        position_raw: [i16; 3],
+        normal_q12: [i16; 3],
+        velocity_raw: [i16; 3],
+    ) {
+        let inward = (0..3)
+            .fold(0i32, |sum, axis| {
+                sum.wrapping_add(i32::from(normal_q12[axis]) * i32::from(velocity_raw[axis]))
+            })
+            .wrapping_shr(12)
+            .wrapping_neg();
+        if sound_id == 0 || inward <= 0 {
+            return;
+        }
+        self.queue(WorldEvent::PositionalSound(PositionalSoundEvent {
+            volume_q16: if inward >= 0x400 {
+                0x1_0000
+            } else {
+                (inward as u32) << 6
+            },
+            ..PositionalSoundEvent::fixed(
+                usize::from(sound_id),
+                raw_position_to_world(position_raw),
+            )
+        }));
+    }
+
     pub fn queue_fixed_positional_sound_raw(&mut self, sound_id: u16, position_raw: [i16; 3]) {
         self.queue_fixed_positional_sound_raw_at_rate(sound_id, position_raw, 0x1_0000);
     }
@@ -4849,7 +5233,7 @@ impl WorldFx {
     /// Class49's 10C10 death cue precedes BAF0's scatter/sound suffix; deferring
     /// this request through `pending` would reverse those audible requests.
     pub fn emit_fixed_positional_sound_raw(&mut self, sound_id: u16, position_raw: [i16; 3]) {
-        self.ready_sounds.push(PositionalSoundEvent::fixed(
+        self.push_ready_sound(PositionalSoundEvent::fixed(
             usize::from(sound_id),
             raw_position_to_world(position_raw),
         ));
@@ -4867,6 +5251,7 @@ impl WorldFx {
         rate_q16: u32,
     ) {
         self.queue(WorldEvent::PositionalSound(PositionalSoundEvent {
+            volume_q16: 0x1_0000,
             sound_id: usize::from(sound_id),
             position: raw_position_to_world(position_raw),
             frequency_q16: rate_q16,
@@ -4885,7 +5270,21 @@ impl WorldFx {
     /// with X shifted by `-0x40` raw. All three allocator calls receive zero
     /// input velocity; `single_descriptor_particle_burst` then applies each
     /// descriptor's authored Y-velocity bias exactly once.
-    pub fn emit_static_effect18_raw(&mut self, position_raw: [i16; 3], sea_level_raw: Option<i16>) {
+    pub fn emit_static_effect18_raw(
+        &mut self,
+        position_raw: [i16; 3],
+        sea_level_raw: Option<i16>,
+        birth: ParticleBirthContext<'_>,
+    ) {
+        self.static_births(|fx| fx.static_effect18(position_raw, sea_level_raw, birth));
+    }
+
+    fn static_effect18(
+        &mut self,
+        position_raw: [i16; 3],
+        sea_level_raw: Option<i16>,
+        birth: ParticleBirthContext<'_>,
+    ) {
         if sea_level_raw.is_none_or(|sea_level| sea_level < position_raw[1]) {
             self.materialize_owned_descriptor_particle_raw(
                 position_raw,
@@ -4893,6 +5292,7 @@ impl WorldFx {
                 [0; 3],
                 0,
                 Some(0),
+                birth,
             );
             return;
         }
@@ -4903,6 +5303,7 @@ impl WorldFx {
             [0; 3],
             0,
             Some(0),
+            birth,
         );
         let mut second_position_raw = position_raw;
         second_position_raw[0] = second_position_raw[0].wrapping_sub(0x40);
@@ -4912,6 +5313,7 @@ impl WorldFx {
             [0; 3],
             0,
             Some(0),
+            birth,
         );
     }
 
@@ -4923,7 +5325,11 @@ impl WorldFx {
     /// is the zero `DAT_004DCA00` sentinel: `FUN_00440A60` retains that dword
     /// and writes birth type zero after the failed entity lookup. These are
     /// known packet words, distinct from an emitter with unknown provenance.
-    pub fn emit_static_effect79_raw(&mut self, position_raw: [i16; 3]) {
+    pub fn emit_static_effect79_raw(
+        &mut self,
+        position_raw: [i16; 3],
+        birth: ParticleBirthContext<'_>,
+    ) {
         let mut burst = single_descriptor_particle_burst(
             raw_position_to_world(position_raw),
             STATIC_DESTRUCTION_EFFECT_CLASS_79,
@@ -4931,7 +5337,7 @@ impl WorldFx {
             Some(0),
         );
         burst.particles[0].source_entity_type_at_birth = Some(0);
-        self.materialize_particle_burst(burst);
+        self.static_births(|fx| fx.materialize_particle_burst(burst, birth));
     }
 
     /// Enqueue opcode 4's class-18 effect through `FUN_004410B0`.
@@ -5057,12 +5463,9 @@ impl WorldFx {
     ///
     /// Retail's firing transaction attempts the descriptor-selected
     /// projectile before finite-ammunition commit and submits one sound after
-    /// the catch-up loop, even when it emits multiple shots. The selector-2
-    /// class-3 flare nevertheless has no
-    /// visible particle at or below the water plane; preserve the discharge
-    /// (and therefore caller-owned ammunition and audio) while condensing that
-    /// immediate underwater lifecycle to no queued class-3 particle. The
-    /// default and rapid class-1/2 bullets remain valid underwater.
+    /// the catch-up loop, even when it emits multiple shots. At or below the
+    /// water plane 4410B0 turns the selector-2 class-3 flare into a class-46
+    /// bubble.
     ///
     /// The separate class-15 command resolves to class-32 flash/smoke only
     /// while the shooter origin is strictly above the water plane; dry levels
@@ -5083,6 +5486,7 @@ impl WorldFx {
         &mut self,
         events: &[PrimaryFireEvent],
         sea_level: Option<f32>,
+        birth: ParticleBirthContext<'_>,
     ) {
         let queued = self.pending.len();
         self.queue_primary_fire_particles(events, sea_level);
@@ -5090,7 +5494,7 @@ impl WorldFx {
             let WorldEvent::ParticleBurst(burst) = event else {
                 unreachable!("a firing batch queues particle bursts only")
             };
-            self.materialize_particle_burst(burst);
+            self.materialize_particle_burst(burst, birth);
         }
     }
 
@@ -5117,23 +5521,10 @@ impl WorldFx {
                 let above_water = sea_level
                     .map(|water_y| water_y < event.projectile.origin_world[1])
                     .unwrap_or(true);
-                let visible_projectile =
-                    projectile_class != UPGRADED_PRIMARY_PARTICLE_CLASS || above_water;
-                if visible_projectile {
-                    // 424650 -> 44E770 -> 4410B0 selects each plasma's own
-                    // submerged descriptor at/below the flat sea plane. Keep
-                    // this birth policy shared with native turret emissions.
-                    let projectile_class = if above_water {
-                        projectile_class
-                    } else if let Some(combat_projectiles::CombatProjectileProgram::TurretBolt(
-                        pair,
-                    )) =
-                        combat_projectiles::CombatProjectileProgram::for_class(projectile_class)
-                    {
-                        pair.submerged()
-                    } else {
-                        projectile_class
-                    };
+                // 424650 -> 44E770 -> 4410B0, as native emitters.
+                if let Some((projectile_class, y_shift_raw)) =
+                    combat_projectiles::retag_410b0(projectile_class, !above_water)
+                {
                     let descriptor = particle_descriptor(projectile_class)
                         .expect("resolved primary projectile has a retail descriptor");
                     let bullet_frame = first_particle_frame(projectile_class);
@@ -5150,7 +5541,8 @@ impl WorldFx {
                             source_class: projectile_class,
                             offset: [
                                 0.0,
-                                f32::from(descriptor.spawn_position_y_bias_raw()) / 256.0,
+                                f32::from(descriptor.spawn_position_y_bias_raw() + y_shift_raw)
+                                    / 256.0,
                                 0.0,
                             ],
                             velocity,
@@ -5413,7 +5805,6 @@ fn world_particle(origin: [f32; 3], spawn: ParticleSpawn) -> WorldParticle {
         draw_scale_raw: spawn.draw_scale_raw,
         size_jitter_divisor_raw: spawn.size_jitter_divisor_raw,
         on_screen: true,
-        ground_sample_raw: None,
     }
 }
 
@@ -5423,12 +5814,18 @@ fn initialize_particle_water_state(
     retail_tick: u32,
 ) {
     let radius = f32::from(particle.collision_radius_raw) / 256.0;
+    // 440A60 sets +1D bit 0x10 before it classifies, so a birth always takes
+    // the terrain test, even if a draw has since cleared the bit.
+    // Every emitter passes its birth context. The queued cargo-transfer
+    // particle is born when the queue drains, with that traversal's tick and
+    // terrain; only tests drain without a context (`process_pending`).
     particle.water_state = classify_particle_water(
         environment.terrain_context(),
         environment.sea_level(),
         particle.position,
         radius,
         retail_tick,
+        true,
     );
     particle.step_start_water_state = particle.water_state;
     particle.water_state_initialized = true;
@@ -5500,15 +5897,24 @@ fn coarse_terrain_height_raw(terrain: &TerrainGrid, x_raw: i16, z_raw: i16) -> i
         .map_or(0, |cell| i16::from(cell.height as i8) << 5)
 }
 
-fn coarse_particle_ground_response_y(terrain: &TerrainGrid, position: [f32; 3]) -> f32 {
-    // Every descriptor in the E230/mode-1 family and the E4F0/mode-3 family
-    // carries runtime flag 0x04. Both therefore take FUN_0043DB60's coarse
-    // current-cell branch rather than its flag-0x10 bilinear path.
-    let position_raw = world_position_to_raw(position);
-    let surface_raw = coarse_terrain_height_raw(terrain, position_raw[0], position_raw[2]);
-    f32::from(surface_raw) / 256.0
+/// `FUN_0043DB60`, the ground every `FUN_00440120` surface callback receives:
+/// the bilinear height while `+1D` bit `0x10` (drawn last frame) is set, else
+/// the cell's own.
+fn particle_ground_response_raw(terrain: &TerrainGrid, particle: &WorldParticle) -> i16 {
+    let position = world_position_to_raw(particle.position);
+    if particle.on_screen {
+        bilinear_terrain_height_raw(terrain, position[0], position[2])
+    } else {
+        coarse_terrain_height_raw(terrain, position[0], position[2])
+    }
 }
 
+fn particle_ground_response_y(terrain: &TerrainGrid, particle: &WorldParticle) -> f32 {
+    f32::from(particle_ground_response_raw(terrain, particle)) / 256.0
+}
+
+/// The wave over submerged cells, for the water tests.
+#[cfg(test)]
 fn displaced_water_surface(
     context: TerrainCollisionContext<'_>,
     position: [f32; 3],
@@ -5535,19 +5941,79 @@ fn displaced_water_surface(
     )
 }
 
+/// `FUN_00440120`'s classification: the state (0 under, 1 crossing, 2 above)
+/// and the water level it hands the contact callback, in raw units. A
+/// particle the last draw saw on screen (`+0x1D` bit `0x10`) meets the wave,
+/// outside a `0x200` band round the sea level and over cells below it; any
+/// other meets the flat sea. `None` where the world has no water.
+fn particle_water(
+    context: TerrainCollisionContext<'_>,
+    position: [f32; 3],
+    radius: f32,
+    retail_tick: u32,
+    on_screen: bool,
+) -> Option<(u8, i32)> {
+    // 440D2B has no water-enabled test: a dry world classifies against its
+    // parked sea plane.
+    let terrain = context.terrain;
+    let [x, y, z] = world_position_to_raw(position);
+    let radius = (radius * 256.0).round() as i32;
+    let (top, bottom) = (i32::from(y) + radius, i32::from(y) - radius);
+    let sea = i32::from(terrain.sea_level_raw());
+    if !on_screen {
+        let state = if top < sea {
+            0
+        } else {
+            1 + u8::from(bottom > sea)
+        };
+        return Some((state, sea));
+    }
+    if top + 0x200 < sea {
+        return Some((0, sea));
+    }
+    let ground = coarse_terrain_height_raw(terrain, x, z);
+    if bottom - 0x200 > sea || i32::from(ground) >= sea {
+        return Some((2, sea));
+    }
+    let level = i32::from(context.wave_helper_raw(x, z, ground, retail_tick));
+    let state = if bottom > level {
+        2
+    } else {
+        u8::from(top >= level)
+    };
+    Some((state, level))
+}
+
+/// The water level under a particle as the same traversal classified it.
+fn particle_water_level(
+    context: TerrainCollisionContext<'_>,
+    particle: &WorldParticle,
+    retail_tick: u32,
+) -> Option<f32> {
+    let radius = f32::from(particle.collision_radius_raw) / 256.0;
+    particle_water(
+        context,
+        particle.position,
+        radius,
+        retail_tick,
+        particle.on_screen,
+    )
+    .map(|(_, level)| level as f32 / 256.0)
+}
+
 fn classify_particle_water(
     terrain_context: Option<TerrainCollisionContext<'_>>,
     flat_sea_level: Option<f32>,
     position: [f32; 3],
     radius: f32,
     retail_tick: u32,
+    on_screen: bool,
 ) -> u8 {
-    let surface = if let Some(context) = terrain_context {
-        displaced_water_surface(context, position, retail_tick)
-    } else {
-        flat_sea_level
-    };
-    let Some(surface_y) = surface else {
+    if let Some(context) = terrain_context {
+        return particle_water(context, position, radius, retail_tick, on_screen)
+            .map_or(2, |(state, _)| state);
+    }
+    let Some(surface_y) = flat_sea_level else {
         return 2;
     };
     if position[1] + radius < surface_y {
@@ -5564,6 +6030,12 @@ fn uses_mode_one_surface_callback(source_class: u8) -> bool {
         descriptor.raw_byte(0x0e) == 1
             && uses_gravity_update_callback(source_class)
             && descriptor.raw_u32(0x18) == MODE_ONE_SURFACE_CALLBACK_VA
+    })
+}
+
+fn frees_at_first_mode_one_contact(source_class: u8) -> bool {
+    particle_descriptor(source_class).is_some_and(|descriptor| {
+        descriptor.raw_byte(0x0e) == 1 && descriptor.raw_u32(0x18) == 0x0042_6F80
     })
 }
 
@@ -5594,6 +6066,31 @@ fn uses_downwash_debris_update_callback(source_class: u8) -> bool {
 fn uses_ballistic_trail_update_callback(source_class: u8) -> bool {
     particle_descriptor(source_class)
         .is_some_and(|descriptor| descriptor.raw_u32(0x14) == BALLISTIC_TRAIL_UPDATE_CALLBACK_VA)
+}
+
+fn uses_power_up_debris_update_callback(source_class: u8) -> bool {
+    particle_descriptor(source_class)
+        .is_some_and(|descriptor| descriptor.raw_u32(0x14) == POWER_UP_DEBRIS_UPDATE_CALLBACK_VA)
+}
+
+fn uses_fire_trail_update_callback(source_class: u8) -> bool {
+    particle_descriptor(source_class)
+        .is_some_and(|descriptor| descriptor.raw_u32(0x14) == FIRE_TRAIL_UPDATE_CALLBACK_VA)
+}
+
+fn uses_death_scatter_update_callback(source_class: u8) -> bool {
+    particle_descriptor(source_class)
+        .is_some_and(|descriptor| descriptor.raw_u32(0x14) == DEATH_SCATTER_UPDATE_CALLBACK_VA)
+}
+
+/// Class 37 runs the mode-1 E230 surface response inside a mode-3 visit
+/// (after the F590/F800 sweeps).
+fn uses_death_scatter_surface_callback(source_class: u8) -> bool {
+    uses_death_scatter_update_callback(source_class)
+        && particle_descriptor(source_class).is_some_and(|descriptor| {
+            descriptor.raw_byte(0x0e) == 3
+                && descriptor.raw_u32(0x18) == MODE_ONE_SURFACE_CALLBACK_VA
+        })
 }
 
 fn uses_ballistic_surface_callback(source_class: u8) -> bool {
@@ -5711,7 +6208,9 @@ impl ParticleAttachmentOwner {
             position_raw: world_position_to_raw(model.center_world),
             state_flags_at_0x08: model.state_flags_at_0x08,
             capability_flags_at_0x64: model.capability_flags_at_0x64,
-            basis: ParticleAttachmentBasis::Projected(model.orientation_world_from_model),
+            basis: ParticleAttachmentBasis::Projected(
+                model.body_basis.orientation_world_from_model(),
+            ),
         }
     }
 }
@@ -5808,6 +6307,16 @@ const WIND_TRAIL_MASS_RAW: u16 = 5;
 fn uses_wind_trail_update_callback(source_class: u8) -> bool {
     particle_descriptor(source_class)
         .is_some_and(|descriptor| descriptor.raw_u32(0x14) == WIND_TRAIL_UPDATE_CALLBACK_VA)
+}
+
+fn uses_underwater_ember_update_callback(source_class: u8) -> bool {
+    particle_descriptor(source_class)
+        .is_some_and(|descriptor| descriptor.raw_u32(0x14) == 0x0043_f180)
+}
+
+fn uses_smoke_stream_update_callback(source_class: u8) -> bool {
+    particle_descriptor(source_class)
+        .is_some_and(|descriptor| descriptor.raw_u32(0x14) == 0x0043_f2b0)
 }
 
 fn uses_random_drift_update_callback(source_class: u8) -> bool {
@@ -5933,9 +6442,7 @@ fn detect_primary_collision(
         }
 
         if particle.step_start_water_state == 2 && particle.water_state < 2 {
-            if let Some(surface_y) =
-                displaced_water_surface(context, particle.position, retail_tick)
-            {
+            if let Some(surface_y) = particle_water_level(context, particle, retail_tick) {
                 let position_world = particle.position;
                 let material_code = nearest_material_code(context.terrain, position_world);
                 let response_selector =
@@ -5961,11 +6468,8 @@ fn detect_primary_collision(
             }
         }
 
-        let radius_world = f32::from(projectile_radius_raw) / 256.0;
-        let terrain_y = context
-            .terrain
-            .height_at(particle.position[0], particle.position[2]);
-        if particle.position[1] - radius_world <= terrain_y {
+        if virus_projectile::mode_three_touches_ground(context.terrain, particle) {
+            let terrain_y = particle_ground_response_y(context.terrain, particle);
             let position_world = particle.position;
             let material_code = nearest_material_code(context.terrain, position_world);
             let response_selector = context.ground_response_selectors[usize::from(material_code)];
@@ -6253,13 +6757,12 @@ fn primary_entity_impact_burst(position: [f32; 3], sea_level: Option<f32>) -> Pa
     }
 }
 
-/// Packed `DAT_004CD4B8` dword `* 2` for X/Y, independent wrapping `Z * 2`.
+/// `FUN_00441850` case 0x36 (0x44191A-0x441966): `vy` is zeroed once and never
+/// stored; only X and Z are the table entry's words doubled (16-bit wrap).
 fn fun_00441850_class_54_direction_velocity(direction: [i16; 3]) -> [i32; 3] {
-    let packed = u32::from(direction[0] as u16) | (u32::from(direction[1] as u16) << 16);
-    let doubled = packed.wrapping_mul(2);
     [
-        i32::from(doubled as i16),
-        i32::from((doubled >> 16) as i16),
+        i32::from(direction[0].wrapping_mul(2)),
+        0,
         i32::from(direction[2].wrapping_mul(2)),
     ]
 }
@@ -6275,14 +6778,19 @@ fn single_descriptor_particle_burst(
     let frame = first_particle_frame(source_class);
     // These helpers reproduce the arguments passed to `FUN_00440A60`, not a
     // post-allocation record. The allocator adds the class's signed +0x2A
-    // bias to Y; this is zero for 20/21, +400 for 42, and +500 for 43.
+    // bias to Y velocity (zero for 20/21, +400 for 42, +500 for 43) and its
+    // +0x28 bias to Y position (+100 for 45/46, +60 for 17, +35 for 32).
     raw_velocity[1] += i32::from(descriptor.spawn_velocity_y_bias_raw());
     ParticleBurst {
         origin: position,
         particles: vec![ParticleSpawn {
             sprite_id: frame.sprite_id,
             source_class,
-            offset: [0.0; 3],
+            offset: [
+                0.0,
+                f32::from(descriptor.spawn_position_y_bias_raw()) / 256.0,
+                0.0,
+            ],
             velocity: raw_velocity_to_world(raw_velocity),
             owner_id,
             attached_owner_handle: None,
@@ -6672,6 +7180,7 @@ fn exact_static_tile_probe<P: CollisionModelPool + ?Sized>(
     scan_radius_raw: u16,
     anim_vars: &AnimVars,
     terrain_type_mutations: &[ParticleTerrainMutation],
+    record: &mut StaticTileProbeHit,
 ) -> Option<StaticTileProbeHit> {
     scan_static_tile_lattice(probe_raw, scan_radius_raw, |candidate_x, candidate_z| {
         let x = usize::from((candidate_x as u16) >> 8);
@@ -6688,9 +7197,17 @@ fn exact_static_tile_probe<P: CollisionModelPool + ?Sized>(
         let descriptor = terrain_objects.records.get(usize::from(cell.attribute))?;
         let model_id = descriptor.model_id_for(cell.terrain_type);
         let model = model_pool.collision_model(usize::from(model_id))?;
+        // 0x427410 writes the record's descriptor and model words for every
+        // occupied cell, and its cell words once the model has a radius, all
+        // before the sphere rejects, so a miss still leaves them behind.
+        record.attribute = cell.attribute;
+        record.terrain_type = cell.terrain_type;
+        record.model_id = model_id;
+        record.kind_index = descriptor.kind_index;
         if model.collision_radius_raw == 0 {
             return None;
         }
+        record.cell = [x as u8, z as u8];
 
         let center_raw = static_tile_center_raw(terrain, x, z);
         if !raw_spheres_overlap(
@@ -6702,7 +7219,9 @@ fn exact_static_tile_probe<P: CollisionModelPool + ?Sized>(
         }
 
         let query_delta = raw_position_delta(probe_raw, center_raw).map(f64::from);
-        match model.collide_sphere_raw(query_delta, scan_radius_raw, anim_vars, model_pool) {
+        let frame = NativeModelFrame::unrotated();
+        match model.collide_sphere_raw(query_delta, scan_radius_raw, &frame, anim_vars, model_pool)
+        {
             Ok(None) => None,
             // Missing interpreter coverage is not an authored miss. Keep
             // the already-successful retail broad sphere conservatively,
@@ -6725,19 +7244,26 @@ fn refine_static_tile_sweep<T: Copy>(
     movement_raw: [i16; 3],
     segment_length_raw: i16,
     class_radius_raw: i16,
-    mut scan: impl FnMut([i16; 3], u16) -> Option<T>,
+    mut scan: impl FnMut([i16; 3], u16) -> (bool, Option<T>),
 ) -> Option<([i16; 3], T)> {
     let mut half_movement = raw_vector_half(movement_raw);
     let mut probe = raw_position_sub(endpoint_raw, half_movement);
     let mut query_radius = (segment_length_raw / 2).max(class_radius_raw);
-    let mut hit = scan(probe, query_radius.wrapping_add(4) as u16)?;
+    // The scan's second value is the shared record after the call: retail
+    // hands the callback the last record whether or not that scan hit.
+    let (first_hit, mut record) = scan(probe, query_radius.wrapping_add(4) as u16);
+    if !first_hit {
+        return None;
+    }
 
     while query_radius > class_radius_raw {
         query_radius = (query_radius / 2).max(class_radius_raw);
         half_movement = raw_vector_half(half_movement);
         probe = raw_position_sub(probe, half_movement);
 
-        if scan(probe, query_radius.wrapping_add(4) as u16).is_none() {
+        let (backward_hit, backward_record) = scan(probe, query_radius.wrapping_add(4) as u16);
+        record = backward_record.or(record);
+        if !backward_hit {
             // Retail keeps the backward probe and clears its cancellation flag.
             continue;
         }
@@ -6745,11 +7271,14 @@ fn refine_static_tile_sweep<T: Copy>(
         // A backward hit advances by twice the new half-vector and requires a
         // second hit. A forward miss cancels the entire coarse result.
         probe = raw_position_add(raw_position_add(probe, half_movement), half_movement);
-        let forward_hit = scan(probe, query_radius.wrapping_add(4) as u16)?;
-        hit = forward_hit;
+        let (forward_hit, forward_record) = scan(probe, query_radius.wrapping_add(4) as u16);
+        if !forward_hit {
+            return None;
+        }
+        record = forward_record.or(record);
     }
 
-    Some((probe, hit))
+    Some((probe, record?))
 }
 
 fn retail_swept_static_tile_hit<P: CollisionModelPool + ?Sized>(
@@ -6766,13 +7295,20 @@ fn retail_swept_static_tile_hit<P: CollisionModelPool + ?Sized>(
     let endpoint_raw = world_position_to_raw(end_world);
     let movement_raw = raw_position_delta(endpoint_raw, start_raw);
     let anim_vars = static_collision_anim_vars(retail_tick);
+    let mut record = StaticTileProbeHit {
+        cell: [0; 2],
+        attribute: 0,
+        terrain_type: 0,
+        model_id: 0,
+        kind_index: 0,
+    };
     let (probe_raw, hit) = refine_static_tile_sweep(
         endpoint_raw,
         movement_raw,
         raw_vector_length(movement_raw) as i16,
         class_radius_raw as i16,
         |probe, scan_radius| {
-            exact_static_tile_probe(
+            let hit = exact_static_tile_probe(
                 terrain,
                 terrain_objects,
                 model_pool,
@@ -6780,7 +7316,9 @@ fn retail_swept_static_tile_hit<P: CollisionModelPool + ?Sized>(
                 scan_radius,
                 &anim_vars,
                 terrain_type_mutations,
-            )
+                &mut record,
+            );
+            (hit.is_some(), Some(record))
         },
     )?;
 
@@ -6907,16 +7445,13 @@ fn exact_model_probe<P: CollisionModelPool + ?Sized>(
             return Some(entity.entity_id);
         };
         let world_delta = raw_position_delta(probe_raw, entity_raw).map(f64::from);
-        let basis = entity
-            .orientation_world_from_model
-            .map(|row| row.map(f64::from));
         // Retail forward-transforms authored centers with the entity's Q31
         // basis. This matters for opcode 0x8F: inverse-transforming the query
         // would turn its query-frame AABB into an oriented box.
-        match model.collide_sphere_raw_oriented(
+        match model.collide_sphere_raw(
             world_delta,
             query_radius_raw,
-            basis,
+            &NativeModelFrame::contact(entity.body_basis),
             &entity.anim_vars,
             model_pool,
         ) {
@@ -7288,7 +7823,11 @@ mod tests {
     #[test]
     fn cold_particle_pacing_scales_only_adaptive_children_and_keeps_minimum_tails() {
         let mut common = WorldFx::new();
-        common.emit_common_explosion_bundle_raw([0; 3], 0x100);
+        common.emit_common_explosion_bundle_raw(
+            [0; 3],
+            0x100,
+            crate::world_fx::ParticleBirthContext::DRY,
+        );
         let common_particles = common.test_particles_in_virgin_birth_order();
         assert_eq!(
             common_particles
@@ -7315,7 +7854,7 @@ mod tests {
         assert_eq!(meteor.take_positional_sounds().len(), 1);
 
         let mut entry = WorldFx::new();
-        entry.emit_whole_body_water_entry_burst_raw([0; 3], 0, 6, 46);
+        entry.emit_whole_body_water_entry_burst_raw([0; 3], 0, 6, 46, ParticleBirthContext::DRY);
         assert_eq!(entry.particle_count(), 1);
         assert_eq!(entry.direction_cursor, 1);
 
@@ -7325,6 +7864,7 @@ mod tests {
             terrain_objects: None,
             ground_response_selectors: [0; 8],
             water_response_selectors: [0; 8],
+            waves_enabled: true,
         };
         let parent = world_particle(
             [0.0; 3],
@@ -7353,7 +7893,11 @@ mod tests {
     fn degraded_particle_pacing_reaches_each_recovered_runtime_count_family() {
         let mut common = WorldFx::new();
         common.frame_pacing.count_scale_q16 = 0xffff;
-        common.emit_common_explosion_bundle_raw([0; 3], 0x100);
+        common.emit_common_explosion_bundle_raw(
+            [0; 3],
+            0x100,
+            crate::world_fx::ParticleBirthContext::DRY,
+        );
         assert_eq!(
             common
                 .test_particles_in_virgin_birth_order()
@@ -7365,7 +7909,14 @@ mod tests {
 
         let mut wreck = WorldFx::new();
         wreck.frame_pacing.count_scale_q16 = 0xffff;
-        wreck.emit_player_wreck_burst_raw([0; 3], 0x100, None, 46);
+        wreck.emit_player_wreck_burst_raw(
+            [0; 3],
+            0x100,
+            None,
+            46,
+            46,
+            crate::world_fx::ParticleBirthContext::DRY,
+        );
         let wreck_particles = wreck.test_particles_in_virgin_birth_order();
         assert_eq!(
             wreck_particles
@@ -7386,7 +7937,7 @@ mod tests {
 
         let mut entry = WorldFx::new();
         entry.frame_pacing.count_scale_q16 = 0xffff;
-        entry.emit_whole_body_water_entry_burst_raw([0; 3], 0, 6, 46);
+        entry.emit_whole_body_water_entry_burst_raw([0; 3], 0, 6, 46, ParticleBirthContext::DRY);
         assert_eq!(entry.particle_count(), 3);
         assert_eq!(entry.direction_cursor, 3);
 
@@ -7396,6 +7947,7 @@ mod tests {
             terrain_objects: None,
             ground_response_selectors: [0; 8],
             water_response_selectors: [0; 8],
+            waves_enabled: true,
         };
         let mut primary = WorldFx::new();
         primary.frame_pacing.count_scale_q16 = 0xffff;
@@ -7446,7 +7998,11 @@ mod tests {
 
         let mut submerged = WorldFx::new();
         submerged.frame_pacing.count_scale_q16 = 0xffff;
-        submerged.emit_player_surface_effect_raw(player_surface_emission([0; 3], [0; 3], 1000), 0);
+        submerged.emit_player_surface_effect_raw(
+            player_surface_emission([0; 3], [0; 3], 1000),
+            0,
+            ParticleBirthContext::DRY,
+        );
         assert_eq!(submerged.particle_count(), 6);
     }
 
@@ -7458,6 +8014,7 @@ mod tests {
             terrain_objects: None,
             ground_response_selectors: [7; 8],
             water_response_selectors: [7; 8],
+            waves_enabled: true,
         };
         for (scale, expected_children) in [(0, 1), (0xffff, 3)] {
             let mut fx = WorldFx::new();
@@ -7513,6 +8070,7 @@ mod tests {
             terrain_objects: None,
             ground_response_selectors: [6; 8],
             water_response_selectors: [6; 8],
+            waves_enabled: true,
         };
         let mut wet = WorldFx::new();
         wet.particles.test_allocate(descriptor_test_particle(
@@ -7696,6 +8254,26 @@ mod tests {
         assert!(!particle.suppresses_impact_damage);
         assert!(particle.water_state_initialized);
         assert_eq!(particle.water_state, 0);
+    }
+
+    #[test]
+    fn smoke_and_static_effects_take_their_water_state_where_they_are_made() {
+        // 440A60 classifies at allocation, before any move.
+        let under_a_sea = ParticleBirthContext {
+            environment: ParticleEnvironment::FlatWater { sea_level: 1000.0 },
+            retail_tick: 17,
+        };
+        for (birth, state) in [(ParticleBirthContext::DRY, 2), (under_a_sea, 0)] {
+            let mut fx = WorldFx::new();
+            fx.emit_static_effect79_raw([256, 512, 768], birth);
+            fx.emit_static_effect18_raw([256, 512, 768], None, birth);
+            fx.emit_player_low_hull_smoke_raw([256, 512, 768], [0; 3], 1, None, birth);
+            let born: Vec<_> = fx.particles.slots.iter().flatten().collect();
+            assert!(born.len() >= 3);
+            assert!(born
+                .iter()
+                .all(|p| p.water_state_initialized && p.water_state == state));
+        }
     }
 
     #[test]
@@ -7970,6 +8548,7 @@ mod tests {
             terrain_objects: Some(&objects),
             ground_response_selectors: [5; 8],
             water_response_selectors: [7; 8],
+            waves_enabled: true,
         };
         let pool = solid_sphere_pool(200);
         let mut fx = WorldFx::new();
@@ -8032,6 +8611,7 @@ mod tests {
             terrain_objects: None,
             ground_response_selectors: [0; 8],
             water_response_selectors: [0; 8],
+            waves_enabled: true,
         };
         let mut fx = WorldFx::new();
         let parent_slot = fx
@@ -8077,6 +8657,7 @@ mod tests {
             terrain_objects: None,
             ground_response_selectors: [7; 8],
             water_response_selectors: [0; 8],
+            waves_enabled: true,
         };
         let mut fx = WorldFx::new();
         let parent_slot = fx
@@ -8382,9 +8963,11 @@ mod tests {
         raw_velocity: [i32; 3],
         owner_id: Option<u32>,
     ) -> WorldParticle {
-        let spawn =
+        let mut spawn =
             single_descriptor_particle_burst(position, source_class, raw_velocity, owner_id)
                 .particles[0];
+        // A record at `position`, not a birth request: no allocator Y bias.
+        spawn.offset = [0.0; 3];
         world_particle(position, spawn)
     }
 
@@ -8481,7 +9064,11 @@ mod tests {
             center_world,
             radius_raw,
             model_id: 0,
-            orientation_world_from_model: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            body_basis: crate::common_mover::type9_attitude::Type9BodyBasis {
+                lateral: [i32::MAX, 0, 0],
+                up: [0, i32::MAX, 0],
+                forward: [0, 0, i32::MAX],
+            },
             anim_vars: AnimVars::default(),
             state_flags_at_0x08: Some(0),
             capability_flags_at_0x64: 0,
@@ -8544,6 +9131,17 @@ mod tests {
             strength_raw,
             owner_entity_id: 46,
         }
+    }
+
+    /// 4401E8: each axis adds the narrowed product `(v * (us >> 5)) >> 15`
+    /// to the signed position word.
+    fn word_step(position: [f32; 3], velocity: [f32; 3], elapsed_micros: u32) -> [f32; 3] {
+        let position = world_position_to_raw(position);
+        let scale = (elapsed_micros >> 5) as i32;
+        raw_position_to_world(std::array::from_fn(|axis| {
+            let velocity = i32::from(world_velocity_component_to_raw(velocity[axis]) as i16);
+            position[axis].wrapping_add((velocity * scale >> 15) as i16)
+        }))
     }
 
     fn flat_terrain(height: i8, terrain_type: u8) -> TerrainGrid {
@@ -8650,6 +9248,30 @@ mod tests {
     }
 
     #[test]
+    fn a_blank_request_turns_an_aged_free_record_to_the_head_once() {
+        let mut pool = ParticlePool::default();
+        // A never-used record has age zero: the request fails.
+        pool.allocate_blank();
+        assert_eq!(pool.lists[0].tail, Some(199));
+
+        let mut aged = pool_test_particle(31, 1.0);
+        aged.age_ticks = 3.0;
+        for _ in 0..MAX_WORLD_PARTICLES {
+            pool.allocate(aged).unwrap();
+        }
+        assert!(pool.free(50));
+        assert!(pool.free(51));
+        pool.allocate_blank();
+        assert_eq!(pool.lists[0].head, Some(50));
+        assert_eq!(pool.lists[0].tail, Some(51));
+        pool.allocate_blank();
+        pool.allocate_blank();
+        // 50 was blanked, so it stays once it is the tail again.
+        assert_eq!(pool.lists[0].tail, Some(50));
+        pool.assert_valid_topology();
+    }
+
+    #[test]
     fn particle_presentation_walks_priority_then_newest_to_oldest() {
         let mut pool = ParticlePool::default();
         for (source_class, marker) in [
@@ -8750,11 +9372,10 @@ mod tests {
         let target_handle = 0x04aa_0001;
         let mut fx = full_rate_world_fx();
 
-        fx.emit_primary_hit_capability_follow_up_raw(primary_hit_capability_emission(
-            position_raw,
-            target_handle,
-            0,
-        ));
+        fx.emit_primary_hit_capability_follow_up_raw(
+            primary_hit_capability_emission(position_raw, target_handle, 0),
+            ParticleBirthContext::DRY,
+        );
 
         assert_eq!(fx.direction_cursor, 2);
         assert_eq!(fx.rng_state, 0, "FUN_00440DC0 consumes no RNG");
@@ -8775,6 +9396,33 @@ mod tests {
     }
 
     #[test]
+    fn a_deferred_birth_keeps_the_allocators_terrain_test_after_an_off_screen_draw() {
+        // Below the sea plane over a dry cell: 440A60's terrain test says
+        // above (2); the off-screen plane test would say below (0).
+        let mut terrain = flat_terrain(0, 0);
+        terrain.header[0] = -100 << 8;
+        let context = TerrainCollisionContext {
+            terrain: &terrain,
+            terrain_objects: None,
+            ground_response_selectors: [0; 8],
+            water_response_selectors: [6; 8],
+            waves_enabled: false,
+        };
+        let mut particle = descriptor_test_particle(
+            COMMON_EXPLOSION_SCATTER_CLASS,
+            raw_position_to_world([0x1280, -400, 0x1280]),
+            [0; 3],
+            None,
+        );
+        particle.on_screen = false;
+        initialize_particle_water_state(&mut particle, ParticleEnvironment::Terrain(context), 1);
+        assert_eq!(
+            (particle.water_state, particle.step_start_water_state),
+            (2, 2)
+        );
+    }
+
+    #[test]
     fn primary_hit_capability_owner_sign_deletes_carrier_without_terrain_mutation() {
         let terrain = flat_terrain(0, 0);
         let context = TerrainCollisionContext {
@@ -8782,14 +9430,14 @@ mod tests {
             terrain_objects: None,
             ground_response_selectors: [0; 8],
             water_response_selectors: [0; 8],
+            waves_enabled: true,
         };
         let target_handle = 0x04aa_0001;
         let mut fx = WorldFx::new();
-        fx.emit_primary_hit_capability_follow_up_raw(primary_hit_capability_emission(
-            [0; 3],
-            target_handle,
-            1,
-        ));
+        fx.emit_primary_hit_capability_follow_up_raw(
+            primary_hit_capability_emission([0; 3], target_handle, 1),
+            ParticleBirthContext::DRY,
+        );
 
         let carriers = fx.test_particles_in_virgin_birth_order();
         assert_eq!(carriers.len(), 1, "cold pacing retains the min-one tail");
@@ -8816,11 +9464,10 @@ mod tests {
                 .unwrap();
         }
 
-        fx.emit_primary_hit_capability_follow_up_raw(primary_hit_capability_emission(
-            [0; 3],
-            0x04aa_0001,
-            0,
-        ));
+        fx.emit_primary_hit_capability_follow_up_raw(
+            primary_hit_capability_emission([0; 3], 0x04aa_0001, 0),
+            ParticleBirthContext::DRY,
+        );
 
         assert_eq!(fx.direction_cursor, 2);
         assert_eq!(fx.rng_state, 0);
@@ -8839,7 +9486,8 @@ mod tests {
     fn primary_hit_capability_follow_up_rejects_a_forged_particle_class() {
         let mut emission = primary_hit_capability_emission([0; 3], 1, 0);
         emission.particle_class = ALIEN_HIVE_PARTICLE_CLASS + 1;
-        WorldFx::new().emit_primary_hit_capability_follow_up_raw(emission);
+        WorldFx::new()
+            .emit_primary_hit_capability_follow_up_raw(emission, ParticleBirthContext::DRY);
     }
 
     #[test]
@@ -8848,12 +9496,15 @@ mod tests {
         let owner_entity_handle = 0x04fc_0001;
         let mut fx = full_rate_world_fx();
 
-        fx.emit_defecate_virus_particle_raw(DefecateVirusParticleEmission::new(
-            position_raw,
-            owner_entity_handle,
-            true,
-            TerrainContactMode::Infect,
-        ));
+        fx.emit_defecate_virus_particle_raw(
+            DefecateVirusParticleEmission::new(
+                position_raw,
+                owner_entity_handle,
+                true,
+                TerrainContactMode::Infect,
+            ),
+            ParticleBirthContext::DRY,
+        );
 
         assert_eq!(fx.direction_cursor, 2);
         assert_eq!(fx.rng_state, 0, "the direction helper consumes no RNG");
@@ -8878,12 +9529,10 @@ mod tests {
         let mut fx = WorldFx::new();
         assert_eq!(fx.frame_pacing.count_scale_q16, 0);
 
-        fx.emit_defecate_virus_particle_raw(DefecateVirusParticleEmission::new(
-            [16, 32, 48],
-            77,
-            false,
-            TerrainContactMode::Infect,
-        ));
+        fx.emit_defecate_virus_particle_raw(
+            DefecateVirusParticleEmission::new([16, 32, 48], 77, false, TerrainContactMode::Infect),
+            ParticleBirthContext::DRY,
+        );
 
         assert_eq!(fx.direction_cursor, 1);
         let particles = fx.test_particles_in_virgin_birth_order();
@@ -8909,12 +9558,10 @@ mod tests {
                 .unwrap();
         }
 
-        fx.emit_defecate_virus_particle_raw(DefecateVirusParticleEmission::new(
-            [0; 3],
-            99,
-            false,
-            TerrainContactMode::Infect,
-        ));
+        fx.emit_defecate_virus_particle_raw(
+            DefecateVirusParticleEmission::new([0; 3], 99, false, TerrainContactMode::Infect),
+            ParticleBirthContext::DRY,
+        );
 
         assert_eq!(fx.direction_cursor, 2);
         assert_eq!(fx.rng_state, 0);
@@ -8944,7 +9591,7 @@ mod tests {
         let position_raw = [-128, 4096, i16::MIN];
         let source_id = 0x1234_5678;
         let mut fx = WorldFx::new();
-        fx.emit_alien_hive_particle_raw(position_raw, source_id);
+        fx.emit_alien_hive_particle_raw(position_raw, source_id, ParticleBirthContext::DRY);
 
         assert_eq!(fx.rng_state, expected_state);
         let particle = fx.test_particles_in_virgin_birth_order()[0];
@@ -8984,7 +9631,7 @@ mod tests {
             retail_random_u16(&mut expected_state);
         }
 
-        fx.emit_alien_hive_particle_raw([0; 3], 99);
+        fx.emit_alien_hive_particle_raw([0; 3], 99, ParticleBirthContext::DRY);
 
         assert_eq!(fx.rng_state, expected_state);
         assert_eq!(fx.particle_count(), MAX_WORLD_PARTICLES);
@@ -9002,7 +9649,7 @@ mod tests {
         let emission = player_surface_emission([0x120, 0x200, -0x180], [11, 22, -33], 1000);
         let mut fx = WorldFx::new();
 
-        fx.emit_player_surface_effect_raw(emission, 0);
+        fx.emit_player_surface_effect_raw(emission, 0, ParticleBirthContext::DRY);
 
         let particles = fx.test_particles_in_virgin_birth_order();
         assert_eq!(particles.len(), 1);
@@ -9031,7 +9678,7 @@ mod tests {
         }
         let mut fx = full_rate_world_fx();
 
-        fx.emit_player_surface_effect_raw(emission, 0);
+        fx.emit_player_surface_effect_raw(emission, 0, ParticleBirthContext::DRY);
 
         let particles = fx.test_particles_in_virgin_birth_order();
         assert_eq!(particles.len(), 7);
@@ -9071,7 +9718,7 @@ mod tests {
         );
 
         let mut fx = WorldFx::new();
-        fx.emit_player_surface_effect_raw(emission, 0);
+        fx.emit_player_surface_effect_raw(emission, 0, ParticleBirthContext::DRY);
 
         let particle = fx.test_particles_in_virgin_birth_order()[0];
         assert_eq!(
@@ -9086,6 +9733,27 @@ mod tests {
     }
 
     #[test]
+    fn submerged_bubble_rise_and_drag_shift_retail_words() {
+        let mut fx = WorldFx::new();
+        fx.emit_player_surface_effect_raw(
+            player_surface_emission([0, 0, 0], [0, 0, 0], 128),
+            0,
+            ParticleBirthContext::DRY,
+        );
+        let mut bubble = fx.test_particles_in_virgin_birth_order()[0];
+        bubble.velocity = raw_velocity_to_world([-21, 1130, 105]);
+
+        combat_projectiles::apply_bubble_rise_and_drag(&mut bubble, 20_000);
+
+        // 43EFD0 at 20 ms: Y + 19; X and Z lose v * 5000 >> 15, floored.
+        // A float drag rounds X to -18 instead.
+        assert_eq!(
+            bubble.velocity.map(world_velocity_component_to_raw),
+            [-17, 1149, 89]
+        );
+    }
+
+    #[test]
     fn submerged_downwash_strength_sign_mirrors_only_body_up_y() {
         let positive = player_surface_emission([0x120, 0, -0x180], [0, 100, 0], 128);
         let negative = PlayerSurfaceEffectEmission {
@@ -9095,8 +9763,8 @@ mod tests {
         let mut positive_fx = full_rate_world_fx();
         let mut negative_fx = full_rate_world_fx();
 
-        positive_fx.emit_player_surface_effect_raw(positive, 0);
-        negative_fx.emit_player_surface_effect_raw(negative, 0);
+        positive_fx.emit_player_surface_effect_raw(positive, 0, ParticleBirthContext::DRY);
+        negative_fx.emit_player_surface_effect_raw(negative, 0, ParticleBirthContext::DRY);
 
         let positive_particle = positive_fx.test_particles_in_virgin_birth_order()[0];
         let negative_particle = negative_fx.test_particles_in_virgin_birth_order()[0];
@@ -9121,6 +9789,7 @@ mod tests {
             terrain_objects: None,
             ground_response_selectors: ground_responses,
             water_response_selectors: [0; 8],
+            waves_enabled: true,
         };
         let mut expected_rng = 0;
         for _ in 0..PLAYER_DOWNWASH_RESPONSE_COUNT {
@@ -9130,6 +9799,7 @@ mod tests {
         fx.emit_player_surface_effect_raw(
             player_surface_emission([0x400, 10, 0x500], [0; 3], 1000),
             -100,
+            ParticleBirthContext::DRY,
         );
 
         fx.update(ParticleUpdateRequest::terrain(0, 0, context));
@@ -9153,7 +9823,9 @@ mod tests {
         for (selector, expected_class) in PLAYER_DOWNWASH_CLASS_BY_SELECTOR
             .into_iter()
             .enumerate()
-            .filter(|(selector, _)| *selector != 6)
+            // A parent contact on selector 6, 11 or 12 returns before the
+            // children (the 11/12 classes are reached from other materials).
+            .filter(|(selector, _)| !matches!(*selector, 6 | 11 | 12))
         {
             let mut ground_responses = [0; 8];
             ground_responses[0] = selector as u8;
@@ -9162,6 +9834,7 @@ mod tests {
                 terrain_objects: None,
                 ground_response_selectors: ground_responses,
                 water_response_selectors: [0; 8],
+                waves_enabled: true,
             };
             let mut expected_rng = 0;
             for _ in 0..PLAYER_DOWNWASH_RESPONSE_COUNT {
@@ -9171,6 +9844,7 @@ mod tests {
             fx.emit_player_surface_effect_raw(
                 player_surface_emission([0x400, 10, 0x500], [0; 3], 1000),
                 -100,
+                ParticleBirthContext::DRY,
             );
 
             fx.update(ParticleUpdateRequest::terrain(0, 0, context));
@@ -9190,6 +9864,40 @@ mod tests {
     }
 
     #[test]
+    fn downwash_over_ground_selectors_8_to_12_births_the_retail_dust() {
+        // P89: 0x4CD750 has 13 entries; the port's eight dropped these.
+        let terrain = flat_terrain(0, 0);
+        assert_eq!(PLAYER_DOWNWASH_CLASS_BY_SELECTOR[11..], [63, 60]);
+        for (selector, expected_class) in [(8, 65), (9, 66), (10, 66)] {
+            let mut ground_responses = [0; 8];
+            ground_responses[0] = selector;
+            let context = TerrainCollisionContext {
+                terrain: &terrain,
+                terrain_objects: None,
+                ground_response_selectors: ground_responses,
+                water_response_selectors: [0; 8],
+                waves_enabled: true,
+            };
+            let mut fx = full_rate_world_fx();
+            fx.emit_player_surface_effect_raw(
+                player_surface_emission([0x400, 10, 0x500], [0; 3], 1000),
+                -100,
+                ParticleBirthContext::DRY,
+            );
+            fx.update(ParticleUpdateRequest::terrain(0, 0, context));
+            let particles = fx.test_particles_in_virgin_birth_order();
+            assert_eq!(
+                particles.len(),
+                PLAYER_DOWNWASH_RESPONSE_COUNT,
+                "{selector}"
+            );
+            assert!(particles
+                .iter()
+                .all(|particle| particle.source_class == expected_class));
+        }
+    }
+
+    #[test]
     fn class_19_terrain_children_inherit_parent_suppression_without_extra_rng() {
         let terrain = flat_terrain(0, 3);
         let mut ground_responses = [0; 8];
@@ -9199,6 +9907,7 @@ mod tests {
             terrain_objects: None,
             ground_response_selectors: ground_responses,
             water_response_selectors: [0; 8],
+            waves_enabled: true,
         };
         let position_raw = [0x400, 10, 0x500];
         let position = raw_position_to_world(position_raw);
@@ -9232,6 +9941,30 @@ mod tests {
         }
     }
 
+    /// `velocity` with `words` of gravity off its velocity word.
+    fn fallen(velocity: f32, words: i32) -> f32 {
+        raw_velocity_to_world([0, world_velocity_component_to_raw(velocity) - words, 0])[1]
+    }
+
+    #[test]
+    fn ballistic_scatter_falls_at_half_gravity_while_fully_submerged() {
+        // 0x43ECD0 ends in 0x43F260(p, submerged, n): half gravity below the sea.
+        let fall = |y: f32| {
+            let spawn =
+                single_descriptor_particle_burst([0.0, y, 0.0], 16, [0, 0, 0], None).particles[0];
+            let mut particle = world_particle([0.0, y, 0.0], spawn);
+            particle.velocity = [0.0; 3];
+            let mut fx = WorldFx::new();
+            fx.particles.test_allocate(particle);
+            fx.last_retail_tick = 0;
+            fx.update(ParticleUpdateRequest::flat_water(20_000, 1, 0.0));
+            fx.test_particles_in_virgin_birth_order()[0].velocity[1]
+        };
+        // Whole words: 29 of a 20 ms step's 29.3, and half of them below.
+        assert_eq!(fall(40.0), fallen(0.0, 29));
+        assert_eq!(fall(-40.0), fallen(0.0, 14));
+    }
+
     #[test]
     fn submerged_downwash_debris_skips_4423c0_gravity_and_bounce() {
         let spawn =
@@ -9243,7 +9976,7 @@ mod tests {
         let velocity_before = particle.velocity;
         let mut fx = WorldFx::new();
         fx.particles.test_allocate(particle);
-        fx.last_retail_tick = Some(0);
+        fx.last_retail_tick = 0;
 
         fx.update(ParticleUpdateRequest::flat_water(20_000, 1, 0.0));
 
@@ -9261,6 +9994,7 @@ mod tests {
             terrain_objects: None,
             ground_response_selectors: [0; 8],
             water_response_selectors: [0; 8],
+            waves_enabled: true,
         };
         let spawn =
             single_descriptor_particle_burst([0.0, -1.0, 0.0], 60, [0, -400, 0], None).particles[0];
@@ -9268,12 +10002,11 @@ mod tests {
         particle.water_state = 2;
         particle.step_start_water_state = 2;
         particle.water_state_initialized = true;
-        let post_gravity_raw = world_velocity_component_to_raw(
-            particle.velocity[1] - METEOR_SCATTER_GRAVITY_WORLD_PER_SEC2 * 0.02,
-        );
+        // DAT_004DCEE0's whole word: 29 at 20 ms.
+        let post_gravity_raw = world_velocity_component_to_raw(particle.velocity[1]) - 29;
         let mut fx = WorldFx::new();
         fx.particles.test_allocate(particle);
-        fx.last_retail_tick = Some(0);
+        fx.last_retail_tick = 0;
 
         fx.update(ParticleUpdateRequest::terrain(20_000, 1, context));
 
@@ -9286,6 +10019,43 @@ mod tests {
     }
 
     #[test]
+    fn downwash_debris_off_screen_rests_on_the_cell_height() {
+        // FUN_0043DB60: bilinear ground only for a record drawn last frame.
+        let mut terrain = flat_terrain(0, 0);
+        terrain_cell_mut(&mut terrain, 1, 0).height = 8;
+        let land = |on_screen: bool| {
+            let context = TerrainCollisionContext {
+                terrain: &terrain,
+                terrain_objects: None,
+                ground_response_selectors: [0; 8],
+                water_response_selectors: [0; 8],
+                waves_enabled: true,
+            };
+            let spawn = single_descriptor_particle_burst([0.5, 0.25, 0.0], 60, [0, 0, 0], None)
+                .particles[0];
+            let mut particle = world_particle([0.5, 0.25, 0.0], spawn);
+            particle.velocity = [0.0; 3];
+            particle.water_state = 2;
+            particle.step_start_water_state = 2;
+            particle.water_state_initialized = true;
+            particle.on_screen = on_screen;
+            let mut fx = WorldFx::new();
+            fx.particles.test_allocate(particle);
+            fx.last_retail_tick = 0;
+            fx.update(ParticleUpdateRequest::terrain(20_000, 1, context));
+            let after = fx.test_particles_in_virgin_birth_order()[0];
+            (
+                world_position_to_raw(after.position)[1],
+                world_velocity_component_to_raw(after.velocity[1]),
+            )
+        };
+        // Drawn: the slope's 128 lifts it from 64 and bounces the word.
+        assert_eq!(land(true), (128, -(-29 / 8)));
+        // Not drawn: cell (0, 0)'s height 0 leaves it falling.
+        assert_eq!(land(false), (64, -29));
+    }
+
+    #[test]
     fn class_19_wave_entry_emits_eight_unowned_class_14_splashes() {
         let mut terrain = flat_terrain(-128, 6);
         terrain.header[0] = 0;
@@ -9294,6 +10064,7 @@ mod tests {
             terrain_objects: None,
             ground_response_selectors: [0; 8],
             water_response_selectors: [6; 8],
+            waves_enabled: true,
         };
         let x_raw = 0x400;
         let z_raw = 0x500;
@@ -9306,6 +10077,7 @@ mod tests {
                 1000,
             ),
             0,
+            ParticleBirthContext::DRY,
         );
         // Establish the allocator's initial above-water classification before
         // the next traversal carries the probe through the displaced wave.
@@ -9368,6 +10140,7 @@ mod tests {
             terrain_objects: None,
             ground_response_selectors: [0; 8],
             water_response_selectors: [6; 8],
+            waves_enabled: true,
         };
         let mut fx = WorldFx::new();
         fx.rng_state = seed;
@@ -9388,6 +10161,77 @@ mod tests {
         assert!(fx.take_positional_sounds().is_empty());
     }
 
+    /// `0x00445920` returns the sea, not the floor it was given, where the
+    /// sea is not above that floor or the world has no waves.
+    #[test]
+    fn water_spray_over_a_dry_cell_or_a_still_world_sits_at_the_sea() {
+        let mut dry_cell = flat_terrain(-128, 6);
+        dry_cell.header[0] = 0;
+        terrain_cell_mut(&mut dry_cell, 4, 5).height = 1;
+        let mut wet = flat_terrain(-128, 6);
+        wet.header[0] = 0;
+        let tick = (0..4096)
+            .find(|tick| wave_surface_raw(0x04c0, 0x05c0, *tick, 0, -0x1000) != 0)
+            .unwrap() as u32;
+        let seed = 0;
+        let mut rng = seed;
+        let x_offset = ((retail_random_u16(&mut rng) >> 7) as i16).wrapping_sub(0x100);
+        let z_offset = ((retail_random_u16(&mut rng) >> 7) as i16).wrapping_sub(0x100);
+        let parent = [0x04c0 - x_offset, 0, 0x05c0 - z_offset];
+        for (terrain, waves_enabled) in [(&dry_cell, true), (&wet, false)] {
+            let context = TerrainCollisionContext {
+                terrain,
+                terrain_objects: None,
+                ground_response_selectors: [0; 8],
+                water_response_selectors: [6; 8],
+                waves_enabled,
+            };
+            let mut fx = full_rate_world_fx();
+            fx.rng_state = seed;
+            fx.emit_jittered_water_surface_spray(
+                raw_position_to_world(parent),
+                context,
+                ParticleBirthContext {
+                    environment: ParticleEnvironment::Terrain(context),
+                    retail_tick: tick,
+                },
+                1,
+                false,
+            );
+            let spray = fx.particles.slots.iter().flatten().next().unwrap();
+            assert_eq!(spray.position[1], 0.0, "waves={waves_enabled}");
+        }
+    }
+
+    /// `0x0043E8A0` selector 6 stores the parent's `+0x1D` bit 0 in each spray.
+    #[test]
+    fn downwash_spray_keeps_the_parents_damage_suppression() {
+        let mut terrain = flat_terrain(-128, 6);
+        terrain.header[0] = 0;
+        let context = TerrainCollisionContext {
+            terrain: &terrain,
+            terrain_objects: None,
+            ground_response_selectors: [0; 8],
+            water_response_selectors: [6; 8],
+            waves_enabled: true,
+        };
+        let mut parent =
+            descriptor_test_particle(METEOR_SCATTER_CLASS, [4.0, 0.0, 5.0], [0; 3], None);
+        parent.suppresses_impact_damage = true;
+        let mut fx = full_rate_world_fx();
+        fx.emit_player_water_downwash(
+            &parent,
+            context,
+            ParticleBirthContext {
+                environment: ParticleEnvironment::Terrain(context),
+                retail_tick: 0,
+            },
+        );
+        let mut sprays = fx.particles.slots.iter().flatten().peekable();
+        assert!(sprays.peek().is_some());
+        assert!(sprays.all(|spray| spray.suppresses_impact_damage));
+    }
+
     #[test]
     fn shared_water_spray_wet_rng_and_audio_survive_allocator_rejection() {
         let mut terrain = flat_terrain(-128, 6);
@@ -9397,6 +10241,7 @@ mod tests {
             terrain_objects: None,
             ground_response_selectors: [0; 8],
             water_response_selectors: [6; 8],
+            waves_enabled: true,
         };
         let parent_position = [4.0, 0.0, 5.0];
         let seed = (0..u32::MAX)
@@ -9430,6 +10275,7 @@ mod tests {
                 let rate = SPECIAL_SURFACE_RATE_MIN_16_16
                     + u32::from(retail_random_u16(&mut expected_rng) >> 2);
                 expected_sounds.push(PositionalSoundEvent {
+                    volume_q16: 0x1_0000,
                     sound_id,
                     position: parent_position,
                     frequency_q16: rate,
@@ -9490,21 +10336,16 @@ mod tests {
         assert!(!uses_mode_one_surface_callback(ALIEN_HIVE_PARTICLE_CLASS));
 
         let mut fx = WorldFx::new();
-        fx.emit_alien_hive_particle_raw([0, 1024, 0], 7);
+        fx.emit_alien_hive_particle_raw([0, 1024, 0], 7, ParticleBirthContext::DRY);
         let before = fx.test_particles_in_virgin_birth_order()[0];
-        fx.last_retail_tick = Some(0);
+        fx.last_retail_tick = 0;
 
         fx.update(ParticleUpdateRequest::dry(20_000, 1));
 
         let after = fx.test_particles_in_virgin_birth_order()[0];
         assert!((after.velocity[0] - before.velocity[0]).abs() < f32::EPSILON);
         assert!((after.velocity[2] - before.velocity[2]).abs() < f32::EPSILON);
-        assert!(
-            (after.velocity[1]
-                - (before.velocity[1] - METEOR_SCATTER_GRAVITY_WORLD_PER_SEC2 * 0.02))
-                .abs()
-                < 1e-6
-        );
+        assert_eq!(after.velocity[1], fallen(before.velocity[1], 29));
     }
 
     #[test]
@@ -9556,10 +10397,11 @@ mod tests {
             terrain_objects: None,
             ground_response_selectors: [0; 8],
             water_response_selectors: [0; 8],
+            waves_enabled: true,
         };
         let mut fx = WorldFx::new();
-        fx.emit_alien_hive_particle_raw([-128, 0, i16::MIN], 7);
-        fx.emit_alien_hive_particle_raw([-128, 0, i16::MIN], 7);
+        fx.emit_alien_hive_particle_raw([-128, 0, i16::MIN], 7, ParticleBirthContext::DRY);
+        fx.emit_alien_hive_particle_raw([-128, 0, i16::MIN], 7, ParticleBirthContext::DRY);
 
         let outcome = fx.update(ParticleUpdateRequest::terrain(0, 0, context));
 
@@ -9579,9 +10421,10 @@ mod tests {
             terrain_objects: None,
             ground_response_selectors: [0; 8],
             water_response_selectors: [0; 8],
+            waves_enabled: true,
         };
         let mut infected_fx = WorldFx::new();
-        infected_fx.emit_alien_hive_particle_raw([-128, 0, i16::MIN], 7);
+        infected_fx.emit_alien_hive_particle_raw([-128, 0, i16::MIN], 7, ParticleBirthContext::DRY);
         let infected_outcome =
             infected_fx.update(ParticleUpdateRequest::terrain(0, 0, infected_context));
         assert_eq!(infected_fx.particle_count(), 0);
@@ -9596,14 +10439,18 @@ mod tests {
             terrain_objects: None,
             ground_response_selectors: [0; 8],
             water_response_selectors: [0; 8],
+            waves_enabled: true,
         };
         let mut fx = WorldFx::new();
-        fx.emit_terrain_contact_particle_raw(DefecateVirusParticleEmission::new(
-            [0; 3],
-            0x04b3_0003,
-            false,
-            TerrainContactMode::Cleanse,
-        ));
+        fx.emit_terrain_contact_particle_raw(
+            DefecateVirusParticleEmission::new(
+                [0; 3],
+                0x04b3_0003,
+                false,
+                TerrainContactMode::Cleanse,
+            ),
+            ParticleBirthContext::DRY,
+        );
 
         let outcome = fx.update(ParticleUpdateRequest::terrain(0, 0, context));
 
@@ -9627,12 +10474,14 @@ mod tests {
             terrain_objects: None,
             ground_response_selectors: [0; 8],
             water_response_selectors: [0; 8],
+            waves_enabled: true,
         };
         let infected_context = TerrainCollisionContext {
             terrain: &infected_terrain,
             terrain_objects: None,
             ground_response_selectors: [0; 8],
             water_response_selectors: [0; 8],
+            waves_enabled: true,
         };
 
         // Virgin allocation descends through physical slots. Allocate class 6
@@ -9723,12 +10572,10 @@ mod tests {
     #[test]
     #[should_panic(expected = "class-4 Defecate Virus emission cannot carry cleansing mode")]
     fn named_defecate_emitter_rejects_cleansing_mode_in_all_builds() {
-        WorldFx::new().emit_defecate_virus_particle_raw(DefecateVirusParticleEmission::new(
-            [0; 3],
-            1,
-            false,
-            TerrainContactMode::Cleanse,
-        ));
+        WorldFx::new().emit_defecate_virus_particle_raw(
+            DefecateVirusParticleEmission::new([0; 3], 1, false, TerrainContactMode::Cleanse),
+            ParticleBirthContext::DRY,
+        );
     }
 
     #[test]
@@ -9739,14 +10586,18 @@ mod tests {
             terrain_objects: None,
             ground_response_selectors: [0; 8],
             water_response_selectors: [0; 8],
+            waves_enabled: true,
         };
         let mut fx = WorldFx::new();
-        fx.emit_defecate_virus_particle_raw(DefecateVirusParticleEmission::new(
-            [0; 3],
-            0x04fc_0001,
-            true,
-            TerrainContactMode::Infect,
-        ));
+        fx.emit_defecate_virus_particle_raw(
+            DefecateVirusParticleEmission::new(
+                [0; 3],
+                0x04fc_0001,
+                true,
+                TerrainContactMode::Infect,
+            ),
+            ParticleBirthContext::DRY,
+        );
 
         let outcome = fx.update(ParticleUpdateRequest::terrain(0, 0, context));
 
@@ -9763,6 +10614,7 @@ mod tests {
             terrain_objects: None,
             ground_response_selectors: [6; 8],
             water_response_selectors: [0; 8],
+            waves_enabled: true,
         };
         let x = 4.75;
         let z = 5.75;
@@ -9818,6 +10670,7 @@ mod tests {
         assert_eq!(
             fx.take_positional_sounds(),
             vec![PositionalSoundEvent {
+                volume_q16: 0x1_0000,
                 sound_id: 0x32,
                 position: [1.0, -2.0, 3.0],
                 frequency_q16: 0xAAAA,
@@ -9840,16 +10693,19 @@ mod tests {
         fx.emit_fixed_positional_sound_raw(62, position);
         assert_eq!(fx.rng_state, seed);
         assert_eq!(fx.particle_count(), 0);
-        fx.emit_explode_with_ring_burst_raw(ExplodeWithRingBurstRequest {
-            position_raw: position,
-            source_extent_raw: 0,
-            sea_level_raw: None,
-            logical_owner_entity_id: 7,
-            logical_owner_entity_type: 83,
-            scatter_count: 10,
-            scatter_classes: [16, 16],
-            suppresses_impact_damage: false,
-        });
+        fx.emit_explode_with_ring_burst_raw(
+            ExplodeWithRingBurstRequest {
+                position_raw: position,
+                source_extent_raw: 0,
+                sea_level_raw: None,
+                logical_owner_entity_id: 7,
+                logical_owner_entity_type: 83,
+                scatter_count: 10,
+                scatter_classes: [16, 16],
+                suppresses_impact_damage: false,
+            },
+            crate::world_fx::ParticleBirthContext::DRY,
+        );
         assert_eq!(fx.particle_count(), 11);
         assert_eq!(fx.rng_state, oracle);
         // The normal pending flush must not reverse or duplicate these cues.
@@ -9860,6 +10716,7 @@ mod tests {
             vec![
                 PositionalSoundEvent::fixed(62, raw_position_to_world(position)),
                 PositionalSoundEvent {
+                    volume_q16: 0x1_0000,
                     sound_id: 62,
                     position: raw_position_to_world(position),
                     frequency_q16: expected_random_rate,
@@ -9868,6 +10725,26 @@ mod tests {
         );
         fx.process_pending();
         assert!(fx.take_positional_sounds().is_empty());
+    }
+
+    #[test]
+    fn the_teardown_keeps_the_sound_records_in_order_and_drops_the_world() {
+        let mut fx = WorldFx::new();
+        fx.queue_fixed_positional_sound_raw(1, [0, 0, 0]);
+        fx.process_pending();
+        fx.queue_static_effect79_raw([256, 512, 768]);
+        fx.queue_fixed_positional_sound_raw(2, [256, 512, 768]);
+
+        fx.clear_keeping_sound_records();
+
+        assert_eq!(fx.pending_event_count(), 0);
+        assert_eq!(
+            fx.take_positional_sounds()
+                .iter()
+                .map(|sound| sound.sound_id)
+                .collect::<Vec<_>>(),
+            [1, 2]
+        );
     }
 
     #[test]
@@ -9940,13 +10817,14 @@ mod tests {
                 .collect::<Vec<_>>(),
             UNDERWATER_IMPACT_CLASSES
         );
+        // 440A60 adds each class's +0x28 Y bias (100) to the request's -100.
         assert_eq!(
             fx.particles[0].position,
-            [32.0 / 256.0, -100.0 / 256.0, 65_535.0 / 256.0]
+            [32.0 / 256.0, 0.0, 65_535.0 / 256.0]
         );
         assert_eq!(
             fx.particles[1].position,
-            [65_504.0 / 256.0, -100.0 / 256.0, 65_535.0 / 256.0]
+            [65_504.0 / 256.0, 0.0, 65_535.0 / 256.0]
         );
         for (particle, source_class) in fx
             .particles
@@ -10010,7 +10888,11 @@ mod tests {
             (-4_100, UNDERWATER_IMPACT_CLASSES.to_vec()),
         ] {
             let mut fx = WorldFx::new();
-            fx.emit_static_effect18_raw([128, height, 128], Some(terrain.sea_level_raw()));
+            fx.emit_static_effect18_raw(
+                [128, height, 128],
+                Some(terrain.sea_level_raw()),
+                ParticleBirthContext::DRY,
+            );
             assert_eq!(fx.pending_event_count(), 0);
             assert_eq!(
                 fx.test_particles_in_virgin_birth_order()
@@ -10029,7 +10911,7 @@ mod tests {
             fx.advance_frame_pacing(20_000);
         }
         for _ in 0..199 {
-            fx.emit_static_effect79_raw([100, 200, 300]);
+            fx.emit_static_effect79_raw([100, 200, 300], ParticleBirthContext::DRY);
         }
         let first = [100, 200, 300];
         let later = [400, 500, 600];
@@ -10037,7 +10919,7 @@ mod tests {
         // first allocation gives the last free slot to the later callback.
         let mut before = fx.fork_for_main_base_abort_transaction();
         before.queue_static_effect18_raw(first, None);
-        before.emit_static_effect18_raw(later, None);
+        before.emit_static_effect18_raw(later, None, ParticleBirthContext::DRY);
         before.process_pending();
         assert_eq!(before.particle_count(), MAX_WORLD_PARTICLES);
         assert_eq!(
@@ -10051,8 +10933,8 @@ mod tests {
         );
 
         // 281A0 -> 4410B0 owns this allocation before the next opcode.
-        fx.emit_static_effect18_raw(first, None);
-        fx.emit_static_effect18_raw(later, None);
+        fx.emit_static_effect18_raw(first, None, ParticleBirthContext::DRY);
+        fx.emit_static_effect18_raw(later, None, ParticleBirthContext::DRY);
         assert_eq!(fx.pending_event_count(), 0);
         let particles = fx.test_particles_in_virgin_birth_order();
         assert_eq!(particles.len(), MAX_WORLD_PARTICLES);
@@ -10074,7 +10956,7 @@ mod tests {
             raw_position_to_world(first)
         );
         // Native priorities still admit a later class79 over fresh class18.
-        fx.emit_static_effect79_raw(later);
+        fx.emit_static_effect79_raw(later, ParticleBirthContext::DRY);
         assert!(!fx
             .test_particles_in_virgin_birth_order()
             .iter()
@@ -10092,7 +10974,11 @@ mod tests {
 
         let mut fx = WorldFx::new();
         fx.rng_state = seed;
-        fx.emit_static_terrain_object_particles([&source], Some(-3.308_593_8));
+        fx.emit_static_terrain_object_particles(
+            [&source],
+            Some(-3.308_593_8),
+            ParticleBirthContext::DRY,
+        );
         assert_eq!(fx.pending_event_count(), 0);
         assert_eq!(fx.rng_state, expected_state);
 
@@ -10116,7 +11002,11 @@ mod tests {
         // Retail can traverse this source twice under one clock value. Both
         // visits independently consume RNG and may allocate a particle.
         fx.rng_state = seed;
-        fx.emit_static_terrain_object_particles([&source], Some(-3.308_593_8));
+        fx.emit_static_terrain_object_particles(
+            [&source],
+            Some(-3.308_593_8),
+            ParticleBirthContext::DRY,
+        );
         assert_eq!(fx.particles.len(), 4);
         assert_eq!(fx.rng_state, expected_state);
     }
@@ -10133,7 +11023,7 @@ mod tests {
 
         let mut fx = WorldFx::new();
         fx.rng_state = seed;
-        fx.emit_static_terrain_object_particles([&source], Some(100.0));
+        fx.emit_static_terrain_object_particles([&source], Some(100.0), ParticleBirthContext::DRY);
 
         assert_eq!(fx.rng_state, expected_state);
         assert_eq!(fx.particles.len(), 2);
@@ -10186,6 +11076,7 @@ mod tests {
             body_forward_q31,
             46,
             Some(expected_position_raw[1] - 1),
+            ParticleBirthContext::DRY,
         );
 
         assert_eq!(fx.rng_state, expected_state);
@@ -10220,7 +11111,13 @@ mod tests {
 
         let mut fx = WorldFx::new();
         fx.rng_state = seed;
-        fx.emit_player_low_hull_smoke_raw(position_raw, [0; 3], 99, Some(0));
+        fx.emit_player_low_hull_smoke_raw(
+            position_raw,
+            [0; 3],
+            99,
+            Some(0),
+            ParticleBirthContext::DRY,
+        );
 
         assert_eq!(fx.rng_state, expected_state);
         assert_eq!(fx.particles.len(), 1);
@@ -10247,8 +11144,8 @@ mod tests {
             retail_random_u16(&mut expected_state);
         }
 
-        fx.emit_player_low_hull_smoke_raw([0, 0, 0], [0; 3], 1, None);
-        fx.emit_player_low_hull_smoke_raw([0, 0, 0], [0; 3], 1, None);
+        fx.emit_player_low_hull_smoke_raw([0, 0, 0], [0; 3], 1, None, ParticleBirthContext::DRY);
+        fx.emit_player_low_hull_smoke_raw([0, 0, 0], [0; 3], 1, None, ParticleBirthContext::DRY);
         assert_eq!(fx.particles.len(), 2);
         assert_eq!(fx.rng_state, expected_state);
 
@@ -10256,7 +11153,7 @@ mod tests {
         fx.particles.test_fill_to(MAX_WORLD_PARTICLES, filler);
         retail_random_u16(&mut expected_state);
         retail_random_u16(&mut expected_state);
-        fx.emit_player_low_hull_smoke_raw([0, 0, 0], [0; 3], 1, None);
+        fx.emit_player_low_hull_smoke_raw([0, 0, 0], [0; 3], 1, None, ParticleBirthContext::DRY);
 
         assert_eq!(fx.particles.len(), MAX_WORLD_PARTICLES);
         assert_eq!(fx.rng_state, expected_state);
@@ -10268,10 +11165,28 @@ mod tests {
         let fence = static_emitter_source([1.5, 0.0, 0.5], 0x89, 9);
         let mut fx = WorldFx::new();
         fx.rng_state = 0x1234_5678;
-        fx.emit_static_terrain_object_particles([&unflagged, &fence], None);
+        fx.emit_static_terrain_object_particles(
+            [&unflagged, &fence],
+            None,
+            ParticleBirthContext::DRY,
+        );
 
         assert_eq!(fx.pending_event_count(), 0);
         assert_eq!(fx.rng_state, 0x1234_5678);
+    }
+
+    #[test]
+    fn queued_centred_and_immediate_sounds_keep_emit_order() {
+        let mut fx = WorldFx::new();
+        fx.queue_fixed_positional_sound_raw(1, [0; 3]);
+        fx.poll_damage_modifier_hull_cue(10_000, 0, 1, 200);
+        fx.queue_fixed_positional_sound_raw(2, [0; 3]);
+        fx.emit_fixed_positional_sound_raw(3, [0; 3]);
+
+        let cues = fx.take_centered_sounds();
+        assert_eq!(cues.iter().map(|cue| cue.0).collect::<Vec<_>>(), [1]);
+        let ids = fx.take_positional_sounds().into_iter().map(|s| s.sound_id);
+        assert_eq!(ids.collect::<Vec<_>>(), [1, 2, 3]);
     }
 
     #[test]
@@ -10284,7 +11199,11 @@ mod tests {
             [1.0, 2.0, 3.0],
         )));
 
-        fx.emit_static_terrain_object_particles([&source], Some(-3.308_593_8));
+        fx.emit_static_terrain_object_particles(
+            [&source],
+            Some(-3.308_593_8),
+            ParticleBirthContext::DRY,
+        );
 
         assert_eq!(fx.particles.len(), 2);
         assert_eq!(fx.pending_event_count(), 1);
@@ -10315,6 +11234,32 @@ mod tests {
 
         fx.update(ParticleUpdateRequest::dry(0, 0));
         assert_eq!(fx.rng_state, expected_state);
+    }
+
+    #[test]
+    fn the_static_flame_dies_at_its_first_ground_contact() {
+        let terrain = flat_terrain(0, 0);
+        let context = TerrainCollisionContext {
+            terrain: &terrain,
+            terrain_objects: None,
+            ground_response_selectors: [0; 8],
+            water_response_selectors: [0; 8],
+            waves_enabled: true,
+        };
+        let survivors = |y: f32| {
+            let mut fx = WorldFx::new();
+            fx.queue(WorldEvent::ParticleBurst(single_descriptor_particle_burst(
+                [4.0, y, 5.0],
+                STATIC_FLAME_ABOVE_WATER_CLASS,
+                [0; 3],
+                None,
+            )));
+            fx.process_pending();
+            fx.update(ParticleUpdateRequest::terrain(0, 0, context));
+            fx.particle_count()
+        };
+        assert_eq!(survivors(10.0), 1);
+        assert_eq!(survivors(-1.0), 0);
     }
 
     #[test]
@@ -10448,16 +11393,19 @@ mod tests {
     }
 
     #[test]
-    fn upgraded_primary_underwater_discharge_keeps_sound_but_has_no_particle() {
+    fn upgraded_primary_underwater_discharge_is_a_bubble() {
         for origin_y in [-4.5, -4.0] {
             let mut fx = WorldFx::new();
             fx.queue_primary_fire_batch(&[upgraded_primary_event(origin_y, [0.0; 3])], Some(-4.0));
 
-            // The firing transaction survives; only its immediately rejected
-            // class-3/class-15 particle presentation is absent underwater.
-            assert_eq!(fx.pending_event_count(), 1);
+            // One class-46 bubble, whose +100 birth bias undoes 4410B0's -100;
+            // the class-15 record's smoke is still dropped.
+            assert_eq!(fx.pending_event_count(), 2);
             fx.process_pending();
-            assert!(fx.test_particles_in_virgin_birth_order().is_empty());
+            let particles = fx.test_particles_in_virgin_birth_order();
+            assert_eq!(particles.len(), 1);
+            assert_eq!(particles[0].source_class, 46);
+            assert_eq!(particles[0].position[1], origin_y);
             assert_eq!(
                 fx.take_positional_sounds(),
                 vec![PositionalSoundEvent::fixed(
@@ -10569,6 +11517,7 @@ mod tests {
             terrain_objects: None,
             ground_response_selectors: [0; 8],
             water_response_selectors: [0; 8],
+            waves_enabled: true,
         };
         let radius_raw = CARGO_TRANSFER_RADIUS_RAW as i16;
         let radius = f32::from(CARGO_TRANSFER_RADIUS_RAW) / 256.;
@@ -10579,8 +11528,8 @@ mod tests {
             [surface, next_surface].into_iter().find_map(|edge| {
                 let raw = [40 * 256, ((edge * 256.).round() as i16).wrapping_add(radius_raw), 72 * 256];
                 let position = raw_position_to_world(raw);
-                let birth_state = classify_particle_water(Some(context), None, position, radius, tick);
-                let next_state = classify_particle_water(Some(context), None, position, radius, tick + 1);
+                let birth_state = classify_particle_water(Some(context), None, position, radius, tick, true);
+                let next_state = classify_particle_water(Some(context), None, position, radius, tick + 1, true);
                 (birth_state != next_state).then_some((tick, raw, birth_state, next_state))
             })
         }).expect("the displaced surface crosses a signed-word class51 sphere edge between adjacent ticks");
@@ -10607,6 +11556,41 @@ mod tests {
     }
 
     #[test]
+    fn an_off_screen_particle_meets_the_flat_sea_and_an_on_screen_one_the_wave() {
+        let mut terrain = flat_terrain(-128, 0);
+        terrain.header[0] = 0;
+        let context = TerrainCollisionContext {
+            terrain: &terrain,
+            terrain_objects: None,
+            ground_response_selectors: [0; 8],
+            water_response_selectors: [0; 8],
+            waves_enabled: true,
+        };
+        let (tick, wave) = (0..100_u32)
+            .map(|tick| {
+                let wave = displaced_water_surface(context, [40., 0., 72.], tick);
+                (tick, wave.unwrap())
+            })
+            .find(|(_, wave)| wave.abs() > 0.1)
+            .expect("the wave leaves the flat sea");
+        // Halfway between the flat sea and the wave.
+        let position = [40., wave * 0.5, 72.];
+        let classify =
+            |on_screen| classify_particle_water(Some(context), None, position, 0., tick, on_screen);
+        let flat = if wave > 0. { 2 } else { 0 };
+        assert_eq!(classify(false), flat);
+        assert_eq!(classify(true), 2 - flat);
+        // 4402EA passes DAT_004FECE4: without waves the seen particle meets
+        // the flat sea too.
+        let still = TerrainCollisionContext {
+            waves_enabled: false,
+            ..context
+        };
+        let seen = classify_particle_water(Some(still), None, position, 0., tick, true);
+        assert_eq!(seen, flat);
+    }
+
+    #[test]
     fn cargo_full_queues_retail_positional_failure_sound() {
         let position = [10.0, -4.0, 20.0];
         let mut fx = WorldFx::new();
@@ -10623,8 +11607,7 @@ mod tests {
         let mut fx = WorldFx::new();
         fx.queue_primary_fire_batch(&[primary_event(-4.0, [1.0, 0.0, 0.0])], None);
         fx.process_pending();
-        let muzzle_start = fx.test_particles_in_virgin_birth_order()[1].position;
-        let muzzle_velocity = fx.test_particles_in_virgin_birth_order()[1].velocity[0];
+        let muzzle = fx.test_particles_in_virgin_birth_order()[1];
         fx.update(
             ParticleUpdateRequest::dry(20_000, 1).with_callbacks(ParticleCallbackContext {
                 owner_motions: &[ParticleOwnerMotion {
@@ -10636,7 +11619,7 @@ mod tests {
         );
         assert!(
             (fx.test_particles_in_virgin_birth_order()[1].position[0]
-                - (muzzle_start[0] + muzzle_velocity * 0.02))
+                - word_step(muzzle.position, muzzle.velocity, 20_000)[0])
                 .abs()
                 < 1.0e-6
         );
@@ -10660,7 +11643,6 @@ mod tests {
 
     #[test]
     fn primary_bullet_callback_applies_full_or_underwater_gravity_and_drag() {
-        let dt = 0.02;
         let mut above = WorldFx::new();
         above.queue_primary_fire_batch(&[primary_event(-4.0, [0.0; 3])], Some(-10.0));
         above.process_pending();
@@ -10670,11 +11652,10 @@ mod tests {
             (above.test_particles_in_virgin_birth_order()[0].velocity[0] - speed_before).abs()
                 < 1.0e-6
         );
-        assert!(
-            (above.test_particles_in_virgin_birth_order()[0].velocity[1]
-                + METEOR_SCATTER_GRAVITY_WORLD_PER_SEC2 * dt)
-                .abs()
-                < 1.0e-6
+        // FUN_0043F260 takes the whole word 0x300000 gives for one 20 ms tick.
+        assert_eq!(
+            above.test_particles_in_virgin_birth_order()[0].velocity[1],
+            raw_velocity_to_world([0, -29, 0])[1]
         );
 
         let mut underwater = WorldFx::new();
@@ -10683,18 +11664,14 @@ mod tests {
         let underwater_speed_before =
             underwater.test_particles_in_virgin_birth_order()[0].velocity[0];
         underwater.update(ParticleUpdateRequest::flat_water(20_000, 1, -3.0));
-        let drag = 1.0 - PRIMARY_BULLET_UNDERWATER_DRAG_PER_SECOND * dt;
-        assert!(
-            (underwater.test_particles_in_virgin_birth_order()[0].velocity[0]
-                - underwater_speed_before * drag)
-                .abs()
-                < 1.0e-6
+        let word = world_velocity_component_to_raw(underwater_speed_before);
+        assert_eq!(
+            underwater.test_particles_in_virgin_birth_order()[0].velocity[0],
+            raw_velocity_to_world([word - ((word * (20_000 >> 7)) >> 15), 0, 0])[0]
         );
-        assert!(
-            (underwater.test_particles_in_virgin_birth_order()[0].velocity[1]
-                + METEOR_SCATTER_GRAVITY_WORLD_PER_SEC2 * 0.5 * dt)
-                .abs()
-                < 1.0e-6
+        assert_eq!(
+            underwater.test_particles_in_virgin_birth_order()[0].velocity[1],
+            raw_velocity_to_world([0, -14, 0])[1]
         );
     }
 
@@ -10735,11 +11712,7 @@ mod tests {
         // The endpoint travels beyond both targets. Retail's midpoint sphere
         // finds the traversed region, then keeps active-list order.
         let bullet = fx.test_particles_in_virgin_birth_order()[0];
-        let endpoint = [
-            v2k_core::world::wrap(start[0] + bullet.velocity[0] * 0.1),
-            start[1] + bullet.velocity[1] * 0.1,
-            v2k_core::world::wrap(start[2] + bullet.velocity[2] * 0.1),
-        ];
+        let endpoint = word_step(start, bullet.velocity, 100_000);
         let mut post_update_velocity = bullet.velocity;
         post_update_velocity[1] -= METEOR_SCATTER_GRAVITY_WORLD_PER_SEC2 * 0.1;
         let post_update_velocity_raw =
@@ -10919,11 +11892,13 @@ mod tests {
             fx.ready_sounds,
             [
                 PositionalSoundEvent {
+                    volume_q16: 0x1_0000,
                     sound_id: 90,
                     position: parent.position,
                     frequency_q16: expected_rate,
                 },
                 PositionalSoundEvent {
+                    volume_q16: 0x1_0000,
                     sound_id: 90,
                     position: parent.position,
                     frequency_q16: tail_rate,
@@ -10998,6 +11973,7 @@ mod tests {
             terrain_objects: Some(&objects),
             ground_response_selectors: [5; 8],
             water_response_selectors: [7; 8],
+            waves_enabled: true,
         };
         let pool = solid_sphere_pool(200);
         let mut parent = descriptor_test_particle(5, [4.0, 2.0, 5.0], [1_000, 0, 0], Some(7));
@@ -11058,6 +12034,7 @@ mod tests {
             terrain_objects: Some(&objects),
             ground_response_selectors: [5; 8],
             water_response_selectors: [7; 8],
+            waves_enabled: true,
         };
         let pool = solid_sphere_pool(200);
         let mut parent = descriptor_test_particle(5, [4.0, 2.0, 5.0], [1_000, 0, 0], Some(7));
@@ -11103,6 +12080,7 @@ mod tests {
             terrain_objects: Some(&objects),
             ground_response_selectors: [5; 8],
             water_response_selectors: [7; 8],
+            waves_enabled: true,
         };
         let pool = solid_sphere_pool(200);
         let mut parent = descriptor_test_particle(5, [4.0, 2.0, 5.0], [1_000, 0, 0], Some(7));
@@ -11141,6 +12119,7 @@ mod tests {
             terrain_objects: Some(&objects),
             ground_response_selectors: [5; 8],
             water_response_selectors: [7; 8],
+            waves_enabled: true,
         };
         let pool = solid_sphere_pool(200);
         let mut parent = descriptor_test_particle(4, [4.0, 2.0, 5.0], [1_000, 0, 0], Some(7));
@@ -11188,17 +12167,20 @@ mod tests {
             fx.ready_sounds,
             [
                 PositionalSoundEvent {
+                    volume_q16: 0x1_0000,
                     sound_id: 90,
                     position: parent.position,
                     frequency_q16: rate_90,
                 },
                 PositionalSoundEvent {
+                    volume_q16: 0x1_0000,
                     sound_id: 62,
                     position: parent.position,
                     frequency_q16: rate_62,
                 },
                 // FF10's free (442B40) runs 41850 again.
                 PositionalSoundEvent {
+                    volume_q16: 0x1_0000,
                     sound_id: 90,
                     position: parent.position,
                     frequency_q16: 0x1_0000 + u32::from(retail_random_u16(&mut rng_state) >> 3),
@@ -11206,6 +12188,17 @@ mod tests {
             ]
         );
         fx.particles.assert_valid_topology();
+    }
+
+    #[test]
+    fn class_54_debris_flies_flat_with_doubled_x_and_z() {
+        // lab_confirmations3.md §2: vy is 0 on all 16 debris.
+        for direction in RETAIL_DIRECTION_TABLE_RAW {
+            let velocity = fun_00441850_class_54_direction_velocity(direction);
+            assert_eq!(velocity[1], 0);
+            assert_eq!(velocity[0], i32::from(direction[0].wrapping_mul(2)));
+            assert_eq!(velocity[2], i32::from(direction[2].wrapping_mul(2)));
+        }
     }
 
     #[test]
@@ -11222,6 +12215,7 @@ mod tests {
             terrain_objects: Some(&objects),
             ground_response_selectors: [5; 8],
             water_response_selectors: [7; 8],
+            waves_enabled: true,
         };
         let pool = solid_sphere_pool(200);
         let mut parent = descriptor_test_particle(54, [4.0, 2.0, 5.0], [1_000, 0, 0], Some(7));
@@ -11272,17 +12266,20 @@ mod tests {
             fx.ready_sounds,
             [
                 PositionalSoundEvent {
+                    volume_q16: 0x1_0000,
                     sound_id: 90,
                     position: parent.position,
                     frequency_q16: rate_90,
                 },
                 PositionalSoundEvent {
+                    volume_q16: 0x1_0000,
                     sound_id: 62,
                     position: parent.position,
                     frequency_q16: rate_62,
                 },
                 // FF10's free (442B40) runs 41850 again.
                 PositionalSoundEvent {
+                    volume_q16: 0x1_0000,
                     sound_id: 90,
                     position: parent.position,
                     frequency_q16: 0x1_0000 + u32::from(retail_random_u16(&mut rng_state) >> 3),
@@ -11361,6 +12358,7 @@ mod tests {
             terrain_objects: None,
             ground_response_selectors: [0; 8],
             water_response_selectors: [0; 8],
+            waves_enabled: true,
         };
         let mut parent = descriptor_test_particle(
             PRIMARY_BULLET_PARTICLE_CLASS,
@@ -11739,6 +12737,7 @@ mod tests {
                 surface_y_raw,
                 selector as u8,
                 owner_entity_id,
+                ParticleBirthContext::DRY,
             );
 
             let particles = fx.test_particles_in_virgin_birth_order();
@@ -11851,7 +12850,13 @@ mod tests {
     #[test]
     fn whole_body_water_entry_selector_seven_is_a_true_no_burst() {
         let mut fx = WorldFx::new();
-        fx.emit_whole_body_water_entry_burst_raw([0x0400, 0, 0x0900], -0x0200, 7, 0x04be_0001);
+        fx.emit_whole_body_water_entry_burst_raw(
+            [0x0400, 0, 0x0900],
+            -0x0200,
+            7,
+            0x04be_0001,
+            ParticleBirthContext::DRY,
+        );
 
         assert_eq!(fx.particle_count(), 0);
         assert_eq!(fx.direction_cursor, 0);
@@ -11864,7 +12869,13 @@ mod tests {
         fx.particles
             .test_fill_to(MAX_WORLD_PARTICLES, pool_test_particle(16, 0.0));
 
-        fx.emit_whole_body_water_entry_burst_raw([0x0400, 0, 0x0900], -0x0200, 6, 0x04be_0001);
+        fx.emit_whole_body_water_entry_burst_raw(
+            [0x0400, 0, 0x0900],
+            -0x0200,
+            6,
+            0x04be_0001,
+            ParticleBirthContext::DRY,
+        );
 
         assert_eq!(fx.particle_count(), MAX_WORLD_PARTICLES);
         assert_eq!(fx.direction_cursor, WHOLE_BODY_WATER_ENTRY_BURST_COUNT);
@@ -11917,9 +12928,8 @@ mod tests {
     fn mode_one_non_six_ground_response_snaps_and_bounces_without_deleting() {
         let mut terrain = flat_terrain(0, 5);
         // The current cell remains at raw Y=0, while its other three corners
-        // raise the interpolated collision plane. This distinguishes
-        // FUN_00440120's bilinear contact test from FUN_0043DB60's later
-        // coarse response/snap height.
+        // raise the interpolated plane. A newborn record still carries +1D
+        // 0x10, so FUN_0043DB60 hands the response the bilinear height.
         terrain_cell_mut(&mut terrain, 5, 5).height = 8;
         terrain_cell_mut(&mut terrain, 4, 6).height = 8;
         terrain_cell_mut(&mut terrain, 5, 6).height = 8;
@@ -11928,6 +12938,7 @@ mod tests {
             terrain_objects: None,
             ground_response_selectors: [5; 8],
             water_response_selectors: [5; 8],
+            waves_enabled: true,
         };
         let mut fx = WorldFx::new();
         fx.queue(WorldEvent::ParticleBurst(ParticleBurst {
@@ -11949,7 +12960,7 @@ mod tests {
             .find(|particle| particle.source_class == 7)
             .copied()
             .expect("non-six E230 response keeps its parent");
-        assert_eq!(particle.position[1], 0.0);
+        assert_eq!(particle.position[1], 0.9375);
         assert_eq!(particle.velocity[1], raw_velocity_to_world([0, 2, 0])[1]);
         assert!(fx.take_positional_sounds().is_empty());
     }
@@ -11968,6 +12979,7 @@ mod tests {
             terrain_objects: None,
             ground_response_selectors: [6; 8],
             water_response_selectors: [5; 8],
+            waves_enabled: true,
         };
         let x = 4.75;
         let z = 5.75;
@@ -12021,6 +13033,7 @@ mod tests {
             terrain_objects: None,
             ground_response_selectors: [5; 8],
             water_response_selectors: [6; 8],
+            waves_enabled: true,
         };
         let x = 4.0;
         let z = 5.0;
@@ -12079,6 +13092,7 @@ mod tests {
             terrain_objects: None,
             ground_response_selectors: [6; 8],
             water_response_selectors: [6; 8],
+            waves_enabled: true,
         };
         let class_seven = world_particle([4.0, 0.0, 5.0], surface_response_particle(7, [0, -8, 0]));
         let mut fx = WorldFx::new();
@@ -12119,6 +13133,7 @@ mod tests {
         assert_eq!(
             fx.take_positional_sounds(),
             vec![PositionalSoundEvent {
+                volume_q16: 0x1_0000,
                 sound_id: expected_sound,
                 position: [4.0, 0.0, 5.0],
                 frequency_q16: expected_rate,
@@ -12136,6 +13151,7 @@ mod tests {
             terrain_objects: None,
             ground_response_selectors: [0; 8],
             water_response_selectors: [0; 8],
+            waves_enabled: true,
         };
         let x = 40.0;
         let z = 72.0;
@@ -12154,6 +13170,7 @@ mod tests {
                     [x, y, z],
                     radius,
                     previous_tick,
+                    true,
                 );
                 let birth_state = classify_particle_water(
                     Some(context),
@@ -12161,6 +13178,7 @@ mod tests {
                     [x, y, z],
                     radius,
                     retail_tick,
+                    true,
                 );
                 (y > 0.0 && previous_state != birth_state).then_some((
                     previous_tick,
@@ -12180,7 +13198,7 @@ mod tests {
             .test_fill_to(MAX_WORLD_PARTICLES - 1, pool_test_particle(31, 0.0));
         fx.particles.test_allocate(parent);
         assert!(fx.particles.free(100));
-        fx.last_retail_tick = Some(previous_tick);
+        fx.last_retail_tick = previous_tick;
 
         fx.update(ParticleUpdateRequest::terrain(1, retail_tick, context));
 
@@ -12365,7 +13383,8 @@ mod tests {
             PRIMARY_BULLET_RADIUS_RAW as i16,
             |probe, radius| {
                 backward_miss_calls.push((probe, radius));
-                (backward_miss_calls.len() == 1).then_some(1_u8)
+                let hit = (backward_miss_calls.len() == 1).then_some(1_u8);
+                (hit.is_some(), hit)
             },
         );
         assert_eq!(backward_miss, Some(([880, 0, 0], 1)));
@@ -12382,7 +13401,7 @@ mod tests {
             PRIMARY_BULLET_RADIUS_RAW as i16,
             |probe, radius| {
                 both_hit_calls.push((probe, radius));
-                Some(both_hit_calls.len() as u8)
+                (true, Some(both_hit_calls.len() as u8))
             },
         );
         assert_eq!(both_hit, Some(([960, 0, 0], 3)));
@@ -12399,7 +13418,8 @@ mod tests {
             PRIMARY_BULLET_RADIUS_RAW as i16,
             |_, _| {
                 forward_miss_count += 1;
-                (forward_miss_count < 3).then_some(forward_miss_count)
+                let hit = (forward_miss_count < 3).then_some(forward_miss_count);
+                (hit.is_some(), hit)
             },
         );
         assert_eq!(forward_miss, None);
@@ -12417,7 +13437,7 @@ mod tests {
                 PRIMARY_BULLET_RADIUS_RAW as i16,
                 |_, radius| {
                     largest_positive_radius = Some(radius);
-                    None::<u8>
+                    (false, None::<u8>)
                 },
             ),
             None
@@ -12433,12 +13453,69 @@ mod tests {
                 PRIMARY_BULLET_RADIUS_RAW as i16,
                 |_, radius| {
                     wrapped_negative_radius = Some(radius);
-                    None::<u8>
+                    (false, None::<u8>)
                 },
             ),
             None
         );
         assert_eq!(wrapped_negative_radius, Some(PRIMARY_BULLET_RADIUS_RAW + 4));
+    }
+
+    #[test]
+    fn static_tile_refinement_hands_the_callback_the_last_record_even_after_a_miss() {
+        // 0x43FF10 passes the shared record of the last 0x4276D0 call on.
+        let mut calls = 0;
+        let refined = refine_static_tile_sweep(
+            [1_000, 0, 0],
+            [160, 0, 0],
+            160,
+            PRIMARY_BULLET_RADIUS_RAW as i16,
+            |_, _| {
+                calls += 1;
+                (calls == 1, Some(calls as u8))
+            },
+        );
+        assert_eq!(refined, Some(([880, 0, 0], 2)));
+    }
+
+    #[test]
+    fn static_probe_writes_the_occupied_cell_into_the_record_before_its_sphere_reject() {
+        let mut terrain = flat_terrain(16, 0);
+        *terrain_cell_mut(&mut terrain, 3, 4) = TerrainCell {
+            height: 16,
+            attribute: 1,
+            terrain_type: 0x18,
+        };
+        let objects = terrain_object_table(1, [0, 0, 0, 0], 29);
+        let pool = solid_sphere_pool(10);
+        let mut record = StaticTileProbeHit {
+            cell: [9, 9],
+            attribute: 0,
+            terrain_type: 0,
+            model_id: 0,
+            kind_index: 0,
+        };
+        let hit = exact_static_tile_probe(
+            &terrain,
+            &objects,
+            &pool,
+            [955, 0, 1151],
+            44,
+            &AnimVars::default(),
+            &[],
+            &mut record,
+        );
+        assert_eq!(hit, None);
+        assert_eq!(
+            record,
+            StaticTileProbeHit {
+                cell: [3, 4],
+                attribute: 1,
+                terrain_type: 0x18,
+                model_id: 0,
+                kind_index: 29,
+            }
+        );
     }
 
     #[test]
@@ -12455,6 +13532,7 @@ mod tests {
             terrain_objects: Some(&objects),
             ground_response_selectors: [5; 8],
             water_response_selectors: [7; 8],
+            waves_enabled: true,
         };
         let pool = solid_sphere_pool(200);
         let mut fx = WorldFx::new();
@@ -12536,6 +13614,7 @@ mod tests {
             terrain_objects: Some(&objects),
             ground_response_selectors: [0; 8],
             water_response_selectors: [0; 8],
+            waves_enabled: true,
         };
         let pool = solid_sphere_pool(200);
         let mut parent = descriptor_test_particle(
@@ -12613,6 +13692,7 @@ mod tests {
             terrain_objects: Some(&objects),
             ground_response_selectors: [5; 8],
             water_response_selectors: [7; 8],
+            waves_enabled: true,
         };
         let pool = solid_sphere_pool(200);
         let mut fx = WorldFx::new();
@@ -12702,6 +13782,7 @@ mod tests {
             terrain_objects: Some(&objects),
             ground_response_selectors: [0; 8],
             water_response_selectors: [0; 8],
+            waves_enabled: true,
         };
         let pool = solid_sphere_pool(200);
         let mut fx = WorldFx::new();
@@ -12810,6 +13891,7 @@ mod tests {
             terrain_objects: Some(&objects),
             ground_response_selectors: [0; 8],
             water_response_selectors: [0; 8],
+            waves_enabled: true,
         };
         let mut pool = solid_sphere_pool(200);
         let infected_variant = pool.0[0].clone();
@@ -12885,6 +13967,7 @@ mod tests {
             terrain_objects: Some(&objects),
             ground_response_selectors: [0; 8],
             water_response_selectors: [0; 8],
+            waves_enabled: true,
         };
         let mut pool = solid_sphere_pool(200);
         pool.0.push(pool.0[0].clone());
@@ -13029,6 +14112,7 @@ mod tests {
             terrain_objects: None,
             ground_response_selectors: [5; 8],
             water_response_selectors: [6; 8],
+            waves_enabled: true,
         };
         let impacts = fx
             .update(
@@ -13047,7 +14131,7 @@ mod tests {
             impacts,
             vec![PrimaryImpact::Terrain {
                 projectile_owner_id: 7,
-                position_world: position,
+                position_world: word_step(position, [0.0; 3], 0),
                 surface_y: 0.0,
                 material_code: 5,
                 response_selector: 5,
@@ -13077,8 +14161,9 @@ mod tests {
         assert_eq!(
             fx.take_positional_sounds(),
             vec![PositionalSoundEvent {
+                volume_q16: 0x1_0000,
                 sound_id: PRIMARY_TERRAIN_IMPACT_SOUND_ID,
-                position,
+                position: word_step(position, [0.0; 3], 0),
                 frequency_q16: expected_rate,
             }]
         );
@@ -13097,6 +14182,7 @@ mod tests {
             terrain_objects: None,
             ground_response_selectors: [12; 8],
             water_response_selectors: [6; 8],
+            waves_enabled: true,
         };
         let impacts = fx
             .update(
@@ -13144,6 +14230,7 @@ mod tests {
             terrain_objects: None,
             ground_response_selectors: [5; 8],
             water_response_selectors: [6; 8],
+            waves_enabled: true,
         };
         let mut fx = WorldFx::new();
         fx.queue_primary_fire_batch(&[upgraded_primary_event(0.05, [0.0; 3])], None);
@@ -13185,6 +14272,7 @@ mod tests {
             terrain_objects: None,
             ground_response_selectors: [6; 8],
             water_response_selectors: [6; 8],
+            waves_enabled: true,
         };
         let mut fx = WorldFx::new();
         fx.queue_primary_fire_batch(&[upgraded_primary_event(0.05, [0.0; 3])], None);
@@ -13239,6 +14327,7 @@ mod tests {
             terrain_objects: None,
             ground_response_selectors: [6; 8],
             water_response_selectors: [6; 8],
+            waves_enabled: true,
         };
         let mut fx = WorldFx::new();
         fx.update(ParticleUpdateRequest::terrain(0, 0, context));
@@ -13314,6 +14403,7 @@ mod tests {
         assert_eq!(
             fx.take_positional_sounds(),
             vec![PositionalSoundEvent {
+                volume_q16: 0x1_0000,
                 sound_id,
                 position: impact_position,
                 frequency_q16: rate,
@@ -13330,6 +14420,7 @@ mod tests {
             terrain_objects: None,
             ground_response_selectors: [0; 8],
             water_response_selectors: [0; 8],
+            waves_enabled: true,
         };
         let position = [40.0, 0.0, 72.0];
         let retail_tick = (1_u32 << 24) + 1;
@@ -13364,6 +14455,7 @@ mod tests {
             terrain_objects: None,
             ground_response_selectors: [7; 8],
             water_response_selectors: [7; 8],
+            waves_enabled: true,
         };
         let mut fx = WorldFx::new();
         fx.update(ParticleUpdateRequest::terrain(0, 0, context));
@@ -13425,6 +14517,7 @@ mod tests {
             terrain_objects: None,
             ground_response_selectors: [6; 8],
             water_response_selectors: [6; 8],
+            waves_enabled: true,
         };
         let mut fx = WorldFx::new();
         fx.queue_primary_fire_batch(&[primary_event(0.1, [0.0; 3])], None);
@@ -13492,7 +14585,14 @@ mod tests {
         fx.queue_networked_positional_sound_raw(88, [0x1234, 0x100, 0x7F00]);
         // FUN_0044F450's cues stay on this machine.
         fx.queue_fixed_positional_sound_raw(90, [0; 3]);
-        fx.emit_player_wreck_burst_raw([100, -20, 300], 0x100, Some(-512), 7);
+        fx.emit_player_wreck_burst_raw(
+            [100, -20, 300],
+            0x100,
+            Some(-512),
+            7,
+            46,
+            crate::world_fx::ParticleBirthContext::DRY,
+        );
         let sends = fx.take_network_sends();
         assert_eq!(
             sends.first(),
@@ -13548,12 +14648,18 @@ mod tests {
         let mut fx = WorldFx::new();
         fx.frame_pacing.count_scale_q16 = 0x1_0000;
         fx.set_network_sends(true);
-        fx.emit_client_explode_with_ring_burst_raw(request(flagged));
+        fx.emit_client_explode_with_ring_burst_raw(
+            request(flagged),
+            crate::world_fx::ParticleBirthContext::DRY,
+        );
         assert!(fx
             .test_particles_in_virgin_birth_order()
             .iter()
             .all(|particle| particle.source_class != flagged));
-        fx.emit_client_explode_with_ring_burst_raw(request(plain));
+        fx.emit_client_explode_with_ring_burst_raw(
+            request(plain),
+            crate::world_fx::ParticleBirthContext::DRY,
+        );
         assert!(fx.take_network_sends().is_empty());
         let particles = fx.test_particles_in_virgin_birth_order();
         assert!(particles
@@ -13565,7 +14671,10 @@ mod tests {
         // The same burst on the host is sent.
         let mut fx = WorldFx::new();
         fx.set_network_sends(true);
-        fx.emit_explode_with_ring_burst_raw(request(METEOR_SCATTER_CLASS));
+        fx.emit_explode_with_ring_burst_raw(
+            request(METEOR_SCATTER_CLASS),
+            crate::world_fx::ParticleBirthContext::DRY,
+        );
         assert!(fx
             .take_network_sends()
             .iter()
@@ -13577,7 +14686,11 @@ mod tests {
         let mut fx = WorldFx::new();
         fx.frame_pacing.count_scale_q16 = 0x1_0000;
         fx.set_network_sends(true);
-        fx.materialize_network_burst([10, 100, (-20i16) as u16, 300, 0x100, 0x1010], Some(-512));
+        fx.materialize_network_burst(
+            [10, 100, (-20i16) as u16, 300, 0x100, 0x1010],
+            Some(-512),
+            crate::world_fx::ParticleBirthContext::DRY,
+        );
         assert!(fx.take_network_sends().is_empty());
         let particles = fx.test_particles_in_virgin_birth_order();
         assert_eq!(
@@ -13634,7 +14747,14 @@ mod tests {
         // The retail capture reached direction indices 9..=18, so the shared
         // pre-increment cursor was 8 when FUN_004475F0 ran.
         fx.direction_cursor = 8;
-        fx.emit_player_wreck_burst_raw(ORIGIN_RAW, 1_100, Some(-525), OWNER);
+        fx.emit_player_wreck_burst_raw(
+            ORIGIN_RAW,
+            1_100,
+            Some(-525),
+            OWNER,
+            46,
+            crate::world_fx::ParticleBirthContext::DRY,
+        );
 
         assert_eq!(fx.direction_cursor, 18);
         assert_eq!(fx.rng_state, expected_rng);
@@ -13668,11 +14788,13 @@ mod tests {
             fx.take_positional_sounds(),
             vec![
                 PositionalSoundEvent {
+                    volume_q16: 0x1_0000,
                     sound_id: PLAYER_WRECK_SOUND_ID,
                     position: raw_position_to_world(ORIGIN_RAW),
                     frequency_q16: expected_random_rate,
                 },
                 PositionalSoundEvent {
+                    volume_q16: 0x1_0000,
                     sound_id: PLAYER_WRECK_SOUND_ID,
                     position: raw_position_to_world(ORIGIN_RAW),
                     frequency_q16: PLAYER_WRECK_FIXED_RATE_16_16,
@@ -13684,7 +14806,14 @@ mod tests {
     #[test]
     fn player_wreck_surface_branch_attempts_underwater_classes_at_and_below_sea() {
         let mut fx = full_rate_world_fx();
-        fx.emit_player_wreck_burst_raw([100, -20, 300], 0, Some(-20), 7);
+        fx.emit_player_wreck_burst_raw(
+            [100, -20, 300],
+            0,
+            Some(-20),
+            7,
+            46,
+            crate::world_fx::ParticleBirthContext::DRY,
+        );
 
         let particles = fx.test_particles_in_virgin_birth_order();
         assert_eq!(particles.len(), METEOR_IMPACT_SCATTER_COUNT + 2);
@@ -13695,13 +14824,14 @@ mod tests {
                 .collect::<Vec<_>>(),
             UNDERWATER_IMPACT_CLASSES
         );
+        // 440A60 adds classes 45/46's +0x28 Y bias (100).
         assert_eq!(
             world_position_to_raw(particles[METEOR_IMPACT_SCATTER_COUNT].position),
-            [100, -20, 300]
+            [100, 80, 300]
         );
         assert_eq!(
             world_position_to_raw(particles[METEOR_IMPACT_SCATTER_COUNT + 1].position),
-            [36, -20, 300]
+            [36, 80, 300]
         );
         assert!(particles
             .iter()
@@ -13723,16 +14853,19 @@ mod tests {
         fx.rng_state = seed;
         fx.direction_cursor = 8;
 
-        fx.emit_explode_with_ring_burst_raw(ExplodeWithRingBurstRequest {
-            position_raw: POSITION_RAW,
-            source_extent_raw: EXTENT_RAW,
-            sea_level_raw: None,
-            logical_owner_entity_id: OWNER_ID,
-            logical_owner_entity_type: OWNER_TYPE,
-            scatter_count: 16,
-            scatter_classes: [94, 95],
-            suppresses_impact_damage: false,
-        });
+        fx.emit_explode_with_ring_burst_raw(
+            ExplodeWithRingBurstRequest {
+                position_raw: POSITION_RAW,
+                source_extent_raw: EXTENT_RAW,
+                sea_level_raw: None,
+                logical_owner_entity_id: OWNER_ID,
+                logical_owner_entity_type: OWNER_TYPE,
+                scatter_count: 16,
+                scatter_classes: [94, 95],
+                suppresses_impact_damage: false,
+            },
+            crate::world_fx::ParticleBirthContext::DRY,
+        );
 
         assert_eq!(
             fx.direction_cursor,
@@ -13786,6 +14919,7 @@ mod tests {
         assert_eq!(
             fx.take_positional_sounds(),
             vec![PositionalSoundEvent {
+                volume_q16: 0x1_0000,
                 sound_id: METEOR_IMPACT_SOUND_ID,
                 position: raw_position_to_world(POSITION_RAW),
                 frequency_q16: expected_random_rate,
@@ -13799,16 +14933,19 @@ mod tests {
         const OWNER_TYPE: u8 = 61;
 
         let mut cold = WorldFx::new();
-        cold.emit_explode_with_ring_burst_raw(ExplodeWithRingBurstRequest {
-            position_raw: [0; 3],
-            source_extent_raw: 0,
-            sea_level_raw: None,
-            logical_owner_entity_id: OWNER_ID,
-            logical_owner_entity_type: OWNER_TYPE,
-            scatter_count: 16,
-            scatter_classes: [94, 95],
-            suppresses_impact_damage: false,
-        });
+        cold.emit_explode_with_ring_burst_raw(
+            ExplodeWithRingBurstRequest {
+                position_raw: [0; 3],
+                source_extent_raw: 0,
+                sea_level_raw: None,
+                logical_owner_entity_id: OWNER_ID,
+                logical_owner_entity_type: OWNER_TYPE,
+                scatter_count: 16,
+                scatter_classes: [94, 95],
+                suppresses_impact_damage: false,
+            },
+            crate::world_fx::ParticleBirthContext::DRY,
+        );
         assert_eq!(cold.direction_cursor, 1);
         assert_eq!(
             cold.test_particles_in_virgin_birth_order()
@@ -13830,16 +14967,19 @@ mod tests {
         let mut expected_rng = seed;
         let _sound_word = retail_random_u16(&mut expected_rng);
 
-        saturated.emit_explode_with_ring_burst_raw(ExplodeWithRingBurstRequest {
-            position_raw: [0; 3],
-            source_extent_raw: 0x100,
-            sea_level_raw: None,
-            logical_owner_entity_id: OWNER_ID,
-            logical_owner_entity_type: OWNER_TYPE,
-            scatter_count: 16,
-            scatter_classes: [94, 95],
-            suppresses_impact_damage: false,
-        });
+        saturated.emit_explode_with_ring_burst_raw(
+            ExplodeWithRingBurstRequest {
+                position_raw: [0; 3],
+                source_extent_raw: 0x100,
+                sea_level_raw: None,
+                logical_owner_entity_id: OWNER_ID,
+                logical_owner_entity_type: OWNER_TYPE,
+                scatter_count: 16,
+                scatter_classes: [94, 95],
+                suppresses_impact_damage: false,
+            },
+            crate::world_fx::ParticleBirthContext::DRY,
+        );
 
         assert_eq!(
             saturated.direction_cursor, 2,
@@ -13868,16 +15008,19 @@ mod tests {
         const OWNER_TYPE: u8 = 46;
         let mut fx = full_rate_world_fx();
 
-        fx.emit_explode_with_ring_burst_raw(ExplodeWithRingBurstRequest {
-            position_raw: [100, -20, 300],
-            source_extent_raw: 0x100,
-            sea_level_raw: Some(-20),
-            logical_owner_entity_id: OWNER_ID,
-            logical_owner_entity_type: OWNER_TYPE,
-            scatter_count: 16,
-            scatter_classes: [94, 95],
-            suppresses_impact_damage: false,
-        });
+        fx.emit_explode_with_ring_burst_raw(
+            ExplodeWithRingBurstRequest {
+                position_raw: [100, -20, 300],
+                source_extent_raw: 0x100,
+                sea_level_raw: Some(-20),
+                logical_owner_entity_id: OWNER_ID,
+                logical_owner_entity_type: OWNER_TYPE,
+                scatter_count: 16,
+                scatter_classes: [94, 95],
+                suppresses_impact_damage: false,
+            },
+            crate::world_fx::ParticleBirthContext::DRY,
+        );
 
         let particles = fx.test_particles_in_virgin_birth_order();
         let tail = &particles[TYPE61_EXPLODE_WITH_RING_SCATTER_COUNT..];
@@ -13887,8 +15030,9 @@ mod tests {
                 .collect::<Vec<_>>(),
             UNDERWATER_IMPACT_CLASSES
         );
-        assert_eq!(world_position_to_raw(tail[0].position), [100, -20, 300]);
-        assert_eq!(world_position_to_raw(tail[1].position), [36, -20, 300]);
+        // 440A60 adds classes 45/46's +0x28 Y bias (100).
+        assert_eq!(world_position_to_raw(tail[0].position), [100, 80, 300]);
+        assert_eq!(world_position_to_raw(tail[1].position), [36, 80, 300]);
         assert!(tail.iter().all(|particle| {
             particle.owner_id == Some(OWNER_ID)
                 && particle.source_entity_type_at_birth == Some(OWNER_TYPE)
@@ -13904,12 +15048,20 @@ mod tests {
         let mut fx = full_rate_world_fx();
         fx.rng_state = seed;
 
-        fx.emit_scatter_surface_burst_raw([100, 200, 300], 0x10, None, 0x04A3_0001);
+        fx.emit_scatter_surface_burst_raw(
+            [100, 200, 300],
+            0x10,
+            None,
+            0x04A3_0001,
+            46,
+            crate::world_fx::ParticleBirthContext::DRY,
+        );
 
         assert_eq!(fx.rng_state, expected_rng);
         assert_eq!(
             fx.take_positional_sounds(),
             vec![PositionalSoundEvent {
+                volume_q16: 0x1_0000,
                 sound_id: METEOR_IMPACT_SOUND_ID,
                 position: raw_position_to_world([100, 200, 300]),
                 frequency_q16: expected_random_rate,
@@ -13918,7 +15070,9 @@ mod tests {
         assert!(fx
             .test_particles_in_virgin_birth_order()
             .iter()
-            .all(|particle| particle.owner_id == Some(0x04A3_0001)));
+            // Each carries the type a Main Base's hit asks for.
+            .all(|particle| particle.owner_id == Some(0x04A3_0001)
+                && particle.source_entity_type_at_birth == Some(46)));
     }
 
     #[test]
@@ -13940,10 +15094,18 @@ mod tests {
                 let mut expected_rng = fx.rng_state;
                 let expected_rate = METEOR_IMPACT_RATE_MIN_16_16
                     + u32::from(retail_random_u16(&mut expected_rng) >> 3);
-                fx.emit_scatter_surface_burst_raw(position_raw, 0x100, sea_level_raw, 9);
+                fx.emit_scatter_surface_burst_raw(
+                    position_raw,
+                    0x100,
+                    sea_level_raw,
+                    9,
+                    46,
+                    crate::world_fx::ParticleBirthContext::DRY,
+                );
                 assert_eq!(
                     fx.take_positional_sounds(),
                     vec![PositionalSoundEvent {
+                        volume_q16: 0x1_0000,
                         sound_id: METEOR_IMPACT_SOUND_ID,
                         position: raw_position_to_world(expected_position_raw),
                         frequency_q16: expected_rate,
@@ -13961,11 +15123,19 @@ mod tests {
         let mut expected_rng = fx.rng_state;
         let expected_rate =
             METEOR_IMPACT_RATE_MIN_16_16 + u32::from(retail_random_u16(&mut expected_rng) >> 3);
-        fx.emit_player_wreck_burst_raw([100, -20, 300], 0x100, Some(-20), 9);
+        fx.emit_player_wreck_burst_raw(
+            [100, -20, 300],
+            0x100,
+            Some(-20),
+            9,
+            46,
+            crate::world_fx::ParticleBirthContext::DRY,
+        );
         assert_eq!(
             fx.take_positional_sounds(),
             vec![
                 PositionalSoundEvent {
+                    volume_q16: 0x1_0000,
                     sound_id: PLAYER_WRECK_SOUND_ID,
                     position: raw_position_to_world([36, -20, 300]),
                     frequency_q16: expected_rate,
@@ -13992,7 +15162,14 @@ mod tests {
         let expected_random_rate =
             METEOR_IMPACT_RATE_MIN_16_16 + u32::from(retail_random_u16(&mut expected_rng) >> 3);
 
-        fx.emit_player_wreck_burst_raw([0; 3], 1_100, None, 9);
+        fx.emit_player_wreck_burst_raw(
+            [0; 3],
+            1_100,
+            None,
+            9,
+            46,
+            crate::world_fx::ParticleBirthContext::DRY,
+        );
 
         assert_eq!(fx.particle_count(), MAX_WORLD_PARTICLES);
         assert_eq!(
@@ -14004,6 +15181,7 @@ mod tests {
             fx.take_positional_sounds(),
             vec![
                 PositionalSoundEvent {
+                    volume_q16: 0x1_0000,
                     sound_id: PLAYER_WRECK_SOUND_ID,
                     position: [0.0; 3],
                     frequency_q16: expected_random_rate,
@@ -14068,6 +15246,7 @@ mod tests {
         assert_eq!(
             fx.take_positional_sounds(),
             vec![PositionalSoundEvent {
+                volume_q16: 0x1_0000,
                 sound_id: METEOR_IMPACT_SOUND_ID,
                 position,
                 frequency_q16: METEOR_IMPACT_RATE_MIN_16_16,
@@ -14076,6 +15255,7 @@ mod tests {
         assert_eq!(
             PositionalSoundEvent::fixed(7, position),
             PositionalSoundEvent {
+                volume_q16: 0x1_0000,
                 sound_id: 7,
                 position,
                 frequency_q16: 0x1_0000,
@@ -14547,8 +15727,6 @@ mod tests {
         fx.process_pending();
         let scatter_before = fx.test_particles_in_virgin_birth_order()[0];
         let surface_before = fx.test_particles_in_virgin_birth_order()[METEOR_IMPACT_SCATTER_COUNT];
-        let dt = 0.1;
-
         fx.update(ParticleUpdateRequest::dry(100_000, 5));
         let scatter_after = fx.test_particles_in_virgin_birth_order()[0];
         let surface_after = fx.test_particles_in_virgin_birth_order()[METEOR_IMPACT_SCATTER_COUNT];
@@ -14557,20 +15735,18 @@ mod tests {
         // subsequent class callback and affects the next integration.
         assert!(
             (scatter_after.position[1]
-                - (scatter_before.position[1] + scatter_before.velocity[1] * dt))
+                - word_step(scatter_before.position, scatter_before.velocity, 100_000)[1])
                 .abs()
                 < 1e-5
         );
-        assert!(
-            (scatter_after.velocity[1]
-                - (scatter_before.velocity[1] - METEOR_SCATTER_GRAVITY_WORLD_PER_SEC2 * dt))
-                .abs()
-                < 1e-5
+        assert_eq!(
+            scatter_after.velocity[1],
+            fallen(scatter_before.velocity[1], 146)
         );
 
         assert!(
             (surface_after.position[1]
-                - (surface_before.position[1] + surface_before.velocity[1] * dt))
+                - word_step(surface_before.position, surface_before.velocity, 100_000)[1])
                 .abs()
                 < 1e-5
         );
@@ -14627,7 +15803,7 @@ mod tests {
         for slot in 1..MAX_WORLD_PARTICLES {
             assert!(fx.particles.free(slot));
         }
-        fx.last_retail_tick = Some(0);
+        fx.last_retail_tick = 0;
         fx.update(ParticleUpdateRequest::dry(20_000, 1));
 
         let child = fx.particles.slots[1].unwrap();
@@ -14681,6 +15857,7 @@ mod tests {
                 terrain_objects: None,
                 ground_response_selectors: [0; 8],
                 water_response_selectors: [0; 8],
+                waves_enabled: true,
             }),
         ));
         let after = fx.test_particles_in_virgin_birth_order()[0];
@@ -14716,7 +15893,9 @@ mod tests {
             origin: [255.5, 1.0, 0.25],
             particles: vec![ParticleSpawn {
                 sprite_id: 699,
-                source_class: 0x55,
+                // Class 75 has no update callback: only 4401E8's word
+                // integration moves it (class 85 has its own 43F350).
+                source_class: 75,
                 offset: [0.0; 3],
                 velocity: [2.0, -1.0, -2.0],
                 owner_id: None,
@@ -14737,9 +15916,11 @@ mod tests {
 
         fx.update(ParticleUpdateRequest::dry(100_000, 5));
         let particle = fx.test_particles_in_virgin_birth_order()[0];
-        assert!((particle.position[0] - 255.7).abs() < 1e-5);
-        assert!((particle.position[1] - 0.9).abs() < 1e-5);
-        assert!((particle.position[2] - 0.05).abs() < 1e-5);
+        assert_eq!(
+            particle.position,
+            word_step([255.5, 1.0, 0.25], [2.0, -1.0, -2.0], 100_000)
+        );
+        assert!((particle.position[0] - 255.7).abs() < 1.0 / 256.0, "wraps");
         assert!((particle.normalized_age() - 0.5).abs() < 1e-5);
 
         fx.update(ParticleUpdateRequest::dry(100_000, 10));
@@ -14784,15 +15965,17 @@ mod tests {
     fn particle_age_uses_wrapping_retail_tick_delta() {
         let mut fx = WorldFx::new();
         fx.particles.test_allocate(meteor_trail_particle([0.0; 3]));
-        fx.update(ParticleUpdateRequest::dry(0, u32::MAX - 1));
+        fx.last_retail_tick = u32::MAX - 1;
 
         fx.update(ParticleUpdateRequest::dry(0, 1));
 
         assert_eq!(fx.test_particles_in_virgin_birth_order()[0].age_ticks, 3.0);
     }
 
+    /// `DAT_004FE6D0` outlives the world: the next world's first walk, on a
+    /// clock restarted below it, frees every record.
     #[test]
-    fn clear_resets_the_retail_tick_latch() {
+    fn clear_keeps_the_retail_tick_latch() {
         let mut fx = WorldFx::new();
         fx.update(ParticleUpdateRequest::dry(0, 100));
         fx.clear();
@@ -14800,7 +15983,7 @@ mod tests {
 
         fx.update(ParticleUpdateRequest::dry(0, 0));
 
-        assert_eq!(fx.test_particles_in_virgin_birth_order()[0].age_ticks, 0.0);
+        assert_eq!(fx.particle_count(), 0);
     }
 
     #[test]
@@ -14829,7 +16012,7 @@ mod tests {
         let center = [0x1200, 0x0340, -0x2100];
         let rng_before = fx.rng_state;
 
-        fx.emit_static_kind9_scatter_raw(center);
+        fx.emit_static_kind9_scatter_raw(center, crate::world_fx::ParticleBirthContext::DRY);
 
         assert_eq!(fx.direction_cursor, STATIC_KIND_9_SCATTER_COUNT as usize);
         assert_eq!(fx.rng_state, rng_before, "FUN_004407D0 consumes no RNG");
@@ -14903,9 +16086,54 @@ mod tests {
     }
 
     #[test]
+    fn aquatic_vortex_class_89_hits_an_actor_with_its_own_packet() {
+        let mut fx = WorldFx::new();
+        let slot = fx
+            .materialize_descriptor_particle_request(
+                DescriptorParticleRequest {
+                    source_class: 89,
+                    position_raw: [0x1000, 0x400, 0x2000],
+                    velocity_raw: [0; 3],
+                    owner: Some(ParticleOwnerAtBirth {
+                        entity_id: 5,
+                        entity_type: 46,
+                    }),
+                    suppresses_impact_damage: false,
+                },
+                ParticleEnvironment::Dry,
+                0,
+            )
+            .unwrap();
+        let mut particle = fx.particles.slots[slot].unwrap();
+        let pool = solid_sphere_pool(100);
+        let entities = [collision_entity(9, particle.position, 100)];
+        let Some(BallisticSweepImpact::Entity(hit)) = detect_damage_projectile_sweep(
+            ProjectileModelSweepProgram::for_class(89).unwrap(),
+            slot,
+            &mut particle,
+            ProjectileSweepFrame {
+                collision: ParticleCollisionContext {
+                    entities: &entities,
+                    model_pool: &pool,
+                },
+                terrain_context: None,
+                retail_tick: 0,
+                terrain_type_mutations: &[],
+            },
+        ) else {
+            panic!("class 89 must sweep actors")
+        };
+        assert_eq!(hit.target_entity_id, 9);
+        assert_eq!(
+            hit.damage_delivery_record().unwrap().packet,
+            crate::damage::CLASS89_VORTEX_DAMAGE_PACKET
+        );
+    }
+
+    #[test]
     fn static_kind9_scatter_keeps_minimum_one_and_stops_on_first_allocation_failure() {
         let mut cold = WorldFx::new();
-        cold.emit_static_kind9_scatter_raw([0; 3]);
+        cold.emit_static_kind9_scatter_raw([0; 3], crate::world_fx::ParticleBirthContext::DRY);
         assert_eq!(cold.particle_count(), 1);
         assert_eq!(cold.direction_cursor, 1);
 
@@ -14922,7 +16150,7 @@ mod tests {
         );
         let rng_before = saturated.rng_state;
 
-        saturated.emit_static_kind9_scatter_raw([0; 3]);
+        saturated.emit_static_kind9_scatter_raw([0; 3], crate::world_fx::ParticleBirthContext::DRY);
 
         assert_eq!(
             saturated.direction_cursor, 1,
@@ -14933,10 +16161,48 @@ mod tests {
     }
 
     #[test]
+    fn a_clients_static_blast_and_a_peers_impact_do_no_damage() {
+        let mut fx = full_rate_world_fx();
+        fx.set_network_client(true);
+        fx.emit_common_explosion_bundle_raw(
+            [0; 3],
+            0x100,
+            crate::world_fx::ParticleBirthContext::DRY,
+        );
+        fx.emit_static_effect18_raw([0; 3], None, ParticleBirthContext::DRY);
+        let particles = fx.test_particles_in_virgin_birth_order();
+        assert!(!particles.is_empty());
+        assert!(particles.iter().all(|p| p.suppresses_impact_damage));
+
+        for effect in [
+            PrimaryImpactEffect::Surface {
+                sound_position: [0.0; 3],
+                effect_position: [0.0; 3],
+                response_selector: 0,
+            },
+            PrimaryImpactEffect::UpgradedSurfaceBurst([0.0; 3]),
+        ] {
+            let mut fx = full_rate_world_fx();
+            let birth = ParticleBirthContext {
+                environment: ParticleEnvironment::Dry,
+                retail_tick: 0,
+            };
+            fx.materialize_primary_impact_effect(effect, true, birth);
+            let particles = fx.test_particles_in_virgin_birth_order();
+            assert!(!particles.is_empty());
+            assert!(particles.iter().all(|p| p.suppresses_impact_damage));
+        }
+    }
+
+    #[test]
     fn common_explosion_bundle_preserves_scatter_rng_debris_and_sound_order() {
         let mut fx = full_rate_world_fx();
         let center = [0x1200, 0x0340, -0x2100];
-        let light = fx.emit_common_explosion_bundle_raw(center, 0x0200);
+        let light = fx.emit_common_explosion_bundle_raw(
+            center,
+            0x0200,
+            crate::world_fx::ParticleBirthContext::DRY,
+        );
 
         assert_eq!(
             light,
@@ -15024,6 +16290,7 @@ mod tests {
         assert_eq!(
             fx.take_positional_sounds(),
             vec![PositionalSoundEvent {
+                volume_q16: 0x1_0000,
                 sound_id: COMMON_EXPLOSION_SOUND_ID,
                 position: raw_position_to_world([
                     center[0],
@@ -15043,7 +16310,11 @@ mod tests {
             pool_test_particle(METEOR_SCATTER_CLASS, 0.0),
         );
 
-        fx.emit_common_explosion_bundle_raw([0; 3], 0x100);
+        fx.emit_common_explosion_bundle_raw(
+            [0; 3],
+            0x100,
+            crate::world_fx::ParticleBirthContext::DRY,
+        );
 
         // Same-priority age-zero records cannot be recycled, so the first
         // class-30 allocation rejects and FUN_004407D0 returns immediately.
@@ -15148,6 +16419,7 @@ mod tests {
             terrain_objects: Some(&objects),
             ground_response_selectors: [0; 8],
             water_response_selectors: [0; 8],
+            waves_enabled: true,
         };
         let mut entity_handler_calls = 0;
         let mut static_handler_calls = 0;
@@ -15288,6 +16560,7 @@ mod tests {
             terrain_objects: Some(&objects),
             ground_response_selectors: [5; 8],
             water_response_selectors: [7; 8],
+            waves_enabled: true,
         };
         let pool = solid_sphere_pool(200);
         let parent =
@@ -15409,6 +16682,7 @@ mod tests {
             terrain_objects: Some(&objects),
             ground_response_selectors: [0; 8],
             water_response_selectors: [0; 8],
+            waves_enabled: true,
         };
         let pool = solid_sphere_pool(200);
         let mut parent =
@@ -15463,6 +16737,7 @@ mod tests {
             terrain_objects: None,
             ground_response_selectors: [7; 8],
             water_response_selectors: [7; 8],
+            waves_enabled: true,
         };
         let mut fx = full_rate_world_fx();
         fx.particles.test_allocate(descriptor_test_particle(
@@ -15530,6 +16805,7 @@ mod tests {
             terrain_objects: None,
             ground_response_selectors: [6; 8],
             water_response_selectors: [6; 8],
+            waves_enabled: true,
         };
         let mut fx = full_rate_world_fx();
         fx.particles.test_allocate(descriptor_test_particle(
@@ -15599,6 +16875,7 @@ mod tests {
             terrain_objects: None,
             ground_response_selectors: [7; 8],
             water_response_selectors: [6; 8],
+            waves_enabled: true,
         };
         let mut parent = descriptor_test_particle(
             COMMON_EXPLOSION_SCATTER_CLASS,
@@ -15673,6 +16950,7 @@ mod tests {
             terrain_objects: None,
             ground_response_selectors: [7; 8],
             water_response_selectors: [7; 8],
+            waves_enabled: true,
         };
         let parent = descriptor_test_particle(METEOR_SCATTER_CLASS, [4.0, 0.0, 5.0], [0; 3], None);
         let mut fx = full_rate_world_fx();
@@ -15711,6 +16989,7 @@ mod tests {
             terrain_objects: None,
             ground_response_selectors: [7; 8],
             water_response_selectors: [7; 8],
+            waves_enabled: true,
         };
         let parent =
             descriptor_test_particle(METEOR_SCATTER_CLASS, [4.0, 0.0, 5.0], [0; 3], Some(66));
@@ -15719,7 +16998,7 @@ mod tests {
         for slot in 1..MAX_WORLD_PARTICLES {
             assert!(fx.particles.free(slot));
         }
-        fx.last_retail_tick = Some(0);
+        fx.last_retail_tick = 0;
 
         fx.update(ParticleUpdateRequest::terrain(20_000, 1, context));
 
@@ -15750,12 +17029,15 @@ mod tests {
         assert!(!uses_ballistic_trail_update_callback(METEOR_TRAIL_CLASS));
 
         let mut fx = WorldFx::new();
-        fx.materialize_particle_burst(single_descriptor_particle_burst(
-            [1.0, 2.0, 3.0],
-            COMMON_EXPLOSION_SCATTER_CLASS,
-            [0; 3],
-            Some(66),
-        ));
+        fx.materialize_particle_burst(
+            single_descriptor_particle_burst(
+                [1.0, 2.0, 3.0],
+                COMMON_EXPLOSION_SCATTER_CLASS,
+                [0; 3],
+                Some(66),
+            ),
+            ParticleBirthContext::DRY,
+        );
         let initial_velocity_y = fx.test_particles_in_virgin_birth_order()[0].velocity[1];
 
         fx.update(ParticleUpdateRequest::dry(20_000, 0));
@@ -15766,12 +17048,7 @@ mod tests {
             .find(|particle| particle.source_class == COMMON_EXPLOSION_SCATTER_CLASS)
             .unwrap();
         assert_eq!(parent.owner_id, Some(66));
-        assert!(
-            (parent.velocity[1]
-                - (initial_velocity_y - METEOR_SCATTER_GRAVITY_WORLD_PER_SEC2 * 0.02))
-                .abs()
-                < 1.0e-6
-        );
+        assert_eq!(parent.velocity[1], fallen(initial_velocity_y, 29));
         assert!(particles
             .iter()
             .any(|particle| particle.source_class == METEOR_TRAIL_CLASS));
@@ -15866,5 +17143,26 @@ mod tests {
             Some(34),
         ));
         assert_eq!(fx.pending_event_count(), 2);
+    }
+}
+
+#[cfg(test)]
+mod ground_contact_sound_tests {
+    use super::*;
+
+    #[test]
+    fn ground_contact_cue_is_local_and_louder_with_the_inward_speed() {
+        let mut fx = WorldFx::new();
+        // Falling onto flat ground at 0x100 and 0x500 a visit.
+        for (sound, vertical) in [(7, -0x100), (7, -0x500), (7, 0x100), (0, -0x500)] {
+            fx.queue_ground_contact_sound_raw(sound, [0; 3], [0, 4096, 0], [0, vertical, 0]);
+        }
+        fx.process_pending();
+        let heard: Vec<_> = fx
+            .take_positional_sounds()
+            .iter()
+            .map(|sound| (sound.sound_id, sound.volume_q16))
+            .collect();
+        assert_eq!(heard, [(7, 0x4000), (7, 0x1_0000)]);
     }
 }

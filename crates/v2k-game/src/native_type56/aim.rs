@@ -58,6 +58,14 @@ pub fn tick_type56_aim(
     }
     ballistic::tick_native_aim::<Type56BallisticProfile>(mode, manager, fx, id, dt, metadata)
 }
+/// A possessed Type56 fires its method30 Sub-E from the held key.
+pub(crate) fn fire_possessed_type56(
+    entity: &mut Entity,
+    metadata: Option<&EntityTypeRuntimeMetadata>,
+    fire: ballistic::PossessedFire,
+) -> Result<(usize, Option<u16>), Type56AimError> {
+    ballistic::fire_possessed::<Type56BallisticProfile>(entity, metadata, fire)
+}
 pub fn drain_type56_shots(
     manager: &mut EntityManager,
     fx: &mut WorldFx,

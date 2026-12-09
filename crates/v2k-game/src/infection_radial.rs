@@ -141,7 +141,7 @@ pub fn apply_playing_infection_radial(
     });
     for write in writes {
         outcome.cells_written += 1;
-        match crate::infection_listeners::write_infection(resources, world_fx, write) {
+        match crate::infection_listeners::write_infection(resources, world_fx, write, retail_tick) {
             Ok(true) => {
                 outcome.cells_changed += 1;
                 resources.mark_level_terrain_presentation_dirty();
@@ -259,6 +259,7 @@ fn player_or_actor(
     let player = frame.entities.apply_player_model_switch_particle_hit(
         impact,
         crate::entity::PlayerCheckedDamageFrame {
+            tasks: &mut *frame.scheduler,
             hull: &mut *frame.player_hull,
             resources: &*frame.resources,
             world_fx: &mut *frame.world_fx,
@@ -271,6 +272,29 @@ fn player_or_actor(
         Player::NotApplicable => {}
         Player::Applied { .. } | Player::NoPacket { .. } => return Ok(()),
         other => return Err(format!("{other:?}")),
+    }
+    // A Power Up's and a Hive's styles have null +20/+24 hooks: with no
+    // packet, 11250/11320 are only the model bit and its cue.
+    let id = impact.target_entity_id;
+    let hookless = frame.entities.iter_all().any(|entity| {
+        entity.id == id
+            && matches!(
+                entity.entity_type,
+                crate::main_base_type61_abort::LEVEL_ONE_TYPE61_ENTITY_TYPE
+                    | crate::hive_controller::HIVE_ENTITY_TYPE
+            )
+    });
+    if hookless {
+        let applied = frame
+            .entities
+            .apply_model_switch_particle_hit_prefix(id, impact.entity_hit_entry())
+            .ok_or("model-switch prefix")?;
+        if let Some(sound) = applied.sound_id {
+            frame
+                .world_fx
+                .queue_fixed_positional_sound_raw(sound, applied.position_raw);
+        }
+        return Ok(());
     }
     match crate::shared_actor_impact::apply_playing_actor_particle_hit(frame, impact) {
         None => Err(String::new()),

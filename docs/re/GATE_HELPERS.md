@@ -16,7 +16,11 @@ No new capture or observed playback is needed to establish these branches.
 
 `42E570 -> 42EA30 -> 433BD0` creates helpers after the persistent player and
 before the Section-13 authored entity loop. `42EFB0` performs the cleanup after
-that loop. Consequently even helpers later marked for deletion consume their
+that loop. Intro2 takes the same path (`451797` reserves the suppressed
+player's ordinal, then `4517AB` calls `42E570`): its one helper, subtype 5 at
+`(-27264, -1600, -4224)`, is the world's first body and its birth the first
+word of the build (lab: entry 253, word `0B1C` from `F7578F9D`); outside the
+37-world table `42EF60` sets no exit bit. Consequently even helpers later marked for deletion consume their
 own common-body `+B4` ordinal and initial behavior-selection RNG word. Filtering
 markers before construction would shift subsequent actor identity and RNG.
 
@@ -131,7 +135,7 @@ distance must be strictly less than `0x100000` for a Hive/helper overlap, or
 `0x40000` for two helpers. Equality at either threshold does not delete.
 
 `410B70` resolves the handle and, unless already pending, writes
-`state = (state & !0x60000) | 0x100000`, incrementing `DAT_004DAFD0` once.
+`state = (state & !0x60000) | 0x100000`, incrementing `0x004DAFD0` once.
 It neither frees the body nor refunds its constructor ordinal/RNG. The normal
 `414990` deferred sweep later destroys tasks, components and the positional row.
 Cleanup concerns only helper lifetime; it does not remove the authored marker,

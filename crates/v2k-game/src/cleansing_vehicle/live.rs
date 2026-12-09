@@ -302,7 +302,15 @@ fn run_frame(
         return Err(Block::Graph);
     }
     if entity.actor_task_state(ActorTaskSlot::Tertiary).is_some() {
-        terrain_task::tick(manager, id, frame.resources, frame.world_fx, mode, dt)?;
+        terrain_task::tick(
+            manager,
+            id,
+            frame.resources,
+            frame.world_fx,
+            mode,
+            dt,
+            frame.retail_tick,
+        )?;
     }
     world::finish(
         manager,

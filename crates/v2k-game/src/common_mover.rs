@@ -124,7 +124,8 @@ impl SubAPropulsionRuntime {
     /// after one shared component initializer has prepared successfully.
     ///
     /// Run Away Acquiring and Common Dying both write direction first and
-    /// target speed second. Keeping this separate from
+    /// target speed second; Common Dying's `FUN_00404120` tail then writes
+    /// the literal one here as well. Keeping this separate from
     /// [`Self::apply_wander_near_reset`] preserves that externally observable
     /// order without disturbing the constructor-owned drive scale.
     pub(crate) fn apply_shared_initializer_target_speed_write(&mut self, target_speed_raw: i32) {

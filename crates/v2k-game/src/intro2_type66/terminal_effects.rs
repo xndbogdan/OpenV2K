@@ -22,6 +22,7 @@ pub(super) fn apply_intro2_type66_terminal_effects(
     world_fx: &mut WorldFx,
     static_damage: &mut StaticDamageScheduler,
     request: Intro2Type66TerminalEffectRequest,
+    retail_tick: u32,
 ) -> Result<Intro2Type66TerminalEffectsOutcome, Intro2Type66DeathBlock> {
     let flags = request.template_words[0];
     let mut outcome = Intro2Type66TerminalEffectsOutcome {
@@ -65,12 +66,18 @@ pub(super) fn apply_intro2_type66_terminal_effects(
             depth_height_units: request.template_words[13] as i32,
             replacement_material: crater_material_for_world_style(world_style),
         };
-        let report =
-            apply_world_terrain_crater(manager, resources, world_fx, static_damage, crater)
-                .map_err(|failure| {
-                    outcome.terrain_changed |= failure.terrain_changed;
-                    block(failure.phase, outcome)
-                })?;
+        let report = apply_world_terrain_crater(
+            manager,
+            resources,
+            world_fx,
+            static_damage,
+            crater,
+            retail_tick,
+        )
+        .map_err(|failure| {
+            outcome.terrain_changed |= failure.terrain_changed;
+            block(failure.phase, outcome)
+        })?;
         outcome.terrain_changed |= report.terrain_changed;
     }
     Ok(outcome)

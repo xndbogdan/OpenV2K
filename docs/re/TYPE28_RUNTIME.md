@@ -71,7 +71,7 @@ carried expiry takes the same order.
 `16750` never edits the captor's J row. Until the captor's next `18640`, the
 row names a corpse with a null backlink and no relation bit. `18640` drops a
 dying row callback-free; its re-attach branch runs only in multiplayer
-(`DAT_004F741C`). A captor that pops the row first, through its carrying
+(`0x004F741C`). A captor that pops the row first, through its carrying
 root (`D040`), a delivery or its own death, pops the corpse: `16750` repeats
 its fixed writes, and class14's null hook keeps the corpse's task. The row
 check and each child family's release (people, Type123 and peasant corpses)

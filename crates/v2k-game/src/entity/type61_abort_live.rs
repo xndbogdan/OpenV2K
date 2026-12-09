@@ -133,6 +133,7 @@ impl EntityManager {
         player_hull: &mut PlayerHull,
         world_fx: &mut WorldFx,
         static_radial: &mut impl MainBaseType61StaticRadialEffects,
+        retail_tick: u32,
     ) -> Result<MainBaseType61DeathAdvance, MainBaseType61DeathBlock> {
         self.apply_main_base_abort_type61_death_with_allocator(
             lease,
@@ -141,6 +142,7 @@ impl EntityManager {
             player_hull,
             world_fx,
             static_radial,
+            retail_tick,
             &mut HostType60Allocator,
         )
     }
@@ -154,6 +156,7 @@ impl EntityManager {
         player_hull: &mut PlayerHull,
         world_fx: &mut WorldFx,
         static_radial: &mut impl MainBaseType61StaticRadialEffects,
+        retail_tick: u32,
         allocator: &mut impl Type60Allocator,
     ) -> Result<MainBaseType61DeathAdvance, MainBaseType61DeathBlock> {
         let entity_id = lease.entity_id;
@@ -391,7 +394,12 @@ impl EntityManager {
         {
             return Err(MainBaseType61DeathBlock::ConstructorSoundAttachmentStateMismatch);
         }
+        // FUN_00416F90 reads +60 only under capability bit 0x40.
         let logical_owner = match entity.collision.recent_relation_id_at_0x60 {
+            _ if entity.capability_flags & 0x40 == 0 => MainBaseType61LogicalOwner {
+                entity_id,
+                entity_type: entity.entity_type,
+            },
             RetailRuntimeValue::Unresolved => {
                 return Err(MainBaseType61DeathBlock::LogicalOwnerUnresolved)
             }
@@ -482,18 +490,24 @@ impl EntityManager {
         source.collision.constructor_sound_attachment_id_at_0x8c = RetailRuntimeValue::Known(None);
         source.current_behavior_context = RetailRuntimeValue::Known(Some(death_context));
 
-        world_fx.emit_explode_with_ring_burst_raw(crate::world_fx::ExplodeWithRingBurstRequest {
-            position_raw: position_raw,
-            source_extent_raw: request.active_model_extent_raw,
-            sea_level_raw: request.sea_level_raw,
-            logical_owner_entity_id: logical_owner.entity_id,
-            logical_owner_entity_type: logical_owner.entity_type as u8,
-            scatter_count: 16,
-            scatter_classes: [94, 95],
-            suppresses_impact_damage: false,
-        });
+        world_fx.emit_explode_with_ring_burst_raw(
+            crate::world_fx::ExplodeWithRingBurstRequest {
+                position_raw: position_raw,
+                source_extent_raw: request.active_model_extent_raw,
+                sea_level_raw: request.sea_level_raw,
+                logical_owner_entity_id: logical_owner.entity_id,
+                logical_owner_entity_type: logical_owner.entity_type as u8,
+                scatter_count: 16,
+                scatter_classes: [94, 95],
+                suppresses_impact_damage: false,
+            },
+            crate::world_fx::ParticleBirthContext {
+                environment: static_radial.particle_environment(),
+                retail_tick,
+            },
+        );
         let network = MainBaseType61NetworkDisposition::Kind2SuppressedBySoloSession;
-        static_radial.commit_static_radial(world_fx, static_plan);
+        static_radial.commit_static_radial(world_fx, static_plan, retail_tick);
         let dynamic_applied =
             self.commit_preflighted_dynamic_radial_damage(Some(player_hull), dynamic_plan);
         for sound in &dynamic_applied.sounds {
@@ -509,6 +523,10 @@ impl EntityManager {
                     .unwrap_or(0),
                 sea_level_raw,
                 burst.entity_id,
+                crate::world_fx::ParticleBirthContext {
+                    environment: static_radial.particle_environment(),
+                    retail_tick,
+                },
             );
         }
 
@@ -945,7 +963,12 @@ mod tests {
             self.preflight_ok.then_some((origin_raw, template))
         }
 
-        fn commit_static_radial(&mut self, world_fx: &mut WorldFx, prepared: Self::Prepared) {
+        fn commit_static_radial(
+            &mut self,
+            world_fx: &mut WorldFx,
+            prepared: Self::Prepared,
+            _retail_tick: u32,
+        ) {
             self.commits.push(prepared);
             self.commit_rng_words
                 .push(world_fx.next_shared_retail_random_u16());
@@ -1277,6 +1300,7 @@ mod tests {
                     &mut hull,
                     &mut world_fx,
                     &mut static_radial,
+                    0,
                 )
                 .expect("exact Type-61 callback")
             else {
@@ -1455,6 +1479,7 @@ mod tests {
                 &mut hull,
                 &mut world_fx,
                 &mut static_radial,
+                0,
             )
             .expect("receipt-backed factory Type-61 takes the shared class-49 path")
         else {
@@ -1554,6 +1579,7 @@ mod tests {
                 &mut hull,
                 &mut world_fx,
                 &mut static_radial,
+                0,
             )
             .expect("factory Type-61 abort is not a first-world spawn-index gate")
         else {
@@ -1700,6 +1726,7 @@ mod tests {
                 &mut hull,
                 &mut world_fx,
                 &mut static_radial,
+                0,
             )
             .expect("in-range Hive67 lethal radial must not roll back Type61 abort");
         let hive = manager
@@ -1784,6 +1811,7 @@ mod tests {
                 &mut PlayerHull::default(),
                 &mut world_fx,
                 &mut StaticRadialRecorder::accepting(),
+                0,
             )
             .expect_err("stale factory allocation cannot abort the product");
         assert_eq!(
@@ -1904,6 +1932,7 @@ mod tests {
                 &mut PlayerHull::default(),
                 &mut world_fx,
                 &mut StaticRadialRecorder::accepting(),
+                0,
             )
             .expect("ordinary-world factory Type-61 uses the shared class-49 owner")
         else {
@@ -1944,6 +1973,7 @@ mod tests {
                 &mut hull,
                 &mut world_fx,
                 &mut static_radial,
+                0,
             )
             .expect("Power-Up-owned pending state does not suppress class 49")
         else {
@@ -2003,6 +2033,7 @@ mod tests {
                     &mut hull,
                     &mut world_fx,
                     &mut static_radial,
+                    0,
                     &mut RejectBeforeSelector,
                 ),
                 1 => manager.apply_main_base_abort_type61_death_with_allocator(
@@ -2012,6 +2043,7 @@ mod tests {
                     &mut hull,
                     &mut world_fx,
                     &mut static_radial,
+                    0,
                     &mut RejectAfterSelector,
                 ),
                 _ => manager.apply_main_base_abort_type61_death_with_allocator(
@@ -2021,6 +2053,7 @@ mod tests {
                     &mut hull,
                     &mut world_fx,
                     &mut static_radial,
+                    0,
                     &mut RejectPrimary,
                 ),
             }
@@ -2099,6 +2132,7 @@ mod tests {
                 &mut hull,
                 &mut world_fx,
                 &mut static_radial,
+                0,
             ),
             Err(MainBaseType61DeathBlock::StaticRadialDamagePreflightUnresolved)
         );
@@ -2136,6 +2170,7 @@ mod tests {
                 &mut hull,
                 &mut world_fx,
                 &mut static_radial,
+                0,
             ),
             Err(MainBaseType61DeathBlock::DynamicRadialDamagePreflightUnresolved)
         );
@@ -2164,6 +2199,7 @@ mod tests {
                 &mut hull,
                 &mut world_fx,
                 &mut static_radial,
+                0,
             ),
             Err(MainBaseType61DeathBlock::LogicalOwnerMismatch {
                 expected: MainBaseType61LogicalOwner {
@@ -2187,6 +2223,7 @@ mod tests {
                 &mut hull,
                 &mut world_fx,
                 &mut static_radial,
+                0,
             )
             .is_ok());
         let particles = world_fx.exploding_rings().len();
@@ -2215,6 +2252,7 @@ mod tests {
                 &mut hull,
                 &mut world_fx,
                 &mut static_radial,
+                0,
             )
             .expect("dangling retail relation is treated as absent")
         else {
@@ -2248,6 +2286,7 @@ mod tests {
                     &mut hull,
                     &mut world_fx,
                     &mut static_radial,
+                    0,
                 ),
                 Err(MainBaseType61DeathBlock::ActiveModelMismatch)
             );
@@ -2289,6 +2328,7 @@ mod tests {
                     &mut hull,
                     &mut world_fx,
                     &mut static_radial,
+                    0,
                 )
                 .expect("generic no-op reads no downstream Type-61 state");
             assert!(matches!(

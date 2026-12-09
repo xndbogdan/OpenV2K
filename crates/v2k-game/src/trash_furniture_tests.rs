@@ -235,27 +235,39 @@ fn furniture_first_scan_uses_live_axis_and_kind_before_mover_without_scan_rng() 
             &mut || panic!("forced first scan"),
             |_, _, _| Ok::<_, ()>(true)
         ),
-        Err(TrashFurnitureError::UnresolvedTargetY)
+        Ok(TrashFurnitureTick::ScanFailed)
     );
 }
 
 #[test]
-fn furniture_failed_first_scan_retains_unknown_y_and_unwinds_committed_age() {
+fn furniture_failed_first_scan_runs_the_mover_on_the_actors_own_height() {
+    // 1D30 leaves target Y as allocator residue and 1DA0 still moves on it;
+    // the port reads the actor's own height instead of stopping.
     let mut entity = entity();
     let id = install(&mut entity, ActorTaskSlot::Primary, None);
+    let height = entity.position_raw()[1];
     let terrain = terrain();
     let objects = objects();
+    let mut seen = None;
     assert_eq!(
         tick_trash_furniture(
             &mut entity,
             frame(&terrain, &objects, 20_999),
             &mut || panic!("no first-scan RNG"),
-            |_, _, _| -> Result<bool, ()> { panic!("unknown target Y cannot enter mover") }
+            |_, target, _| -> Result<bool, ()> {
+                seen = Some(target.target_position_raw[1]);
+                Ok(true)
+            }
         ),
-        Err(TrashFurnitureError::UnresolvedTargetY)
+        Ok(TrashFurnitureTick::ScanFailed)
     );
+    assert_eq!(seen, Some(height));
     assert_eq!(primary(&entity).elapsed_ms(), 20);
-    assert_eq!(primary(&entity).target_y(), RetailRuntimeValue::Unresolved);
+    assert_eq!(
+        primary(&entity).target_y(),
+        RetailRuntimeValue::Known(height)
+    );
+    assert!(primary(&entity).target_y_is_approximation());
     assert!(!entity.actor_tasks.wrapper_flags(id).unwrap().in_callback);
 }
 

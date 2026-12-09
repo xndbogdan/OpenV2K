@@ -133,6 +133,23 @@ impl Fixture {
 }
 
 #[v2k_test_support::retail_test]
+fn a_row_regrabbed_by_another_captor_goes_only_in_network_play() {
+    for network in [false, true] {
+        let mut f = Fixture::new(9);
+        f.attach().unwrap();
+        f.carry(2);
+        f.manager.set_network_player_hits(network);
+        f.manager.entity_mut(f.child).unwrap().attached_to = Some(f.parent + 1000);
+        update_carried_pose(&mut f.manager, f.parent).unwrap();
+        let parent = actor(&f.manager, f.parent).unwrap();
+        assert_eq!(
+            parent.native_capture_relation.unwrap().row_present,
+            !network
+        );
+    }
+}
+
+#[v2k_test_support::retail_test]
 fn type122_carries_and_releases_actual_worker_and_peasant_with_own_j_offset() {
     for child_type in [8, 9] {
         let mut f = Fixture::new(child_type);
@@ -481,11 +498,11 @@ fn changed_type122_body_receipt_cannot_borrow_type17_capture_identity() {
         .is_none());
 }
 
+/// The static contact never reads the row: a carried child whose +80 another
+/// captor's 16750 cleared (G150) or one 18640 compacted still lets it apply.
 #[v2k_test_support::retail_test]
-fn carrying_static_contact_rejects_stale_relation_but_accepts_18640_empty_row() {
-    use crate::native_type122::contact::{
-        resolve_type122_static_contact, Type122ContactBlock, Type122ContactOutcome,
-    };
+fn carrying_static_contact_accepts_a_cleared_parent_word_and_18640_empty_row() {
+    use crate::native_type122::contact::{resolve_type122_static_contact, Type122ContactOutcome};
     for compacted in [false, true] {
         let mut f = Fixture::new(8);
         f.attach().unwrap();
@@ -505,11 +522,10 @@ fn carrying_static_contact_rejects_stale_relation_but_accepts_18640_empty_row() 
                     .unwrap()
                     .row_present
             );
-            validate_capture_relation(&f.manager, f.parent).unwrap();
         } else {
             f.manager.entity_mut(f.child).unwrap().attached_to = None;
-            assert!(validate_capture_relation(&f.manager, f.parent).is_err());
         }
+        validate_capture_relation(&f.manager, f.parent).unwrap();
         let mut static_fixture = crate::native_type122::contact_tests::Fixture {
             session: f._session,
             entities: f.manager,
@@ -521,42 +537,11 @@ fn carrying_static_contact_rejects_stale_relation_but_accepts_18640_empty_row() 
         };
         static_fixture.enable_contact();
         static_fixture.overlap();
-        let position = static_fixture.entity().position_raw();
-        let primary = static_fixture
-            .entity()
-            .actor_tasks
-            .task_in_slot(ActorTaskSlot::Primary);
-        let mut expected_fx = static_fixture.fx.fork_for_main_base_abort_transaction();
         let result = resolve_type122_static_contact(&mut static_fixture.frame(), f.parent);
-        if compacted {
-            assert!(
-                matches!(result, Type122ContactOutcome::Applied(_)),
-                "{result:?}"
-            );
-        } else {
-            assert!(
-                matches!(
-                    result,
-                    Type122ContactOutcome::Blocked {
-                        reason: Type122ContactBlock::Runtime("Capture transport relation"),
-                        committed_prefix: false
-                    }
-                ),
-                "{result:?}"
-            );
-            assert_eq!(static_fixture.entity().position_raw(), position);
-            assert_eq!(
-                static_fixture
-                    .entity()
-                    .actor_tasks
-                    .task_in_slot(ActorTaskSlot::Primary),
-                primary
-            );
-            assert_eq!(
-                static_fixture.fx.next_shared_retail_random_u16(),
-                expected_fx.next_shared_retail_random_u16()
-            );
-        }
+        assert!(
+            matches!(result, Type122ContactOutcome::Applied(_)),
+            "{result:?}"
+        );
     }
 }
 
@@ -885,4 +870,320 @@ fn ordinary_type86_capture_attach_uses_native_person_receipt() {
     };
     assert_eq!(animation.descriptor().capability_bit_3_sound_id, 85);
     assert_eq!(animation.descriptor().attention_stop_sound_id, 72);
+}
+
+/// G157: one contact scan reaches a carried person or worker again (11AD0
+/// tests the walking body's attached bit once, and C910 has no attached or
+/// parent test). The second captor's 16700 sets only the attached bit and the
+/// parent word: the carrying style's +08 is null. The first captor's D040
+/// drop then runs 16750, which has no parent test, and CE90 reselects; the
+/// second captor's row keeps the freed child, and its own later drop finds a
+/// free style with a null +0C, so only 16750's writes run.
+#[v2k_test_support::retail_test]
+fn a_regrabbed_person_or_worker_is_dropped_by_either_captor() {
+    // World 24 holds seven captors, Type86 people and Type90 workers (the
+    // shared worker code of Type8/79/90/91/116).
+    for (level, child_type) in [(24, 86), (24, 90)] {
+        let (_session, mut manager, mut fx) = native_fixture(level);
+        let captors: Vec<u32> = manager
+            .iter_all()
+            .filter(|entity| NativeCaptorProfile::authenticate(&manager, entity.id).is_ok())
+            .map(|entity| entity.id)
+            .collect();
+        let [first, second, ..] = captors[..] else {
+            panic!("world{level}: two captors")
+        };
+        let child = manager
+            .iter_all()
+            .find(|entity| entity.entity_type == child_type)
+            .unwrap()
+            .id;
+        let mut tasks = SpecializedActorTaskScheduler::default();
+        tasks.adopt_type122(&manager);
+        match child_type {
+            86 => assert!(tasks.adopt_native_type86(&mut manager) >= 1),
+            _ => assert!(tasks.adopt_intro2_type8(&mut manager) >= 1),
+        }
+        let mut notifications = GameplayNotifications::new();
+        let mut context = CaptureContext {
+            resources: None,
+            tasks: &mut tasks,
+            world_fx: &mut fx,
+            notifications: &mut notifications,
+            retail_tick: 4793,
+            result_screen: MainBaseType9ResultScreenState::NotShown,
+            hive_dying: Default::default(),
+        };
+        let rows = |manager: &EntityManager, id: u32| {
+            let RetailRuntimeValue::Known(Some(rows)) =
+                &actor(manager, id).unwrap().sub_j_attachment_runtime
+            else {
+                panic!("captor {id} Sub-J")
+            };
+            rows.ordered_entity_ids().to_vec()
+        };
+        let graph = |manager: &EntityManager| {
+            let entity = actor(manager, child).unwrap();
+            (
+                entity.current_behavior_context,
+                entity.actor_animation_runtime,
+                ActorTaskSlot::IN_RETAIL_TICK_ORDER
+                    .map(|slot| entity.actor_tasks.task_in_slot(slot)),
+            )
+        };
+        let state = |manager: &EntityManager, mask: u32| {
+            actor(manager, child)
+                .unwrap()
+                .collision
+                .state_flags_at_0x08
+                .masked(mask)
+        };
+
+        attach_capture_child(&mut manager, first, child, &mut context).unwrap();
+        let carried = graph(&manager);
+        attach_capture_child(&mut manager, second, child, &mut context)
+            .unwrap_or_else(|block| panic!("world{level} type{child_type}: {block:?}"));
+        assert_eq!(actor(&manager, child).unwrap().attached_to, Some(second));
+        assert_eq!(state(&manager, 0x1000), RetailRuntimeValue::Known(0x1000));
+        assert_eq!(graph(&manager), carried, "type{child_type}: 16700 only");
+        assert_eq!(rows(&manager, first), [child]);
+        assert_eq!(rows(&manager, second), [child]);
+
+        execute_capture_root(
+            &mut manager,
+            first,
+            CaptureRootCallback::Cleanup,
+            &mut context,
+        )
+        .unwrap_or_else(|block| panic!("world{level} type{child_type}: {block:?}"));
+        assert_eq!(actor(&manager, child).unwrap().attached_to, None);
+        assert_eq!(
+            state(&manager, 0x2000_9800),
+            RetailRuntimeValue::Known(0x8800),
+            "type{child_type}: 16750 and CE90"
+        );
+        assert_ne!(
+            graph(&manager),
+            carried,
+            "type{child_type}: CE90 reselected"
+        );
+        assert!(rows(&manager, first).is_empty());
+        assert_eq!(rows(&manager, second), [child]);
+
+        let freed = graph(&manager);
+        execute_capture_root(
+            &mut manager,
+            second,
+            CaptureRootCallback::Cleanup,
+            &mut context,
+        )
+        .unwrap_or_else(|block| panic!("world{level} type{child_type}: {block:?}"));
+        let entity = actor(&manager, child).unwrap();
+        assert_eq!(entity.attached_to, None);
+        assert_eq!(
+            entity.collision.default_state_flags_at_0xc8,
+            RetailRuntimeValue::Known(0x2f)
+        );
+        assert_eq!(
+            state(&manager, 0x2000_1800),
+            RetailRuntimeValue::Known(0x800)
+        );
+        assert_eq!(graph(&manager), freed, "type{child_type}: null +0C");
+        assert!(rows(&manager, second).is_empty());
+    }
+}
+
+/// G147/G157 through the real walker: a person walks its contact scan with two
+/// captors in Capture People's 0x4C8038 after it. The first C910 takes it (the
+/// A300 result is cleared and the scan goes on), and the second C910, which
+/// has no attached or parent test, takes it again with 16700's writes only.
+#[v2k_test_support::retail_test]
+fn one_contact_scan_lets_two_captors_grab_the_same_person() {
+    use crate::player_active_contact::{
+        active_pair_body_from_entity, classify_oriented_active_pair_contact,
+        OrientedActivePairContactRequest,
+    };
+    let (mut session, mut manager, mut fx) = native_fixture(24);
+    let order: Vec<u32> = manager.retail_live_order_ids().collect();
+    let of_type = |manager: &EntityManager, entity_type: u32| -> Vec<u32> {
+        order
+            .iter()
+            .copied()
+            .filter(|&id| actor(manager, id).unwrap().entity_type == entity_type)
+            .collect()
+    };
+    let captors = of_type(&manager, 122);
+    let person = of_type(&manager, 86)
+        .into_iter()
+        .find(|&person| {
+            let at = order.iter().position(|&id| id == person).unwrap();
+            captors
+                .iter()
+                .filter(|&&captor| order.iter().position(|&id| id == captor).unwrap() > at)
+                .count()
+                >= 2
+        })
+        .expect("world 24: a person before two Type122s");
+    let at = order.iter().position(|&id| id == person).unwrap();
+    let [first, second] = captors
+        .iter()
+        .copied()
+        .filter(|&captor| order.iter().position(|&id| id == captor).unwrap() > at)
+        .take(2)
+        .collect::<Vec<_>>()[..]
+    else {
+        unreachable!()
+    };
+    let mut tasks = SpecializedActorTaskScheduler::default();
+    tasks.adopt_type122(&manager);
+    assert!(tasks.adopt_native_type86(&mut manager) >= 1);
+    let center = [
+        32720,
+        session
+            .cache
+            .terrain()
+            .unwrap()
+            .sea_level_raw()
+            .checked_add(6000)
+            .unwrap(),
+        16000,
+    ];
+    for id in [first, second] {
+        manager.entity_mut(id).unwrap().set_position_raw(center);
+    }
+    manager.entity_mut(person).unwrap().set_position_raw([
+        center[0].wrapping_add(700),
+        center[1],
+        center[2].wrapping_add(500),
+    ]);
+    for id in [person, first, second] {
+        let entity = manager.entity_mut(id).unwrap();
+        entity
+            .collision
+            .state_flags_at_0x08
+            .overwrite(0x8000, 0x8000);
+        entity.collision.subject_scan_gate_at_0x70 = RetailRuntimeValue::Known(0);
+    }
+    let pursuing = |manager: &EntityManager, id: u32| {
+        matches!(actor(manager, id).unwrap().current_behavior_context,
+            RetailRuntimeValue::Known(Some(context))
+            if context.active_style().style_address() == 0x4c8038
+                && context.target_handle_at_0x08() == RetailRuntimeValue::Known(Some(person)))
+    };
+    let capturing = |manager: &EntityManager, id: u32| {
+        matches!(actor(manager, id).unwrap().current_behavior_context,
+            RetailRuntimeValue::Known(Some(context))
+            if context.descriptor() == BehaviorDescriptorIdentity::Named(behavior_program(9).unwrap()))
+    };
+    for captor in [first, second] {
+        for _ in 0..64 {
+            if capturing(&manager, captor) {
+                break;
+            }
+            reselect::<Type122Profile>(
+                &mut manager,
+                captor,
+                4793,
+                &mut fx,
+                None,
+                ReselectionEntry::Impact,
+            )
+            .unwrap();
+        }
+        assert!(
+            capturing(&manager, captor),
+            "captor {captor} selects Capture People"
+        );
+        for _ in 0..128 {
+            if pursuing(&manager, captor) {
+                break;
+            }
+            crate::native_ground_actor::behavior::secondary::<Type122Profile>(
+                &mut manager,
+                captor,
+                20000,
+                4793,
+                &mut fx,
+            )
+            .unwrap();
+        }
+        assert!(
+            pursuing(&manager, captor),
+            "captor {captor} pursues the person"
+        );
+        tasks.register_type122(Type122Owner::adopt(&manager, captor).unwrap());
+    }
+    let touches = |manager: &EntityManager, captor: u32| {
+        classify_oriented_active_pair_contact(
+            OrientedActivePairContactRequest {
+                subject: actor(manager, person).unwrap(),
+                candidate: actor(manager, captor).unwrap(),
+                subject_entry: &active_pair_body_from_entity(
+                    actor(manager, person).unwrap(),
+                    &session.cache,
+                ),
+                retail_tick: 4793,
+            },
+            &session.cache,
+        )
+        .unwrap()
+        .is_some()
+    };
+    let found = [-150_i16, -75, 0, 75, 150].iter().any(|&dy| {
+        [80_i16, 160, 240, -80, -160, -240, 0].iter().any(|&dx| {
+            [80_i16, 160, -80, -160, 0].iter().any(|&dz| {
+                manager.entity_mut(person).unwrap().set_position_raw([
+                    center[0].wrapping_add(dx),
+                    center[1].wrapping_add(dy),
+                    center[2].wrapping_add(dz),
+                ]);
+                touches(&manager, first) && touches(&manager, second)
+            })
+        })
+    });
+    assert!(found, "the person touches both captors");
+    let mut notifications = GameplayNotifications::new();
+    let result = pair::resolve_native_captor_active_contacts(
+        &mut crate::intro2_contacts::Intro2ContactFrame {
+            entities: &mut manager,
+            resources: &mut session.cache,
+            world_fx: &mut fx,
+            static_damage: &mut crate::static_damage::StaticDamageScheduler::new(),
+            notifications: &mut notifications,
+            retail_tick: 4793,
+            actor_tasks: &mut tasks,
+        },
+        person,
+        pair::CaptureFeedbackPolicy::Cinematic,
+    );
+    let pair::NativeCaptorPairOutcome::Resolved { visits } = result else {
+        panic!("{result:?}")
+    };
+    for captor in [first, second] {
+        let visit = visits
+            .iter()
+            .find(|visit| visit.candidate_id == captor)
+            .unwrap_or_else(|| panic!("captor {captor} visited: {visits:?}"));
+        assert!(
+            visit
+                .stages
+                .iter()
+                .any(|stage| matches!(stage, pair::NativeCaptorPairStage::DispatchCaptureAccepted)),
+            "captor {captor}: {visit:?}"
+        );
+    }
+    let child = actor(&manager, person).unwrap();
+    assert_eq!(child.attached_to, Some(second));
+    assert_eq!(
+        child.collision.state_flags_at_0x08.masked(0x1000),
+        RetailRuntimeValue::Known(0x1000)
+    );
+    for captor in [first, second] {
+        let RetailRuntimeValue::Known(Some(rows)) =
+            &actor(&manager, captor).unwrap().sub_j_attachment_runtime
+        else {
+            panic!("captor {captor} Sub-J")
+        };
+        assert_eq!(rows.ordered_entity_ids(), [person], "captor {captor}");
+    }
 }

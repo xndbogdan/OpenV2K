@@ -160,6 +160,23 @@ fn dispatch_standard_death(
                 })
                 .map_err(DynamicRadialLiveBlockReason::MainBase)
         }
+        // The Defender Ball's alternate class2, for a particle attached to
+        // it; the radial and pair paths run the same death.
+        crate::main_base_type54_abort::TYPE63_ENTITY_TYPE
+            if manager.native_class0_allocation_authenticates(id) =>
+        {
+            manager
+                .apply_megablast_death(id, world_fx)
+                .map(|()| LiveActorDeathResult {
+                    returned_nonzero: true,
+                    publication: None,
+                })
+                .map_err(|error| {
+                    DynamicRadialLiveBlockReason::Class0(
+                        crate::class0_impact::Class0DeathBlock::Class0Alternate(error),
+                    )
+                })
+        }
         // The Autobot's class11 tumble: its class0 owner keeps the body.
         crate::entity::AUTOBOT_ENTITY_TYPE if manager.native_class0_allocation_authenticates(id) => {
             manager
@@ -170,7 +187,9 @@ fn dispatch_standard_death(
                 })
                 .map_err(DynamicRadialLiveBlockReason::Autobot)
         }
-        10 | 5 | 29 if crate::intro2_type10::type10_manager_allocation_authenticates(manager, id) => {
+        10 | 5 | 55 | 29 | 11
+            if crate::intro2_type10::type10_manager_allocation_authenticates(manager, id) =>
+        {
             crate::intro2_type10::death::publish_intro2_type10_standard_death(manager, id, world_fx)
                 .map(|owner| LiveActorDeathResult {
                     returned_nonzero: owner.is_some(),
@@ -413,6 +432,10 @@ fn dispatch_standard_death(
                             .hive_dying_burst_model_extent_raw(dying_model)
                             .unwrap_or(0),
                         callbacks.hive_dying_burst_sea_level_raw(),
+                        crate::world_fx::ParticleBirthContext {
+                            environment: callbacks.hive_dying_burst_environment(),
+                            retail_tick,
+                        },
                     );
                     Ok(LiveActorDeathResult {
                         returned_nonzero: true,
@@ -489,6 +512,14 @@ pub(crate) fn prepare_native_actor_damage_mutation(
     caller: NativeMutationCaller,
     callbacks: &mut dyn DynamicRadialLiveCallbacks,
 ) -> bool {
+    // A peer's copy runs no task, so there is none to hold: 14E90's first
+    // branch sends its damage to the owner.
+    if manager
+        .iter_all()
+        .any(|entity| entity.id == id && entity.is_network_remote())
+    {
+        return true;
+    }
     if crate::native_type40::death::finished_terminal_authenticates(manager, id)
         || crate::native_type56::death::finished_terminal_authenticates(manager, id)
         // 4566E0 has no dying test: a finished BAC0/BD20/BC90 corpse stays a
@@ -562,7 +593,9 @@ pub(crate) fn prepare_native_actor_damage_mutation(
     } else {
         crate::shared_fish::allocation_authenticates(manager, id)
     };
-    let quiet_flyer = matches!(entity.entity_type, 15 | 87 | 108 | 41)
+    // Phase 4's craft keeps the same flyer custody.
+    let quiet_flyer = (matches!(entity.entity_type, 15 | 87 | 108 | 41)
+        || entity.is_attract_craft())
         && entity.intro2_flyer_frame_owner.is_some();
     let native_actor = direct_extra
         || native_weapon

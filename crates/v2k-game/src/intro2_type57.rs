@@ -13,8 +13,8 @@ mod search;
 mod world;
 
 pub use contact::{
-    resolve_intro2_type57_tumble_contact, Intro2Type57ContactBlock, Intro2Type57ContactOutcome,
-    Intro2Type57ContactReport,
+    resolve_intro2_type57_tumble_contact, resolve_intro2_type57_tumble_contact_with_playing,
+    Intro2Type57ContactBlock, Intro2Type57ContactOutcome, Intro2Type57ContactReport,
 };
 pub use death::{
     publish_intro2_type57_standard_death, tick_intro2_type57_tumble, Intro2Type57DeathBlock,
@@ -25,6 +25,7 @@ pub use death::{
 pub use impact::{
     apply_intro2_type57_particle_hit, Intro2Type57ImpactBlock, Intro2Type57ImpactOutcome,
 };
+pub(crate) use live::release_possessed;
 pub use live::{
     tick_intro2_type57, Intro2Type57Block, Intro2Type57Frame, Intro2Type57Outcome,
     Intro2Type57Owner, Intro2Type57Tick,

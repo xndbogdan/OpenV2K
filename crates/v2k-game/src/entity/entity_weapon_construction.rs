@@ -86,6 +86,27 @@ impl RocketClass22InitHost for RocketInitializerHost<'_> {
 }
 
 impl EntityManager {
+    /// `FUN_004104B0`'s tail walk starts at the newest allocation and follows
+    /// the previous links: the ids of every body, newest first.
+    pub(crate) fn proximity_mine_walk_ids(&self) -> Vec<u32> {
+        self.entities.iter().rev().map(|entity| entity.id).collect()
+    }
+
+    /// The walk's per-body test: type 0x30 with dying bit 0x4000 clear. It is
+    /// read at the visit, so a mine an earlier kill's radial already took
+    /// down no longer counts toward the fifteen.
+    pub(crate) fn is_live_proximity_mine(&self, id: u32) -> bool {
+        self.entities.iter().any(|entity| {
+            entity.id == id
+                && entity.entity_type == crate::native_entity_weapons::mine::MINE_ENTITY_TYPE
+                && entity
+                    .collision
+                    .state_flags_at_0x08
+                    .masked(crate::entity_collision_state::DYING_STATE_BIT)
+                    == RetailRuntimeValue::Known(0)
+        })
+    }
+
     /// Construct a real live allocation, preserving the common-body stamp,
     /// process RNG and three-slot custody. The successful D720 wrapper links
     /// the actor before building its matrix and setting bit4; 44E770 assigns

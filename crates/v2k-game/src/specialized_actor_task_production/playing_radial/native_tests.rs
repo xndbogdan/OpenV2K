@@ -306,3 +306,136 @@ fn later_native_custody_block_preserves_prior_factory_death_and_rng_once() {
         expected_fx.next_shared_retail_random_u16()
     );
 }
+
+/// FUN_00419010 -> FUN_00419B50 runs from the factory's own 412DA0 visit
+/// (lab: Intro2 tick 303, every draw inside body 04D80001's visit). Three
+/// factories in a row in the live list are dying; two copies of one world
+/// differ only in the middle one's clock, which crosses stage 31 this frame
+/// in one copy and nothing in the other. Each explosion bundle queues a
+/// sound whose rate is a fresh shared random number, so the bundles name
+/// the stream's position at each visit: the first factory's are the same in
+/// both copies, the last one's are shifted by the middle one's draws.
+#[v2k_test_support::retail_test]
+fn factory_progressive_death_draws_inside_its_own_walk_visit() {
+    use crate::entity_scheduler::{
+        COMMON_SCHEDULER_CALLBACK_ENABLED_STATE_BIT, SCHEDULER_RANDOM_WAIT_DISABLED_STATE_BIT,
+    };
+    use crate::specialized_actor_task_production::{
+        SpecializedActorTaskProductionFrame, SpecializedActorTaskWorld,
+    };
+    use crate::world_fx::COMMON_EXPLOSION_SOUND_ID;
+    let run = |middle_clock_raw: i32| {
+        let mut f = fixture();
+        let factories: Vec<_> = f
+            .manager
+            .retail_live_order_ids()
+            .filter(|id| {
+                f.manager
+                    .iter_all()
+                    .any(|entity| entity.id == *id && entity.entity_type == 66)
+            })
+            .take(3)
+            .collect();
+        assert_eq!(factories.len(), 3);
+        isolate(&mut f, &factories);
+        for (index, &id) in factories.iter().enumerate() {
+            let entity = f.manager.entity_mut(id).unwrap();
+            entity.collision.health_raw = RetailRuntimeValue::Known(1);
+            let origin = entity.position_raw();
+            let outcome = deliver(&mut f, origin, template());
+            assert_eq!(outcome.completed_target_ids, [id], "{outcome:?}");
+            let entity = f.manager.entity_mut(id).unwrap();
+            // Detailed and due now: no scheduler-prefix draws of its own.
+            let bits = COMMON_SCHEDULER_CALLBACK_ENABLED_STATE_BIT
+                | SCHEDULER_RANDOM_WAIT_DISABLED_STATE_BIT;
+            entity.collision.state_flags_at_0x08.overwrite(bits, bits);
+            entity.collision.subject_scan_gate_at_0x70 = RetailRuntimeValue::Known(0);
+            entity.collision.callback_scheduler_accumulator_us_at_0x6c =
+                RetailRuntimeValue::Known(0);
+            let RetailRuntimeValue::Known(Some(base)) = &mut entity.base_factory_runtime else {
+                panic!("native Sub-M")
+            };
+            assert_eq!(base.progressive_death.elapsed_micros_raw, 1);
+            base.progressive_death.elapsed_micros_raw = if index == 1 {
+                middle_clock_raw
+            } else {
+                3_090_001
+            };
+        }
+        f.fx.process_pending();
+        f.fx.take_positional_sounds();
+        let pass = f.scheduler.tick(
+            &mut f.manager,
+            SpecializedActorTaskProductionFrame {
+                world: SpecializedActorTaskWorld::Playing {
+                    player_hull: &mut f.hull,
+                    extra_lives: RetailRuntimeValue::Known(2),
+                },
+                hive_components: None,
+                resources: &mut f.session.cache,
+                world_fx: &mut f.fx,
+                static_damage: &mut crate::static_damage::StaticDamageScheduler::new(),
+                elapsed_micros: 20_000,
+                global_elapsed_micros: 20_000,
+                retail_tick: 18,
+                notification_phase:
+                    crate::gameplay_notifications::GameplayNotificationPhase::Playing,
+                main_base_abort_active: false,
+            },
+            &mut f.notifications,
+        );
+        assert!(pass.block.is_none());
+        for (index, &id) in factories.iter().enumerate() {
+            let RetailRuntimeValue::Known(Some(base)) =
+                f.manager.entity_mut(id).unwrap().base_factory_runtime
+            else {
+                panic!("native Sub-M")
+            };
+            let clock_raw = if index == 1 {
+                middle_clock_raw
+            } else {
+                3_090_001
+            };
+            assert_eq!(
+                base.progressive_death.elapsed_micros_raw,
+                clock_raw + 20_000,
+                "the walk advanced factory {id}'s clock"
+            );
+        }
+        f.fx.process_pending();
+        let rates: Vec<_> =
+            f.fx.take_positional_sounds()
+                .into_iter()
+                .filter(|sound| sound.sound_id == COMMON_EXPLOSION_SOUND_ID)
+                .map(|sound| sound.frequency_q16)
+                .collect();
+        // One light and one sound per bundle, in order: the light names the
+        // factory whose sphere it came from.
+        assert_eq!(rates.len(), pass.explosion_lights.len());
+        let centres: Vec<_> = factories
+            .iter()
+            .map(|id| f.manager.entity_mut(*id).unwrap().position_raw())
+            .collect();
+        let mut per_factory = [Vec::new(), Vec::new(), Vec::new()];
+        for (light, rate) in pass.explosion_lights.iter().zip(rates) {
+            let nearest = (0..3)
+                .min_by_key(|&index| {
+                    let dx = i64::from(light.x_raw) - i64::from(centres[index][0]);
+                    let dz = i64::from(light.z_raw) - i64::from(centres[index][2]);
+                    dx * dx + dz * dz
+                })
+                .unwrap();
+            per_factory[nearest].push(rate);
+        }
+        per_factory
+    };
+    let [first, middle, last] = run(3_090_001);
+    let [quiet_first, quiet_middle, quiet_last] = run(3_050_001);
+    assert!(!middle.is_empty() && quiet_middle.is_empty());
+    assert!(!first.is_empty() && !last.is_empty());
+    assert_eq!(
+        first, quiet_first,
+        "the middle factory draws after the first one's visit"
+    );
+    assert_ne!(last, quiet_last, "and before the last one's");
+}

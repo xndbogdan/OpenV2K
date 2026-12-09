@@ -18,6 +18,12 @@ pub fn retail_save_directory() -> Option<std::path::PathBuf> {
     persistence::retail_save_directory()
 }
 
+/// The retail key's `Player Name` and `Player Initials` (`FUN_00449270`),
+/// each `None` when it is not stored.
+pub fn retail_profile() -> [Option<String>; 2] {
+    persistence::retail_profile()
+}
+
 /// Renderer preference in config file.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -205,8 +211,8 @@ pub struct GameConfig {
     /// Modern/native, preserved 4:3, or legacy stretched presentation.
     #[serde(default)]
     pub scaling: ScalingMode,
-    /// Persisted value of retail's inert Bilinear Filtering menu option.
-    /// The software renderer never consumed it; world textures stay point sampled.
+    /// Retail's Bilinear Filtering option. Only the Direct3D ("Hardware")
+    /// renderer reads it, so here it filters OpenGL; software is point sampled.
     #[serde(default = "default_true")]
     pub bilinear_filtering: bool,
 
@@ -253,6 +259,9 @@ pub struct GameConfig {
     /// The port's fixes for retail bugs; each is on unless turned off.
     #[serde(default)]
     pub fixes: PortFixes,
+    /// The port's extras; each is off, as retail, unless turned on.
+    #[serde(default)]
+    pub extras: PortExtras,
 
     // Game
     #[serde(default)]
@@ -278,13 +287,112 @@ pub struct PortFixes {
     /// 125-fps cap every 8-ms frame lands on zero and C and D do nothing.
     #[serde(default = "default_true")]
     pub beam_commands: bool,
+    /// Picking up the hidden trophy stops and hides a running time-trophy
+    /// clock, and a world loaded with that trophy already taken starts with
+    /// the clock stopped. Retail (`FUN_0042E570`, `FUN_00445A90`) keeps the
+    /// clock running either way, so it can still run out.
+    #[serde(default = "default_true")]
+    pub hidden_trophy_stops_clock: bool,
+    /// Hide a sprite ribbon too long for retail's 16-bit corner arithmetic.
+    /// Retail (`FUN_00459000`) lets it wrap and draws it across the screen.
+    /// OpenGL only: the software renderer draws it as retail does.
+    #[serde(default = "default_true")]
+    pub far_ribbons: bool,
+    /// OpenGL draws in full colour. Retail's Hardware renderer draws into a
+    /// 16-bit buffer without dither, which bands gradients and fog.
+    #[serde(default = "default_true")]
+    pub full_colour: bool,
+    /// OpenGL: an untextured face keeps its own blend. Retail's Hardware
+    /// renderer leaves the last textured draw's, so a plain face drawn after
+    /// a glow glows too.
+    #[serde(default = "default_true")]
+    pub solid_blend: bool,
+    /// OpenGL: a distant untextured face is fogged once. Retail's Hardware
+    /// renderer fogs it again when the last textured draw was fogged.
+    #[serde(default = "default_true")]
+    pub solid_fog: bool,
+    /// Pause when the controller in use is unplugged during play. The PC
+    /// never does; the PlayStation suspends play when its pads go.
+    #[serde(default = "default_true")]
+    pub pad_removal_pause: bool,
+    /// Say when a controller is plugged in or out. The original is silent.
+    #[serde(default = "default_true")]
+    pub pad_notice: bool,
+    /// Name pad buttons in prompts after a pad press. The PC names keys.
+    #[serde(default = "default_true")]
+    pub pad_prompts: bool,
+    /// A CD track loops without a break. Retail polls every 1.5 s and only
+    /// then restarts a finished track, leaving up to that much silence.
+    #[serde(default = "default_true")]
+    pub seamless_music_loop: bool,
+    /// The full-screen map blends terrain colours in 8 bits per channel.
+    /// Retail (`FUN_0044BCF0`) blends in 5.
+    #[serde(default = "default_true")]
+    pub smooth_map_colour: bool,
+    /// A window stays on its own monitor. Retail (`FUN_004A8D90`) moves it
+    /// inside the primary monitor's work area.
+    #[serde(default = "default_true")]
+    pub window_keeps_monitor: bool,
+    /// A network message that wraps pushes the later ones down. Retail
+    /// (`FUN_00438A20`) keeps each on its row, so the next covers its tail.
+    #[serde(default = "default_true")]
+    pub network_messages_push_down: bool,
+    /// An explosion lights the ground around it. Retail writes that light
+    /// (`FUN_00441420`) in the world tick and clears it (`FUN_004383D0`)
+    /// before drawing, so it never shows.
+    #[serde(default = "default_true")]
+    pub explosion_ground_light: bool,
+    /// A Type29 (pterodactyl) that touches the ground stays near it. Retail
+    /// also tests two points of its model that its point table pins at height
+    /// -32767 (`FUN_0046EB60`), and throws the flyer 32,000 units up.
+    #[serde(default = "default_true")]
+    pub ptero_ground_contact: bool,
+    /// Mouse motion made while the window is in the background (or the
+    /// pointer is free, as in a menu) is ignored. Retail's DirectInput mouse
+    /// reads it in every state and totals it (`FUN_004AC430`), and the craft
+    /// takes the total with its next sample in play. Windows only: other
+    /// systems give no device motion to a background window, so this has no
+    /// effect there.
+    #[serde(default = "default_true")]
+    pub ignore_background_mouse: bool,
 }
 
 impl Default for PortFixes {
     fn default() -> Self {
         Self {
             beam_commands: true,
+            hidden_trophy_stops_clock: true,
+            far_ribbons: true,
+            full_colour: true,
+            solid_blend: true,
+            solid_fog: true,
+            pad_removal_pause: true,
+            pad_notice: true,
+            pad_prompts: true,
+            seamless_music_loop: true,
+            smooth_map_colour: true,
+            window_keeps_monitor: true,
+            network_messages_push_down: true,
+            explosion_ground_light: true,
+            ptero_ground_contact: true,
+            ignore_background_mouse: true,
         }
+    }
+}
+
+/// What the port adds that retail never did. Off is retail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PortExtras {
+    /// OpenGL tests the world against a depth buffer. Retail has none and
+    /// paints back to front, so large shapes can overlap wrongly. On by
+    /// default.
+    #[serde(default = "default_true")]
+    pub depth_buffer: bool,
+}
+
+impl Default for PortExtras {
+    fn default() -> Self {
+        Self { depth_buffer: true }
     }
 }
 
@@ -368,6 +476,7 @@ impl Default for GameConfig {
             language: 0,
             controller_layout: ControllerLayout::Remastered,
             fixes: PortFixes::default(),
+            extras: PortExtras::default(),
             difficulty: Difficulty::Medium,
             detail: GraphicsDetail::High,
         }

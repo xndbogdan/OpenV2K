@@ -26,6 +26,60 @@ const MIND_BALL_RING_INSTANCES: usize = 4;
 const MIND_BALL_PHASE_US: i32 = 500_000;
 const MIND_BALL_RETURN_BASE_US: i32 = 250_000;
 
+/// The types whose Player Control the port runs: A/B/C/D[E][H][J][K][L]
+/// bodies on the ground, the swimmers [B]D[E]F[K] and the flyers
+/// [B]D[E]G[K][L] in the flight style.
+pub const PLAYER_CONTROL_TYPES: [u32; 52] = [
+    2, 5, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 25, 26, 28, 29, 30, 31, 32, 33, 37, 38,
+    39, 40, 41, 43, 47, 53, 55, 56, 57, 58, 71, 73, 76, 77, 80, 81, 87, 94, 105, 108, 109, 117,
+    119, 122, 126, 127, 128, 129,
+];
+
+/// Whether `entity` is a [`PLAYER_CONTROL_TYPES`] body its native owner
+/// built, which then takes it back at the release.
+pub fn native_allocation_authenticates(entity: &crate::entity::Entity) -> bool {
+    crate::intro2_type17::intro2_type17_allocation_authenticates(entity)
+        || crate::intro2_type26_defecate_virus::intro2_type26_allocation_authenticates(entity)
+        // Types 31, 73, 105 and 109.
+        || crate::native_type31::allocation_authenticates(entity)
+        || crate::native_type56::allocation_authenticates(entity)
+        || crate::native_type40::allocation_authenticates(entity)
+        || crate::native_type43::allocation_authenticates(entity)
+        || crate::native_type28::allocation_authenticates(entity)
+        || crate::intro2_type53::intro2_type53_allocation_authenticates(entity)
+        // Both rows, 16 and 128.
+        || crate::intro2_type16::intro2_type16_allocation_authenticates(entity)
+        || crate::native_type18::allocation_authenticates(entity)
+        || crate::intro2_type58::intro2_type58_allocation_authenticates(entity)
+        // Both rows, 76 and 77.
+        || crate::native_type76::allocation_authenticates(entity)
+        || crate::intro2_type94::intro2_type94_allocation_authenticates(entity)
+        || crate::native_type122::type122_allocation_authenticates(entity)
+        // Both rows, 12 and 127.
+        || crate::native_type12::allocation_authenticates(entity)
+        // Both rows, 30 and 33.
+        || crate::native_type30::allocation_authenticates(entity)
+        // Both gunners, 47 and 71.
+        || entity
+            .native_type47_construction
+            .is_some_and(|receipt| receipt.entity_authenticates(entity))
+        // 2, 32, 38, 119 and 129; the family's turrets pass no type list.
+        || crate::native_type38::allocation_authenticates(entity)
+        // The flyers: 5, 10, 11, 29, 55, 80, 81 and 126, then 57, 13 and the
+        // flyer owner's 14, 15, 39, 41, 87 and 108.
+        || crate::intro2_type10::intro2_type10_allocation_authenticates(entity)
+        || crate::intro2_type57::intro2_type57_allocation_authenticates(entity)
+        || entity.entity_type == 13 && entity.intro2_type13_common_mover_runtime.is_some()
+        || matches!(entity.entity_type, 14 | 15 | 39 | 41 | 87 | 108)
+            && crate::intro2_flyers_live::flyer_identity_authenticates(entity)
+        // The lockable swimmers.
+        || matches!(entity.entity_type, 19 | 20 | 21 | 25 | 37 | 117)
+            && entity
+                .shared_fish_runtime
+                .as_ref()
+                .is_some_and(|fish| fish.entity_type == entity.entity_type)
+}
+
 /// The controller words a takeover changes: `+68` the controlled body, `+6C`
 /// the craft it left, `+70` the time left.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

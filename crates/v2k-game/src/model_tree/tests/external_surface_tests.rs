@@ -78,6 +78,8 @@ fn retail_newant_spider_and_stag_leg_shadows_follow_their_own_primary_feet() {
             .with_view(ModelTreeView {
                 position: [0.0, 4.0, 8.0],
                 forward: [0.0, 0.0, -1.0],
+                right: [1.0, 0.0, 0.0],
+                up: [0.0, 1.0, 0.0],
             })
             .with_sub_h_presentation(SubHPresentation {
                 runtime: &mut runtime,
@@ -214,6 +216,8 @@ fn recursive_live_shadow_warms_only_the_submitted_limb_and_backfaces_do_not_reso
         .with_view(ModelTreeView {
             position: [0.0, 0.0, -8.0],
             forward: [0.0, 0.0, 1.0],
+            right: [1.0, 0.0, 0.0],
+            up: [0.0, 1.0, 0.0],
         })
         .with_sub_h_presentation(SubHPresentation {
             runtime: &mut runtime,
@@ -255,6 +259,7 @@ fn native_live_normal_gate_uses_wrapping_raw_plane_and_strict_sign() {
         panic!("a normal gate cannot invoke a vertex callback")
     };
     let mut resolver = WorldModelVertexResolver {
+        surface_pin: true,
         surface: None,
         native_context: None,
         native_edges_required: false,
@@ -268,6 +273,8 @@ fn native_live_normal_gate_uses_wrapping_raw_plane_and_strict_sign() {
         view: Some(ModelTreeView {
             position: [100.0, 100.0, 100.0],
             forward: [0.0, 0.0, -1.0],
+            right: [1.0, 0.0, 0.0],
+            up: [0.0, 1.0, 0.0],
         }),
         native_view: Some(ModelViewSelection::Retail {
             local_origin_from_camera_raw: [0; 3],
@@ -278,6 +285,7 @@ fn native_live_normal_gate_uses_wrapping_raw_plane_and_strict_sign() {
         admit_every_face: false,
         jitter: super::super::ModelJitterOwner::unlent(),
         fixed_world_point_raw: None,
+        selector_zero_world_point_raw: None,
     };
     assert!(
         !resolver.admit_face_raw([0; 3], [1, 0, 0]),
@@ -350,6 +358,8 @@ fn queued_live_callbacks_execute_before_flush_and_are_never_revisited() {
         .with_view(ModelTreeView {
             position: [0.0, 0.0, -8.0],
             forward: [0.0, 0.0, 1.0],
+            right: [1.0, 0.0, 0.0],
+            up: [0.0, 1.0, 0.0],
         })
         .with_sub_h_presentation(SubHPresentation {
             runtime: &mut runtime,
@@ -429,6 +439,7 @@ fn native_shadow_consumes_the_cached_view_quantization_without_changing_direct_w
         })
     };
     let resolver = WorldModelVertexResolver {
+        surface_pin: true,
         surface: Some(WorldSurfaceProjection::new(&terrain, 0)),
         transform: ModelTransform {
             orientation: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
@@ -438,6 +449,8 @@ fn native_shadow_consumes_the_cached_view_quantization_without_changing_direct_w
         view: Some(ModelTreeView {
             position: [0.0; 3],
             forward: [0.0, 0.0, -1.0],
+            right: [1.0, 0.0, 0.0],
+            up: [0.0, 1.0, 0.0],
         }),
         native_view: None,
         native_context: Some((
@@ -452,6 +465,7 @@ fn native_shadow_consumes_the_cached_view_quantization_without_changing_direct_w
         admit_every_face: false,
         jitter: super::super::ModelJitterOwner::unlent(),
         fixed_world_point_raw: None,
+        selector_zero_world_point_raw: None,
     };
     let vars = AnimVars::default();
     let context = ModelMaterializationContext {
@@ -497,6 +511,7 @@ fn native_callback_rebases_all_words_to_viewport_image_before_q31_projection() {
         })
     };
     let resolver = WorldModelVertexResolver {
+        surface_pin: true,
         surface: None,
         transform: ModelTransform {
             orientation: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
@@ -517,6 +532,7 @@ fn native_callback_rebases_all_words_to_viewport_image_before_q31_projection() {
         admit_every_face: false,
         jitter: super::super::ModelJitterOwner::unlent(),
         fixed_world_point_raw: None,
+        selector_zero_world_point_raw: None,
     };
     let point = resolver
         .resolve_external_frame_raw(0, [0; 3], &mut |_| None)
@@ -648,6 +664,7 @@ fn actual_newant_antenna_tail_retains_zero_cosine_before_final_sine_registers() 
     let mut vars = AnimVars::default();
     vars.dynamic[0] = 952;
     let resolver = WorldModelVertexResolver {
+        surface_pin: true,
         surface: None,
         transform: ModelTransform {
             orientation: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
@@ -657,6 +674,8 @@ fn actual_newant_antenna_tail_retains_zero_cosine_before_final_sine_registers() 
         view: Some(ModelTreeView {
             position: viewport.origin_raw.map(|v| v as f32 / 256.0),
             forward: viewport.axes_q31[2].map(|v| -(v as f32 / 2147483648.0)),
+            right: [1.0, 0.0, 0.0],
+            up: [0.0, 1.0, 0.0],
         }),
         native_view: Some(frame.view_selection()),
         native_context: Some((frame.clone(), viewport)),
@@ -668,6 +687,7 @@ fn actual_newant_antenna_tail_retains_zero_cosine_before_final_sine_registers() 
         admit_every_face: false,
         jitter: super::super::ModelJitterOwner::unlent(),
         fixed_world_point_raw: None,
+        selector_zero_world_point_raw: None,
     };
     let geometry = model.materialize_with_context(ModelMaterializationContext {
         vertex_resolver: Some(&resolver),
@@ -763,6 +783,8 @@ fn native_missing_surface_receipt_survives_empty_geometry_and_preserves_other_fa
                 .with_view(ModelTreeView {
                     position: [0.0; 3],
                     forward: [0.0, 0.0, -1.0],
+                    right: [1.0, 0.0, 0.0],
+                    up: [0.0, 1.0, 0.0],
                 })
                 .with_submission_buffer(&mut buffer)
                 .with_sub_h_presentation(SubHPresentation {

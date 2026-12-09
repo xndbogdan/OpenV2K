@@ -159,7 +159,11 @@ The shared port binds these callbacks to all three explicit pairs 49/80,
 55/81 and 56/82, retaining their distinct packets. Player selectors 12/13/14
 reach the same `424650 -> 44E770 -> 4410B0` constructor in retail; the port's
 queued player emission also selects the appropriate submerged descriptor
-before its first particle visit. Previously selector 13 could fire green plasma
+before its first particle visit. Flyers' queued shots, the attract craft's
+included, drain through `411400 -> 414870 -> 44E770 -> 4410B0` too: retail's
+lab on row 10 births the craft's pass-3843 bolt from y 897 (sea 1011) as
+class81, which misses the Type18 the port's class55 hit at 3870.
+Previously selector 13 could fire green plasma
 visually while its omitted 56/82 collision owner delivered no hit. Regressions
 now acquire the actual inventory weapon, emit it through the player firing
 path, sweep a model and assert its complete 4000/1500 packet and provenance in
@@ -356,15 +360,17 @@ tests do not replace uninterrupted visual Intro2 comparison.
 The shared descriptor surface owner now retains `442420`'s source-specific
 replacement and same-visit E3D0 ground tail; subsequent mode0 visits intentionally
 skip contacts. The [Type57 surface contract](INTRO2_TYPE57.md#projectile-surface-replacement)
-owns its complete decision matrix. Type57 method24 is the known
-emitter of this family (class68); 52/85 emitters are unaudited. The local
-player ([PLAYER_CRAFT.md](PLAYER_CRAFT.md)) and the native ground actors
-(Types 53, 122, 18, 28, 30, 40 and 56) own `11180`; other target families
-without an owner explicitly reject the route rather than entering their
-F590-style owners. Immediate target-record unlink/recycling by an unowned
-wrapper would require cached physical entity-record custody across11180/F610;
-the live-handle adapter does not invent that memory history. Those boundaries
-limit full projectile-family fidelity.
+owns its complete decision matrix. The emitters of this family are Type57
+method24 (class68, Intro2), Type58 (class52, worlds 14, 24 and 31), Types 39
+and 108 (class52, worlds 31 and 42) and Type110 (classes 85 and 68, world 47). `11180` is the same for
+every type: the `+34` stamp, the living (no `0x4000`) target's type `+80` cue,
+the type's `+14` hit hook, `11030` with eight times the `25590` sum, then
+`15040` with no suffix. Every hit owner (the player, possession, class0, the
+flyers, gun turrets, the boulder, the ground actors and each native family)
+runs it with those three differences from `10EB0`
+(`shared_actor_impact::play_static_route_cue` and `impact_strength`). Only a
+body that no owner holds refuses the route, so it never reaches a `10EB0`
+fallback.
 
 ### Attached callback and direct checked damage
 
@@ -372,6 +378,10 @@ The PE at `4425D0..442918` owns one callback for all three attached descriptors,
 83/84/86, including direct scaled checked damage on native living actors. Both
 Intro2 and Playing use their mutable world, task/death custody and real B2
 writer. Playing also lends the actual player hull and synchronous death effects.
+The attract demo's craft (phase 4's type 46) takes the same direct hit under
+its flyer custody, as for the Intro2 flyers: 425D0 has no player test, so a
+class-83 particle burning on the demo craft hands it packet `004CC0F0` at its
+ratio.
 The actual postdeath Type9 class84 route above remains a genuine zero return:
 Class14 clears bit8000 while retaining the global handle, and15040 at
 41505D..415063 exits before profile lookup or any damage/death callback.
@@ -431,7 +441,7 @@ optional word impulse, already-dying buffer-only path and cue order remain
 radial policies. Direct attached player entry carries its explicit ratio
 through Checked15040 and never acquires radial falloff or impulse. Missing
 player hull/lives in a cinematic or detached context is an explicit boundary.
-14E10 preserves packet+10 but passes process DAT_004F7378 as14E90's fourth
+14E10 preserves packet+10 but passes process 0x004F7378 as14E90's fourth
 argument. The admitted empty player modifier/null-hit/local-death path does
 not consume that argument; the complete packet remains intact, without
 inventing the process emitter. A future owner-dependent modifier or network
@@ -506,8 +516,8 @@ owner handle no longer resolves. Otherwise, for an owner with state bit
 `0x02000000` (the detailed view), it submits the descriptor's model (`+04`:
 models 20, 22 and 23) at the particle with the owner's basis and an alpha that
 fades with age (`FUN_00465840`). The port applies the orphan mark before its
-draw walk and skips these records in it. The attached model is not presented
-yet; the first record to survive the walk logs that boundary. Before, the walk
+draw walk, and the walk queues each surviving record's model where the record
+stands (docs/re/RENDER_PIPELINE.md, the particle walk). Before, the walk
 deleted every attached record as a null-frame `D410` sprite, so each lived for
 one attached update at most: a Type122 class68 hit on the player in world 24
 dealt one 22-point tick instead of retail's 255.

@@ -84,6 +84,7 @@ fn f950_clears_refined_static_tile_only_and_obeys_suppression_and_change_only_wr
             terrain_objects: Some(&objects),
             ground_response_selectors: [5; 8],
             water_response_selectors: [7; 8],
+            waves_enabled: true,
         };
         let pool = solid_sphere_pool(200);
         let mut parent = descriptor_test_particle(6, [4.0, 2.0, 5.0], [1000, 0, 0], Some(7));

@@ -70,6 +70,7 @@ fn hit_player(
             ratio_denominator: 0,
         },
         PlayerCheckedDamageFrame {
+            tasks: &mut Default::default(),
             hull,
             resources: &session.cache,
             world_fx: fx,
@@ -280,4 +281,80 @@ fn the_main_base_abort_kills_the_ball_and_a_pod_through_class2() {
             .into_iter()
             .all(|slot| entity.actor_task_state(slot).is_none()));
     }
+}
+
+/// A particle attached to the ball reaches the shared checked damage, which
+/// runs 410C10 like any other hit on it.
+#[v2k_test_support::retail_test]
+fn an_attached_particles_hit_kills_the_ball() {
+    use crate::entity::DynamicRadialLiveCallbacks;
+    struct Admit;
+    impl DynamicRadialLiveCallbacks for Admit {
+        fn before_native_actor_mutation(&mut self, _: &EntityManager, _: u32) -> bool {
+            true
+        }
+    }
+    let (session, mut manager, mut fx) =
+        crate::native_type122::construction_tests::native_fixture_with_player(13);
+    let mut tasks = super::super::queen_tests::adopt_world(&mut manager);
+    let ball = birth_ball(&session, &mut manager, &mut fx, &mut tasks);
+    crate::native_checked_damage::apply_native_actor_checked_damage(
+        &mut manager,
+        crate::live_actor_checked_damage::LiveActorDamageRequest {
+            entity_id: ball,
+            delivery: DamageDeliveryRecord {
+                packet: DamagePacket {
+                    channels: [1, 0],
+                    amounts_raw: [40_000, 0],
+                },
+                source_entity_type_raw: 29,
+                owner_handle: 0,
+            },
+            entry: crate::live_actor_checked_damage::LiveActorDamageEntry::Checked,
+            ratio_numerator: 0,
+            ratio_denominator: 0,
+            feedback: None,
+        },
+        crate::native_checked_damage::NativeCheckedDamageContext {
+            world_fx: &mut fx,
+            retail_tick: 800,
+            notifications: &mut crate::gameplay_notifications::GameplayNotifications::new(),
+            callbacks: &mut Admit,
+        },
+    )
+    .unwrap();
+    let body = manager.iter_all().find(|entity| entity.id == ball).unwrap();
+    assert_eq!(
+        body.collision.state_flags_at_0x08.masked(DYING_STATE_BIT),
+        RetailRuntimeValue::Known(DYING_STATE_BIT)
+    );
+}
+
+/// 11AD0 runs the ball's ground and water checks like any body's: class50
+/// has null hooks, so each is the bare 141D0 response.
+#[v2k_test_support::retail_test]
+fn the_ball_takes_the_shared_ground_and_water_contact() {
+    use crate::native_actor_surface_contact::{
+        resolve_native_actor_surface_contact, NativeActorSurfaceContactOutcome,
+    };
+    let (mut session, mut manager, mut fx) =
+        crate::native_type122::construction_tests::native_fixture_with_player(13);
+    let mut tasks = super::super::queen_tests::adopt_world(&mut manager);
+    let ball = birth_ball(&session, &mut manager, &mut fx, &mut tasks);
+    let outcome = resolve_native_actor_surface_contact(
+        &mut crate::intro2_contacts::Intro2ContactFrame {
+            entities: &mut manager,
+            resources: &mut session.cache,
+            actor_tasks: &mut tasks,
+            world_fx: &mut fx,
+            static_damage: &mut crate::static_damage::StaticDamageScheduler::new(),
+            notifications: &mut crate::gameplay_notifications::GameplayNotifications::new(),
+            retail_tick: 792,
+        },
+        ball,
+    );
+    assert!(
+        matches!(outcome, NativeActorSurfaceContactOutcome::Applied { .. }),
+        "{outcome:?}"
+    );
 }

@@ -36,6 +36,7 @@ use crate::{
 };
 
 pub(super) struct PlayerRadialContext<'a> {
+    pub tasks: &'a mut crate::specialized_actor_task_production::SpecializedActorTaskScheduler,
     pub player_hull: &'a mut PlayerHull,
     pub extra_lives: RetailRuntimeValue<u8>,
     pub origin_raw: [i16; 3],
@@ -227,6 +228,7 @@ pub(super) fn apply_player_radial_target(
             ratio_denominator: 0,
         },
         PlayerCheckedDamageFrame {
+            tasks: context.tasks,
             hull: context.player_hull,
             resources: context.resources,
             world_fx: context.world_fx,

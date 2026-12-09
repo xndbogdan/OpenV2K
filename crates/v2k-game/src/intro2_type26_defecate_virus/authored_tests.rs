@@ -114,6 +114,7 @@ fn authored_type26_all_campaign_births_enter_native_tasks_and_world_motion() {
             let authored = session.cache.level_desc().unwrap().entities
                 [receipt.spawn_index.unwrap()]
             .position_raw();
+            // D4A0 snaps to terrain and adds the authored Sub-C's clearance, 75.
             assert_eq!(
                 entity.position_raw(),
                 [
@@ -122,7 +123,8 @@ fn authored_type26_all_campaign_births_enter_native_tasks_and_world_motion() {
                         .cache
                         .terrain()
                         .unwrap()
-                        .bilinear_height_raw(authored[0], authored[2]),
+                        .bilinear_height_raw(authored[0], authored[2])
+                        .wrapping_add(75),
                     authored[2]
                 ]
             );
@@ -202,6 +204,7 @@ fn authored_type26_castle_and_prehistoric_hits_bleed_die_and_keep_corpse_owner()
                     &session.cache,
                     &mut fx,
                     &mut scheduler,
+                    &mut Default::default(),
                     primary_impact(id),
                     2000 + shot,
                 );
@@ -277,6 +280,7 @@ fn authored_type26_foreign_allocation_receipt_rejects_before_any_hit_prefix() {
         &session.cache,
         &mut fx,
         &mut SpecializedActorTaskScheduler::new(),
+        &mut Default::default(),
         primary_impact(id),
         9999,
     );

@@ -47,6 +47,7 @@ struct Pair {
     host_world: EntityManager,
     guest_world: EntityManager,
     ticks: u32,
+    throttle: bool,
 }
 
 impl Pair {
@@ -78,6 +79,7 @@ impl Pair {
             host_world: world([10.0, 1.0, 10.0]),
             guest_world: world([20.0, 1.0, 20.0]),
             ticks: 0,
+            throttle: false,
         }
     }
 
@@ -91,7 +93,15 @@ impl Pair {
         ] {
             game.poll(Instant::now());
             game.advance_timer(20_000);
+            // The world takes over the run's table once the slot is known,
+            // and `FUN_00410BB0` re-handles it under that slot (a test world
+            // records no births, so this gives its bodies their handles).
+            if entities.body_slots().is_none() && game.local_slot() != 0 {
+                entities.adopt_body_slots(crate::body_slots::BodySlots::start());
+                entities.rehandle_body_slots(game.local_slot());
+            }
             let mut fx = crate::world_fx::WorldFx::new();
+            let resources = crate::resource_cache::ResourceCache::new(Vec::new());
             let mut frame = WorldFrame {
                 entities,
                 world: 13,
@@ -104,9 +114,12 @@ impl Pair {
                 player: LocalBodyState {
                     model_variables: vec![1, 2, 3],
                     shield: 0,
+                    throttle: self.throttle,
+                    low_hull: false,
                 },
                 terrain: None,
                 terrain_objects: None,
+                resources: &resources,
             };
             game.world_frame(&mut frame);
             out.push(std::mem::take(&mut game.events));
@@ -164,22 +177,85 @@ fn two_machines_see_each_others_craft_and_names() {
     assert_eq!(pair.host.scoring.frag_limit, 50);
 }
 
-/// A peer craft's birth reports its held fan loops (`FUN_00412DA0`'s
-/// bit-31 branch runs `FUN_00420920` for it).
+/// Each craft goes out under its run-table handle: the menu pair moved to
+/// 253 and 252 on the host and to slot 2's 255 and 254 on the guest, so the
+/// first world body is the next fresh entry of each block.
 #[test]
-fn a_peer_crafts_birth_holds_its_fan() {
+fn a_craft_goes_out_under_its_run_table_handle() {
     let mut pair = Pair::new();
-    let mut held = false;
-    for _ in 0..400 {
-        let (_, guest) = pair.frame();
-        held |= guest.iter().any(|event| {
-            matches!(event, NetworkEvent::HeldPeerBodyPass(what) if what.contains("FUN_00420920"))
-        });
-        if !peer_crafts(&pair.guest_world).is_empty() {
+    pair.run_until(|p| {
+        peer_crafts(&p.guest_world).len() == 1 && peer_crafts(&p.host_world).len() == 1
+    });
+    assert_eq!(pair.host_world.body_handle(1), Some(0x04FB_0001));
+    assert_eq!(pair.guest_world.body_handle(1), Some(0x08FD_0001));
+    let host_copy = peer_crafts(&pair.guest_world)[0].id;
+    let guest_copy = peer_crafts(&pair.host_world)[0].id;
+    assert_eq!(pair.guest.handle_of(host_copy), Some(0x04FB_0001));
+    assert_eq!(pair.host.handle_of(guest_copy), Some(0x08FD_0001));
+    assert_eq!(pair.guest_world.body_handle(host_copy), Some(0x04FB_0001));
+}
+
+/// `FUN_0044FEB0` sweeps the world before it leaves the session: each local
+/// body's removal goes into the open message in list order, a full message
+/// goes out, and what is left stays unsent.
+#[test]
+fn a_closing_world_sends_only_the_removals_that_fill_a_message() {
+    let mut host = NetworkGame::host("HOSTBOX", "ann", 0, tables()).unwrap();
+    for _ in 0..500 {
+        if host.local_slot() != 0 {
             break;
         }
+        host.poll(Instant::now());
+        host.advance_timer(20_000);
+        std::thread::sleep(Duration::from_millis(1));
     }
-    assert!(held);
+    assert_eq!(host.local_slot(), 1);
+    let bodies = (1..=300)
+        .map(|id| Entity::unresolved_port_entity(id, EntityKind::Player, 61))
+        .collect();
+    let mut world =
+        EntityManager::from_entities_with_type_metadata_for_test(bodies, metadata(), false);
+    world.adopt_body_slots(crate::body_slots::BodySlots::start());
+    world.rehandle_body_slots(1);
+    let handles: Vec<u32> = (1..=300).map(|id| world.body_handle(id).unwrap()).collect();
+    host.sweep_world(&mut world);
+    let message = host.game_out.take().unwrap();
+    let mut unsent = Vec::new();
+    framing::walk_records(&message, 12, KINDS, |kind, data| {
+        assert_eq!(kind, 8);
+        unsent.push(u32::from_le_bytes(data[..4].try_into().unwrap()));
+        4
+    });
+    assert!(!unsent.is_empty() && unsent.len() < handles.len());
+    assert_eq!(unsent, handles[handles.len() - unsent.len()..]);
+}
+
+/// A copy takes its owner's four models, not its type row's: an arena's
+/// Hives are buildings of that world's style.
+#[test]
+fn a_peer_copy_takes_its_owners_models() {
+    let mut pair = Pair::new();
+    let models = [Some(965), Some(967), Some(965), Some(967)];
+    pair.host_world.entity_mut(1).unwrap().model_slots = models;
+    pair.run_until(|p| peer_crafts(&p.guest_world).len() == 1);
+    assert_eq!(peer_crafts(&pair.guest_world)[0].model_slots, models);
+    assert_eq!(peer_crafts(&pair.guest_world)[0].model_index, Some(965));
+}
+
+/// A peer craft's record carries the owner's throttle (state bit `0x40`), and
+/// the bit-31 branch runs its fans from it.
+#[test]
+fn a_peer_crafts_fans_follow_its_throttle() {
+    let mut pair = Pair::new();
+    pair.throttle = true;
+    pair.run_until(|p| {
+        p.guest_world
+            .network_peer_fans()
+            .iter()
+            .any(|(_, _, fan)| fan.upper_start_gain_q16 == 0x1_0000)
+    });
+    pair.throttle = false;
+    pair.run_until(|p| p.guest_world.network_peer_fans()[0].2.upper_start_gain_q16 < 0x1_0000);
 }
 
 /// The guest's hit on the host's craft reaches the host as damage from slot
@@ -343,4 +419,41 @@ fn a_peers_attach_and_drop_name_the_owners_body_and_the_peers_craft() {
             },
         ]
     );
+}
+
+/// `FUN_00469520` keeps one of the 64 slots empty.
+#[test]
+fn the_inbound_ring_holds_63_messages() {
+    let mut ring = std::collections::VecDeque::new();
+    for message in 0..=64u8 {
+        push_inbound(&mut ring, vec![message]);
+    }
+    assert_eq!((ring.len(), ring.back()), (63, Some(&vec![62])));
+}
+
+/// D10: `FUN_00439C90` takes its line's word inside `if (winner == 0)`, so a
+/// death after the match is won draws nothing.
+#[test]
+fn a_death_after_the_win_draws_no_word() {
+    let mut pair = Pair::new();
+    pair.run_until(|p| p.host.scoring.known[2] && p.guest.scoring.known[1]);
+    let lethal = || {
+        vec![crate::entity::network_body::PlayerHitReport {
+            lethal: true,
+            attacker_type: 0,
+            attacker_slot: None,
+        }]
+    };
+    let mut draws = 0;
+    pair.guest.report_player_hits(lethal(), &mut || {
+        draws += 1;
+        0
+    });
+    assert_eq!(draws, 1);
+    pair.guest.scoring.winner = 2;
+    pair.guest.report_player_hits(lethal(), &mut || {
+        draws += 1;
+        0
+    });
+    assert_eq!(draws, 1);
 }

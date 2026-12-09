@@ -24,6 +24,9 @@ pub enum GameplayNotificationPhase {
     NonGameplay,
 }
 
+/// Global string `Meltdown in %d secs`.
+const MELTDOWN_STRING_ID: usize = 0xcc;
+
 /// Direct Section-2 string requested by class-14 `FUN_0040C3A0` at session
 /// byte zero: `FUN_00456900(0xC6, 0)`. Capture `20260817-072421`.
 pub const TYPE9_SESSION_ZERO_CLASS14_TEXT_ID: usize = 0xc6;
@@ -38,6 +41,10 @@ pub const CARGO_COLLECTED_HINT_EVENT_ID: u8 = 0;
 /// Deduplicated resource hint selected after a successful player-authored
 /// lethal hit on a target carrying retail state bit `0x01000000`.
 pub const PLAYER_KILL_HINT_EVENT_ID: u8 = 4;
+/// `FUN_00415040`'s filtered-zero feedback: resource event `0x17`, then the
+/// direct text `0xDB`.
+pub const FILTERED_ZERO_HINT_EVENT_ID: u8 = 0x17;
+pub const FILTERED_ZERO_TEXT_ID: usize = 0xdb;
 /// Parameterized direct text used by controller operation `0x33` after a
 /// successful fuel pickup. Its authored body is `%s`; formatter selector 10
 /// resolves the queued argument as another global Section-2 string.
@@ -182,6 +189,10 @@ pub struct GameplayNotificationLine {
     /// when the layout preset is strictly greater than 9 (`FUN_00470f80`
     /// width, then `(display_width - string_width) / 2`).
     pub center_x: bool,
+    /// What a centred line is measured from, when that is not `text`:
+    /// `FUN_00452790` centres on the whole record body before the formatter
+    /// substitutes and before the type-on truncates.
+    pub centre_text: Option<String>,
 }
 
 /// Complete output of one retail HUD notification pass.
@@ -242,6 +253,16 @@ pub struct GameplayNotifications {
     /// Live `FUN_0042DD10` selector 3 (`+0x1A8 + +0x1B0`) consumed by
     /// `FUN_00452270` case 2 at draw time. Class-14 `0xC6` is `People left: %d`.
     people_left: i32,
+    /// Live spare lives (`controller+0x194`), formatter 9's `%d` at draw time.
+    extra_lives: u8,
+    /// The player's Megablasts, formatter 7's `%d` at draw time.
+    megablasts: u8,
+    /// `FUN_00456BD0`'s countdown (`+0x2C8` seconds, `+0x2CC` age in µs):
+    /// the meltdown line, formatter 11's `%d`.
+    meltdown_secs: i32,
+    meltdown_age_micros: u32,
+    /// Phase 4, the attract demo, draws no meltdown line.
+    attract: bool,
 }
 
 /// Evidence mismatch in one retained Attract-Attention event receipt.
@@ -282,6 +303,32 @@ impl GameplayNotifications {
         self.direct = None;
         self.resource = None;
         self.seen_resource_events = 0;
+        self.meltdown_secs = 0;
+    }
+
+    /// `FUN_00456BD0`: keep the most urgent factory, unless the shown one has
+    /// not been refreshed for a second.
+    pub fn publish_meltdown(&mut self, secs: i32) {
+        if self.meltdown_secs == 0
+            || secs < self.meltdown_secs
+            || self.meltdown_age_micros > 1_000_000
+        {
+            self.meltdown_secs = secs;
+            self.meltdown_age_micros = 0;
+        }
+    }
+
+    /// The in-game update drops a countdown nothing refreshed for two seconds.
+    pub fn age_meltdown(&mut self, elapsed_micros: u32) {
+        if self.meltdown_age_micros < 2_000_000 {
+            self.meltdown_age_micros = self.meltdown_age_micros.saturating_add(elapsed_micros);
+        } else {
+            self.meltdown_secs = 0;
+        }
+    }
+
+    pub fn set_attract(&mut self, attract: bool) {
+        self.attract = attract;
     }
 
     /// 45189C/4518AE: ordinary native Loading (+28E == 0) clears both visible
@@ -291,6 +338,7 @@ impl GameplayNotifications {
     pub fn clear_native_load_slots(&mut self) {
         self.direct = None;
         self.resource = None;
+        self.meltdown_secs = 0;
     }
 
     /// Validate and queue Attract Attention's exact event-`0x10` resource
@@ -381,6 +429,23 @@ impl GameplayNotifications {
         self.queue_resource(PLAYER_KILL_HINT_EVENT_ID, retail_tick);
     }
 
+    /// `FUN_00415040` after the damage filter returned zero for a player shot
+    /// on a capability-8 target: `FUN_004568B0(0x17)` then `FUN_00456900(0xDB, 0)`.
+    pub fn queue_filtered_zero_feedback(&mut self, retail_tick: i32) {
+        self.queue_filtered_zero_hint(retail_tick);
+        self.queue_filtered_zero_text(retail_tick);
+    }
+
+    /// The first half of that pair: `FUN_004568B0(0x17)`.
+    pub fn queue_filtered_zero_hint(&mut self, retail_tick: i32) {
+        self.queue_resource(FILTERED_ZERO_HINT_EVENT_ID, retail_tick);
+    }
+
+    /// The second half: `FUN_00456900(0xDB, 0)`, direct text with no sound.
+    pub fn queue_filtered_zero_text(&mut self, retail_tick: i32) {
+        self.queue_direct(FILTERED_ZERO_TEXT_ID, 0, retail_tick);
+    }
+
     /// Queue Main Base callback `FUN_004258A0`'s accepted-conversion resource
     /// event. Retail submits event 1 before deferred destruction and the
     /// fallible replacement spawn, so callers must not make this conditional
@@ -444,6 +509,8 @@ impl GameplayNotifications {
     /// Queue `FUN_00419010`'s direct text `0xCF` when the understaffed
     /// countdown runs out, just before its `10C10` on the factory.
     pub fn queue_factory_understaffed(&mut self, retail_tick: i32) {
+        // 419010 publishes what is left (zero) after the kill.
+        self.publish_meltdown(0);
         self.queue_direct(
             crate::factory_production_owner::FACTORY_OWNER_UNDERSTAFFED_DIRECT_TEXT_ID.into(),
             0,
@@ -460,6 +527,8 @@ impl GameplayNotifications {
     /// Queue retail string `0xCE` after repair or a visible staffing clamp
     /// reaches capacity.
     pub fn queue_factory_capacity_staffing(&mut self, retail_tick: i32) {
+        // The delivery that fills a timed factory also clears its countdown.
+        self.publish_meltdown(0);
         self.queue_direct(FACTORY_CAPACITY_STAFFING_TEXT_ID, 0, retail_tick);
     }
 
@@ -579,9 +648,13 @@ impl GameplayNotifications {
         );
     }
 
-    /// 447280 local death: CA when controller+194 has extra lives, else D9.
+    /// 447280 local death: CA when controller+194 has extra lives. With none
+    /// it asks for D9, which `FUN_00456900` refuses at its entry: nothing is
+    /// stored, the direct slot keeps its line and the later D4 shows.
     pub fn queue_player_destroyed(&mut self, extra_lives: u8, retail_tick: i32) {
-        self.queue_direct(if extra_lives > 0 { 0xca } else { 0xd9 }, 0, retail_tick);
+        if extra_lives > 0 {
+            self.queue_direct(0xca, 0, retail_tick);
+        }
     }
 
     /// Queue `FUN_00446640`'s replaceable low-hull warning line.
@@ -606,6 +679,16 @@ impl GameplayNotifications {
     /// capability-`0x400` + `0x800` census, including factory Sub-M `+0x68`.
     pub fn set_people_left(&mut self, people_left: i32) {
         self.people_left = people_left;
+    }
+
+    /// Refresh the draw-time spare-lives count of `0xCA`.
+    pub fn set_extra_lives(&mut self, extra_lives: u8) {
+        self.extra_lives = extra_lives;
+    }
+
+    /// Refresh the draw-time Megablast count of `0xC9`.
+    pub fn set_megablasts(&mut self, megablasts: u8) {
+        self.megablasts = megablasts;
     }
 
     /// Queue `FUN_00445310`'s replaceable low-fuel warning line.
@@ -751,6 +834,9 @@ impl GameplayNotifications {
                 raw,
                 None,
                 self.people_left,
+                self.extra_lives,
+                self.megablasts,
+                self.meltdown_secs,
                 world_ms,
                 retail_tick,
                 cursor_visible,
@@ -770,6 +856,7 @@ impl GameplayNotifications {
                 baseline_percent: parsed.baseline_percent,
                 width_percent: parsed.width_percent,
                 center_x: parsed.center_x,
+                centre_text: parsed.centre_text,
             });
         }
         for slot in [self.direct, self.resource].into_iter().flatten() {
@@ -788,6 +875,9 @@ impl GameplayNotifications {
                 raw,
                 substitution,
                 self.people_left,
+                self.extra_lives,
+                self.megablasts,
+                self.meltdown_secs,
                 elapsed_ms,
                 retail_tick,
                 cursor_visible,
@@ -816,7 +906,40 @@ impl GameplayNotifications {
                 baseline_percent: parsed.baseline_percent,
                 width_percent: parsed.width_percent,
                 center_x: parsed.center_x,
+                centre_text: parsed.centre_text,
             });
+        }
+        // FUN_00452CB0 0x453013: the meltdown line follows both slots, on the
+        // world clock and without a cursor.
+        if self.meltdown_secs != 0 && !self.attract {
+            if let Some(parsed) = resolve_string(MELTDOWN_STRING_ID).and_then(|raw| {
+                parse_authored_notification(
+                    raw,
+                    None,
+                    self.people_left,
+                    self.extra_lives,
+                    self.megablasts,
+                    self.meltdown_secs,
+                    world_ms,
+                    retail_tick,
+                    false,
+                )
+            }) {
+                if typewriter_cadence.observe_active_line(parsed.reveal_incomplete, retail_tick) {
+                    presentation.play_typewriter_sound = true;
+                }
+                if !parsed.text.is_empty() {
+                    presentation.lines.push(GameplayNotificationLine {
+                        string_id: MELTDOWN_STRING_ID,
+                        text: parsed.text,
+                        x_percent: parsed.x_percent,
+                        baseline_percent: parsed.baseline_percent,
+                        width_percent: parsed.width_percent,
+                        center_x: parsed.center_x,
+                        centre_text: parsed.centre_text,
+                    });
+                }
+            }
         }
         presentation
     }
@@ -847,6 +970,7 @@ struct ParsedNotification {
     baseline_percent: i32,
     width_percent: i32,
     center_x: bool,
+    centre_text: Option<String>,
     reveal_incomplete: bool,
 }
 
@@ -863,6 +987,9 @@ fn parse_authored_notification(
     raw: &str,
     substitution: Option<&str>,
     people_left: i32,
+    extra_lives: u8,
+    megablasts: u8,
+    meltdown_secs: i32,
     elapsed_ms: i32,
     retail_tick: i32,
     cursor_visible: bool,
@@ -910,6 +1037,7 @@ fn parse_authored_notification(
         reveal_interval_ms = 1;
     }
     let formatter = fields.get(4).copied().unwrap_or(0);
+    let centre_text = (layout > 9).then(|| body.to_owned());
     let formatted_body;
     let body = match formatter {
         10 => {
@@ -918,6 +1046,18 @@ fn parse_authored_notification(
         }
         2 => {
             formatted_body = body.replacen("%d", &people_left.to_string(), 1);
+            formatted_body.as_str()
+        }
+        7 => {
+            formatted_body = body.replacen("%d", &megablasts.to_string(), 1);
+            formatted_body.as_str()
+        }
+        9 => {
+            formatted_body = body.replacen("%d", &extra_lives.to_string(), 1);
+            formatted_body.as_str()
+        }
+        0xb => {
+            formatted_body = body.replacen("%d", &meltdown_secs.to_string(), 1);
             formatted_body.as_str()
         }
         0xf if fun_00452270_case_e_hides_line(retail_tick) => {
@@ -951,6 +1091,7 @@ fn parse_authored_notification(
         baseline_percent,
         width_percent,
         center_x: layout > 9,
+        centre_text,
         reveal_incomplete,
     })
 }
@@ -1035,6 +1176,14 @@ fn parse_prefix_integer(field: &str) -> i32 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn formatter_seven_shows_the_megablast_count() {
+        let parsed =
+            super::parse_authored_notification("<0,0,1,0,7>%d held", None, 0, 0, 3, 0, 0, 0, false)
+                .unwrap();
+        assert_eq!(parsed.text, "3 held");
+    }
+
     use super::*;
 
     const FULL: &str = "\t\t<*,3000, 4,30, *>Your cargo bay is full";
@@ -1114,6 +1263,20 @@ mod tests {
         let typing =
             notifications.presentation_with_world_text(206, &mut cadence, &records, |_| None);
         assert_eq!(typing.lines[0].text, "Caf\u{FFFD}");
+    }
+
+    #[test]
+    fn a_death_with_no_lives_left_stores_no_text_and_blocks_none() {
+        let mut notifications = GameplayNotifications::new();
+        notifications.queue_player_destroyed(0, 100);
+        assert!(notifications.direct.is_none());
+        notifications.queue_direct(0xd4, 0, 110);
+        assert_eq!(notifications.direct.map(|slot| slot.string_id), Some(0xd4));
+        // A line already showing stays as it is.
+        notifications.queue_player_destroyed(0, 120);
+        assert_eq!(notifications.direct.map(|slot| slot.string_id), Some(0xd4));
+        notifications.queue_player_destroyed(2, 130);
+        assert_eq!(notifications.direct.map(|slot| slot.string_id), Some(0xca));
     }
 
     #[test]
@@ -1486,6 +1649,46 @@ mod tests {
         assert_eq!(
             notifications.direct.unwrap().string_id,
             STICKY_DIRECT_STRING_ID
+        );
+    }
+
+    #[test]
+    fn the_meltdown_line_shows_the_most_urgent_countdown_until_it_goes_stale() {
+        const MELTDOWN: &str = "\t<*,0, 11,1, 11>Meltdown in %d secs";
+        let mut notifications = GameplayNotifications::new();
+        let mut cadence = TextTypewriterCadence::default();
+        let mut shown = |notifications: &mut GameplayNotifications| {
+            notifications
+                .presentation(500, &mut cadence, |id| (id == 0xcc).then_some(MELTDOWN))
+                .lines
+                .first()
+                .map(|line| line.text.clone())
+        };
+        assert_eq!(shown(&mut notifications), None);
+        notifications.publish_meltdown(30);
+        notifications.publish_meltdown(40);
+        assert_eq!(
+            shown(&mut notifications).as_deref(),
+            Some("Meltdown in 30 secs")
+        );
+        notifications.age_meltdown(2_000_000);
+        notifications.age_meltdown(1);
+        assert_eq!(shown(&mut notifications), None);
+    }
+
+    #[test]
+    fn craft_remaining_formats_the_live_spare_lives_and_centres_on_the_template() {
+        const CRAFT: &str = "\t<*,3000, 11,1, 9>Craft remaining: %d";
+        let mut notifications = GameplayNotifications::new();
+        let mut cadence = TextTypewriterCadence::default();
+        notifications.queue_player_destroyed(3, 100);
+        notifications.set_extra_lives(2);
+        let shown =
+            notifications.presentation(140, &mut cadence, |id| (id == 0xca).then_some(CRAFT));
+        assert_eq!(shown.lines[0].text, "Craft remaining: 2");
+        assert_eq!(
+            shown.lines[0].centre_text.as_deref(),
+            Some("Craft remaining: %d")
         );
     }
 

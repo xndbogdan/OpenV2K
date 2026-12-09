@@ -1,9 +1,13 @@
-//! C910's captor-owned row and the distinct D040/D0B0/CF90 consumers.
+//! C910's captor-owned row and the distinct D040/D0B0/CF90 consumers, and the
+//! row a possessed captor picks up itself.
 //!
-//! The row callbacks are CAD0 (FUN_0040CAD0: 16750 with the captor argument) and
-//! 443D10 (FUN_00443D10: 16750 with the child argument, then 10B70 on success). These are not the
-//! player's materialiser callback. All child work is synchronous, including
-//! while the actor-list cursor owns the child in its pending/retained storage.
+//! C910's row callbacks are CAD0 (FUN_0040CAD0: 16750 with the captor argument)
+//! and 443D10 (FUN_00443D10: 16750 with the child argument, then 10B70 on
+//! success). A possessed captor's Player Control picks a person up through
+//! FUN_00443B50, whose row is [FUN_00443D30, FUN_00443D10]: popping it by
+//! FUN_00418500 sets a Type93 materialiser down, as the craft's drop does.
+//! All child work is synchronous, including while the actor-list cursor owns
+//! the child in its pending/retained storage.
 
 pub(crate) mod carry_tasks;
 pub mod pair;
@@ -29,6 +33,8 @@ pub struct NativeCaptureRelation {
     pub(crate) captor: MainBaseAbortActorLease,
     pub(crate) child: MainBaseAbortActorLease,
     pub(crate) row_present: bool,
+    /// The row is FUN_00443B50's: its drop callback is FUN_00443D30.
+    picked_up: bool,
 }
 
 /// Shared retail callbacks do not grant a shared construction identity.
@@ -232,7 +238,9 @@ pub trait CaptureTaskCustody {
     ) -> Result<(), CaptureBlock>;
 }
 
-/// `FUN_00440950` inputs for a Hive67 capture-destination lethal.
+/// `FUN_00440950` inputs for a Hive67 capture-destination lethal when the
+/// context holds no world; with one, the burst reads the world's model extent
+/// and sea word.
 #[derive(Clone, Copy, Default)]
 pub struct CaptureHiveDyingBurst<'a> {
     pub model_extent_raw: Option<&'a dyn Fn(usize) -> Option<u16>>,
@@ -298,6 +306,47 @@ pub fn attach_capture_child(
     child: u32,
     context: &mut CaptureContext<'_>,
 ) -> Result<(), CaptureBlock> {
+    append_row(manager, id, child, false, context)
+}
+
+/// `FUN_00443B50` for the possessed captor `id`, which `FUN_00447D70` calls
+/// on a touched person while its hold has room: the row, `16700`, the
+/// "collected" and "weight" hints, then the child's `0x40000` clear. The
+/// suffix's particle needs the parent's capability bit 0, which no captor has.
+pub(crate) fn pick_up_child(
+    manager: &mut EntityManager,
+    id: u32,
+    child: u32,
+    context: &mut CaptureContext<'_>,
+) -> Result<(), CaptureBlock> {
+    append_row(manager, id, child, true, context)?;
+    let entity = actor(manager, child).map_err(CaptureBlock::committed)?;
+    if entity.capability_flags & 0x800 != 0 {
+        context
+            .notifications
+            .queue_cargo_collected(context.retail_tick as i32);
+    }
+    if entity.entity_type == 68 {
+        context
+            .notifications
+            .queue_weight_collected(context.retail_tick as i32);
+    }
+    manager
+        .entity_mut(child)
+        .expect("just attached")
+        .collision
+        .state_flags_at_0x08
+        .overwrite(0x40000, 0);
+    Ok(())
+}
+
+fn append_row(
+    manager: &mut EntityManager,
+    id: u32,
+    child: u32,
+    picked_up: bool,
+    context: &mut CaptureContext<'_>,
+) -> Result<(), CaptureBlock> {
     let profile = NativeCaptorProfile::authenticate(manager, id)?;
     let entity = captor(manager, id)?;
     let RetailRuntimeValue::Known(Some(rows)) = &entity.sub_j_attachment_runtime else {
@@ -307,7 +356,10 @@ pub fn attach_capture_child(
         || rows.capacity() != 1
         || rows.policy_raw_at_0x0c() != 0
         || !rows.is_empty()
-        || entity.native_capture_relation.is_some()
+        // A row FUN_00418640 compacted away leaves only its receipt.
+        || entity
+            .native_capture_relation
+            .is_some_and(|relation| relation.row_present)
     {
         return Err(CaptureBlock::new("capture free row custody"));
     }
@@ -319,6 +371,7 @@ pub fn attach_capture_child(
             .ok_or(CaptureBlock::new("capture child allocation"))?
             .lease,
         row_present: true,
+        picked_up,
     };
     context.tasks.mutate_capture_child(
         manager,
@@ -374,15 +427,13 @@ fn held_child(manager: &EntityManager, id: u32) -> Result<Option<u32>, CaptureBl
             .main_base_abort_actor_observation(relation.child.entity_id)
             .map(|actor| actor.lease)
             != Some(relation.child)
-        || !backlink_holds(actor(manager, relation.child.entity_id)?, id)
     {
         return Err(CaptureBlock::new("capture relation allocation changed"));
     }
+    // The row holds only the child's handle: 18500/18590 and 16750 never read
+    // its +80, so a child another captor regrabbed (16700) or released stays
+    // this row's child.
     Ok(Some(relation.child.entity_id))
-}
-
-fn backlink_holds(child: &Entity, captor: u32) -> bool {
-    child.attached_to == Some(captor) || self_released_corpse(child)
 }
 
 /// 162B0 releases a drowning child through 16750 without touching its
@@ -414,8 +465,8 @@ pub(crate) fn holds_captured_child(manager: &EntityManager, id: u32) -> bool {
 
 /// `FUN_00418500` on a possessed captor's row (the drop key's
 /// `FUN_00446D30`, or the death's `FUN_00447590`): the row's first callback
-/// is CAD0, `16750` with the captor, and no Capture root follows it, so
-/// the relation ends with the row. The released child, if any.
+/// runs and no Capture root follows it, so the relation ends with the row.
+/// The released child, if any.
 pub(crate) fn drop_possessed_captured_child(
     manager: &mut EntityManager,
     id: u32,
@@ -424,6 +475,27 @@ pub(crate) fn drop_possessed_captured_child(
     let child = pop_child(manager, id, false, context)?;
     manager.entity_mut(id).unwrap().native_capture_relation = None;
     Ok(child)
+}
+
+/// `FUN_00414990`'s component free of a swept captor (`FUN_0040A620` ->
+/// `FUN_004183D0`): `FUN_00418590` gives every row left its second callback,
+/// `FUN_00443D10`, so the carried body is released and destroyed with it.
+/// Run before the sweep.
+pub fn release_swept_captor_rows(
+    manager: &mut EntityManager,
+    context: &mut CaptureContext<'_>,
+) -> Result<(), CaptureBlock> {
+    let swept: Vec<u32> = manager
+        .pending_actor_deferred_destroy_ids()
+        .iter()
+        .copied()
+        // 183D0 frees every row left, whoever the child's parent is now.
+        .filter(|&id| held_child(manager, id).ok().flatten().is_some())
+        .collect();
+    for id in swept {
+        pop_child(manager, id, true, context)?;
+    }
+    Ok(())
 }
 
 fn pop_child(
@@ -435,6 +507,16 @@ fn pop_child(
     let Some(child) = held_child(manager, id)? else {
         return Ok(None);
     };
+    if !destroy
+        && manager
+            .iter_all()
+            .find(|entity| entity.id == id)
+            .and_then(|entity| entity.native_capture_relation)
+            .is_some_and(|relation| relation.picked_up)
+    {
+        manager.drop_picked_up_row(id, child, context)?;
+        return Ok(Some(child));
+    }
     context.tasks.mutate_capture_child(
         manager,
         CaptureChildFrame {
@@ -596,6 +678,14 @@ pub fn apply_capture_pair_checked_damage(
         return Err(CaptureBlock::new("capture physical child custody"));
     }
     let hive_dying = context.hive_dying;
+    let hive_birth = crate::world_fx::ParticleBirthContext {
+        environment: context
+            .resources
+            .map_or(crate::world_fx::ParticleEnvironment::Dry, |resources| {
+                crate::world_fx::ParticleEnvironment::current_level(resources)
+            }),
+        retail_tick: context.retail_tick,
+    };
     let result = apply_live_actor_checked_damage(
         manager,
         context.world_fx,
@@ -620,16 +710,30 @@ pub fn apply_capture_pair_checked_damage(
                     .entity_mut(target)
                     .and_then(|entity| entity.apply_hive_dying_initializer())
                     .ok_or_else(|| CaptureBlock::new("hive dying initializer"))?;
-                let extent = hive_dying
-                    .model_extent_raw
-                    .and_then(|lookup| lookup(dying_model))
-                    .unwrap_or(0);
+                // 425F60 reads the extent from the dying model's header and
+                // 440950 the loaded map's sea word, whether or not the level
+                // renders water; only a context without a world falls back to
+                // the caller's lookups.
+                let extent = match context.resources {
+                    Some(resources) => resources
+                        .global_model(dying_model)
+                        .map(|model| model.radius),
+                    None => hive_dying
+                        .model_extent_raw
+                        .and_then(|lookup| lookup(dying_model)),
+                }
+                .unwrap_or(0);
+                let sea_level_raw = match context.resources {
+                    Some(resources) => resources.terrain().map(|terrain| terrain.sea_level_raw()),
+                    None => hive_dying.sea_level_raw,
+                };
                 crate::hive_death::emit_hive_dying_surface_burst_for_entity(
                     manager,
                     world_fx,
                     target,
                     extent,
-                    hive_dying.sea_level_raw,
+                    sea_level_raw,
+                    hive_birth,
                 );
                 return Ok(LiveActorDeathResult {
                     returned_nonzero: true,
@@ -815,7 +919,7 @@ pub(crate) fn commit_native_corpse_relation(
     }
 }
 
-/// Local single-player 18640. Row retirement is callback-free; its capture
+/// 18640 on a captor's row. Row retirement is callback-free; its capture
 /// receipt survives with an empty-row marker until the owning root completes.
 pub fn update_carried_pose(manager: &mut EntityManager, id: u32) -> Result<(), CaptureBlock> {
     let profile = NativeCaptorProfile::authenticate(manager, id)?;
@@ -872,6 +976,14 @@ pub fn update_carried_pose(manager: &mut EntityManager, id: u32) -> Result<(), C
             }
             let state = child.collision.state_flags_at_0x08;
             match state.masked(crate::entity_collision_state::DYING_STATE_BIT) {
+                // 0x418687: in network play (`DAT_004F741C`) a row whose body
+                // now hangs from another parent goes. A body with no parent
+                // (re-attached or asked for there) is not handled here.
+                _ if manager.network_player_hits.is_some()
+                    && child.attached_to.is_some_and(|parent| parent != id) =>
+                {
+                    true
+                }
                 RetailRuntimeValue::Known(bits) if bits != 0 => true,
                 RetailRuntimeValue::Known(_) if state.known_value_bits() != 0 => false,
                 RetailRuntimeValue::Known(_) if state.known_mask() == u32::MAX => true,

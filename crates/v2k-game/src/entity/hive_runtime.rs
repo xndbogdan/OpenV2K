@@ -106,7 +106,57 @@ impl EntityManager {
     }
 }
 
+/// `1BEB0`'s two death branches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HiveWalkDeath {
+    /// A nonzero controller word with Sub-N `+44` latched (a hard pair hit)
+    /// or health at or below zero (a kill since the last walk): the walk's own
+    /// burst and radial. `locked`: the word was 1, which `FUN_0041D050` counts.
+    Branch { forced: bool, locked: bool },
+    /// A controller word already zero on a body not yet dying: `10C10`.
+    Wreck,
+}
+
 impl EntityManager {
+    /// The death branch this walk of a Hive takes.
+    pub(crate) fn hive_walk_death_due(&self, entity_id: u32) -> Option<HiveWalkDeath> {
+        let entity = self.entities.iter().find(|entity| entity.id == entity_id)?;
+        let emitter = entity.authored_radial_emitter.as_ref()?;
+        if !emitter.behavior_enabled() {
+            return None;
+        }
+        if emitter.controller_state() == crate::entity_emitters::HIVE_CONTROLLER_DEAD {
+            return (!emitter.dying_slot0()).then_some(HiveWalkDeath::Wreck);
+        }
+        let forced = matches!(entity.sub_n_runtime,
+            RetailRuntimeValue::Known(Some(runtime)) if runtime.forced_death_requested());
+        let dead =
+            matches!(entity.collision.health_raw, RetailRuntimeValue::Known(health) if health <= 0);
+        (forced || dead).then_some(HiveWalkDeath::Branch {
+            forced,
+            locked: emitter.controller_state() == crate::entity_emitters::HIVE_CONTROLLER_LOCKED,
+        })
+    }
+
+    /// `FUN_0041D050`: with no objective hostile, every Hive still locked
+    /// unlocks (its next walk announces it); with one, whether any is locked.
+    pub(crate) fn release_locked_hives(&mut self, hostile: bool) -> bool {
+        for emitter in self
+            .entities
+            .iter_mut()
+            .filter(|entity| entity.capability_flags & 0x10 != 0)
+            .filter_map(|entity| entity.authored_radial_emitter.as_mut())
+        {
+            if emitter.controller_state() == crate::entity_emitters::HIVE_CONTROLLER_LOCKED {
+                if hostile {
+                    return true;
+                }
+                emitter.release_lock();
+            }
+        }
+        false
+    }
+
     /// One live-list callback prefix over the caller's terrain view; each
     /// write reaches `effects` as it happens (`frame.terrain` is unread).
     pub(crate) fn advance_authored_hive_component_prefix(
@@ -136,16 +186,10 @@ impl EntityManager {
         }) else {
             return Ok(());
         };
-        // The 1BEB0 forced branch emits at retained Sub-N+54 before its later
-        // state 0 visit enters 10C10. Keep that pending until the complete nested
-        // effect host exists; a damage packet/instant 25F60 would change ordering.
-        if matches!(self.entities[index].sub_n_runtime,
-            RetailRuntimeValue::Known(Some(runtime)) if runtime.forced_death_requested())
-        {
-            return Err(
-                AuthoredHiveInfectionBlock::UnsupportedHiveComponentDeathEffects { entity_id },
-            );
-        }
+        let branch = matches!(
+            self.hive_walk_death_due(entity_id),
+            Some(HiveWalkDeath::Branch { .. })
+        );
         if !self.entities[index]
             .authored_radial_emitter
             .as_ref()
@@ -190,7 +234,10 @@ impl EntityManager {
                             mode,
                             source_position_raw: position_raw,
                             source_id,
-                            health: if dying {
+                            health: if branch {
+                                health_raw = 0;
+                                HiveComponentHealth::Forced
+                            } else if dying {
                                 HiveComponentHealth::Dying
                             } else {
                                 let RetailRuntimeValue::Known(Some(sub_n)) =
@@ -289,14 +336,14 @@ impl EntityManager {
 }
 
 impl EntityManager {
-    /// Source1BEB0 wreck contact, after the controlled-player integration.
-    /// The port stages that integration separately from 13500; retain this
-    /// complete no-RNG contact phase at the proven post-player boundary.
-    /// Its clock was advanced exactly once by the Hive's component visit.
-    /// Return456D10's interior request without selecting an authored marker;
-    /// the campaign selector owns the retained arrival and current-world retry.
-    pub fn apply_authored_hive_wreck_player_contacts(
+    /// `FUN_0041BEB0`'s wreck suction on the craft, in the Hive's own mouth
+    /// walk (its clock already advanced in the same visit). No RNG. Returns
+    /// `FUN_00456D10`'s interior request without selecting an authored
+    /// marker; the campaign selector owns the retained arrival and
+    /// current-world retry.
+    pub fn apply_hive_wreck_player_contact(
         &mut self,
+        hive_id: u32,
         frame: HiveWreckPlayerContactFrame,
     ) -> bool {
         let Some(player) = self
@@ -306,44 +353,36 @@ impl EntityManager {
             return false;
         };
         let player_position_raw = player.position_raw();
-        let mut player_velocity_raw = player.velocity_raw();
-        let mut changed = false;
-        let mut retry_requested = false;
-        for entity in &self.entities {
-            if !entity.active {
-                continue;
-            }
-            let Some(origin) = hive_wreck_contact_origin(entity) else {
-                continue;
-            };
-            let Some(emitter) = entity.authored_radial_emitter.as_ref() else {
-                continue;
-            };
-            if let Some(velocity) = emitter.apply_wreck_suction(
-                frame.elapsed_us,
-                origin,
-                player_position_raw,
-                player_velocity_raw,
-            ) {
-                player_velocity_raw = velocity;
-                changed = true;
-                // Source admits only a dead/null Hive to the retry branch.
-                // Retained task custody alone cannot forge that body state.
-                let state = entity.collision.state_flags_at_0x08;
-                let hive_dead = state.masked(0x4000) == RetailRuntimeValue::Known(0x4000)
-                    || state.masked(u32::MAX) == RetailRuntimeValue::Known(0);
-                retry_requested |= hive_dead
-                    && hive_wreck_retry_requested(
-                        origin,
-                        player_position_raw,
-                        frame.session_aborted,
-                    );
-            }
-        }
-        if changed {
-            if let Some(player) = self.player_mut() {
-                player.set_velocity_raw(player_velocity_raw);
-            }
+        let Some(entity) = self
+            .entities
+            .iter()
+            .find(|entity| entity.id == hive_id && entity.active)
+        else {
+            return false;
+        };
+        let (Some(origin), Some(emitter)) = (
+            hive_wreck_contact_origin(entity),
+            entity.authored_radial_emitter.as_ref(),
+        ) else {
+            return false;
+        };
+        let Some(velocity) = emitter.apply_wreck_suction(
+            frame.elapsed_us,
+            origin,
+            player_position_raw,
+            player.velocity_raw(),
+        ) else {
+            return false;
+        };
+        // Source admits only a dead/null Hive to the retry branch.
+        // Retained task custody alone cannot forge that body state.
+        let state = entity.collision.state_flags_at_0x08;
+        let hive_dead = state.masked(0x4000) == RetailRuntimeValue::Known(0x4000)
+            || state.masked(u32::MAX) == RetailRuntimeValue::Known(0);
+        let retry_requested = hive_dead
+            && hive_wreck_retry_requested(origin, player_position_raw, frame.session_aborted);
+        if let Some(player) = self.player_mut() {
+            player.set_velocity_raw(velocity);
         }
         retry_requested
     }
@@ -367,45 +406,44 @@ const HIVE_MOUTH_RADIUS_SQUARED: i32 = 0x24000;
 const HIVE_MOUTH_REACH_RAW: i32 = 8_000;
 
 impl EntityManager {
-    /// `FUN_0041BEB0`'s mouth walk on each dying Hive whose Sub-N `+4C`
-    /// marker gate is set: a body in its mouth ([`Self::body_in_hive_mouth`])
+    /// `FUN_0041BEB0`'s mouth walk on a dying Hive whose Sub-N `+4C` marker
+    /// gate is set: a body in its mouth ([`Self::body_in_hive_mouth`])
     /// without capability bit 0 and without the carried bit `0x1000` is
     /// swallowed: the controller's body (`FUN_00443AF0`) other than a Type98
     /// is released (`FUN_00448760`), any other is staged for the sweep
     /// (`FUN_00410B70`), which this commits. A live Hive's mouth is
-    /// [`crate::hive_mouth::apply_live_hive_mouths`].
+    /// [`crate::hive_mouth`]'s.
     pub fn apply_hive_mouth_swallows(
         &mut self,
+        hive_id: u32,
         controlled_body: Option<u32>,
     ) -> Vec<HiveMouthSwallow> {
         let mut swallows = Vec::new();
-        for index in 0..self.entities.len() {
-            let hive = &self.entities[index];
-            if hive.collision.state_flags_at_0x08.masked(DYING_STATE_BIT)
-                != RetailRuntimeValue::Known(DYING_STATE_BIT)
+        let Some(hive) = self.entities.iter().find(|entity| entity.id == hive_id) else {
+            return swallows;
+        };
+        if hive.collision.state_flags_at_0x08.masked(DYING_STATE_BIT)
+            != RetailRuntimeValue::Known(DYING_STATE_BIT)
+        {
+            return swallows;
+        }
+        let Some(mouth) = hive_wreck_contact_origin(hive) else {
+            return swallows;
+        };
+        for body in &self.entities {
+            if !in_hive_mouth(mouth, body) {
+                continue;
+            }
+            if body.capability_flags & 1 != 0
+                || body.collision.state_flags_at_0x08.masked(0x1000) != RetailRuntimeValue::Known(0)
             {
                 continue;
             }
-            let Some(mouth) = hive_wreck_contact_origin(hive) else {
-                continue;
-            };
-            let restored = self.take_hive_restored_this_visit(index);
-            for body in &self.entities {
-                if !in_hive_mouth(mouth, body) || restored.contains(&Some(body.id)) {
-                    continue;
-                }
-                if body.capability_flags & 1 != 0
-                    || body.collision.state_flags_at_0x08.masked(0x1000)
-                        != RetailRuntimeValue::Known(0)
-                {
-                    continue;
-                }
-                swallows.push(if controlled_body == Some(body.id) {
-                    HiveMouthSwallow::Controlled(body.id)
-                } else {
-                    HiveMouthSwallow::Staged(body.id)
-                });
-            }
+            swallows.push(if controlled_body == Some(body.id) {
+                HiveMouthSwallow::Controlled(body.id)
+            } else {
+                HiveMouthSwallow::Staged(body.id)
+            });
         }
         for swallow in &swallows {
             let HiveMouthSwallow::Staged(id) = *swallow else {
@@ -428,6 +466,24 @@ impl EntityManager {
         swallows
     }
 
+    /// Whether the Hive walks its mouth at all: Sub-N `+4C` set.
+    pub(crate) fn hive_has_mouth(&self, hive_id: u32) -> bool {
+        self.entities
+            .iter()
+            .find(|entity| entity.id == hive_id)
+            .and_then(hive_wreck_contact_origin)
+            .is_some()
+    }
+
+    /// Whether any body lies in the Hive's mouth.
+    pub(crate) fn hive_mouth_occupied(&self, hive_id: u32) -> bool {
+        self.entities
+            .iter()
+            .find(|entity| entity.id == hive_id)
+            .and_then(hive_wreck_contact_origin)
+            .is_some_and(|mouth| self.entities.iter().any(|body| in_hive_mouth(mouth, body)))
+    }
+
     /// The mouth of a live Hive: Sub-N `+4C` set and the dying bit clear.
     pub(crate) fn live_hive_mouth(&self, hive_id: u32) -> Option<[i16; 3]> {
         let hive = self.entities.iter().find(|entity| entity.id == hive_id)?;
@@ -442,15 +498,6 @@ impl EntityManager {
             .iter()
             .find(|entity| entity.id == body_id)
             .is_some_and(|body| in_hive_mouth(mouth, body))
-    }
-
-    /// The Hive's [`crate::hive_birth::HiveBirthRuntime::take_restored_this_visit`].
-    pub(crate) fn take_hive_restored_this_visit(&mut self, index: usize) -> [Option<u32>; 2] {
-        self.entities[index]
-            .authored_radial_emitter
-            .as_mut()
-            .and_then(|emitter| emitter.birth_runtime_mut())
-            .map_or([None; 2], |runtime| runtime.take_restored_this_visit())
     }
 }
 
@@ -551,12 +598,8 @@ impl EntityManager {
                 RetailRuntimeValue::Known(None);
         }
         entity.publish_hive_radial_slot0(HiveRadialTaskState::dying());
-        let wreck_contact = hive_wreck_contact_origin(entity).is_some();
         if let Some(emitter) = entity.authored_radial_emitter.as_mut() {
             emitter.enter_dying_slot0();
-            if wreck_contact {
-                emitter.arm_wreck_suction();
-            }
         }
         Ok(Some(HiveGenericDeath {
             blast: crate::hive_death::HiveDeathBlast {

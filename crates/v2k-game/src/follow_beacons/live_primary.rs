@@ -132,9 +132,18 @@ pub fn tick_follow_beacons_live_primary<E>(
             FollowBeaconsFollowingCallbackResult::Tagged(
                 FollowBeaconsFollowingTaggedSingleton::RouteRejected,
             )
+        } else if follow_beacons_reached_target(entity.position_raw(), target.position_raw) {
+            // 403DF9: 0D7A0 calls style 4C7B70's +04, C690, inside the
+            // callback; 01120 then discards the retired task.
+            return Ok(FollowBeaconsFollowingPostUnwind::Transition(
+                FollowBeaconsFollowingTransitionRequest {
+                    slot: visit.slot,
+                    task_id: visit.task_id,
+                    reason: FollowBeaconsFollowingTransitionReason::ReachedStyleCallback,
+                    committed_prefix: prefix,
+                },
+            ));
         } else {
-            // EXE class33 style4C7B70 +18 is null. Reached targets therefore
-            // continue; timeout still invokes the primary owner C690 below.
             FollowBeaconsFollowingCallbackResult::Continue
         }
     } else {

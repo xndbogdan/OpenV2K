@@ -354,11 +354,39 @@ fn run_frame(
             return Err(Block::Runtime("terrain callback inputs"));
         }
         let mut writes = Vec::new();
-        apply_intro2_type26_tertiary_plan(frame.world_fx, &mut writes, &visit);
+        apply_intro2_type26_tertiary_plan(
+            frame.world_fx,
+            &mut writes,
+            &visit,
+            crate::world_fx::ParticleBirthContext::current_level(
+                frame.resources,
+                frame.retail_tick,
+            ),
+        );
         // The plan's one coarse write is its callback's last action.
         for write in writes {
-            crate::infection_listeners::write_infection(frame.resources, frame.world_fx, write)
-                .map_err(Block::Runtime)?;
+            crate::infection_listeners::write_infection(
+                frame.resources,
+                frame.world_fx,
+                write,
+                frame.retail_tick,
+            )
+            .map_err(Block::Runtime)?;
+        }
+        // 01120's strict lifetime test follows the callback: D760 -> C690 reselects.
+        if matches!(
+            visit.prefix.lifetime_status,
+            crate::defecate_virus::DefecateVirusTerrainLifetimeStatus::OwnerTransitionDue
+        ) {
+            reselect_behavior(
+                manager,
+                id,
+                Type26ReselectionFrame {
+                    resources: frame.resources,
+                    world_fx: frame.world_fx,
+                    entry: Type26ReselectionEntry::TaskResult,
+                },
+            )?;
         }
     }
     finish_world(
@@ -523,9 +551,6 @@ fn tick_primary(
             .map(|result| result.requests_reselection())
             .map_err(|error| match error {
                 TrashFurnitureError::Graph => Block::Graph,
-                TrashFurnitureError::UnresolvedTargetY => {
-                    Block::Runtime("TrashFurniture constructor target Y")
-                }
                 TrashFurnitureError::Mover(error) => error,
             })
         }

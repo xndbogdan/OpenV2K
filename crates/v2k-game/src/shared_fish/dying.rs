@@ -57,6 +57,25 @@ pub(crate) fn publish_shark_death(
     id: u32,
     fx: &mut WorldFx,
 ) -> Result<LiveActorDeathResult<()>, SharedFishDeathBlock> {
+    install_shark_death(manager, id, fx, false)
+}
+
+/// AC60's alternate for a possessed shark, whose death already wrote the
+/// 10C10 prefix.
+pub(crate) fn publish_possessed_shark_alternate(
+    manager: &mut EntityManager,
+    id: u32,
+    fx: &mut WorldFx,
+) -> Result<(), SharedFishDeathBlock> {
+    install_shark_death(manager, id, fx, true).map(drop)
+}
+
+fn install_shark_death(
+    manager: &mut EntityManager,
+    id: u32,
+    fx: &mut WorldFx,
+    already_dying: bool,
+) -> Result<LiveActorDeathResult<()>, SharedFishDeathBlock> {
     use SharedFishDeathBlock as Error;
     let entity = manager
         .iter_all()
@@ -72,7 +91,7 @@ pub(crate) fn publish_shark_death(
             publication: None,
         });
     }
-    if state(DYING_STATE_BIT)? != 0 {
+    if !already_dying && state(DYING_STATE_BIT)? != 0 {
         return Ok(LiveActorDeathResult {
             returned_nonzero: true,
             publication: None,

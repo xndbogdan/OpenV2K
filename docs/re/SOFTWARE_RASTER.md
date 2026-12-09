@@ -16,7 +16,9 @@ type-1 vertex projector are ported and byte-exact against retail on their
 receipts, and model painter programs run their queue groups as retail
 does. The software backend (`crates/v2k-render/src/sw_backend.rs`) draws
 videos, menus, the frontend models, 2-D overlays and whole gameplay and
-cinematic frames through them, particles included. It is selectable in the
+cinematic frames through them, particles included. The OpenGL backend queues
+the same primitives and drains them through the
+[Direct3D fill table](DIRECT3D_TABLE.md). The software one is selectable in the
 launcher, in the Display menu's Rendering row (Software/OpenGL) and with
 `--renderer software`; Automatic prefers OpenGL and falls back to Software
 when OpenGL cannot start. A Rendering change replaces the renderer at once,
@@ -113,9 +115,14 @@ length sees the previous primitive's entry, and the port keeps that.
   launch (Intro2) every fill handler entered at `0x001AFDEC`; with that value
   the port's terrain in Intro2's opening shot matches the recorded frames
   byte for byte, and with the previous page about a quarter of bare-terrain
-  pixels landed one shade step off. The recorder raises the main thread's
-  stack by one 64 KiB page, so the default assumes an ordinary launch at
-  `0x0019FDEC`.
+  pixels landed one shade step off. An ordinary launch draws on the same
+  page: the scenario lab starts `V2000.EXE` as a plain process, and its New
+  Game frame at Level 1 pass 6000 differs from the port's in 29,706 pixels
+  with the page `0x0019` and 5,766 with `0x001A` (the near ground's balanced
+  one-step grid goes, and most of the orb's and the radar globe's noise; the
+  rest is the foam and the radar cells, both drawn from the process random
+  stream, which parts from retail's at Intro2 tick 2). The port defaults to
+  `0x001AFDEC`.
 
 ## Scan conversion
 
@@ -214,13 +221,13 @@ layout; its tests replay the retail queue controls.
   31)` when that sum is negative). `FUN_00433530` advances the infection
   motion offsets.
 - Rows are lines of constant world X. `FUN_0042FCC0` fills one row of
-  `DAT_004CAB74` points along +Z from `eyeZ + lead`: the first and last
+  `0x004CAB74` points along +Z from `eyeZ + lead`: the first and last
   points come from `FUN_00430140` at the fractional ends (bilinear height),
   interior points from whole cells. Each point gets its height, light-window
   and darkness shade index (0..7), infection motion, the projector's screen
   point, outcode, fade byte and a 16-bit depth word; points behind the near
   plane are reprojected at depth 0x40 by `FUN_0042FFF0`.
-- The scan walks `DAT_004CAB70` rows toward -X from the eye's row, then
+- The scan walks `0x004CAB70` rows toward -X from the eye's row, then
   restarts at the eye's row and walks toward +X. After each strip it
   retires leading points whose next point is past the near plane or off the
   screen side it walks toward (outcode `0x41`, then `0x44`).
@@ -255,7 +262,7 @@ and retires points the same way, with its own points and strips:
   (`FUN_004324B0`) at the eye's fractional Z, but take terrain, light and
   the submerged bit from their whole cell. Each point's height is
   `FUN_00445920`'s surface: the sea level, or where the terrain below is
-  under it and waves animate (`DAT_004FECE4`), the sea displaced by three
+  under it and waves animate (`0x004FECE4`), the sea displaced by three
   table sines of the clock and position, scaled by the water depth plus
   0x200 and clamped to the terrain.
 - The shade index is `((surface - previous) >> 5) + 3 + light`, clamped to
@@ -407,7 +414,9 @@ its fog planes and the bilinear ground height (`FUN_0043DB60`).
 `FUN_0042D030` (the menu and cinematic V2000 emblems) queues a textured
 quad keyed by a fixed depth with its additive sprite record. The menu
 emblem's key (`0xC00`) lies among the scene's, so the backend queues it the
-same way and the sorted scene paints around it. Intro2's `FUN_004537F0`
+same way and the sorted scene paints around it. The port hands the queue
+the frame at its own size and the quad's corners, so the scan converter
+steps its texels as retail's does. Intro2's `FUN_004537F0`
 passes -10000, below every other key, so that emblem drains last; the port
 draws it after the queue as the frame's final textured quad. The status orb's
 additive and half-additive layers are textured quads (`FUN_0042A570`) and
@@ -473,10 +482,10 @@ span-reciprocal overrun; and the zero fog-mask state.
 ## Frame captures
 
 `V2K_SOFTWARE_FRAME_DUMP=<dir>` writes every presented software frame as a
-BMP. With the SDL dummy video driver this runs headless. When comparing with
-frames from a TTD-recorded retail launch, set
-`V2K_SOFTWARE_HANDLER_ESP=0x001AFDEC` so the dither seed uses the recorded
-stack page (see [Fixed point](#fixed-point)). To compare Intro2
+BMP. With the SDL dummy video driver this runs headless. The dither seed
+follows the handler stack page both measured launches used; a launch on
+another page can be matched with `V2K_SOFTWARE_HANDLER_ESP=<hex>` (see
+[Fixed point](#fixed-point)). To compare Intro2
 with retail, also set `V2K_NEW_GAME_AFTER_TICKS=<n>` and start from the menu
 (`--skip-intro`): the frontend confirms its default New Game after `n` ticks
 and Intro2 loads through the production Begin-Intro construction. `--level
@@ -486,15 +495,15 @@ ribbons are skipped and its lid is drawn.
 
 ## Open
 
-- An ordinary launch's stack page is inferred from the recorded one, not
-  measured; receipts use a fixed synthetic stack.
+- The stack page is measured on this machine's launches (TTD and the lab);
+  another Windows build may place the main thread's stack elsewhere.
+  Receipts use a fixed synthetic stack.
 - Particle positions come from the port's floating-point particle state,
   rounded to world words; world sprites without particle inputs still use
   an approximate quad.
-- Nodes without an owned integer frame (a cinematic pose proxy,
-  camera-facing actors, the free camera) still take VIEW points from the
-  port's floating-point world points, so they can differ by a unit, and dot
-  floating-point VIEW normals with the context's light
+- The free camera, a port tool with no retail frame, takes VIEW points from
+  the port's floating-point world points, so they can differ by a unit, and
+  dots floating-point VIEW normals with the context's light
   ([model light table](RENDER_PIPELINE.md#model-light-table)), so a normal
   on a bin edge can land one bin off. Billboards still queue after their
   body rather than at their command when no painter program carries them.

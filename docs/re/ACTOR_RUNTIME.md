@@ -15,7 +15,7 @@ components, task clocks and current behavior context.
 
 ## Dispatch architecture
 
-1. **Per-entity-type vtable** at `g_resource_table[type*4] + 0x7c` — see the entity-vtable section in [GAME_MECHANICS.md](GAME_MECHANICS.md). It handles generic lifecycle, detailed/coarse update, presentation, death, and terrain contact. `g_resource_table = DAT_004fe650`.
+1. **Per-entity-type vtable** at `g_resource_table[type*4] + 0x7c` — see the entity-vtable section in [GAME_MECHANICS.md](GAME_MECHANICS.md). It handles generic lifecycle, detailed/coarse update, presentation, death, and terrain contact. `g_resource_table = 0x004FE650`.
 2. **Per-instance behavior block** at `entity + 0xB8` — distinct from the type-vtable above. Holds per-instance behavior callbacks. Behavior context parameter at `entity + 0xC0`.
 
 **Behavior block slot layout** (callbacks dispatched via the trampolines below):
@@ -35,18 +35,10 @@ components, task clocks and current behavior context.
 | `+0x28` | Primary-hit impact callback | `FUN_0040DAC0` (0x0040DAC0), through type-vtable `+0x14` |
 | `+0x2C` | Death callback before the standard continuation | `FUN_0040DB80` (0x0040DB80) |
 
-The ordinary style-only trampolines follow this pattern:
-
-```c
-entity_data = FUN_0043a580(entity_id);     // Resolve entity record
-behavior_blk = *(int*)(entity_data + 0xb8);
-if (behavior_blk && *(int*)(behavior_blk + SLOT_OFFSET) != 0) {
-    (**(code**)(behavior_blk + SLOT_OFFSET))(
-        entity_id,
-        *(uint*)(entity_data + 0xc0),    // behavior context
-        &call_param);
-}
-```
+The ordinary style-only trampolines follow this pattern: each resolves the
+entity record (`FUN_0043A580`), reads the behaviour block at `+0xB8` and, when
+the slot at its own offset is set, calls it with the entity id, the context
+word at `+0xC0` and the call parameter.
 
 `FUN_0040D7F0` additionally re-resolves a surviving target and always calls
 `FUN_004141D0(handle, contact_record, 0x7fffffff, 2, 1)` after its optional
@@ -358,8 +350,8 @@ sprites 1357/1358. Special state takes precedence and selects death sprites
 1360–1363 at 38–41. Model-only selectors 36/37 contain another authored
 help pair but are not reached by this four-phase controller. Callback binding,
 all frame branches, and body-basis directions are checked against the canonical
-tier-1 assets in `peasant_animation_frames.rs`. The renderer keeps its existing
-[camera-facing local-X policy](RENDER_PIPELINE.md#named-presentation-adapters).
+tier-1 assets in `peasant_animation_frames.rs`. The figure faces the camera by its
+own model stream ([opcode `0x10`](FORMAT_DOCUMENTATION.md)).
 
 The attention cue owns destructor `FUN_00402AC0`, which calls `FUN_00420830`:
 clear the Sub-I linked handle, phase and forced-stop byte, while preserving
@@ -602,8 +594,8 @@ people, Hive impact, and the Type74 remote beam. These fail closed: a block
 parks the visit's committed prefix and ends the subject's walk.
 
 A possessed body (the Possession Ray's) takes the general visit through
-Player Control's `447D70`, whose null branch the preflight admits; its
-pickup is held. The craft's pairs while a body is possessed return
+Player Control's `447D70`: its null branch, or the pickup of a person into
+the body's hold, which cancels the response. The craft's pairs while a body is possessed return
 `0x4C20C0`, which ends the whole pass after the pair; those with weapons,
 sharks and `0xC00` bodies are held
 ([mind control](PLAYER_CRAFT.md#mind-control)).
@@ -620,10 +612,15 @@ runs first and writes nothing. It admits the pair when:
   against one with neither `0xC00` nor `0x2000` (or consuming a `0xC00`
   body with a native owner, below), a Power-Up's `425AF0`
   against any body without capability 1 (its `0xA300` return is a bare `RET`
-  and cancels the response), and Mobbing's `40CF00` (the `+0x18` of both
+  and cancels the response) or against a Type46 whose style has no pickup
+  (Type46's `40DB20` calls the style's `+0x30`, `445A90` only in the six
+  player styles `4CD8F8`..`4CDA60`, so the attract craft's Move styles and
+  the Dying bounce take nothing, below), and Mobbing's `40CF00` (the `+0x18` of both
   Type29 styles, `4C7C90` and `4C7CD8`), which hits only a body with
-  capability bit 0 (the player, whose pairs are the player adapter's) and
-  otherwise returns null; the one writing hook it admits is the Defender
+  capability bit 0 (the player, whose pairs are the player adapter's, or
+  the attract craft) and otherwise returns null; the writing hooks it
+  admits are Mobbing's `40CF00` against the attract craft (its checked hit,
+  through the craft's own `15040`) and the Defender
   Ball's `40C800`, against another Type63 (`0x004BE320`'s A300, which
   cancels the response) or against a body with a native owner, which takes
   its checked `{1, 40000}` attributed to the ball before the visit goes on;
@@ -709,9 +706,43 @@ the build before stopped. The retail lab's world 22 run died the same way
 (a Type25, about 2,400 ticks after arrival) and logged no pair damage to
 the wreck, which `14D30` skips when the capped damage is zero.
 
-Pairs still resolved apart from the walk, after it: the Main Base's
-conversion of `0x800` bodies, the factory's intake of `0x400` workers, and
-Power-Up pickups by the player.
+The Main Base's conversion of `0x800` bodies (`4258A0`), the factory's
+intake of `0x400` workers (`425850`) and the Main Base's push of a Type93
+run at the pair's place in the walk, visited from whichever body comes
+first, as retail does. A conversion returns null, so the candidate's hook
+and the response still run, with no damage. `418D30` takes a worker into a
+factory with room (operation `0x33`, event 5, staffing, deferred destroy),
+and `425850` then returns `0x004BEAA0`'s A300, which cancels the response;
+it refuses a worker when the factory's production count has reached its
+capacity (or either body is dying, stateless or a peer's), and the response
+pushes the worker. The retail lab's world 21 and 19 runs give the contact
+normals, penetrations, replacement positions and hook results the port's
+tests check (`converted_worker_runtime.rs`, `factory_pair_live.rs`). A
+Power-Up pair pauses the walk at its place: the player's pickup runs, then
+the pair's A900s and the subject's next candidate, as the retail lab's
+world 19 run orders them. A peer's Power-Up copy takes the same chain:
+`425AF0` has no remote test, so this machine's craft picks it up and the
+pair runs its sounds, hooks and A900s like a local one. The attract
+craft never picks one up: `425AF0` reaches it through Type46's `40DB20`,
+which returns zero when the body's style `+0x30` is null, and only the six
+player styles hold `445A90` there. The demo craft flies its Move styles
+(`4C7A50`, `4C7A98`) or the Dying bounce, so its pairs with Power-Ups
+return the A300 with no pickup, sound or removal, and no body moves. The
+retail lab's cold start forced to attract row 11 (world 26) held the
+world's one Power-Up (the hidden `0x3F`) on the craft for passes
+3100..3104: `425AF0` returned `0x004BEAB0` once, at pass 3104, with no
+`445A90`, `42ED20`, `410B70`, pickup sound or text; the controller kept
+every field the pickup writes (fuel, lives, Megablasts, weapon slot 0 at
+type 1 with 999 rounds, cargo, the `+0x220` hold, the Targetter, the
+hidden count `+0x19A`), the campaign slot 26's bits stayed `0x04`, the
+craft kept health 40000, and the Power-Up stayed in the world. Level 1 is no exception: the game builds it
+natively, its peasants under their selected owners and its factory under
+its native Type66 owner, and the retail lab's Level 1 run (a peasant written
+in front of the Main Base) converts it at tick 10 and takes the scientist
+into the factory at tick 98, both in the walk; the port's Level 1 test
+matches both contacts and hook results. `4258A0` checks the body's `0x800`
+capability, then returns null before any write when the body is a peer's
+(state bit `0x80000000`, at `4258DD`); it never checks the Main Base's own.
 
 ### Inventory
 
@@ -784,7 +815,12 @@ arrival (3,000 ticks, an idle player) against the build before: 37 of 38
 worlds give byte-identical event logs; in world 22 the player resting on
 a Type7 pairs with it before the Type7's own static phase of that tick
 instead of after, so from tick 177 the player's velocity words differ by a
-few units. No world logs a new or lost stop line.
+few units. No world logs a new or lost stop line. Retail does the same:
+its world 22 live list runs two system bodies (types 1 and 0), then the
+player, then the world's actors, and in the retail lab (Skip to World, the
+player placed at the port's world 22 start) the player's visit runs its
+`12760` with Type7 `047C0001` from tick 114, 27 visits before that Type7's
+own.
 
 ### The Hive consuming people
 
@@ -842,7 +878,10 @@ first 3,728 raw), and in world 39 a Type80 against a waiting Type115 once
 
 The Portable Radar's Primary (`405540`) writes only its `4055C0` destructor
 (`+0x14`) after `405FF0`, so its contact hook is null and Type83's pairs
-(Type116 and Type8 in worlds 39, 42 and 46) take the general visit.
+(Type116 and Type8 in worlds 39, 42 and 46) take the general visit, and so
+does the craft's (world 39, living or wrecked): the radar's owner takes the
+`12760` write (its body is collision-fixed, so only the other body is pushed)
+and the collision damage, whose death is its class49 terminal.
 
 ### Retail comparison
 

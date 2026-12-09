@@ -204,6 +204,8 @@ pub struct GklCommonMoverRequest<'a> {
     pub self_mass_raw: u16,
     pub attached_cargo_mass: u32,
     pub capability_flags: u32,
+    /// Level descriptor `+0x84`: the Sub-G surface probes wave only when set.
+    pub waves_enabled: bool,
     pub retail_tick: u32,
     pub elapsed_micros: u32,
     pub global_elapsed_micros: u32,
@@ -475,6 +477,7 @@ pub(crate) fn evaluate_gkl_common_mover(
                         capability_flags: request.capability_flags,
                         height_policy: crate::vtol::VtolHeightPolicy::RetailAttenuation,
                         terrain: request.terrain,
+                        waves_enabled: request.waves_enabled,
                         retail_tick: request.retail_tick,
                         elapsed_micros,
                     })

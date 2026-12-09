@@ -50,7 +50,64 @@ pub struct Surface565 {
     pub pixels: Vec<u16>,
 }
 
+/// A rim pixel of `FUN_004494A0`'s globe: four packed terrain words, and a
+/// mask (1 to 14) of the ones the framebuffer stands in for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GlobeRimPixel {
+    pub x: u16,
+    pub y: u16,
+    pub samples: [u16; 4],
+    pub mask: u8,
+}
+
+/// Colour entry 15 as retail loads it into the RGB565 table: disk 0x3DEF with
+/// green moved up one place, so green's low bit is clear too.
+pub const GLOBE_HALF_MASK_RGB565: u16 = 0x7BCF;
+
+impl GlobeRimPixel {
+    /// 4498AE-449900: halve each word, then the two pairs; no shade. The mask
+    /// is colour entry 15, which keeps every channel in its field.
+    pub fn mix(self, framebuffer: u16) -> u16 {
+        let half = |word: u32| (word >> 1) & u32::from(GLOBE_HALF_MASK_RGB565);
+        let [a, b, c, d] = std::array::from_fn(|index| {
+            half(u32::from(if self.mask & (1 << index) != 0 {
+                framebuffer
+            } else {
+                self.samples[index]
+            }))
+        });
+        (half(a + b) + half(c + d)) as u16
+    }
+}
+
 impl Surface565 {
+    /// Mix `rim` into this surface, nearest-scaled from `source` to `rect`.
+    pub fn mix_globe_rim(
+        &mut self,
+        rim: &[GlobeRimPixel],
+        source: [u32; 2],
+        (x, y, width, height): (i32, i32, u32, u32),
+    ) {
+        for pixel in rim {
+            // The destination columns whose nearest source column is this one.
+            let span = |at: u16, from: u32, to: u32| {
+                (u32::from(at) * to).div_ceil(from)..((u32::from(at) + 1) * to).div_ceil(from)
+            };
+            for dy in span(pixel.y, source[1], height) {
+                for dx in span(pixel.x, source[0], width) {
+                    let [Ok(px), Ok(py)] = [x + dx as i32, y + dy as i32].map(u32::try_from) else {
+                        continue;
+                    };
+                    if px >= self.width || py >= self.height {
+                        continue;
+                    }
+                    let at = py as usize * (self.pitch / 2) + px as usize;
+                    self.pixels[at] = pixel.mix(self.pixels[at]);
+                }
+            }
+        }
+    }
+
     pub fn new(width: u32, height: u32) -> Self {
         Self::with_pitch(width, height, width as usize * 2)
     }
@@ -150,5 +207,27 @@ impl SoftwareRaster {
             height: surface.height,
         };
         self.dispatch(slot, packet, &mut target, materials, images);
+    }
+}
+
+#[cfg(test)]
+mod globe_rim_tests {
+    use super::*;
+
+    #[test]
+    fn globe_rim_mixes_halved_words_with_the_framebuffer() {
+        // Two samples and two framebuffer words, truncated per field twice.
+        let pixel = GlobeRimPixel {
+            x: 0,
+            y: 0,
+            samples: [0xF800, 0x07E0, 0x001F, 0x001F],
+            mask: 0b1100,
+        };
+        assert_eq!(pixel.mix(0xFFFF), 0xB58F);
+        let mut surface = Surface565::new(3, 2);
+        surface.pixels = vec![0xFFFF; 6];
+        surface.mix_globe_rim(&[pixel], [1, 1], (1, 0, 2, 2));
+        let mixed = pixel.mix(0xFFFF);
+        assert_eq!(surface.pixels, [0xFFFF, mixed, mixed, 0xFFFF, mixed, mixed]);
     }
 }

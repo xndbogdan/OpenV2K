@@ -267,7 +267,7 @@ but retains the separate [Type13 incoming-hit gap](INTRO2_COMBAT_PROJECTILES.md#
    Static analysis has identified the writer chain in the decompiled C: every
    weighted selection flows through `FUN_00438340`, which dispatches through the
    entity `+0xCC` external-event link (`FUN_0040ABE0` allocate with the
-   `DAT_004DCA00` static-point fallback, `FUN_0040ABB0` rewrite) into the
+   `0x004DCA00` static-point fallback, `FUN_0040ABB0` rewrite) into the
    `FUN_0040C6B0` variant switch and the `FUN_0040ADB0` initializer, installing
    the `FUN_00403230` None task. What remains unproven is every trigger: the
    port's own selection never yields variant 2, `FUN_00447AC0` (variant advance)
@@ -278,7 +278,7 @@ but retains the separate [Type13 incoming-hit gap](INTRO2_COMBAT_PROJECTILES.md#
    Static analysis has identified the writer chain in the decompiled C: every
    weighted selection flows through `FUN_00438340`, which dispatches through the
    entity `+0xCC` external-event link (`FUN_0040ABE0` allocate with the
-   `DAT_004DCA00` static-point fallback, `FUN_0040ABB0` rewrite) into the
+   `0x004DCA00` static-point fallback, `FUN_0040ABB0` rewrite) into the
    `FUN_0040C6B0` variant switch and the `FUN_0040ADB0` initializer, installing
    the `FUN_00403230` None task. What remains unproven is every trigger: the
    port's own selection never yields variant 2, `FUN_00447AC0` (variant advance)

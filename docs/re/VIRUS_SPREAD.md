@@ -183,7 +183,7 @@ hive. Static rendering closes its presentation owner. `FUN_0042FCC0` and
 terrain vertex in X/Z through the 16 signed offsets prepared by
 `FUN_00433530`. `FUN_00430430` builds a four-corner infection mask and submits
 a second terrain pass from the five Section-3 shapes at
-`terrain_sprite_base + 120..124`, using the exact `DAT_004CACC8/004CACCC`
+`terrain_sprite_base + 120..124`, using the exact `0x004CACC8/0x004CAC004CACCC`
 marching-square frame/rotation table also used by shoreline water. Frames 0..3
 are zero-keyed and all five select fixed palette row 28; frame 4 is the opaque
 all-corners tile. The ordinary terrain texture remains beneath partial masks.
@@ -192,8 +192,9 @@ not the owner of the ground mark. The GL terrain path now reproduces the
 fixed-shade overlay, live terrain-grid invalidation, and `FUN_00433530`'s
 two-phase triangle-envelope X/Z displacement on the shared base and overlay
 vertices. It retains the 16x16 selector layout and zero-amplitude refresh
-boundary, with a deterministic selector realization until the port owns
-retail's single process-global RNG call order. The overlay uses a depth-read-only
+boundary. The refill takes its 0x80 words from the shared retail stream at
+the terrain draw, after the frame's model draws (`40A980`) and static-object
+particle gates (`42F650`), the order the retail lab logs. The overlay uses a depth-read-only
 raster bias to prevent backend coplanar flicker without becoming an occluder.
 Do not replace this terrain pass with a permanent generic particle decal.
 
@@ -289,7 +290,7 @@ Preparation failure happens before either this write or slot replacement.
   source class 5, scale `0x800`, owner-sign from live entity flags
   `(entity+0x08)>>31`, and the entity handle to
   `FUN_00440DC0`. That helper attempts
-  `max(1, ((0x800 >> 10) * DAT_004F72CC) >> 16)` particles (two at normal
+  `max(1, ((0x800 >> 10) * 0x004F72CC) >> 16)` particles (two at normal
   global scale), pre-increments the shared 100-vector direction cursor for
   every attempt, and preserves those cursor advances even when the fixed pool
   rejects an allocation. Packed low payload zero means this class-4 component
@@ -436,10 +437,10 @@ The virus failure / warning / end-of-level messages are queued through the stand
 
 - **Single-slot message queue** at `g_rng_state + 0x2C0`. Enqueue via `FUN_00437f30(queue_ptr, message_id, value, expiration_time)`. Sticky message id `0xD9` cannot be overridden.
 - **Fire function**: `FUN_00456900(message_id, value)` at `0x00456900` — public API used throughout the code.
-- **Deduplicated resource-text queue** at `g_rng_state + 0x2C4`, enqueue via `FUN_00437f60`, fire via `FUN_004568b0`. Event IDs index `DAT_004cad80` (small int -> global Section-2 string id, `0xE1..0xF8` range).
+- **Deduplicated resource-text queue** at `g_rng_state + 0x2C4`, enqueue via `FUN_00437f60`, fire via `FUN_004568b0`. Event IDs index `0x004CAD80` (small int -> global Section-2 string id, `0xE1..0xF8` range).
 - **HUD render entry** at `FUN_004556a0`. The render side reads the queue slot, resolves `message_id → string`, and displays.
 
-The text message IDs in code (e.g., the `FUN_00456900(0xc9, 0)` call in case 0x39 seedpod pickup) are NOT byte offsets — they are global Section-2 string IDs. Resource-event IDs are the separate small `0..24` domain translated by `DAT_004cad80`. Both string families are resolved by the HUD render path; positional/global Section-11 sound IDs are independent.
+The text message IDs in code (e.g., the `FUN_00456900(0xc9, 0)` call in case 0x39 seedpod pickup) are NOT byte offsets — they are global Section-2 string IDs. Resource-event IDs are the separate small `0..24` domain translated by `0x004CAD80`. Both string families are resolved by the HUD render path; positional/global Section-11 sound IDs are independent.
 
 ### Virus Message Strings — Resolved to Section 2 Byte Offsets
 

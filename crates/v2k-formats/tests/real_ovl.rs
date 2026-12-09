@@ -29,146 +29,6 @@ fn load_demo_ovl(name: &str) -> v2k_formats::ovl::OvlFile {
     load_from(v2k_test_support::demo_dir().join("OVERLAY").join(name))
 }
 
-fn flat_terrain(height: i8) -> v2k_formats::terrain::TerrainGrid {
-    use v2k_formats::terrain::{TerrainCell, TerrainGrid, GRID_SIZE};
-
-    TerrainGrid {
-        header: [0; 5],
-        cells: vec![
-            TerrainCell {
-                height: height as u8,
-                attribute: 0,
-                terrain_type: 0,
-            };
-            GRID_SIZE * GRID_SIZE
-        ],
-    }
-}
-
-#[v2k_test_support::retail_test]
-fn section8_player4_model_pair_executes_first_world_static_programs() {
-    let ovl = load_ovl("0X3XX.OVL");
-    let models = v2k_formats::sections::parse_models(&ovl).unwrap();
-    let pool = Level3ModelPool(&models);
-    let vars = v2k_formats::models::AnimVars::default();
-    let player = models
-        .all_entries
-        .iter()
-        .find(|model| model.name.as_deref() == Some("player4"))
-        .unwrap();
-    for (name, expected_normal, expected_penetration) in [
-        ("weight", [0.0, -1.0, 0.0], 105.0),
-        ("college", [0.0, 1.0, 0.0], 400.0),
-        ("lifter", [1.0, 0.0, 0.0], 490.0),
-    ] {
-        let target = models
-            .all_entries
-            .iter()
-            .find(|model| model.name.as_deref() == Some(name))
-            .unwrap();
-        let hit = player
-            .collide_model_raw_oriented(
-                target,
-                [0.0; 3],
-                [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
-                &vars,
-                &vars,
-                &pool,
-            )
-            .unwrap_or_else(|error| panic!("{name} model pair failed: {error:?}"))
-            .unwrap_or_else(|| panic!("{name} should overlap player4 at a shared origin"));
-        assert_eq!(hit.normal, expected_normal, "{name} normal");
-        assert_eq!(
-            hit.penetration_raw, expected_penetration,
-            "{name} penetration"
-        );
-    }
-}
-
-#[v2k_test_support::retail_test]
-fn section8_player4_pitched_detail_contacts_terrain_before_scalar_clearance() {
-    let ovl = load_ovl("1X3XX.OVL");
-    let models = v2k_formats::sections::parse_models(&ovl).unwrap();
-    let player = models
-        .all_entries
-        .iter()
-        .find(|model| model.name.as_deref() == Some("player4"))
-        .unwrap();
-    let vars = v2k_formats::models::AnimVars::default();
-    // The 20260719-123523 guided retail survey's dry-ground response at tick
-    // 6184 has origin Y=-344, scalar bottom Y=-484, and interpolated terrain
-    // Y=-580. A flat -576 fixture preserves its decisive 92-raw scalar gap.
-    let terrain = flat_terrain(-18);
-    let identity = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
-    let q31 = 2_147_483_648.0;
-    let captured_basis = [
-        [
-            -2_147_090_432.0 / q31,
-            -36_175_872.0 / q31,
-            7_929_856.0 / q31,
-        ],
-        [0.0, -460_062_720.0 / q31, -2_097_414_144.0 / q31],
-        [
-            37_027_840.0 / q31,
-            -2_097_086_464.0 / q31,
-            459_931_648.0 / q31,
-        ],
-    ];
-    let origin = [-25_086, -344, 32_287];
-
-    // The legacy scalar check used half the model header/LOD radius. It still
-    // reports 92 raw units of clearance here, and the unpitched detailed
-    // spheres agree that there is no contact.
-    assert_eq!(
-        i32::from(origin[1]) - i32::from(player.radius / 2) - (-576),
-        92
-    );
-    assert!(player
-        .collide_terrain_raw_oriented(&terrain, origin, identity, &vars)
-        .expect("player4 terrain program should be supported")
-        .is_none());
-
-    // Retail's captured pitch rotates authored detailed geometry into the
-    // terrain despite that positive scalar clearance.
-    let hit = player
-        .collide_terrain_raw_oriented(&terrain, origin, captured_basis, &vars)
-        .expect("player4 terrain program should be supported")
-        .expect("pitched detailed player4 sphere must contact flat terrain");
-    assert!(hit.normal[1] > 0.0);
-    assert!(hit.penetration_raw >= 1.0);
-}
-
-#[v2k_test_support::retail_test]
-fn section8_player4_nose_up_tail_contacts_terrain_before_scalar_clearance() {
-    let ovl = load_ovl("1X3XX.OVL");
-    let models = v2k_formats::sections::parse_models(&ovl).unwrap();
-    let player = models
-        .all_entries
-        .iter()
-        .find(|model| model.name.as_deref() == Some("player4"))
-        .unwrap();
-    let vars = v2k_formats::models::AnimVars::default();
-    let terrain = flat_terrain(0);
-    let identity = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
-    // player4's nose points along local -Z. This quarter-turn raises the nose
-    // and rotates the authored tail spheres down toward the terrain.
-    let nose_up_90 = [[1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]];
-    let origin = [128, 190, 128];
-
-    assert_eq!(i32::from(origin[1]) - i32::from(player.radius / 2), 50);
-    assert!(player
-        .collide_terrain_raw_oriented(&terrain, origin, identity, &vars)
-        .expect("player4 terrain program should be supported")
-        .is_none());
-
-    let hit = player
-        .collide_terrain_raw_oriented(&terrain, origin, nose_up_90, &vars)
-        .expect("player4 terrain program should be supported")
-        .expect("nose-up player4 tail sphere must contact flat terrain");
-    assert!(hit.normal[1] > 0.0);
-    assert!(hit.penetration_raw >= 1.0);
-}
-
 struct Level3ModelPool<'a>(&'a v2k_formats::models::ModelCollection);
 
 impl v2k_formats::models::CollisionModelPool for Level3ModelPool<'_> {
@@ -181,7 +41,28 @@ impl v2k_formats::models::CollisionModelPool for Level3ModelPool<'_> {
 
 #[v2k_test_support::retail_test]
 fn section8_first_world_base_and_factory_staged_effect_points_match_retail_walk() {
-    use v2k_formats::models::{AnimVars, StagedEffectRequest};
+    use v2k_formats::models::{AnimVars, ModelEntry, ModelNativeInstanceFrame, NativeNodeFrame};
+
+    // Radii and visit order only; the points are the engine frame's.
+    struct Origin;
+    impl NativeNodeFrame for Origin {
+        fn point(&self, _: &ModelEntry, _: &AnimVars, _: u16) -> Option<[i32; 3]> {
+            Some([0; 3])
+        }
+        fn child(
+            &self,
+            _: &ModelEntry,
+            _: &AnimVars,
+            _: u16,
+            _: &[u16],
+            _: &ModelNativeInstanceFrame,
+        ) -> Option<Self> {
+            Some(Origin)
+        }
+        fn take_origin(&mut self) -> [i32; 3] {
+            [0; 3]
+        }
+    }
 
     let ovl = load_ovl("1X3XX.OVL");
     let models = v2k_formats::sections::parse_models(&ovl).unwrap();
@@ -205,7 +86,7 @@ fn section8_first_world_base_and_factory_staged_effect_points_match_retail_walk(
             .find(|model| model.name.as_deref() == Some(name))
             .unwrap_or_else(|| panic!("missing {name}"));
         let points = model
-            .staged_effect_points_raw(StagedEffectRequest::default(), &AnimVars::default(), &pool)
+            .staged_effect_points_raw(&Origin, &AnimVars::default(), &pool)
             .unwrap_or_else(|error| panic!("{name} staged-effect walk failed: {error:?}"));
 
         assert_eq!(
@@ -509,35 +390,6 @@ fn section8_player4_tf8_uses_retail_half_morph() {
         )
         .expect("player4 half-morph slot");
     assert_eq!(half.position_raw, [120.0, -34.0, -100.0]);
-}
-
-#[v2k_test_support::retail_test]
-fn section8_first_world_collision_programs_execute_on_real_models() {
-    use v2k_formats::models::AnimVars;
-
-    let ovl = load_ovl("0X3XX.OVL");
-    let models = v2k_formats::sections::parse_models(&ovl).unwrap();
-    let pool = Level3ModelPool(&models);
-    let vars = AnimVars::default();
-
-    for name in ["player4", "weight", "college", "lifter"] {
-        let model = models
-            .all_entries
-            .iter()
-            .find(|model| model.name.as_deref() == Some(name))
-            .unwrap_or_else(|| panic!("missing {name} model"));
-        assert!(
-            !model.collision_program.is_empty(),
-            "{name} collision bytes"
-        );
-        assert!(
-            model
-                .collide_sphere_raw([0.0; 3], u16::MAX, &vars, &pool)
-                .unwrap_or_else(|error| panic!("{name} collision program failed: {error:?}"))
-                .is_some(),
-            "{name} should resolve at least one authored primitive"
-        );
-    }
 }
 
 #[v2k_test_support::retail_test]

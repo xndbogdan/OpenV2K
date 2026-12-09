@@ -14,7 +14,8 @@ pub(super) fn uses_virus_projectile_callbacks(class: u8) -> bool {
     })
 }
 
-pub(super) fn apply_virus_projectile_gravity(particle: &mut WorldParticle, elapsed_micros: u32) {
+/// `FUN_0043F260`'s gravity on the record's velocity word.
+pub(super) fn apply_word_gravity(particle: &mut WorldParticle, elapsed_micros: u32) {
     // 40120 publishes DAT_004DCEE0 before traversal; F260 subtracts its
     // signed low word, or its arithmetic half when water classification is 0.
     let gravity = ((i64::from(elapsed_micros) * 0x30_0000) >> 31) as i16;
@@ -126,7 +127,7 @@ impl WorldFx {
             let material = nearest_material_code(context.terrain, particle.position);
             if particle.step_start_water_state == 2
                 && particle.water_state < 2
-                && displaced_water_surface(context, particle.position, retail_tick).is_some()
+                && particle_water_level(context, particle, retail_tick).is_some()
                 && self.apply_virus_projectile_surface(
                     particle,
                     context.water_response_selectors[usize::from(material)],

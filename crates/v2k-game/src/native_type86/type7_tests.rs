@@ -700,6 +700,38 @@ fn type7_class10_uses_own_axis_filter_after_baddie_root_selection() {
 }
 
 #[v2k_test_support::retail_test]
+fn type7_primary_reselect_ticks_the_new_secondary_in_the_same_visit() {
+    // 0A800 reads each slot afresh: when the 500ms wander Primary expires and
+    // AC60 chooses Run Away again, B6C0's new acquisition Secondary runs in
+    // this visit and hands off to the nearby player at once.
+    let mut reselected_into_run_away = 0;
+    for burn in 0..48 {
+        let (session, mut manager, mut fx, id) = fixture(34);
+        isolate(&mut manager, id);
+        let hostile = manager
+            .iter_all()
+            .find(|e| e.capability_flags & 8 != 0)
+            .unwrap()
+            .id;
+        near(&mut manager, id, hostile);
+        let mut owner = choose(&mut manager, &mut fx, id, TaskKind::RunAwayAcquiring);
+        let before = owner.task_id;
+        let player = manager.player().unwrap().id;
+        near(&mut manager, id, player);
+        for _ in 0..burn {
+            fx.next_shared_retail_random_u16();
+        }
+        run_task(&session, &mut manager, &mut fx, &mut owner, 520_000, 0);
+        assert_ne!(owner.task_id, before, "the wander Primary expired");
+        assert_ne!(owner.kind, TaskKind::RunAwayAcquiring, "burn {burn}");
+        if owner.kind == TaskKind::RunAwayFleeing {
+            reselected_into_run_away += 1;
+        }
+    }
+    assert!(reselected_into_run_away > 0);
+}
+
+#[v2k_test_support::retail_test]
 fn type7_live_sound40_uses_healthy_visible_gate_after_actual_task_rng() {
     let (session, _, _, _) = fixture(34);
     let record = session.cache.global_entity_type(7).unwrap();

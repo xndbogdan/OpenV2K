@@ -303,10 +303,16 @@ fn native_type10_terminal_contact_is_one_use_class37_then_radial_then_destroy() 
             fx.advance_frame_pacing(20_000);
         }
         let _ = publish_intro2_type10_standard_death(&mut manager, id, &mut fx).unwrap();
-        let receipt =
-            begin_intro2_type10_tumble_contact(&mut manager, id, &session.cache, &mut fx, contact)
-                .unwrap()
-                .unwrap();
+        let receipt = begin_intro2_type10_tumble_contact(
+            &mut manager,
+            id,
+            &session.cache,
+            &mut fx,
+            contact,
+            0,
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!(
             receipt.radial_damage,
             RadialDamageTemplate {
@@ -343,8 +349,15 @@ fn native_type10_terminal_contact_is_one_use_class37_then_radial_then_destroy() 
         assert!(!finish_intro2_type10_terminal(&mut manager, receipt));
         assert!(manager.pending_actor_deferred_destroy_ids().is_empty());
         assert_eq!(
-            begin_intro2_type10_tumble_contact(&mut manager, id, &session.cache, &mut fx, contact)
-                .unwrap(),
+            begin_intro2_type10_tumble_contact(
+                &mut manager,
+                id,
+                &session.cache,
+                &mut fx,
+                contact,
+                0
+            )
+            .unwrap(),
             None
         );
         assert_eq!(fx.particle_count(), count);
@@ -400,8 +413,15 @@ fn native_type10_terminal_contact_is_one_use_class37_then_radial_then_destroy() 
         assert!(applied.completed(), "{applied:?}");
         assert_eq!(applied.completed_target_ids, [id]);
         assert_eq!(
-            begin_intro2_type10_tumble_contact(&mut manager, id, &session.cache, &mut fx, contact)
-                .unwrap(),
+            begin_intro2_type10_tumble_contact(
+                &mut manager,
+                id,
+                &session.cache,
+                &mut fx,
+                contact,
+                0
+            )
+            .unwrap(),
             None
         );
         assert!(finish_intro2_type10_terminal(&mut manager, receipt));

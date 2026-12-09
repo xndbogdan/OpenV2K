@@ -23,6 +23,7 @@ pub(super) fn tick(
     world_fx: &mut WorldFx,
     mode: CommonMoverDispatchMode,
     elapsed_micros: u32,
+    retail_tick: u32,
 ) -> Result<(), Block> {
     let entity = manager.entity_mut(id).ok_or(Block::Allocation)?;
     if !super::super::entity_authenticates(entity)
@@ -60,12 +61,20 @@ pub(super) fn tick(
                 Err(Block::Runtime("Cleansing model extent"))
             }
             DefecateVirusCallbackPlan::DetailedParticle(emission) => {
-                world_fx.emit_terrain_contact_particle_raw(emission);
+                world_fx.emit_terrain_contact_particle_raw(
+                    emission,
+                    crate::world_fx::ParticleBirthContext::current_level(resources, retail_tick),
+                );
                 Ok(())
             }
             DefecateVirusCallbackPlan::CoarseTerrainMutation(write) => {
-                crate::infection_listeners::write_infection(resources, world_fx, write)
-                    .map_err(Block::Runtime)?;
+                crate::infection_listeners::write_infection(
+                    resources,
+                    world_fx,
+                    write,
+                    retail_tick,
+                )
+                .map_err(Block::Runtime)?;
                 Ok(())
             }
         }

@@ -3,6 +3,9 @@
 use super::*;
 use crate::gameplay_notifications::GameplayNotifications;
 use crate::intro2_type8::NativeWorkerProfile;
+use crate::native_actor_capture::{
+    CaptureBlock, CaptureChildFrame, CaptureChildOperation, CaptureContext,
+};
 use crate::native_type86::NativeFourChoiceProfile;
 use crate::ordinary_type9_cargo::{
     self, Type9CargoAttachPlan, Type9CargoReleasePosition, Type9CargoReleasePrepared,
@@ -55,6 +58,55 @@ pub struct LateTailMaterialiserFrame<'a> {
 }
 
 impl EntityManager {
+    /// `FUN_00447590` in the craft's dying initializer: `FUN_00418500` pops
+    /// every row of its hold, last first, each through `FUN_00443D30`'s drop.
+    pub(super) fn drop_player_hold_at_death(
+        &mut self,
+        scheduler: &mut SpecializedActorTaskScheduler,
+        world_fx: &mut WorldFx,
+        notifications: &mut GameplayNotifications,
+        retail_tick: u32,
+        terrain: Option<&TerrainGrid>,
+    ) {
+        let drop_context = self.player().zip(terrain).map(|(player, terrain)| {
+            // A craft not yet integrated has only its angle words.
+            let basis = match player.physical_body_basis_q31() {
+                RetailRuntimeValue::Known(basis) => basis,
+                RetailRuntimeValue::Unresolved => {
+                    let [heading, pitch, roll] = player.rotation_heading_pitch_roll_raw();
+                    Type9BodyBasis::from_angle_words(heading, pitch, roll)
+                }
+            };
+            CargoDropContext {
+                carrier_orientation: basis.orientation_world_from_model(),
+                terrain,
+            }
+        });
+        let mut callbacks = LiveCargoCallbacks {
+            scheduler,
+            world_fx,
+            notifications,
+            retail_tick,
+            terrain: drop_context.map(|context| context.terrain),
+            // Only a pickup needs it: a carried radar is never deployed.
+            radar: None,
+            blocked: Vec::new(),
+        };
+        loop {
+            match self.start_drop_proxy(drop_context, &mut callbacks) {
+                BeamOutcome::DropStarted { .. } | BeamOutcome::Dropped { .. } => {}
+                BeamOutcome::EmptyCargo => break,
+                outcome => {
+                    eprintln!(
+                        "Player death: the hold's drop stopped, the rest stays aboard: {outcome:?} {:?}",
+                        callbacks.blocked
+                    );
+                    break;
+                }
+            }
+        }
+    }
+
     pub fn update_player_cargo(&mut self, frame: PlayerCargoFrame<'_>) -> PlayerCargoFrameOutcome {
         let mut callbacks = LiveCargoCallbacks {
             scheduler: frame.scheduler,
@@ -221,8 +273,10 @@ impl EntityManager {
         if let Some((sound, position)) = plan.sound() {
             world_fx.queue_networked_positional_sound_raw(sound, position);
         }
-        let carried = ordinary_type9_cargo::commit_attach(entity, actor, plan)
-            .expect("prepared synchronous Type-9 attachment");
+        let carried = ordinary_type9_cargo::commit_attach(entity, actor, plan, || {
+            u32::from(world_fx.next_shared_retail_random_u16())
+        })
+        .expect("prepared synchronous Type-9 attachment");
         assert!(scheduler
             .register_type9_carried(carried)
             .expect("unique carried owner")
@@ -637,6 +691,7 @@ impl CargoRelationCallbacks for AttachmentProjectionCallbacks {
             native_type30_aim_runtime: None,
             native_type40_runtime: None,
             native_type40_aim_runtime: None,
+            native_type31_aim_runtime: None,
             native_type43_runtime: None,
             portable_radar_runtime: None,
             network_body: None,
@@ -790,6 +845,7 @@ enum CargoAttachPlan {
         parent: u32,
         plan: crate::native_type86::cargo::Type86AttachPlan,
     },
+    Type38(crate::native_type38::cargo::Type38AttachPlan),
     Other(u32, u32),
 }
 
@@ -817,6 +873,8 @@ enum CargoReleasePlan {
         cargo: u32,
         plan: crate::native_type86::cargo::Type86ReleasePlan,
     },
+    Type38(crate::native_type38::cargo::Type38ReleasePlan),
+    GunTurret(crate::intro2_gun_turret::cargo::GunTurretReleasePlan),
     Other(u32, Type9CargoReleasePosition),
 }
 
@@ -871,6 +929,45 @@ impl CargoRelationCallbacks for Class0VisitCallbacks {
 }
 
 impl EntityManager {
+    /// 12DA0's prelude for a carried body (state `0x1000`): on a peer's
+    /// parent it takes the parent's position; on a local one it must still be
+    /// in the parent's Sub-J. `Ok(false)` when the parent is gone, which
+    /// retail answers with `FUN_004180F0`.
+    pub(crate) fn resolve_carried_relation(&mut self, id: u32) -> Result<bool, &'static str> {
+        let entity = self
+            .entities
+            .iter()
+            .find(|entity| entity.id == id)
+            .ok_or("the carried body")?;
+        let parent_id = entity.attached_to.ok_or("missing relation handle")?;
+        let Some(parent) = self.entities.iter().find(|entity| entity.id == parent_id) else {
+            return Ok(false);
+        };
+        match parent
+            .collision
+            .state_flags_at_0x08
+            .masked(REMOTE_OWNED_STATE_BIT)
+        {
+            RetailRuntimeValue::Known(0) => {}
+            RetailRuntimeValue::Known(_) => {
+                let position = parent.position_raw();
+                let entity = self.entity_mut(id).ok_or("the carried body")?;
+                entity.set_position_raw(position);
+                entity.collision.state_flags_at_0x08.overwrite(0x20, 0x20);
+                return Ok(true);
+            }
+            RetailRuntimeValue::Unresolved => return Err("parent state bits"),
+        }
+        if !matches!(&parent.sub_j_attachment_runtime, RetailRuntimeValue::Known(Some(sub_j))
+            if sub_j.ordered_entity_ids().contains(&id))
+        {
+            return Err("missing-member relation release");
+        }
+        Ok(true)
+    }
+}
+
+impl EntityManager {
     /// `FUN_00412DA0`'s relation prelude for a Type68 or Type74 this machine
     /// owns whose parent is gone (a peer's craft that carried it lapsed or
     /// left): `FUN_004180F0` at its own X and Z. A Type93 on the terrain
@@ -906,6 +1003,163 @@ impl EntityManager {
             Type93LifecyclePurpose::RelationDrop,
         );
         Ok(materialiser.entity_id)
+    }
+}
+
+/// `FUN_00408F00`'s `16700` through a captor row's child custody.
+struct CustodyAttach<'c, 'a> {
+    context: &'c mut CaptureContext<'a>,
+    failure: Option<CaptureBlock>,
+}
+
+impl CargoRelationCallbacks for CustodyAttach<'_, '_> {
+    type AttachPlan = (u32, u32);
+    type ReleasePlan = ();
+
+    fn spawn_materialiser(
+        &mut self,
+        _: &mut EntityManager,
+        _: u32,
+        _: [i16; 3],
+        _: &TerrainGrid,
+    ) -> Option<Type93MaterialiserSpawn> {
+        None
+    }
+
+    fn prepare_attach(&mut self, _: &EntityManager, cargo: u32, parent: u32) -> Option<(u32, u32)> {
+        Some((cargo, parent))
+    }
+
+    fn commit_attach(
+        &mut self,
+        manager: &mut EntityManager,
+        (child, parent): (u32, u32),
+        publish_sub_j: impl FnOnce(&mut EntityManager),
+    ) {
+        let mut publish_sub_j = Some(publish_sub_j);
+        self.failure = self
+            .context
+            .tasks
+            .mutate_capture_child(
+                manager,
+                CaptureChildFrame {
+                    child,
+                    operation: CaptureChildOperation::Attach { captor: parent },
+                    world_fx: self.context.world_fx,
+                    notifications: self.context.notifications,
+                    retail_tick: self.context.retail_tick,
+                    result_screen: self.context.result_screen,
+                },
+                &mut |manager| {
+                    publish_sub_j.take().expect("one row prefix")(manager);
+                    Ok(())
+                },
+            )
+            .err();
+    }
+
+    fn prepare_release(
+        &mut self,
+        _: &EntityManager,
+        _: u32,
+        _: u32,
+        _: Type9CargoReleasePosition,
+    ) -> Option<()> {
+        None
+    }
+
+    fn commit_release(&mut self, _: &mut EntityManager, _: ()) {}
+
+    fn report_materialiser_block(&mut self, _: u32, _: &'static str) {}
+}
+
+impl EntityManager {
+    /// `FUN_00418500` on a row `FUN_00443B50` pushed for a parent that is not
+    /// the player: `FUN_00443D30` builds a Type93 (its selector's word),
+    /// releases the child (`FUN_00416750`), links it to the Type93
+    /// (`FUN_00408F00`) and plays sound 8 there.
+    pub(crate) fn drop_picked_up_row(
+        &mut self,
+        parent: u32,
+        child: u32,
+        context: &mut CaptureContext<'_>,
+    ) -> Result<(), CaptureBlock> {
+        let terrain = context
+            .resources
+            .and_then(|resources| resources.level_terrain())
+            .ok_or(CaptureBlock::new("picked-up drop terrain"))?;
+        let carrier = self
+            .iter_all()
+            .find(|entity| entity.id == parent)
+            .ok_or(CaptureBlock::new("picked-up drop parent"))?;
+        let RetailRuntimeValue::Known(basis) = carrier.physical_body_basis_q31() else {
+            return Err(CaptureBlock::new("picked-up drop basis"));
+        };
+        let target =
+            cargo_drop_target_q31(carrier.position_raw(), basis.up, basis.forward, terrain);
+        // FUN_00443D30 sends a peer's body (state bit 31) to its owner
+        // instead; that message is not built for a possessed parent.
+        if self
+            .iter_all()
+            .find(|entity| entity.id == child)
+            .ok_or(CaptureBlock::new("picked-up drop child"))?
+            .is_network_remote()
+        {
+            return Err(CaptureBlock::new("picked-up drop of a peer's body"));
+        }
+        if !context.tasks.capture_child_mutation_ready(self, child) {
+            return Err(CaptureBlock::new("picked-up drop child custody"));
+        }
+        let materialiser = construct_type93_materialiser(self, target, terrain, context.world_fx)
+            .ok_or(CaptureBlock::new("picked-up drop Type93"))?;
+        let proxy_id = materialiser.entity_id;
+        context.tasks.mutate_capture_child(
+            self,
+            CaptureChildFrame {
+                child,
+                operation: CaptureChildOperation::Release {
+                    captor: parent,
+                    defer_destroy: false,
+                },
+                world_fx: context.world_fx,
+                notifications: context.notifications,
+                retail_tick: context.retail_tick,
+                result_screen: context.result_screen,
+            },
+            &mut |manager| {
+                let entity = manager.entity_mut(parent).expect("carrier");
+                if let RetailRuntimeValue::Known(Some(rows)) = &mut entity.sub_j_attachment_runtime
+                {
+                    rows.pop_last();
+                }
+                if let Some(relation) = entity.native_capture_relation.as_mut() {
+                    relation.row_present = false;
+                }
+                Ok(())
+            },
+        )?;
+        let mut callbacks = CustodyAttach {
+            context,
+            failure: None,
+        };
+        self.link_cargo_to_materialiser(
+            &mut callbacks,
+            (child, proxy_id),
+            child,
+            materialiser,
+            target,
+            Type93LifecyclePurpose::PlayerCargoDrop,
+        );
+        if let Some(block) = callbacks.failure {
+            return Err(block);
+        }
+        self.cargo_proxy_events.push(CargoProxyEvent::Spawned {
+            proxy_id,
+            cargo_id: child,
+            target: raw_position_world(target),
+            sound_id: CARGO_DROP_SOUND_ID,
+        });
+        Ok(())
     }
 }
 
@@ -1036,6 +1290,14 @@ impl LiveCargoCallbacks<'_> {
         self.blocked.push((cargo, format!("{reason:?}")));
         None
     }
+
+    fn type38_boundary(&mut self, manager: &EntityManager, cargo: u32) -> bool {
+        crate::intro2_radial::Intro2RadialTaskCustody::prepare_native_actor_mutation(
+            &mut *self.scheduler,
+            manager,
+            cargo,
+        )
+    }
 }
 
 impl CargoRelationCallbacks for LiveCargoCallbacks<'_> {
@@ -1077,11 +1339,15 @@ impl CargoRelationCallbacks for LiveCargoCallbacks<'_> {
         let entity = manager.iter_all().find(|entity| entity.id == cargo)?;
         let native_class0 = manager.native_class0_construction_present(cargo);
         let radar = crate::portable_radar::allocation_authenticates(entity);
+        let turret = crate::native_type38::cargo::release_hook(entity);
+        let gun_turret = crate::intro2_gun_turret::cargo::release_hook(entity);
         if (matches!(entity.entity_type, 9 | 49 | 123)
             || NativeWorkerProfile::from_entity_type(entity.entity_type).is_some()
             || NativeFourChoiceProfile::from_entity_type(entity.entity_type).is_some()
             || native_class0
-            || radar)
+            || radar
+            || turret
+            || gun_turret)
             && entity
                 .collision
                 .state_flags_at_0x08
@@ -1152,6 +1418,45 @@ impl CargoRelationCallbacks for LiveCargoCallbacks<'_> {
                 parent,
                 Type9CargoReleasePosition::Retained,
                 terrain,
+            ) {
+                return self.blocked(cargo, reason);
+            }
+        }
+        if turret {
+            if !self.type38_boundary(manager, cargo) {
+                return self.blocked(cargo, "Type38 task callback is not at a completed boundary");
+            }
+            let Some(parent) = entity.attached_to else {
+                return self.blocked(cargo, "Type38 drop relation unavailable");
+            };
+            // Close the release's AC60 reads before the proxy's selector word.
+            if let Err(reason) = crate::native_type38::cargo::prepare_release(
+                manager,
+                cargo,
+                parent,
+                Type9CargoReleasePosition::Retained,
+                Some(terrain),
+            ) {
+                return self.blocked(cargo, reason);
+            }
+        }
+        if gun_turret {
+            if !self
+                .scheduler
+                .intro2_gun_turret_completed_owner(manager, cargo)
+            {
+                return self.blocked(cargo, "turret task callback is not at a completed boundary");
+            }
+            let Some(parent) = entity.attached_to else {
+                return self.blocked(cargo, "turret drop relation unavailable");
+            };
+            // Close the drop's AC60 reads before the proxy's selector word.
+            if let Err(reason) = crate::intro2_gun_turret::cargo::prepare_release(
+                manager,
+                cargo,
+                parent,
+                Type9CargoReleasePosition::Retained,
+                Some(terrain),
             ) {
                 return self.blocked(cargo, reason);
             }
@@ -1279,6 +1584,16 @@ impl CargoRelationCallbacks for LiveCargoCallbacks<'_> {
                     parent,
                     plan,
                 }),
+                Err(reason) => self.blocked(cargo, reason),
+            };
+        }
+        // Search's CE70 carries a mobile turret; class29's +08 is null.
+        if crate::native_type38::cargo::attach_hook(entity) {
+            if !self.type38_boundary(manager, cargo) {
+                return self.blocked(cargo, "Type38 task callback is not at a completed boundary");
+            }
+            return match crate::native_type38::cargo::prepare_attach(manager, cargo, parent) {
+                Ok(plan) => Some(CargoAttachPlan::Type38(plan)),
                 Err(reason) => self.blocked(cargo, reason),
             };
         }
@@ -1412,6 +1727,17 @@ impl CargoRelationCallbacks for LiveCargoCallbacks<'_> {
                 self.scheduler
                     .finish_native_actor_attachment(cargo, outcome);
             }
+            CargoAttachPlan::Type38(plan) => {
+                let (cargo, parent) = (plan.cargo, plan.parent);
+                assert!(self.type38_boundary(manager, cargo));
+                publish_sub_j(manager);
+                project_relation_attach(manager.entity_mut(cargo).unwrap(), parent);
+                crate::native_type38::cargo::commit_attach(manager, plan, self.world_fx);
+                self.scheduler.register_type38_family(
+                    crate::native_type38::Type38FamilyOwner::adopt(manager, cargo)
+                        .expect("completed Type38 carrying graph"),
+                );
+            }
             CargoAttachPlan::Other(cargo, parent) => {
                 AttachmentProjectionCallbacks.commit_attach(manager, (cargo, parent), publish_sub_j)
             }
@@ -1447,8 +1773,10 @@ impl CargoRelationCallbacks for LiveCargoCallbacks<'_> {
                     self.world_fx
                         .queue_networked_positional_sound_raw(sound, position);
                 }
-                let carried = ordinary_type9_cargo::commit_attach(entity, actor, plan)
-                    .expect("prepared synchronous Type-9 attachment");
+                let carried = ordinary_type9_cargo::commit_attach(entity, actor, plan, || {
+                    u32::from(self.world_fx.next_shared_retail_random_u16())
+                })
+                .expect("prepared synchronous Type-9 attachment");
                 assert!(self
                     .scheduler
                     .register_type9_carried(carried)
@@ -1570,6 +1898,39 @@ impl CargoRelationCallbacks for LiveCargoCallbacks<'_> {
                 Err(reason) => self.blocked(cargo, reason),
             };
         }
+        if crate::native_type38::cargo::release_hook(entity) {
+            if !self.type38_boundary(manager, cargo) {
+                return self.blocked(cargo, "Type38 task callback is not at a completed boundary");
+            }
+            return match crate::native_type38::cargo::prepare_release(
+                manager,
+                cargo,
+                parent,
+                position,
+                self.terrain,
+            ) {
+                Ok(plan) => Some(CargoReleasePlan::Type38(plan)),
+                Err(reason) => self.blocked(cargo, reason),
+            };
+        }
+        if crate::intro2_gun_turret::cargo::release_hook(entity) {
+            if !self
+                .scheduler
+                .intro2_gun_turret_completed_owner(manager, cargo)
+            {
+                return self.blocked(cargo, "turret task callback is not at a completed boundary");
+            }
+            return match crate::intro2_gun_turret::cargo::prepare_release(
+                manager,
+                cargo,
+                parent,
+                position,
+                self.terrain,
+            ) {
+                Ok(plan) => Some(CargoReleasePlan::GunTurret(plan)),
+                Err(reason) => self.blocked(cargo, reason),
+            };
+        }
         if entity.entity_type != 9 {
             return Some(CargoReleasePlan::Other(cargo, position));
         }
@@ -1675,6 +2036,23 @@ impl CargoRelationCallbacks for LiveCargoCallbacks<'_> {
                     self.world_fx,
                 );
                 self.scheduler.register_native_type123(owner);
+            }
+            CargoReleasePlan::Type38(plan) => {
+                let owner = crate::native_type38::cargo::commit_release(
+                    manager,
+                    plan,
+                    self.world_fx,
+                    self.retail_tick,
+                );
+                self.scheduler.register_type38_family(owner);
+            }
+            CargoReleasePlan::GunTurret(plan) => {
+                let world_fx = &mut *self.world_fx;
+                let owner =
+                    crate::intro2_gun_turret::cargo::commit_release(manager, plan, &mut || {
+                        u32::from(world_fx.next_shared_retail_random_u16())
+                    });
+                self.scheduler.register_intro2_gun_turret(owner);
             }
             CargoReleasePlan::Other(cargo, position) => {
                 AttachmentProjectionCallbacks.commit_release(manager, (cargo, position))

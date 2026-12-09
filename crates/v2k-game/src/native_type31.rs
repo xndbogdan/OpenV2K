@@ -14,6 +14,7 @@
 //! instance damage modifier `FUN_00416820` splits a lethal hit into two
 //! newborns of the same type (see [`split`]).
 
+pub mod aim;
 pub(crate) mod construction;
 pub mod contact;
 pub mod death;
@@ -335,7 +336,7 @@ impl Type31Row {
 pub struct Type31Runtime {
     pub(crate) row: Type31Row,
     pub(crate) allocation: MainBaseAbortActorLease,
-    /// The authored index; a dynamic birth has none.
+    /// The authored index; a Hive birth or a split child has none.
     pub(crate) spawn_index: Option<usize>,
     /// A dynamic birth's record: Type31's class18 or a lethal 416820 split.
     pub(crate) birth: Option<SplitChildRequest>,
@@ -509,7 +510,8 @@ pub(crate) fn allocation_authenticates(entity: &Entity) -> bool {
             && entity.id == runtime.allocation.entity_id
             && entity.authored_spawn_index == runtime.spawn_index
             && match runtime.row {
-                Type31Row::Type31 => runtime.spawn_index.is_some() && runtime.birth.is_none(),
+                // Authored, or a zeroed (Hive) birth record: neither is a split's.
+                Type31Row::Type31 => runtime.birth.is_none(),
                 Type31Row::Type105 => runtime.spawn_index.is_none() && runtime.birth.is_some(),
                 // Authored, or born by a lethal 416820 split.
                 Type31Row::Type73 | Type31Row::Type109 => {

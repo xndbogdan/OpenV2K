@@ -3,12 +3,13 @@
 //! A marker is resolved after projection into the current child frame. Keep
 //! every separately shifted Q31 product and the VIEW-space generator ordering.
 
+use crate::common_mover::type9_attitude::Type9BodyBasis;
 use crate::ordinary_type47_shot_math::normalize_retail_vector_q31;
 use std::collections::{HashMap, HashSet};
 use v2k_formats::fixed_math::retail_sine_q15;
 use v2k_formats::models::{
     AnimVars, ModelEntry, ModelFaceCullPlane, ModelInstance, ModelNativeInstanceFrame,
-    ModelNativeMountCommand, ModelNativeSpatialGenerator, ModelViewSelection,
+    ModelNativeMountCommand, ModelNativeSpatialGenerator, ModelViewSelection, NativeNodeFrame,
 };
 use v2k_formats::terrain::TerrainGrid;
 
@@ -90,6 +91,9 @@ pub struct NativeModelFrame {
     pub axes_view_q31: [[i32; 3]; 3],
     pub identity: bool,
     linked_view_slots: Vec<[Option<[i32; 3]>; 2]>,
+    /// The draw context's fixed tf14 point in VIEW, which every reached child
+    /// keeps; only static objects have one (`FUN_00427050`).
+    pub(crate) external_view_raw: Option<[i32; 3]>,
 }
 
 impl NativeModelFrame {
@@ -98,13 +102,62 @@ impl NativeModelFrame {
         origin_raw: [i16; 3],
         body_axes_q31: [[i32; 3]; 3],
     ) -> Self {
+        Self::from_world_point(
+            viewport,
+            viewport.actor_world_image(origin_raw),
+            body_axes_q31,
+        )
+    }
+
+    /// 465870 for a draw record whose dword position the caller did not
+    /// wrap (the sky copies of `FUN_0042F270`).
+    pub fn from_world_point(
+        viewport: NativeWorldViewport,
+        point_raw: [i32; 3],
+        body_axes_q31: [[i32; 3]; 3],
+    ) -> Self {
         Self {
-            origin_view_raw: viewport.actor_origin_view(origin_raw),
+            origin_view_raw: viewport.world_vector_to_view(std::array::from_fn(|axis| {
+                point_raw[axis].wrapping_sub(viewport.origin_raw[axis])
+            })),
             axes_view_q31: body_axes_q31.map(|axis| viewport.world_vector_to_view(axis)),
             // 4138F0 sets the submitted actor identity word to zero even when
             // its retained body basis happens to resemble identity.
             identity: false,
             linked_view_slots: Vec::new(),
+            external_view_raw: None,
+        }
+    }
+
+    /// `FUN_00419C90`'s effect-walk root: the entity's stored matrix at its
+    /// own position, with no camera.
+    pub fn world(origin_raw: [i16; 3], basis: Type9BodyBasis) -> Self {
+        Self {
+            origin_view_raw: origin_raw.map(i32::from),
+            axes_view_q31: [basis.lateral, basis.up, basis.forward],
+            identity: false,
+            linked_view_slots: Vec::new(),
+            external_view_raw: None,
+        }
+    }
+
+    /// A body's contact context: the entity matrix at a zero origin
+    /// (`FUN_00412530`, `FUN_00411AD0`), the query carrying the position.
+    pub fn contact(basis: Type9BodyBasis) -> Self {
+        Self::world([0; 3], basis)
+    }
+
+    /// A static terrain object's contact context (`FUN_00427100`): context
+    /// word `+3C` set, so its points are taken unrotated. Only a collision
+    /// child multiplies, by a permutation of these Q31 ones.
+    pub fn unrotated() -> Self {
+        Self {
+            identity: true,
+            ..Self::contact(Type9BodyBasis {
+                lateral: [i32::MAX, 0, 0],
+                up: [0, i32::MAX, 0],
+                forward: [0, 0, i32::MAX],
+            })
         }
     }
 
@@ -120,6 +173,15 @@ impl NativeModelFrame {
         Self {
             identity: viewport.identity,
             ..Self::from_actor(viewport, origin_raw, BASIS_Q31)
+        }
+    }
+
+    /// The node basis after 0x0F, 0x10: VIEW identity (`FUN_00467010`).
+    pub(crate) fn view_aligned(&self) -> Self {
+        Self {
+            axes_view_q31: [[i32::MAX, 0, 0], [0, i32::MAX, 0], [0, 0, i32::MAX]],
+            identity: false,
+            ..self.clone()
         }
     }
 
@@ -148,22 +210,13 @@ impl NativeModelFrame {
     /// 46D3F0 uses raw anchor words, wrapping IMUL/ADD and a strict negative
     /// result. Generated or projected anchor coordinates are not its input.
     pub fn face_plane_visible(&self, plane: ModelFaceCullPlane) -> Option<bool> {
-        let anchor = plane.native_anchor_raw?;
         let ModelViewSelection::Retail {
             local_origin_from_camera_raw: origin,
         } = self.view_selection()
         else {
             return None;
         };
-        Some(
-            (0..3).fold(0_i32, |sum, axis| {
-                sum.wrapping_add(
-                    origin[axis]
-                        .wrapping_add(anchor[axis])
-                        .wrapping_mul(plane.normal_raw[axis]),
-                )
-            }) < 0,
-        )
+        plane.native_visible(origin)
     }
 
     /// D360/41E310 consumes the current node's already resolved type-0 VIEW
@@ -250,9 +303,28 @@ impl NativeModelFrame {
     ) -> Option<Self> {
         let mut snapshot = vars.clone();
         snapshot.registers = instance.registers;
-        let mut resolver = NativeSlots::new(self, &model.records, &snapshot, surface);
-        let origin_view_raw = resolver.resolve(instance.attach_slot)?;
-        let axes_view_q31 = match instance.native_frame.as_ref()? {
+        self.node(
+            model,
+            &snapshot,
+            instance.attach_slot,
+            instance.native_frame.as_ref()?,
+            &instance.linked_slots,
+            surface,
+        )
+    }
+
+    fn node(
+        &self,
+        model: &ModelEntry,
+        vars: &AnimVars,
+        attach_slot: u16,
+        frame: &ModelNativeInstanceFrame,
+        linked_slots: &[u16],
+        surface: NativeSlotSurface<'_>,
+    ) -> Option<Self> {
+        let mut resolver = NativeSlots::new(self, &model.records, vars, surface);
+        let origin_view_raw = resolver.resolve(attach_slot)?;
+        let axes_view_q31 = match frame {
             ModelNativeInstanceFrame::Parent(code) => permute_axes(self.axes_view_q31, *code),
             ModelNativeInstanceFrame::Mount(commands) => {
                 let mut mount = None;
@@ -284,8 +356,7 @@ impl NativeModelFrame {
                 mount?
             }
         };
-        let linked_view_slots = instance
-            .linked_slots
+        let linked_view_slots = linked_slots
             .iter()
             .map(|slot| [resolver.resolve(*slot), resolver.resolve(*slot ^ 1)])
             .collect();
@@ -294,7 +365,38 @@ impl NativeModelFrame {
             axes_view_q31,
             identity: false,
             linked_view_slots,
+            external_view_raw: self.external_view_raw,
         })
+    }
+}
+
+/// The effect and contact walks resolve through the intrinsic table
+/// (`0x004D4A78`).
+impl NativeNodeFrame for NativeModelFrame {
+    fn point(&self, model: &ModelEntry, vars: &AnimVars, slot: u16) -> Option<[i32; 3]> {
+        self.resolve_model_slot(model, vars, slot)
+    }
+
+    fn child(
+        &self,
+        model: &ModelEntry,
+        vars: &AnimVars,
+        attach_slot: u16,
+        linked_slots: &[u16],
+        basis: &ModelNativeInstanceFrame,
+    ) -> Option<Self> {
+        self.node(
+            model,
+            vars,
+            attach_slot,
+            basis,
+            linked_slots,
+            NativeSlotSurface::Intrinsic,
+        )
+    }
+
+    fn take_origin(&mut self) -> [i32; 3] {
+        std::mem::take(&mut self.origin_view_raw)
     }
 }
 
@@ -353,6 +455,14 @@ impl<'a> NativeSlots<'a> {
         let odd = slot & 1;
         match kind {
             0 | 4 => Some(self.frame.plain_slot_view_raw(slot, kind, [a, b, c])),
+            // FUN_0046ECF0/0046EE70/0046F010: both slots share the point.
+            14 => self.frame.external_view_raw,
+            // 46EB60, the intrinsic table's tf13: Y pinned to -0x7FFF. The
+            // world table's 4349C0 is a different handler.
+            13 if matches!(self.surface, NativeSlotSurface::Intrinsic) => {
+                let [x, _, z] = self.resolve(a as u16 ^ odd)?;
+                Some([x, -0x7FFF, z])
+            }
             2 => {
                 let source = self.resolve(c as u16 ^ odd)?;
                 Some(
@@ -830,6 +940,121 @@ mod tests {
         );
     }
 
+    fn effect_model(records: Vec<[i16; 4]>, collision_program: Vec<u8>) -> ModelEntry {
+        ModelEntry {
+            slot_count: records.len() as u16 * 2,
+            records,
+            collision_program,
+            ..ModelEntry::default()
+        }
+    }
+
+    /// `FUN_00419D90` shifts each Q31 product on its own, so Q31 one takes a
+    /// positive coordinate down by one, and the explosion gets the low words.
+    #[test]
+    fn effect_points_truncate_each_q31_term_and_keep_the_low_word() {
+        let model = effect_model(
+            vec![[0, 10, -20, 30]],
+            vec![0x8E, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0x88],
+        );
+        const ONE: i32 = i32::MAX;
+        let level = Type9BodyBasis {
+            lateral: [ONE, 0, 0],
+            up: [0, ONE, 0],
+            forward: [0, 0, ONE],
+        };
+        let points = model
+            .staged_effect_points_raw(
+                &NativeModelFrame::world([1_000, 2_000, 32_767], level),
+                &AnimVars::default(),
+                &(),
+            )
+            .unwrap();
+        assert_eq!(points[0].center_raw, [1_009, 1_980, -32_740]);
+    }
+
+    /// The child hangs off the parent's resolved attachment, takes the
+    /// permuted parent basis, and imports the parent's resolved points.
+    #[test]
+    fn effect_child_composes_the_stored_basis_and_linked_points() {
+        let parent = effect_model(
+            vec![[0, 100, 10, 20], [0, 130, 40, 50]],
+            vec![0x05, 0, 1, 0, 0x10, 0, 10, 0, 0, 0, 2, 0, 0x88],
+        );
+        let child = effect_model(
+            vec![[11, 1, 0, 0], [0, 10, 20, 30]],
+            vec![
+                0x8E, 0, 0, 0, 20, 0, 0, 0, 0, 0, 0x8E, 0, 30, 0, 0, 0, 2, 0, 0x88,
+            ],
+        );
+        struct Pool([ModelEntry; 2]);
+        impl v2k_formats::models::CollisionModelPool for Pool {
+            fn collision_model(&self, id: usize) -> Option<&ModelEntry> {
+                self.0.get(id)
+            }
+        }
+        let pool = Pool([parent, child]);
+        // A quarter turn: model +X is world -Z, model +Z is world +X.
+        let basis = Type9BodyBasis {
+            lateral: [0, 0, -i32::MAX],
+            up: [0, i32::MAX, 0],
+            forward: [i32::MAX, 0, 0],
+        };
+        let points = pool.0[0]
+            .staged_effect_points_raw(
+                &NativeModelFrame::world([1_000, 2_000, 3_000], basis),
+                &AnimVars::default(),
+                &pool,
+            )
+            .unwrap();
+        assert_eq!(
+            points.iter().map(|p| p.center_raw).collect::<Vec<_>>(),
+            [[1_049, 2_039, 2_870], [1_048, 1_989, 2_890]]
+        );
+    }
+
+    /// The code-6 child copies the mount an earlier 0x30 turned, in retail's
+    /// table sine: a quarter turn takes its X to the parent's Y.
+    #[test]
+    fn effect_child_copies_the_turned_mount() {
+        struct Pool([ModelEntry; 2]);
+        impl v2k_formats::models::CollisionModelPool for Pool {
+            fn collision_model(&self, id: usize) -> Option<&ModelEntry> {
+                self.0.get(id)
+            }
+        }
+        let pool = Pool([
+            effect_model(
+                vec![[0, 0, 0, 0]],
+                vec![
+                    0x30, 0, 0, 1, 0x00, 0x40, 2, 0x05, 1, 0, 6, 0, 8, 0, 0, 0, 0x88,
+                ],
+            ),
+            effect_model(
+                vec![[0, 100, 0, 0], [13, 0, 0, 0]],
+                vec![0x8E, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0x88],
+            ),
+        ]);
+        let level = Type9BodyBasis::from_angle_words(0, 0, 0);
+        let points = pool.0[0]
+            .staged_effect_points_raw(
+                &NativeModelFrame::world([0; 3], level),
+                &AnimVars::default(),
+                &pool,
+            )
+            .unwrap();
+        assert_eq!(points[0].center_raw, [0, 99, 0]);
+        // The tf13 pin keeps its source's X and Z.
+        assert_eq!(
+            NativeModelFrame::world([5, 6, 7], level).resolve_model_slot(
+                &pool.0[1],
+                &AnimVars::default(),
+                2
+            ),
+            Some([5, -0x7FFF, -93])
+        );
+    }
+
     #[test]
     fn static_object_frame_multiplies_q31_one_into_the_viewport() {
         let viewport = viewport();
@@ -877,6 +1102,7 @@ mod tests {
             axes_view_q31: [[0x40000000, 0, 0], [0, i32::MAX, 0], [0, 0, i32::MAX]],
             identity: false,
             linked_view_slots: Vec::new(),
+            external_view_raw: None,
         };
         let model = ModelEntry {
             records: vec![
@@ -918,6 +1144,7 @@ mod tests {
             axes_view_q31: [[0x40000000, 0, 0], [0, i32::MAX, 0], [0, 0, i32::MAX]],
             identity: false,
             linked_view_slots: Vec::new(),
+            external_view_raw: None,
         };
         let model = ModelEntry {
             records: vec![[0, 1, -3, 7], [0, 3, 0, -2], [5, 1, 0, 2]],
@@ -946,6 +1173,7 @@ mod tests {
                 [Some([i32::MAX, -3, i32::MIN]), Some([-1, 3, i32::MAX])],
                 [Some([i32::MAX, 0, i32::MIN]), Some([0, 0, 2])],
             ],
+            external_view_raw: None,
         };
         let model = ModelEntry {
             records: vec![[11, 0, 0, 0], [11, 1, 0, 0], [5, 1, 0, 2]],
@@ -969,6 +1197,7 @@ mod tests {
             axes_view_q31: [[0x40000000, 0, 0], [0, i32::MAX, 0], [0, 0, i32::MAX]],
             identity: false,
             linked_view_slots: Vec::new(),
+            external_view_raw: None,
         };
         let model = ModelEntry {
             records: vec![
@@ -1006,6 +1235,7 @@ mod tests {
             axes_view_q31: [[i32::MAX, 0, 0], [0, i32::MAX, 0], [0, 0, i32::MAX]],
             identity: true,
             linked_view_slots: Vec::new(),
+            external_view_raw: None,
         };
         let mut model = ModelEntry {
             records: vec![
@@ -1061,6 +1291,7 @@ mod tests {
             axes_view_q31: viewport.axes_q31,
             identity: true,
             linked_view_slots: Vec::new(),
+            external_view_raw: None,
         };
         let terrain = TerrainGrid {
             header: [0; 5],
@@ -1118,6 +1349,7 @@ mod tests {
             axes_view_q31: [[i32::MAX, 0, 0], [0, i32::MAX, 0], [0, 0, i32::MAX]],
             identity: true,
             linked_view_slots: Vec::new(),
+            external_view_raw: None,
         };
         // Controlled identity VIEW pose over the actual variant-1 records,
         // including center 118 -> mirrored midpoint sources 76/77.
@@ -1361,6 +1593,7 @@ mod tests {
                 axes_view_q31,
                 identity: false,
                 linked_view_slots: Vec::new(),
+                external_view_raw: None,
             };
             assert_eq!(
                 frame.resolve_model_slot_with_surface(

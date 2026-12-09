@@ -64,7 +64,7 @@ clear):
    (frame microseconds `>> 5` times each demand, doubled against the current
    rate, then rates and angles clamped); the first gun's call steers the neck
    with half the demands too.
-4. The gun's timer gains the frame's microseconds (`DAT_004D04E4`). Past
+4. The gun's timer gains the frame's microseconds (`0x004D04E4`). Past
    its period, with the target within 5,000, it fires one particle of its
    class from the muzzle, owned by her: along the lead at the gun's range
    when both errors are under `0x400` and the lead is over 64 long, otherwise
@@ -72,7 +72,7 @@ clear):
    `period * 8 / frame` draw. A shot sets the timer to a random fraction of
    the period. With no target or an undrawn gun, retail compares her handle
    with 5,000, so that gun never fires. `FUN_00421D40`, an aiming line of
-   class-51 particles, waits on `DAT_004DB0B8`, which nothing writes.
+   class-51 particles, waits on `0x004DB0B8`, which nothing writes.
 5. Sub-K word 8 waits at 0 until the target comes within 2,500, then falls
    by `dt >> 5` to `-0x3000` and rises by `dt >> 4` back past 0; word 7
    swings between 0 and 3,000 (`dt >> 7` down, `dt >> 6` up).

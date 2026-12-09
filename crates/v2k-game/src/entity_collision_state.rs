@@ -660,10 +660,6 @@ pub struct EntityCollisionRuntimeState {
     /// record's `+0x24/+0x28` emitter words. Sound-11 owners must mix from
     /// this pre-integration snapshot rather than a later render pose.
     pub constructor_sound_follow_position_raw: RetailRuntimeValue<[i16; 3]>,
-    /// Set when this frame's `FUN_00412DA0` visit already published the
-    /// follow position. The leftover live-list pass must not overwrite it
-    /// with a post-integration body.
-    pub(crate) constructor_sound_follow_published: bool,
     /// Type-record `+0x90` generic death cue.
     pub death_sound_id: RetailRuntimeValue<Option<u16>>,
     /// Type-record `+0x98` generic live-hit cue.
@@ -726,7 +722,6 @@ impl EntityCollisionRuntimeState {
                     metadata.constructor_sound_attachment_id
                 }),
             constructor_sound_follow_position_raw: RetailRuntimeValue::Unresolved,
-            constructor_sound_follow_published: false,
             death_sound_id: metadata.map_or(RetailRuntimeValue::Unresolved, |metadata| {
                 metadata.death_sound_id
             }),
@@ -767,7 +762,6 @@ impl EntityCollisionRuntimeState {
             accepted_hit_presentation_sound_id: RetailRuntimeValue::Unresolved,
             constructor_sound_attachment_id_at_0x8c: RetailRuntimeValue::Unresolved,
             constructor_sound_follow_position_raw: RetailRuntimeValue::Unresolved,
-            constructor_sound_follow_published: false,
             death_sound_id: RetailRuntimeValue::Unresolved,
             generic_hit_sound_id: RetailRuntimeValue::Unresolved,
             state_flags_at_0x08: RetailStateWord::from_known_bits(

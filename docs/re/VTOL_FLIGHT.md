@@ -62,7 +62,7 @@ accepted player trace identifies a live type-46 transition into it.
 entity +0x58 -> g_resource_table[type] -> type record +0xC8
 ```
 
-The pointer at `+0xC8` is `FUN_00445310::param_3`; its pointers at `+0xD0`,
+The pointer at `+0xC8` is the third argument of `FUN_00445310`; its pointers at `+0xD0`,
 `+0xD4`, `+0xD8`, `+0xDC`, `+0xE0`, `+0xE4`, `+0xE8`, `+0xF4`, and `+0x10C`
 are Section-12 Sub-A/B/C/D/E/F/G/J/O respectively. Runtime component state is
 separate: `entity+0x4C -> root`, `root+0x0C -> component table`, and table
@@ -82,7 +82,7 @@ record; this needs typed offset-named decoding, not an extractor change.
 
 The normal player path performs these phases in order:
 
-1. Sub-D steering uses global microsecond delta `DAT_004D04E4` to compute the
+1. Sub-D steering uses global microsecond delta `0x004D04E4` to compute the
    shared signed-word step, then performs `heading -= step` and
    `roll_pre_A690 = roll - step` through `FUN_00420360`.
 2. Clear Sub-O runtime `+0x10/+0x14`, then decay the barrel by
@@ -357,7 +357,7 @@ longer the integration blocker.
 
 **Do not implement the pair scan yet.** The collision-state foundation now
 retains Section-12 initial health, damage profile, mass/capabilities/model slots,
-Section-13's `param_2[9]` damage buffer, and the initializer payload. Type 46
+Section-13's damage-buffer word 9 (`+0x24`), and the initializer payload. Type 46
 mirrors its mutable hull/buffer values into that record. The raw `+0x08` state
 is represented by value plus known mask: creation-tick-dependent surface bits
 `0x00600000` remain unknown for general/direct construction, while the exact
@@ -656,8 +656,8 @@ spawn/model/rotation guarded rather than type-wide; type 67 now shares the
 world-independent constructor identity of types 6 and 66.
 
 Pending type-61 pickups are excluded from a second same-frame acquisition,
-remain in the live list for the rest of that pass, and are spliced at the next
-`EntityManager::update` while preserving survivor order. None of these paths
+remain in the live list for the rest of that pass and the next frame's walk,
+and that walk's closing `FUN_00414990` sweep frees them in list order. None of these paths
 enables another type-9 identity, any type-17/47/62 descriptor contact,
 multiplayer transport, or generic lethal lifecycle dispatch. The separately
 bounded fresh-Level-1 type-17 null-hook composition is wired at F590 for an
@@ -815,11 +815,10 @@ only when traversal already saved its predecessor's old `next` (for example,
 when the converting source itself was the saved tail). The pending-destroy
 source still ran its type-9 component and physical suffix.
 
-The bounded Main Base path owns the mutable saved-next executor, ordered
-non-rollback journal, live selector/RNG evaluation, type-8 task installation,
-tail append, recent relation, component continuation, and physical suffix. The
-general whole-chain preservation proof remains conservative for every identity
-outside that authenticated transaction.
+The pair walk owns that traversal, the component continuation and the
+physical suffix; the Main Base callback owns its ordered non-rollback journal,
+live selector/RNG evaluation, type-8 task installation, tail append and recent
+relation.
 
 The factory's deterministic receiving-side state is bounded first by a pure
 Rust observational replay: exact Section-13 configuration, health-derived

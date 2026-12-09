@@ -15,9 +15,9 @@ use v2k_render::GameConfig;
 
 use crate::menu::generate_placeholder_icon;
 use crate::menu_data::{
-    DrawKind, ScreenDef, SelectAction, SettingId, MEMCARD_ACCESS, PAUSE_FULL, PAUSE_SIMPLE,
-    SAVE_ACCESS_FAILED, SAVE_OVERWRITE_CONFIRM, SAVE_PROGRESS, SAVE_SUCCEEDED, SUSPENDED,
-    VIS_FRONTEND, VIS_INGAME, VIS_INGAME_SP,
+    DrawKind, ScreenDef, SelectAction, SettingId, LOAD_SLOTS, MEMCARD_ACCESS, PAUSE_FULL,
+    PAUSE_SIMPLE, SAVE_ACCESS_FAILED, SAVE_OVERWRITE_CONFIRM, SAVE_PROGRESS, SAVE_SLOTS,
+    SAVE_SUCCEEDED, SUSPENDED, VIS_FRONTEND, VIS_INGAME, VIS_INGAME_SP,
 };
 use crate::menu_engine::{MenuCommand, MenuEngine, MenuInput, SOUND_WHOOSH};
 use crate::resource_cache::ResourceCache;
@@ -25,6 +25,7 @@ use crate::save::{
     NativeSaveRestore, SaveManager, SaveSlotStatus, SavedPlayerState, NUM_SAVE_SLOTS, NUM_SLOTS,
     SETTINGS_SLOT,
 };
+use crate::world_complete_results::{WorldCompleteStats, WORLD_SAVED_TIME_TEXT_ID};
 
 // ── Top-level game state ──
 
@@ -319,8 +320,6 @@ pub enum FrontendDepthFadeMode {
 pub mod menu_strings {
     pub const COPYRIGHT: usize = 32;
     pub const LOADING: usize = 34;
-    pub const SAVE_GAME: usize = 62;
-    pub const LOAD_GAME: usize = 64;
     pub const USED_FOR_GAME_SETTINGS: usize = 80;
     /// A corrupt slot row's name column (`FUN_0043BB20`, state 3).
     pub const CORRUPT: usize = 79;
@@ -501,6 +500,14 @@ pub fn ring_prop_view_point(angle: i16, y_in: i16) -> [i32; 3] {
     ]
 }
 
+/// `FUN_0043B410`'s rows for a labelled item: `FUN_0042A2E0` over the spin
+/// words `DAT_004DCEB0/B4/B8`. Only B0 is ever written; B4 and B8 lie in
+/// `.bss` and stay zero. The label-less optionsh panel (43B130) keeps the
+/// record's identity rows.
+pub fn menu_prop_basis_q31(spin: u16) -> [[i32; 3]; 3] {
+    crate::gameplay_hud::retail_euler_basis_q31(spin, 0, 0)
+}
+
 /// `FUN_00465870`'s root test for a model at a VIEW point under an identity
 /// context: its near depth `z + radius` must pass 0x3F and its projection,
 /// with `radius` pixels to spare, must meet the frame. `lens` is the display
@@ -580,8 +587,6 @@ pub struct MenuState {
     pub selected: usize,
     /// Visible items.
     pub items: Vec<MenuItem>,
-    /// Screen title (displayed for submenus).
-    pub title: String,
     /// The ring's scroll interpolator `DAT_004DCEBC`: cursor moves add ±200
     /// per notch (circular-shortest, so a ring wrap is one notch, not a spin
     /// back — see [`ring_step_delta`]), then [`scroll_decay_step`] takes it
@@ -614,7 +619,6 @@ impl MenuState {
             layout: MenuLayout::VerticalList,
             selected: 0,
             items: Vec::new(),
-            title: String::new(),
             scroll: 0,
             spin: 0,
             backdrop_model: None,
@@ -642,6 +646,116 @@ fn session_save_row() -> Option<(String, i32)> {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .clone()
+}
+
+/// What the single-player pause menu's "Player Status" and "Mission Briefing"
+/// rows read from the paused world (`FUN_004510C0`, `FUN_00452020`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PauseStatus {
+    pub extra_lives: u8,
+    pub trophies: u8,
+    pub worlds_visited: u32,
+    pub worlds_rescued: u32,
+    pub hull_raw: i32,
+    pub shield_raw: i32,
+    pub fuel_raw: i32,
+    pub megablasts: u8,
+    /// The "World Summary" counts, once the world is saved (`+0x2BC`).
+    pub summary: Option<WorldCompleteStats>,
+    pub retail_tick: i32,
+}
+
+static PAUSE_STATUS: std::sync::Mutex<Option<PauseStatus>> = std::sync::Mutex::new(None);
+
+/// Set on entering the pause menu, before its screens are built.
+pub fn set_pause_status(status: Option<PauseStatus>) {
+    *PAUSE_STATUS.lock().unwrap_or_else(|e| e.into_inner()) = status;
+}
+
+fn pause_status() -> Option<PauseStatus> {
+    *PAUSE_STATUS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// "Mission Briefing" and, once the world is saved, "World Summary".
+const MISSION_BRIEFING_STRING: u32 = 0x60;
+const WORLD_SUMMARY_STRING: u32 = 0x61;
+
+/// `FUN_004510C0`'s value beside one "Player Status" label.
+fn status_value<'a>(
+    label_id: u32,
+    status: &PauseStatus,
+    strings: impl FnMut(usize) -> Option<&'a str>,
+) -> Option<String> {
+    let percent = |part: i32, whole: i64| format!("{}%", i64::from(part) * 100 / whole);
+    Some(match label_id {
+        110 => (u32::from(status.extra_lives) + 1).to_string(),
+        // FUN_00456EF0: the saved worlds plus the trophies collected.
+        111 => crate::world_complete_results::rank_name_from_strings(
+            strings,
+            status.worlds_rescued as i32 + i32::from(status.trophies),
+        ),
+        112 => status.trophies.to_string(),
+        113 => status.megablasts.to_string(),
+        114 => percent(status.shield_raw, 100_000),
+        115 => percent(status.fuel_raw, 200_000),
+        116 => percent(40_000 - status.hull_raw, 40_000),
+        117 => status.worlds_visited.to_string(),
+        118 => status.worlds_rescued.to_string(),
+        _ => return None,
+    })
+}
+
+/// `FUN_00452020`: the text of briefing row `row`, or `None` where retail hides
+/// the row. Before the world is saved the rows are the level's own strings;
+/// afterwards they are the results strings from `0xBD`, with their numbers.
+fn briefing_row<'a>(
+    row: usize,
+    status: &PauseStatus,
+    mut level_string: impl FnMut(usize) -> Option<&'a str>,
+    mut global_string: impl FnMut(usize) -> Option<&'a str>,
+) -> Option<String> {
+    let mut raw = None;
+    for index in 0..=row {
+        let text = match status.summary {
+            Some(_) => global_string(WORLD_SAVED_TIME_TEXT_ID + index),
+            None => level_string(index),
+        }?;
+        if text.starts_with('#') {
+            return None;
+        }
+        raw = Some(text);
+    }
+    let trimmed = raw?.trim_start_matches([' ', '\t']);
+    let (tag, body) = trimmed
+        .strip_prefix('<')
+        .and_then(|rest| rest.split_once('>'))
+        .unwrap_or(("", trimmed));
+    let Some(stats) = status.summary else {
+        return Some(body.to_owned());
+    };
+    // The tag's last field is the formatter command.
+    let command = tag.rsplit(',').next().and_then(|f| f.trim().parse().ok());
+    let rank =
+        crate::world_complete_results::rank_name_from_strings(global_string, stats.rank_score);
+    Some(crate::world_complete_results::fun_00452270_apply(
+        command.unwrap_or(0),
+        body,
+        stats,
+        &rank,
+        status.retail_tick,
+    ))
+}
+
+fn briefing_line(item: &crate::menu_data::ItemDef, ctx: &MenuCtx) -> Option<String> {
+    let DrawKind::BriefingLine { row } = item.draw else {
+        return None;
+    };
+    briefing_row(
+        row as usize,
+        &pause_status()?,
+        |index| ctx.cache.level()?.strings.get(index).map(String::as_str),
+        |id| ctx.cache.global_string(id),
+    )
 }
 
 // ── View-building context ──
@@ -774,6 +888,10 @@ pub struct MenuShell {
     klaus_primary_phase_raw: u32,
     klaus_position_y_offset_raw: i16,
     klaus_position_z_raw: i16,
+    /// The frontend camera's springs (`0x004DAF18`): `FUN_0042B5D0` runs
+    /// `FUN_0040ED10` over the type-1 actor every frontend tick, and
+    /// `FUN_0042B230`'s `FUN_0040F390` starts them afresh with the card.
+    frontend_camera: crate::chase_camera::ChaseCameraState,
     /// Intro Sequence word 5. Command 5 drains this from 0xFFFF to zero by
     /// `frame_delta_us / 8`, shrinking the V2000 flame during game start.
     frontend_background_zoom_raw: u32,
@@ -798,6 +916,14 @@ pub struct MenuShell {
     frontend_actor_active: bool,
     /// True when the menu was entered from gameplay (enables saving).
     pub from_gameplay: bool,
+    /// `FUN_0043A960` from an empty stack only marks the root's push
+    /// (`DAT_004DCED0`); the next `FUN_0043C7F0` pushes it and arms 0x7000
+    /// after its clock step, so that tick's draw shows the full clock.
+    root_push_pending: bool,
+    /// The window hooks' push or pop of the suspended screen lands after this
+    /// pass's `FUN_0043C7F0` step: DCEC4 ends the pass at zero while DCEC8
+    /// counts (lab `g131-typewriter`, passes 1400 and 1500).
+    hook_switch_after_step: bool,
 }
 
 /// `FUN_0043A8E0`: whether a push or pop from the screen on top (`flags`,
@@ -885,7 +1011,12 @@ impl MenuShell {
             SinglePlayerMenuKind::CampaignSave => PAUSE_SIMPLE,
         };
         let engine = MenuEngine::new(root, VIS_INGAME | VIS_INGAME_SP);
-        Self::new_with_engine(ctx, engine, MenuPhase::FlyIn { clock: FLY_CLOCK }, true)
+        let mut shell =
+            Self::new_with_engine(ctx, engine, MenuPhase::FlyIn { clock: FLY_CLOCK }, true);
+        // 4557D0 pushes 4D1090 on the switch pass, which runs no FUN_0043C7F0
+        // after it; Escape's pass does run one.
+        shell.root_push_pending = kind == SinglePlayerMenuKind::CampaignSave;
+        shell
     }
 
     /// `FUN_00455D60` in a network game: 4D1190 under `FUN_0043CBA0`'s
@@ -912,6 +1043,7 @@ impl MenuShell {
         }
         if !self.is_suspended() {
             self.open_screen(SUSPENDED, ctx);
+            self.hook_switch_after_step = true;
         }
         true
     }
@@ -933,6 +1065,7 @@ impl MenuShell {
         }
         if self.engine.pop() {
             self.ms_open = 0.0;
+            self.hook_switch_after_step = true;
             self.refresh(ctx);
         } else {
             self.fly_out_to_switch_away();
@@ -953,6 +1086,26 @@ impl MenuShell {
         self.refresh(ctx);
         self.fly_out_to_switch_away();
         true
+    }
+
+    /// The props' spin word (`DAT_004DCEB0`) is one global that every menu's
+    /// step advances and nothing resets: a new menu continues it.
+    pub fn continue_prop_spin(&mut self, spin: u16) {
+        self.view.spin = spin;
+        if let Some(prev) = &mut self.prev_view {
+            prev.spin = spin;
+        }
+    }
+
+    pub fn prop_spin(&self) -> u16 {
+        self.view.spin
+    }
+
+    /// A return to the frontend: `FUN_0042B230` leaves the fly clock at zero,
+    /// so the card pass's step takes nothing off it before the root's push
+    /// arms 0x7000 (lab `p138-fly`).
+    pub fn push_root_after_first_step(&mut self) {
+        self.root_push_pending = true;
     }
 
     fn fly_out_to_switch_away(&mut self) {
@@ -986,6 +1139,7 @@ impl MenuShell {
             klaus_primary_phase_raw: 0,
             klaus_position_y_offset_raw: 0,
             klaus_position_z_raw: 0x0A00,
+            frontend_camera: Default::default(),
             frontend_background_zoom_raw: 0xFFFF,
             klaus_twitch_phase_raw: 0,
             // FUN_0042BFD0 constructor word 3, before the first random
@@ -1007,15 +1161,33 @@ impl MenuShell {
             continue_chosen: false,
             frontend_actor_active: !from_gameplay,
             from_gameplay,
+            root_push_pending: false,
+            hook_switch_after_step: false,
         };
         shell.rebuild_view(ctx);
         shell
     }
 
-    /// Scene-only Klaus interstitial used after Intro2.
+    /// Scene-only Klaus interstitial used after Intro2 or play. It stands for
+    /// the persistent actor as play left him: hidden (the world's opening
+    /// retired his draw) until his first callback takes command 3, so the
+    /// pass that installs the leg (`0x4D0A30`) draws the world alone.
     pub fn new_post_intro(ctx: &MenuCtx) -> Self {
         let mut shell = Self::new_frontend(ctx, false);
+        shell.klaus_sequence_state = KlausSequenceState::Hidden;
+        shell.klaus_render_anim_state.visible = false;
         shell.begin_post_intro_leg(PostIntroStage::BeforeWorldLoad);
+        shell
+    }
+
+    /// Klaus hidden over a world the port entered without his opening (a
+    /// loaded save): the persistent actor with no command waiting, his
+    /// packed phases at rest.
+    pub fn new_hidden_klaus(ctx: &MenuCtx) -> Self {
+        let mut shell = Self::new_frontend(ctx, false);
+        shell.klaus_sequence_state = KlausSequenceState::Hidden;
+        shell.klaus_render_anim_state.visible = false;
+        shell.klaus_model_state = 0;
         shell
     }
 
@@ -1071,6 +1243,27 @@ impl MenuShell {
     /// `FUN_0042CEA0`: the command Klaus's next callback consumes.
     pub fn queue_klaus_command(&mut self, command: u8) {
         self.pending_intro_sequence_command = Some(command);
+    }
+
+    /// The frontend after an abort takes over the world's Klaus: one actor,
+    /// which `FUN_0042B230` builds only on the process's first entry. His
+    /// morph, height and both packed phases carry on. `FUN_0044FEB0`'s
+    /// command 1 leaves any other state idle at Z `0x0A00`, full zoom and
+    /// visible, as this shell starts; from the selected state (the map's
+    /// save menu) it keeps his place, and the card's visit consumes it with
+    /// the transform cue.
+    pub fn adopt_world_klaus(&mut self, world: &MenuShell) {
+        self.klaus_morph_progress_raw = world.klaus_morph_progress_raw;
+        self.klaus_primary_phase_raw = world.klaus_primary_phase_raw;
+        self.klaus_position_y_offset_raw = world.klaus_position_y_offset_raw;
+        self.klaus_twitch_phase_raw = world.klaus_twitch_phase_raw;
+        self.klaus_twitch_divisor = world.klaus_twitch_divisor;
+        if world.klaus_sequence_state == KlausSequenceState::Selected {
+            self.klaus_sequence_state = KlausSequenceState::Selected;
+            self.klaus_position_z_raw = world.klaus_position_z_raw;
+            self.frontend_background_zoom_raw = world.frontend_background_zoom_raw;
+            self.pending_intro_sequence_command = Some(1);
+        }
     }
 
     /// `FUN_0042CEB0`: `DAT_004DB218 = (argument == 0)`.
@@ -1213,10 +1406,91 @@ impl MenuShell {
         }
     }
 
-    /// Klaus's private view Y: `0042BFB9` gives the entity transform his Y
-    /// offset plus 0x40.
-    pub fn klaus_view_y_raw(&self) -> f32 {
-        f32::from(self.klaus_position_y_offset_raw) + 64.0
+    /// `FUN_0042B5D0`'s `FUN_0040ED10` after the actor walk: the frontend
+    /// camera follows the type-1 actor at `anchor_raw` with no terrain
+    /// context, through the frame delta 42B5D0 capped.
+    pub fn step_frontend_camera(
+        &mut self,
+        anchor_raw: [i16; 3],
+        active_camera: u8,
+        frame_delta_micros: u32,
+    ) {
+        self.frontend_camera.update(
+            crate::chase_camera::ChaseCameraTarget {
+                position_raw: anchor_raw,
+                // 42B230 gives the actor 413F70's identity rows.
+                body_basis: crate::chase_camera::ChaseBodyBasis::RETAIL_IDENTITY,
+                active_camera,
+                parameters: Default::default(),
+            },
+            None,
+            frame_delta_micros,
+        );
+    }
+
+    /// The frontend card's callback (`FUN_0042AF00`): `FUN_0040F390` resets
+    /// the eye's springs and ED10 starts them on the type-1 actor with no
+    /// terrain context. The first frontend tick steps on from there.
+    pub fn start_frontend_camera_for_card(
+        &mut self,
+        anchor_raw: [i16; 3],
+        active_camera: u8,
+        delta_micros: u32,
+    ) {
+        self.frontend_camera.reset();
+        self.step_frontend_camera(anchor_raw, active_camera, delta_micros);
+    }
+
+    /// Klaus's world record and the frontend viewport it draws through, once
+    /// the frontend camera has run. `FUN_0042C090` sets his position words
+    /// to his private pose (`m18`, which stays zero, `m1a + 0x40`, `m1c`)
+    /// and names him with `FUN_0040F9C0`; ED10 then gives him the camera's
+    /// rows and the eye plus those rows over that pose.
+    pub fn klaus_world_frame(
+        &self,
+    ) -> Option<(
+        crate::native_model_frame::NativeModelFrame,
+        crate::native_model_frame::NativeWorldViewport,
+    )> {
+        let (viewport, origin) = self.klaus_world_record()?;
+        Some((
+            crate::native_model_frame::NativeModelFrame::from_actor(
+                viewport,
+                origin,
+                viewport.axes_q31,
+            ),
+            viewport,
+        ))
+    }
+
+    /// The frontend viewport and Klaus's position words after ED10's
+    /// write-back; his rows are the viewport's.
+    /// The frontend camera's context (4FEEE8) once ED10 has run.
+    pub fn frontend_viewport(&self) -> Option<crate::native_model_frame::NativeWorldViewport> {
+        self.frontend_camera.native_viewport()
+    }
+
+    fn klaus_world_record(
+        &self,
+    ) -> Option<(crate::native_model_frame::NativeWorldViewport, [i16; 3])> {
+        let viewport = self.frontend_camera.native_viewport()?;
+        Some((viewport, self.klaus_origin_in(viewport)))
+    }
+
+    /// Klaus's position words after `FUN_0040ED10` ran `viewport`'s camera:
+    /// the eye plus its rows over his private pose.
+    pub fn klaus_origin_in(
+        &self,
+        viewport: crate::native_model_frame::NativeWorldViewport,
+    ) -> [i16; 3] {
+        let private = [
+            0,
+            i32::from(self.klaus_position_y_offset_raw.wrapping_add(0x40)),
+            i32::from(self.klaus_position_z_raw),
+        ];
+        viewport
+            .view_point_to_world(private)
+            .map(|word| word as i16)
     }
 
     /// Primary click-driven pose phase and secondary random-twitch inputs for
@@ -1332,7 +1606,9 @@ impl MenuShell {
     /// Sound aliases and twitch draws share `effects` in callback order;
     /// C090's random cadence follows callbacks, independent of dt.
     pub fn update(&mut self, frame_delta_micros: u32, effects: &mut impl KlausEffects) {
-        let dt = frame_delta_micros as f32 / 1_000_000.0;
+        // FUN_0043C7F0 adds whole milliseconds to DCEC4 and DCEC8 on every
+        // frame the fly clock ends at zero.
+        let ms = (frame_delta_micros / 1000) as f32;
         let mut activate_pending_slot_overlay = false;
         self.phase = match self.phase {
             // FUN_0042BA30's draw ends it (`end_cold_entry`).
@@ -1353,18 +1629,26 @@ impl MenuShell {
                         // window, and fly the new screen in.
                         self.prev_view = None;
                         self.ms_open = 0.0;
+                        self.ms_since_list_scroll += ms;
                         self.list_top = 0;
-                        self.list_scroll = 0;
                         MenuPhase::FlyIn { clock: FLY_CLOCK }
                     }
                 } else {
                     MenuPhase::FlyOut { clock: r }
                 }
             }
+            MenuPhase::FlyIn { clock } if self.root_push_pending => {
+                // The step found the clock at zero, so DCEC8 counted this
+                // tick; the push restarts DCEC4 and arms the clock.
+                self.root_push_pending = false;
+                self.ms_since_list_scroll += ms;
+                MenuPhase::FlyIn { clock }
+            }
             MenuPhase::FlyIn { clock } => {
                 let r = fly_clock_step(clock, frame_delta_micros);
                 if r == 0 {
-                    self.ms_open = 0.0;
+                    self.ms_open = ms;
+                    self.ms_since_list_scroll += ms;
                     activate_pending_slot_overlay = self.pending_slot_overlay.is_some();
                     MenuPhase::Idle
                 } else {
@@ -1389,8 +1673,10 @@ impl MenuShell {
                 MenuPhase::PostIntro { stage }
             }
             MenuPhase::Idle => {
-                self.ms_open += dt * 1000.0;
-                self.ms_since_list_scroll += dt * 1000.0;
+                if !std::mem::take(&mut self.hook_switch_after_step) {
+                    self.ms_open += ms;
+                }
+                self.ms_since_list_scroll += ms;
                 MenuPhase::Idle
             }
         };
@@ -1440,14 +1726,10 @@ impl MenuShell {
         }
 
         // Settings-list window: FUN_0043C7F0's DCEC0 decay, then retail's
-        // one-row navigation margin.
-        if self.view.layout == MenuLayout::VerticalList {
-            self.list_scroll = scroll_decay_step(self.list_scroll, frame_delta_micros);
-            self.commit_list_window();
-        } else {
-            self.list_top = 0;
-            self.list_scroll = 0;
-        }
+        // one-row navigation margin. Only a decay takes DCEC0 back: a screen
+        // switched to mid-glide starts with what is left of it.
+        self.list_scroll = scroll_decay_step(self.list_scroll, frame_delta_micros);
+        self.commit_list_window();
     }
 
     /// One Klaus actor visit for the frame delta, as retail runs it alone
@@ -1550,15 +1832,26 @@ impl MenuShell {
         }
     }
 
-    /// `FUN_0043A8A0` from a network callback: a deeper screen shows at once
-    /// (no fly at this depth) and starts its typewriter again.
+    /// A deeper screen from a network callback: it shows at once (no fly at
+    /// this depth) and starts its typewriter again.
     pub fn open_screen(&mut self, va: u32, ctx: &MenuCtx) {
         if self.engine.push(va) {
-            self.ms_open = 0.0;
-            self.list_top = 0;
-            self.list_scroll = 0;
-            self.refresh(ctx);
+            self.screen_opened(ctx);
         }
+    }
+
+    /// `FUN_0043A8A0`: as [`Self::open_screen`], in place of the current one,
+    /// as the lobby screens follow one another.
+    pub fn replace_screen(&mut self, va: u32, ctx: &MenuCtx) {
+        if self.engine.replace(va) {
+            self.screen_opened(ctx);
+        }
+    }
+
+    fn screen_opened(&mut self, ctx: &MenuCtx) {
+        self.ms_open = 0.0;
+        self.list_top = 0;
+        self.refresh(ctx);
     }
 
     /// Replace the network rows of `va` (see [`MenuEngine::set_rows`]).
@@ -1601,7 +1894,6 @@ impl MenuShell {
         };
         self.ms_open = 0.0;
         self.list_top = 0;
-        self.list_scroll = 0;
         self.rebuild_view(ctx);
         self.commit_list_window();
     }
@@ -1698,7 +1990,6 @@ impl MenuShell {
                 self.ms_open = 0.0;
                 // Non-flying switch shows instantly — reset the list window.
                 self.list_top = 0;
-                self.list_scroll = 0;
             }
         } else if self.view.selected != old_sel
             && self.view.layout == old_view.layout
@@ -1803,12 +2094,17 @@ impl MenuShell {
 
                 let overlay = self.overlay.as_mut().expect("overlay was checked above");
                 match input {
-                    MenuInput::Up => {
-                        overlay.selected = (overlay.selected + NUM_SAVE_SLOTS - 1) % NUM_SAVE_SLOTS;
-                        vec![ShellEvent::Sound(0)]
-                    }
-                    MenuInput::Down => {
-                        overlay.selected = (overlay.selected + 1) % NUM_SAVE_SLOTS;
+                    // Lists stop at their ends (`FUN_0043C1E0`/`0043C4A0`).
+                    MenuInput::Up | MenuInput::Down => {
+                        let to = if input == MenuInput::Up {
+                            overlay.selected.saturating_sub(1)
+                        } else {
+                            (overlay.selected + 1).min(NUM_SAVE_SLOTS - 1)
+                        };
+                        if to == overlay.selected {
+                            return Vec::new();
+                        }
+                        overlay.selected = to;
                         vec![ShellEvent::Sound(0)]
                     }
                     MenuInput::Select => {
@@ -1861,7 +2157,8 @@ impl MenuShell {
             }
             SlotOverlayPage::OverwriteConfirm { yes_selected } => match input {
                 MenuInput::Back => self.dismiss_slot_overlay(),
-                MenuInput::Up | MenuInput::Down | MenuInput::Left | MenuInput::Right => {
+                // Yes sits over No, with no wrap and no Left/Right.
+                MenuInput::Up | MenuInput::Down if yes_selected == (input == MenuInput::Down) => {
                     self.overlay
                         .as_mut()
                         .expect("overlay was checked above")
@@ -1870,6 +2167,7 @@ impl MenuShell {
                     };
                     vec![ShellEvent::Sound(0)]
                 }
+                MenuInput::Up | MenuInput::Down | MenuInput::Left | MenuInput::Right => Vec::new(),
                 MenuInput::Select if yes_selected => {
                     let overlay = self.overlay.as_mut().expect("overlay was checked above");
                     overlay.page = SlotOverlayPage::Saving;
@@ -1937,7 +2235,6 @@ impl MenuShell {
         self.view = pending.view;
         self.view_map.clear();
         self.list_top = 0;
-        self.list_scroll = 0;
         self.ms_open = 0.0;
     }
 
@@ -1966,7 +2263,6 @@ impl MenuShell {
     fn commit_list_window(&mut self) {
         if self.view.layout != MenuLayout::VerticalList {
             self.list_top = 0;
-            self.list_scroll = 0;
             return;
         }
 
@@ -1976,7 +2272,11 @@ impl MenuShell {
             self.view.items.len(),
             self.view.list_window_rows,
         );
-        if new_top != self.list_top {
+        // Stepping down onto the last row, FUN_0043C1E0 moves the window with
+        // no slide and no timer reset.
+        if new_top > self.list_top && self.view.selected + 1 == self.view.items.len() {
+            self.list_top = new_top;
+        } else if new_top != self.list_top {
             self.list_scroll += (new_top as i32 - self.list_top as i32) * 200;
             self.list_top = new_top;
             self.ms_since_list_scroll = 0.0;
@@ -2017,10 +2317,19 @@ fn build_overlay_view(overlay: &SlotOverlay, engine: &MenuEngine, ctx: &MenuCtx)
         .0;
     }
 
-    let title = match overlay.mode {
-        SlotOverlayMode::Load => ctx.string_or(menu_strings::LOAD_GAME, "Load Game"),
-        SlotOverlayMode::Save => ctx.string_or(menu_strings::SAVE_GAME, "Save Game"),
-    };
+    // Retail's lists (`FUN_0043B9A0` replaces the access screen with one)
+    // have no heading item; their prop and panel come from the record.
+    let record = engine
+        .tree()
+        .screen(match overlay.mode {
+            SlotOverlayMode::Load => LOAD_SLOTS,
+            SlotOverlayMode::Save => SAVE_SLOTS,
+        })
+        .expect("retail slot list record must exist");
+    let backdrop_model = record.items.iter().find_map(|item| match item.draw {
+        DrawKind::Prop { model_id, .. } if item.select == SelectAction::None => Some(model_id),
+        _ => None,
+    });
     let mut items = Vec::with_capacity(NUM_SLOTS);
     for i in 0..NUM_SLOTS {
         let settings_row = i == SETTINGS_SLOT;
@@ -2071,10 +2380,8 @@ fn build_overlay_view(overlay: &SlotOverlay, engine: &MenuEngine, ctx: &MenuCtx)
         layout: MenuLayout::VerticalList,
         selected: overlay.selected,
         items,
-        title,
-        // The original memory-card screens display the slopt prop.
-        backdrop_model: Some(320),
-        has_backdrop_panel: true,
+        backdrop_model,
+        has_backdrop_panel: record.flags & 0x10 != 0,
         list_window_rows: LIST_WINDOW_ROWS,
         typewriter_rows: true,
         retype_scrolled_rows: true,
@@ -2103,7 +2410,10 @@ fn build_screen_view_with_selected(
     let mut backdrop_model = None;
 
     for (idx, item) in screen.items.iter().enumerate() {
-        if !item.visible(mask) {
+        if !item.visible(mask)
+            || (matches!(item.draw, DrawKind::BriefingLine { .. })
+                && briefing_line(item, ctx).is_none())
+        {
             continue;
         }
         // Decorative props on list screens are the screen's 3D backdrop,
@@ -2166,9 +2476,6 @@ fn build_screen_view_with_selected(
         },
         selected,
         items,
-        // The original draws no screen titles — context comes from the
-        // backdrop/decoration props. (Synthetic overlay screens keep one.)
-        title: String::new(),
         backdrop_model,
         has_backdrop_panel: screen.flags & 0x10 != 0,
         list_window_rows,
@@ -2199,6 +2506,13 @@ fn item_label(item: &crate::menu_data::ItemDef, ctx: &MenuCtx) -> String {
     // Plain string rows such as the Host row (`FUN_0043D0A0`) stay Unknown.
     let resolved = match item.draw {
         DrawKind::PortText { text } => Some(text.to_string()),
+        DrawKind::BriefingLine { .. } => Some(briefing_line(item, ctx).unwrap_or_default()),
+        // FUN_004567B0 retitles the pause row once the world is saved.
+        DrawKind::Text {
+            string_id: MISSION_BRIEFING_STRING,
+        } if pause_status().is_some_and(|status| status.summary.is_some()) => {
+            ctx.string(WORLD_SUMMARY_STRING as usize)
+        }
         DrawKind::Text { string_id }
         | DrawKind::ColumnText { string_id }
         | DrawKind::SaveSlotText { string_id }
@@ -2255,6 +2569,11 @@ fn item_value(
     engine: &MenuEngine,
     ctx: &MenuCtx,
 ) -> Option<String> {
+    if let DrawKind::StatusText { string_id } = item.draw {
+        return status_value(string_id, &pause_status()?, |id| {
+            ctx.cache.global_string(id)
+        });
+    }
     let setting = match item.select {
         SelectAction::Spinner { setting, .. } => setting,
         SelectAction::Toggle { setting } => setting,
@@ -2286,13 +2605,18 @@ fn item_value(
             mode => ctx.string_or(6 + mode.index() as usize, mode.label()),
         },
         SettingId::Scaling => v2k_render::ScalingMode::from_index(v).label().to_string(),
-        SettingId::Bilinear | SettingId::Targetter | SettingId::AbsoluteMode => {
+        SettingId::Bilinear => {
             ctx.string_or(12 + v as usize, if v == 0 { "Disabled" } else { "Enabled" })
         }
         // Joystick has named Absolute/Relative values. Self Righting uses
         // this text only at zero ("Off"); positive values are replaced by
-        // FUN_0043B740's segmented bar in `item_bar`.
-        SettingId::Joystick | SettingId::SelfRighting => {
+        // FUN_0043B740's glyph bar in `item_bar`.
+        // Absolute Mode (Half/Full) and Targetter take the same rule
+        // (`FUN_0043B650`).
+        SettingId::Joystick
+        | SettingId::SelfRighting
+        | SettingId::Targetter
+        | SettingId::AbsoluteMode => {
             ctx.string_or(label_id + 1 + v as usize, if v == 0 { "Off" } else { "On" })
         }
         // Volumes: Off at 0 (string right after the label), else numeric.
@@ -2308,45 +2632,21 @@ fn item_value(
     Some(text)
 }
 
-/// Spinner-bar values. The original Active Camera row calls FUN_0043B690
-/// directly, so its value is the fill count (including a zero-filled bar).
-/// Volume/sensitivity rows use the FUN_0043B740 wrapper: "Off" at 0, then
-/// `filled = value - 1`. The total glyph width is the draw row's packed high
-/// word, not the spinner's clamp maximum.
+/// Spinner-bar values by the row's draw callback. Sensitivity and Active
+/// Camera call FUN_0043B690 directly, so the value is the fill count (a zero
+/// value is an empty bar). Sound, Ambient, Self Righting and Vibration use the
+/// FUN_0043B740 wrapper: "Off" at 0, then `filled = value - 1`. The total
+/// glyph width is the draw row's packed high word.
 fn item_bar(item: &crate::menu_data::ItemDef, engine: &MenuEngine) -> Option<(u32, u32)> {
-    let (setting, max) = match item.select {
-        SelectAction::Spinner { setting, max } => (setting, max),
-        _ => return None,
-    };
-    if !matches!(
-        setting,
-        SettingId::SoundVolume
-            | SettingId::AmbientVolume
-            | SettingId::Sensitivity
-            | SettingId::SelfRighting
-            | SettingId::ActiveCamera
-    ) {
+    let SelectAction::Spinner { setting, .. } = item.select else {
         return None;
-    }
+    };
     let v = engine.settings.get(setting);
-    if v == 0 && setting != SettingId::ActiveCamera {
-        return None; // "Off" text instead
+    match item.draw {
+        DrawKind::SettingRowNumeric { value_hint, .. } => Some((v, value_hint)),
+        DrawKind::SettingRowNamed { value_hint, .. } if v != 0 => Some((v - 1, value_hint)),
+        _ => None,
     }
-    let total_chars = match item.draw {
-        DrawKind::SettingRowNumeric { value_hint, .. }
-        | DrawKind::SettingRowNamed { value_hint, .. }
-            if value_hint != 0 =>
-        {
-            value_hint
-        }
-        _ => max.saturating_sub(1),
-    };
-    let filled = if setting == SettingId::ActiveCamera {
-        v
-    } else {
-        v - 1
-    };
-    Some((filled, total_chars))
 }
 
 // ── Settings ↔ GameConfig bridge ──
@@ -2516,6 +2816,42 @@ mod tests {
         }
     }
 
+    #[test]
+    fn frontend_camera_gives_klaus_the_lab_record() {
+        // Lab run p114-klausrec2 (Camera 6, 20 ms passes): from pass 10 the
+        // springs hold focus (0, 0, 249) and eye (0, 0, -2048), the rows at
+        // 0x004DAEE0 are this diagonal, the type-1 actor stands at the origin
+        // with 0x7FFE0000 rows, and Klaus's position words are (0, 63, 510)
+        // at rest (m1a 0, m1c 0xA00) and (0, 1347, 3069) in the submenu
+        // (m1a 1284, m1c 0x1400), his rows the camera's.
+        let mut shell = presentation_test_shell();
+        assert!(
+            shell.klaus_world_frame().is_none(),
+            "no record before ED10 runs"
+        );
+        for _ in 0..10 {
+            shell.step_frontend_camera([0; 3], 6, 20_000);
+        }
+        let [focus, _, eye, _] = shell.frontend_camera.springs_raw();
+        assert_eq!((focus, eye), ([0, 0, 249], [0, 0, -2048]));
+        let axes = [
+            [0x7FFD_FFC7, 0, 0],
+            [0, 0x7FEF_BD9A, 0],
+            [0, 0, 0x7FF1_BD9A],
+        ];
+        for ((y, z), expected) in [
+            ((0, 0xA00), [0, 63, 510]),
+            ((1284, 0x1400), [0, 1347, 3069]),
+        ] {
+            shell.klaus_position_y_offset_raw = y;
+            shell.klaus_position_z_raw = z;
+            let (viewport, origin) = shell.klaus_world_record().unwrap();
+            assert_eq!(viewport.axes_q31, axes);
+            assert_eq!(viewport.origin_raw, [0, 0, -2048]);
+            assert_eq!(origin, expected);
+        }
+    }
+
     fn presentation_test_shell() -> MenuShell {
         MenuShell {
             engine: MenuEngine::main_menu(),
@@ -2535,6 +2871,7 @@ mod tests {
             klaus_primary_phase_raw: 0,
             klaus_position_y_offset_raw: 0,
             klaus_position_z_raw: 0x0A00,
+            frontend_camera: Default::default(),
             frontend_background_zoom_raw: 0xFFFF,
             klaus_twitch_phase_raw: 0,
             klaus_twitch_divisor: 0x1E,
@@ -2553,6 +2890,8 @@ mod tests {
             continue_chosen: false,
             frontend_actor_active: true,
             from_gameplay: false,
+            root_push_pending: false,
+            hook_switch_after_step: false,
         }
     }
 
@@ -2589,7 +2928,10 @@ mod tests {
             pass += 1;
         };
         assert_eq!((pass, switch), (1673, CampaignMapSwitch::SaveMenu));
+        assert!(!map.scan_narrowed());
         assert_eq!(map.enter_save_menu(20_000, &mut effects), None);
+        // 4557D0's 4330D0(0x1E, 0x1E) lasts until the next world's load.
+        assert!(map.scan_narrowed());
         assert_eq!(map.klaus.klaus_sequence_state, KlausSequenceState::Selected);
         assert_eq!(map.klaus.klaus_primary_phase_raw, 626);
         assert_eq!(map.klaus.klaus_model_state, 1);
@@ -2683,6 +3025,30 @@ mod tests {
     }
 
     #[test]
+    fn campaign_save_root_flies_from_the_full_clock_on_its_first_tick() {
+        let cache = ResourceCache::new(Vec::new());
+        let config = GameConfig::default();
+        let ctx = MenuCtx {
+            cache: &cache,
+            config: &config,
+            saves: None,
+            display_modes: &v2k_render::DisplayModes::default(),
+        };
+        // The lab: 0x7000 drawn at 1674, the save menu's first pass, then
+        // 0x393 less a pass; Escape's first drawn pass already shows 0x6C6D.
+        let mut save =
+            MenuShell::new_single_player_menu(&ctx, super::SinglePlayerMenuKind::CampaignSave);
+        let mut pause = MenuShell::new_single_player_menu(&ctx, super::SinglePlayerMenuKind::Pause);
+        for shell in [&mut save, &mut pause] {
+            shell.update(20_000, &mut test_effects(|| 1));
+        }
+        assert_eq!(save.phase, MenuPhase::FlyIn { clock: FLY_CLOCK });
+        assert_eq!(pause.phase, MenuPhase::FlyIn { clock: 0x6C6D });
+        save.update(20_000, &mut test_effects(|| 1));
+        assert_eq!(save.phase, MenuPhase::FlyIn { clock: 0x6C6D });
+    }
+
+    #[test]
     fn campaign_save_uses_simple_root_and_keeps_slot_navigation() {
         let cache = ResourceCache::new(Vec::new());
         let config = GameConfig::default();
@@ -2715,6 +3081,9 @@ mod tests {
             .expect("Save Game opens slot selection");
         assert_eq!(overlay.mode, super::SlotOverlayMode::Save);
         assert_eq!(overlay.page, SlotOverlayPage::Slots);
+        // 0x4C1F08: the panel, no prop.
+        assert!(shell.view().has_backdrop_panel);
+        assert_eq!(shell.view().backdrop_model, None);
         shell.input(MenuInput::Back, &ctx);
         assert!(shell.overlay.is_none());
         assert_eq!(
@@ -3006,6 +3375,46 @@ mod tests {
     }
 
     #[test]
+    fn bar_fill_follows_the_rows_draw_callback() {
+        // Retail's Controls records: Sensitivity draws through FUN_0043B690
+        // (packed width 15), Self Righting through FUN_0043B740 (width 14).
+        let row = |draw, setting| ItemDef {
+            visibility: 1,
+            available: true,
+            draw,
+            select: SelectAction::Spinner { setting, max: 15 },
+            arg1: 15,
+            arg2: 0,
+            label: None,
+        };
+        let sensitivity = row(
+            DrawKind::SettingRowNumeric {
+                string_id: 0x3A,
+                value_hint: 15,
+                setting: SettingId::Sensitivity,
+            },
+            SettingId::Sensitivity,
+        );
+        let self_righting = row(
+            DrawKind::SettingRowNamed {
+                string_id: 0x2A,
+                value_hint: 14,
+                setting: SettingId::SelfRighting,
+            },
+            SettingId::SelfRighting,
+        );
+        let mut engine = MenuEngine::main_menu();
+        engine.settings.set(SettingId::Sensitivity, 10);
+        engine.settings.set(SettingId::SelfRighting, 9);
+        assert_eq!(item_bar(&sensitivity, &engine), Some((10, 15)));
+        assert_eq!(item_bar(&self_righting, &engine), Some((8, 14)));
+        engine.settings.set(SettingId::Sensitivity, 0);
+        engine.settings.set(SettingId::SelfRighting, 0);
+        assert_eq!(item_bar(&sensitivity, &engine), Some((0, 15)));
+        assert_eq!(item_bar(&self_righting, &engine), None);
+    }
+
+    #[test]
     fn list_window_keeps_retail_one_row_navigation_margin() {
         // FUN_0043C1E0/FUN_0043C4A0 scroll as soon as the selection reaches
         // the bottom/top visible row, leaving one row of look-ahead whenever
@@ -3020,6 +3429,31 @@ mod tests {
         // A list that fits entirely never scrolls.
         assert_eq!(window_top(0, 3, 4, 5), 0);
         assert_eq!(window_top(0, 0, 2, 5), 0);
+    }
+
+    #[test]
+    fn menu_clocks_count_whole_milliseconds_once_the_fly_is_over() {
+        let mut shell = presentation_test_shell();
+        for _ in 0..3 {
+            shell.update(16_667, &mut test_effects(|| 1));
+        }
+        assert_eq!(shell.ms_open, 48.0);
+        assert_eq!(shell.ms_since_list_scroll, 48.0);
+        // The frame a fly-in ends counts too.
+        shell.phase = MenuPhase::FlyIn { clock: 1 };
+        shell.update(16_667, &mut test_effects(|| 1));
+        assert_eq!(shell.ms_open, 16.0);
+        assert_eq!(shell.ms_since_list_scroll, 64.0);
+    }
+
+    #[test]
+    fn the_list_scroll_decays_on_every_screen() {
+        let mut shell = presentation_test_shell();
+        shell.view.layout = MenuLayout::Carousel;
+        shell.list_scroll = 200;
+        shell.update(20_000, &mut test_effects(|| 1));
+        assert_eq!(shell.list_scroll, scroll_decay_step(200, 20_000));
+        assert!((1..200).contains(&shell.list_scroll));
     }
 
     #[test]
@@ -3163,6 +3597,9 @@ mod tests {
         assert!(shell.overlay.is_some());
         assert_eq!(shell.view().items.len(), NUM_SLOTS);
         assert_eq!(shell.view().selected, 0);
+        // 0x4C1D28: the panel and the slopt prop.
+        assert!(shell.view().has_backdrop_panel);
+        assert_eq!(shell.view().backdrop_model, Some(320));
         for row in &shell.view().items[..NUM_SAVE_SLOTS] {
             assert!(row.selectable);
             assert!(row.enabled);
@@ -3177,20 +3614,22 @@ mod tests {
         assert!(!settings_row.selectable);
         assert!(settings_row.enabled);
 
-        // Navigation and the five-row viewport cover the full list, including
-        // both wrap directions, while skipping the informational final row.
+        // Navigation and the five-row viewport cover the full list, stopping
+        // at both ends, while skipping the informational final row.
         for _ in 1..NUM_SAVE_SLOTS {
             shell.input(MenuInput::Down, &ctx);
         }
         assert_eq!(shell.view().selected, NUM_SAVE_SLOTS - 1);
         update_shell_for(&mut shell, 1.0);
         assert_eq!(shell.list_top(), NUM_SLOTS - LIST_WINDOW_ROWS);
-        shell.input(MenuInput::Down, &ctx);
-        update_shell_for(&mut shell, 1.0);
-        assert_eq!(shell.view().selected, 0);
-        assert_eq!(shell.list_top(), 0);
-        shell.input(MenuInput::Up, &ctx);
+        assert!(shell.input(MenuInput::Down, &ctx).is_empty());
         assert_eq!(shell.view().selected, NUM_SAVE_SLOTS - 1);
+        for _ in 1..NUM_SAVE_SLOTS {
+            shell.input(MenuInput::Up, &ctx);
+        }
+        update_shell_for(&mut shell, 1.0);
+        assert_eq!((shell.view().selected, shell.list_top()), (0, 0));
+        assert!(shell.input(MenuInput::Up, &ctx).is_empty());
     }
 
     #[test]
@@ -3746,6 +4185,58 @@ mod tests {
         assert!(first.frontend_branding_visible());
         first.phase = MenuPhase::Intro;
         assert!(first.frontend_branding_visible());
+    }
+
+    #[test]
+    fn the_window_hooks_restart_the_typewriter_after_the_passs_step() {
+        let cache = ResourceCache::new(Vec::new());
+        let config = GameConfig::default();
+        let ctx = MenuCtx {
+            cache: &cache,
+            config: &config,
+            saves: None,
+            display_modes: &v2k_render::DisplayModes::default(),
+        };
+        let mut shell = MenuShell::new_single_player_menu(&ctx, super::SinglePlayerMenuKind::Pause);
+        update_shell_for(&mut shell, FLY_LEG_SECS);
+        // Lab g131-typewriter: DCEC4 ends each hook's pass at 0, then counts.
+        for hook in [
+            MenuShell::suspend as fn(&mut MenuShell, &MenuCtx) -> bool,
+            |shell, ctx| {
+                shell.end_suspension(ctx);
+                true
+            },
+        ] {
+            hook(&mut shell, &ctx);
+            let scroll = shell.ms_since_list_scroll;
+            shell.update(20_000, &mut test_effects(|| 1));
+            assert_eq!(
+                (shell.ms_open, shell.ms_since_list_scroll),
+                (0.0, scroll + 20.0)
+            );
+            shell.update(20_000, &mut test_effects(|| 1));
+            assert_eq!(shell.ms_open, 20.0);
+        }
+        assert_eq!(shell.engine.current_va(), Some(PAUSE_FULL));
+    }
+
+    #[test]
+    fn a_leg_from_play_starts_from_the_hidden_klaus() {
+        let cache = ResourceCache::new(Vec::new());
+        let config = GameConfig::default();
+        let ctx = MenuCtx {
+            cache: &cache,
+            config: &config,
+            saves: None,
+            display_modes: &v2k_render::DisplayModes::default(),
+        };
+        let mut shell = MenuShell::new_post_intro(&ctx);
+        // The pass that installs 4D0A30 draws the world alone (lab
+        // p134-route, pass 1500); his first callback shows the full pose.
+        assert!(!shell.menu_backdrop_anim_state().visible);
+        shell.update(20_000, &mut test_effects(|| 1));
+        assert!(shell.menu_backdrop_anim_state().visible);
+        assert_eq!(shell.menu_backdrop_anim_state().morph_progress, 0xFFFF);
     }
 
     #[test]
@@ -4535,5 +5026,48 @@ mod tests {
         assert_eq!(config.size(), (1280, 720));
         apply_setting_to_config(&mut config, SettingId::FullScreen, 0, &modes);
         assert_eq!(config.size(), (1280, 720));
+    }
+}
+
+#[cfg(test)]
+mod pause_status_tests {
+    use super::*;
+
+    #[test]
+    fn pause_screens_show_retails_values_and_hide_rows_past_the_end_marker() {
+        let level = [
+            "\t<*,3000,2,30,*>Entering",
+            "< 4000, 7000>Save.",
+            "#",
+            "after",
+        ];
+        let results = |id: usize| match id {
+            0xbd => Some("<*,10000,*,15,30,85,30,2>You rescued %d natives."),
+            0xbe => Some("#"),
+            _ => None,
+        };
+        let mut status = PauseStatus {
+            extra_lives: 2,
+            hull_raw: 30_000,
+            fuel_raw: 100_000,
+            ..PauseStatus::default()
+        };
+        let row = |status: &PauseStatus, row| {
+            briefing_row(row, status, |i| level.get(i).copied(), results)
+        };
+        assert_eq!(row(&status, 0).as_deref(), Some("Entering"));
+        assert_eq!(row(&status, 1).as_deref(), Some("Save."));
+        assert_eq!(row(&status, 3), None);
+        status.summary = Some(WorldCompleteStats {
+            natives_rescued: 3,
+            ..WorldCompleteStats::default()
+        });
+        assert_eq!(row(&status, 0).as_deref(), Some("You rescued 3 natives."));
+        assert_eq!(row(&status, 1), None);
+
+        let value = |id| status_value(id, &status, |_| None);
+        assert_eq!(value(110).as_deref(), Some("3"));
+        assert_eq!(value(116).as_deref(), Some("25%"));
+        assert_eq!(value(115).as_deref(), Some("50%"));
     }
 }

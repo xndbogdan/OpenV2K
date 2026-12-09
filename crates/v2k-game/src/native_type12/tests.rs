@@ -248,6 +248,79 @@ fn lethal_hit(id: u32) -> ParticleEntityImpact {
     }
 }
 
+/// A shot that does not kill a Trash Buildings (class15, style 4C76F0) body:
+/// the style's +20/+24/+28 words are all 40C690, like the admitted 4C7738, so
+/// the hit reselects the behaviour instead of parking the actor.
+#[v2k_test_support::retail_test]
+fn non_lethal_hit_on_a_trash_buildings_body_reselects_instead_of_blocking() {
+    let mut reached = 0;
+    for (level, row) in WORLDS {
+        let (mut session, mut manager, mut fx) =
+            crate::native_type122::construction_tests::native_fixture_with_player(level);
+        manager.cleanup_pending_actor_deferred_destroys();
+        let ids = ids(&manager, row);
+        activate(&mut manager, &ids);
+        let mut tasks = SpecializedActorTaskScheduler::new();
+        tasks.adopt_type12_family(&manager);
+        // A body near buildings reaches Trash Buildings at birth or at a
+        // later reselection, as the world's stream decides.
+        let trashing = |manager: &EntityManager| {
+            ids.iter().copied().find(|&id| {
+                manager.iter_all().any(|e| e.id == id && e.active)
+                    && style(manager, id) == 0x004c_76f0
+            })
+        };
+        let (mut run_damage, mut run_notifications) =
+            (StaticDamageScheduler::new(), GameplayNotifications::new());
+        let mut t = 0;
+        while trashing(&manager).is_none() && t < 3000 {
+            t += 1;
+            tick(
+                &mut tasks,
+                &mut manager,
+                &mut session,
+                &mut fx,
+                &mut run_damage,
+                &mut run_notifications,
+                t,
+            );
+        }
+        let Some(id) = trashing(&manager) else {
+            continue;
+        };
+        reached += 1;
+        let mut hit = lethal_hit(id);
+        hit.damage.as_mut().unwrap().packet.amounts_raw = [1, 0];
+        let mut static_damage = StaticDamageScheduler::new();
+        let mut notifications = GameplayNotifications::new();
+        let mut hull = PlayerHull::default();
+        let outcome = apply_playing_actor_particle_hit(
+            PlayingActorImpactFrame {
+                extra_lives: RetailRuntimeValue::Known(3),
+                resources: &mut session.cache,
+                entities: &mut manager,
+                world_fx: &mut fx,
+                scheduler: &mut tasks,
+                notifications: &mut notifications,
+                static_damage: &mut static_damage,
+                player_hull: &mut hull,
+                retail_tick: 600,
+            },
+            hit,
+        );
+        assert!(
+            matches!(
+                &outcome,
+                Some(SharedActorImpactOutcome::Type12Family(
+                    impact::Type12ImpactOutcome::Applied(_)
+                ))
+            ),
+            "world{level}: {outcome:?}"
+        );
+    }
+    assert!(reached > 0, "no authored body starts in Trash Buildings");
+}
+
 /// Lethal Playing hits run each row's alternate on the shared terminal:
 /// Type12's BAC0 clears every task; Type127's BC90 keeps them and drops the
 /// Type61 authored in its +88 at the carrier.

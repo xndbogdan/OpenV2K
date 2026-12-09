@@ -138,9 +138,9 @@ send kind 10 for network-owned bodies, and the session tick sends kinds 3, 7,
 | `FUN_00417EB0` | adds a message's velocity and attitude deltas to a local body |
 | `FUN_00417FC0` | lists the handles of every body in state `0x82000000` |
 | `FUN_00417F60` | gives each listed body a 750-ms wait (`+78`) and the detail bits `0x06000000` |
-| `FUN_00418030` | kind 13 (parent, body, flags): a body this machine owns that is attached to nothing (state `0x80001000` clear) is attached to the parent through `FUN_00416700` with `&DAT_004DB0A8` as its slot, setting `0x20000000` for flag 1 and clearing render bit `0x800` without flag 2. Nothing else is written: master motion (`0x40000`) stays |
+| `FUN_00418030` | kind 13 (parent, body, flags): a body this machine owns that is attached to nothing (state `0x80001000` clear) is attached to the parent through `FUN_00416700` with `&0x004DB0A8` as its slot, setting `0x20000000` for flag 1 and clearing render bit `0x800` without flag 2. Nothing else is written: master motion (`0x40000`) stays |
 | `FUN_004180A0` | kind 14: releases a local body attached to the named parent through `FUN_00416750`. Nothing sends kind 14: its pack routine `FUN_004182F0` has no caller but the message table |
-| `FUN_00418640` | the Sub-J pose step of `FUN_00412DA0` for a parent this machine owns. In network play (`DAT_004F741C`) a row whose body's relation (`+80`) is not the parent is looked at first: with no relation (`DAT_004DCA00`), a body of this machine's is attached again (`FUN_00416700`) and a peer's is asked for with kind 13 (the parent, the body, flags 1 for the Sub-J's `+0C` and 2 for a slot whose first byte is set), losing render bit `0x800` when that byte is zero; a body attached to anything else loses its row. A row whose body is gone, dying (`0x4000`) or has a zero state word loses its row too, the following rows taking its slot; the rest are posed on the parent |
+| `FUN_00418640` | the Sub-J pose step of `FUN_00412DA0` for a parent this machine owns. In network play (`0x004F741C`) a row whose body's relation (`+80`) is not the parent is looked at first: with no relation (`0x004DCA00`), a body of this machine's is attached again (`FUN_00416700`) and a peer's is asked for with kind 13 (the parent, the body, flags 1 for the Sub-J's `+0C` and 2 for a slot whose first byte is set), losing render bit `0x800` when that byte is zero; a body attached to anything else loses its row. A row whose body is gone, dying (`0x4000`) or has a zero state word loses its row too, the following rows taking its slot; the rest are posed on the parent |
 | `FUN_00418290` | kind 15 (parent, body, X and Z words): `FUN_004180F0` on the body with the parent and the point |
 | `FUN_004180F0` | for a body this machine owns that is attached to nothing or to the named parent: a Type93 (`FUN_00438080`) at the point's X and Z on the terrain's bilinear height; when it is built, the body is released (`FUN_00416750`) and attached to it (`FUN_00408F00`). `FUN_00412DA0` runs it too when a local body's parent is gone |
 | `FUN_00443D30` | the player's cargo drop (a Sub-J row callback, `FUN_00418500`): for a peer's body no Type93 is built and nothing is released; kind 15 goes to its owner with the player, the body and the drop point's X and Z, then cue 8 there (`FUN_0044F480`) as for a local drop |
@@ -182,7 +182,7 @@ applied by `FUN_00437910` or `FUN_00437B60`, then cleared: those writes
 notify no peer, and `FUN_00427760`, the burn list's other subscriber, makes
 no burst for them, though its crater still runs. Every other burst of
 `FUN_00427760` and `FUN_00427C30` carries network byte 1 on a client
-(`DAT_004F741C` set, `DAT_004F73B8` clear), else 0. With byte 1,
+(`0x004F741C` set, `0x004F73B8` clear), else 0. With byte 1,
 `FUN_00440950` sends no kind 2 and `FUN_00440A60` refuses every class whose
 descriptor flags hold 2; any nonzero byte sets `+1D` bit 0, so the particles
 do no damage.
@@ -219,8 +219,8 @@ do no damage.
 | `FUN_0043D210` | draws "Please Wait": each frame records the local name (`FUN_00439010`) and drains the inbound queue (`FUN_004695E0`); once the row is fully typed (reveal `0x7FFF`) and the local slot is known, `FUN_00410BB0` and `004DCEAC` = 1 |
 | `FUN_0043C7F0` | the menu tick, for a client with a session open: at `004DCEAC` 1 opens `0x4C1160`; at 2 clears the host's world `004DC9B0`, records the name and drains, and starts mode 7 (`0xC02`) once a host's stamp named the world |
 | `FUN_0043D280` | opens `0x4C1160`: resets the multiplayer state (`FUN_00439290`) and sets `004DCEAC` to 2 |
-| `FUN_0042D240`..`FUN_0042D290` | frontend keys 1-6: store 1-6 in `DAT_004DB228` |
-| `FUN_0042CF40` | starts a game; in mode 7 hands the host `DAT_004DB228` and a client the host's world; clears `DAT_004DB228` at every start |
+| `FUN_0042D240`..`FUN_0042D290` | frontend keys 1-6: store 1-6 in `0x004DB228` |
+| `FUN_0042CF40` | starts a game; in mode 7 hands the host `0x004DB228` and a client the host's world; clears `0x004DB228` at every start |
 | `FUN_0042CED0` | the ring's open callback: stops an open session (`FUN_0046BFC0`, `FUN_00410BB0`) unless the action starting is 7 |
 
 With DirectPlay's TCP/IP provider the first search raises DirectPlay's own
@@ -230,18 +230,21 @@ address dialog; a blank address searches the local network.
 
 `FUN_0044F650` mode 7 picks the host's world from the arena table at
 `0x4D0D88`: worlds 13, 15, 16, 17, 29 and 32 (global overlays 25, 27, 28,
-29, 41 and 44), entry `DAT_004DB228 - 1` when keys 1-6 forced one, otherwise
+29, 41 and 44), entry `0x004DB228 - 1` when keys 1-6 forced one, otherwise
 one of the first five by `FUN_00457930() % 5`. A client loads the host's
 world. `FUN_0042E570` builds it; a client skips the authored records (and
 `FUN_0042EFB0`), so every body it shows there is a peer's.
 
-`FUN_00451AF0`'s network entry places the player at a random X and Z
-(`FUN_00457930`), 0x600 above the higher of the cell's height (× 0x20) and
+`FUN_00451AF0`'s network entry builds the body first (`FUN_004438A0`, at the
+pose `FUN_00443110` copied from the session into the new controller), which
+draws the craft's three words, and only then places the player at a random X
+and Z (`FUN_00457930`), 0x600 above the higher of the cell's height (× 0x20) and
 the sea, with fuel `+4C` 100,000, cargo capacity `+15D` 2, `+159` 0, weapon
 slot 0 selector 0x12 (the Chain Gun with infinite ammunition) and profile
 `+15B` bit 0 (the Targetter). After a death, `FUN_00450980` re-enters the same
 world (mode 3, `+28E` keeping the world) through `FUN_00451AF0` at a new
-random point.
+random point, drawn after the body is built where the wreck last was (see
+[PLAYER_CRAFT.md](PLAYER_CRAFT.md)).
 
 ## Bodies between machines
 
@@ -300,13 +303,14 @@ emits a plume (`FUN_00441670`), as the owner's craft does below 20000 health
 for any body, `FUN_0044C920` moves its `+8C` emitter to it, and with state
 `0x40000` and without `0x08000000` it moves on by its last velocity,
 `((elapsed >> 5) * v) >> 15` per axis (first decaying that velocity by
-`elapsed >> 8` a word under `0x880000`). The port runs the timeout and the
-motion; the rest is held (below).
+`elapsed >> 8` a word under `0x880000`). The visit has first run the common
+scheduler prefix, so `elapsed` is the callback step (at most 125,000) and a
+body without full detail waits for its turn.
 
 The record `FUN_00417680` hands `FUN_00438080` is the 0x4C request an
 authored record's `FUN_0042E440` builds, but zero after the handle, the type
 and the position, so a copy is the authored constructor's body for an empty
-record. `FUN_004104B0` takes the handle (`+00`, against `DAT_004DCA00` for an
+record. `FUN_004104B0` takes the handle (`+00`, against `0x004DCA00` for an
 authored record) and sets bit 31 before Sub-D's `FUN_00409A80` and the
 type's initializer run. The common initializer `FUN_004381F0` reads three
 pointers from the request: the Sub-N animation (`+40`, through
@@ -315,8 +319,10 @@ initial behavior (`+48`, else the type's own at `+118`, through
 `FUN_0040AC60`). All three are null in a copy. `FUN_00418A90` without a
 template leaves the Sub-M `FUN_00418A60` zeroed but for `+50`, which becomes
 0x1F, so a peer's factory or Main Base copy has no scientists, output or
-timers and a primary `FUN_0044C830` voice 0x1F at gain 0, which only its
-own callbacks (`FUN_00418F60`) would retune. None of the state word's other
+timers and a primary `FUN_0044C830` voice 0x1F at gain 0. A working
+factory's update (`FUN_00419010`) sets bit 4 of the change word, the packer
+then sends its loop flags (`FUN_00418F30`), and applying the record retunes
+the copy's loops to them (`FUN_00418F60`). None of the state word's other
 readers (`FUN_0041BEB0`, the emitters `FUN_004013A0`, `FUN_00402850`,
 `FUN_004061A0`, `FUN_0040E370`, `FUN_004141D0`, `FUN_00414870`,
 `FUN_00422840`, `FUN_00445310`, `FUN_00446FC0`, `FUN_004475F0`, the
@@ -325,7 +331,18 @@ inside a constructor.
 
 `FUN_00411AD0` runs a body's surface and static phases only without state
 `0x88000000`: a peer's body has neither, and goes straight to its pairs,
-where a pair of two peers' bodies is skipped. `FUN_00417130`'s harmful sea
+where a pair of two peers' bodies is skipped. A pair with one peer's body is
+visited as any other: both style `+0x18` hooks and both `FUN_0040A900` chains
+run here, the copy's included, then the velocity response and `FUN_00412760`
+move both bodies (a copy's own `+96` and `+9C`, until its owner's next
+record). `FUN_00414D30`'s damage is applied to a side only when the other side
+is this machine's, so this machine's body takes none from the pair and the
+copy's goes to its owner as kind 9. Each machine therefore damages the other's
+body from its own view of the contact: a guest takes a host's meteor damage
+because the host sends it. `FUN_00410C10` returns at once on a copy, so a
+copy's `FUN_0040CEF0` does nothing; a dying peer craft (class 25) keeps
+`FUN_00447D70`, whose `FUN_00443AF0` fails for a copy, so its `0x4C20C0` ends
+the walk after the response. `FUN_00417130`'s harmful sea
 burns a peer's body like any other, so its owner hears of it as kind 9.
 
 | Routine | Does |
@@ -385,7 +402,9 @@ taking over from a departed host. It hands the layer above what
 `FUN_0046C300` reads (players created and destroyed, the session lost,
 becoming the host). Its wire format is its own, so retail cannot join a port
 session. It is Infestation's port transport with V2000's application GUID,
-limit and names.
+limit and names. Every packet carries a version byte, and a peer drops any
+other version, so builds that compute differently do not see each other's
+sessions. It is raised once per release, not per fix (v0.9.0 and earlier sent 1).
 
 The port sends every cue a `FUN_0044F480` caller it has ported plays, and
 the bursts of `FUN_00440950`. `FUN_00402850`'s cue is zero in the shipped
@@ -394,6 +413,10 @@ data; the callers it has not ported (`FUN_004024E0`, `FUN_00404D50`,
 `FUN_00422840`) play nothing here either. The Megablast deploy's cue 79
 (`FUN_00444400`) is sent with its rate.
 
+A message that wraps pushes the later ones down
+(`fixes.network_messages_push_down`); with the fix off each keeps its row as
+in retail.
+
 Above it the port keeps retail's messages: the slot table on channel 0, the
 stamped game messages on channel 1 with their 26 kinds and layouts, the
 inbound ring of 64, the 100 ms session tick, handles, sync records and their
@@ -401,6 +424,20 @@ timers, scores, lines and the HUD. The menus are retail's screens; the one
 connection row is the port's transport, and a port-owned prompt asks for the
 host's address in place of DirectPlay's dialog. The CD check before hosting
 is not run.
+
+A body's record (`FUN_00417240`) carries, when it is the whole record, the
+recent-relation handle `+60` and the four models `+A8..+AE` under the extras
+word, and the capability word whenever it changed. The models matter: a copy is
+built from its type row alone, and an arena's authored Hives override theirs
+(the row's 341 and 343 are loaded only with biome 6; retail's model table keeps
+a pointer into the freed pack elsewhere). Retail sends position, velocity and
+attitude only when state bits `0x20`, `0x04` or `0x08` ask, or the body is
+detailed (`0x04000000`); the port does not keep those bits for every body and
+sends all three in every record. Receiving, only a record with a newer send
+count stores that count and the extras word `+84`, the Sub-K words stop at the
+copy's capacity, and a parent handle unknown here is kept for the next record.
+A peer's live list (`FUN_00417F60`) holds the named bodies in full detail for
+750 ms.
 
 Terrain and cells follow [Terrain and cells](#terrain-and-cells). The level
 cache journals each notification its writers make while a network game runs,
@@ -439,22 +476,31 @@ rows of its own bodies) as it does in single player.
 `FUN_00414AE0`'s kind 10 is not sent. Its handle and attitude words are
 other calls' stack contents (above), which no port can reproduce, and the
 owner would add them to whichever of its bodies the stale handle names.
+A blast otherwise treats a peer's body as retail does: it adds its impulse
+to the copy's velocity, which the copy then moves by, and the damage goes to
+the owner as kind 9.
 
 A peer's copy is built by the port's constructor for its type's authored
 record, given the empty record above (the Sub-M's null template included),
 with bit 31 set: its components, its behavior chosen at birth and the shared
 words those draw. A peer's craft (type 51) is built by its constructor as
-above. No copy is ever scheduled: no task owner adopts one, and the actor
-pass skips its visit. Its contacts skip the surface and static phases. With
+above. No copy runs a task: no task owner adopts one, and the actor pass
+skips its visit. The network step visits it instead (the bit-31 branch above:
+scheduler prefix, Sub-H frames and their cue, fan drive and loops, timeout,
+change effects and motion), after the actor pass rather than interleaved with
+it, and without `FUN_00412DA0`'s group-mask skip. The owner's craft sends
+state bit `0x40` while its throttle is on and change bit 8 while its hull is
+low, and any body sends its weapon's trail bits `0x10` and `0x20`, which the
+send then clears. The effects a copy's change word births are harmless and not
+sent on. Its contacts skip the surface and static phases. With
 two processes on loopback in each of the six arenas, every type the host
-sent but those held below was built so: 6, 8, 9, 14, 15, 27, 35, 39, 55, 61,
+sent but those held below was built so: 6, 8, 9, 14, 15, 27, 34, 35, 39, 55, 61,
 66, 68, 71, 79, 82, 86, 87, 90, 91, 94, 95, 102, 103, 116, 126, 127, 128
 and 129. A peer's Main Base (type 6) takes the null template like a factory copy: no
-scientists, output or timers, and the primary voice 0x1F at gain 0. The
-port mixes neither copy's voice (its factory keeps it, its Main Base does
-not): `FUN_0044C970` skips a loop at gain 0 (no buffer, no warble or alias
-words), and only the Sub-M's own callbacks (`FUN_00418F60`), which never run
-on a copy, would raise it. The port's Main Base publisher admits that
+scientists, output or timers, and the primary voice 0x1F at gain 0, which
+`FUN_0044C970` skips (no buffer, no warble or alias words). A factory copy's
+loop is mixed once its owner's loop flags raise it; the port keeps no voice
+for a Main Base copy, which no record retunes. The port's Main Base publisher admits that
 template (all zero but word 20) alongside the all-zero authored ones; the copy carries its Sub-M, takes
 its behavior at birth and draws shared words, like every other native
 copy. In particular a harmful-sea pass over it sends kind 9 to its owner
@@ -464,8 +510,39 @@ carry the same zeroed Sub-M instead of unresolved words, so searches and
 remote damage skip them the way retail's null template does rather than
 stopping on unknown state.
 
-A peer's craft is never scheduled either.
-A particle's hit on it runs the wrapper its class takes on the copy:
+A meteor (type 34), which a Type35 launcher's method-11 shot births (arena 5
+has three), is built by the meteor's own constructor
+([INTRO2_METEORS.md](INTRO2_METEORS.md), "Dynamic meteors") from the empty
+record: class19's tasks and one selector word, and no owner. It is drawn with
+its fire, and a harmful-sea pass over it sends kind 9 to its owner.
+
+The weapon bodies a player fires are built the same way, each by the
+constructor its type runs locally, from the empty record and with no owner:
+the rocket (type 42), the guided missile (45), the proximity mine (48) and
+the grenade and depth charge (both type 59, one constructor). A copy runs no
+task: the network step moves it by its velocity, births the trails its change
+bits ask and lapses it, and the owner's kind 8 removes it. Their styles'
+hit hooks (`+20..+28`) are null, so a hit adds nothing past the wrapper.
+Their pair hook is `FUN_0040CEF0`, whose `FUN_00410C10` returns at once on a
+copy: each machine detonates only its own weapons, and contact damage lands
+only where the other body is local. The mine's record carries its two Sub-K
+model words (flag `0x80`). `FUN_004104B0` also runs for a mine's copy the
+cull that keeps 15 live mines: copies count toward the 15, and only this
+machine's own mines can burn. The port runs that cull after the message's
+records rather than inside the copy's constructor, which moves only its
+random draws.
+
+The Hive (type 67), the exploding ring (type 60) and the warp gate (type 111)
+are built the same way. A Hive copy has no animation data and so no emitter:
+it draws its selector word, takes class 46's style and is fixed. A ring copy
+takes the type row's model and is drawn as an ordinary body. A gate copy gets
+its class-0 constructor without `FUN_00416FF0`'s writes. The port sends a
+ring's control word to no one (only the player's and a mine's Sub-K words
+travel), so a
+ring copy does not animate.
+
+A particle's hit on a peer's craft runs the wrapper its class takes on the
+copy:
 `FUN_00410EB0` (stamping `+34`), the static route's `FUN_00411180` (`+80`
 first, eight times the impulse), an infection's `FUN_00411250` or a cure's
 `FUN_00411320` (the `0x2000` bit and its cue). The type's hit hook is class
@@ -481,7 +558,10 @@ A particle's hit on any other peer's copy takes the same wrapper and the
 jolt: the stamp and the cue as above, then `FUN_00411030` draws three more,
 adds the deltas to the copy (which moves on by them) and sends them to the
 owner (kind 10), and `FUN_00415040`'s damage follows as kind 9. The type's
-hit hook is the type record's `+0x14` slot; class 7's is `FUN_0040C690`, and
+hit hook is the type record's `+0x14` slot (`FUN_0040DAC0`, `DA00` or
+`DA60`, which call the current style's slot). The Type10 family's (Type126
+among them) and the gunners' (Type71 among them) are `FUN_0040C690` or null,
+so the copy chooses its behavior again with shared draws, as class 7's does;
 every other class's is a separate port, so the port holds it, its draws
 skipped from the shared stream (below). A hit on a peer's type-9 copy jolted
 it by the very deltas the port sent its owner.
@@ -536,6 +616,8 @@ policies are null, so `FUN_0040EA10` writes no state) and runs
 craft. The port does all of this but keeps the copy's slot 0 empty, as it
 does the local player's, whose timer its host owns: `FUN_00412DA0` never
 visits a copy's tasks, so the timed object is never run.
+The Dying bounce style's hit slots (`+20..+28`) are null, so a later hit
+only jolts the copy and sends the damage.
 
 A peer's kind 6 names a cell whose static program starts here too. A
 retail sender never sends it for a kind whose program is null: both
@@ -546,13 +628,30 @@ dereferences on its next visit, a crash; the port stops there.
 
 Held, each with a logged stop ("Network: ... is held"):
 
-- a peer's Hive copy (type 67) or exploding-ring copy (type 60) whose
-  constructor the port has not ported: hollow copies carry the zeroed
-  Sub-M, so searches and remote damage skip them instead of stopping on
-  unknown words ("a peer's TypeN copy (its constructor is not ported)");
-- the type's hit hook on a hit to a peer's copy other than a native
-  flyer's ("a hit on a peer's TypeN copy's hit hook (a separate port per
-  class)"); a native flyer's copy (types 14, 15, 39, 41, 87 and 108, whose
+- a pair with a peer's body whose hook, contact task or damage modifier the
+  port has not ported for a copy ("Active pair ... stopped before its visit"):
+  every hook but a null branch, `FUN_00447D70`, `FUN_0040CEF0` and
+  `FUN_00425AF0`'s refusal (a body without capability bit 0, or a peer's
+  craft, whose pickup fails `FUN_00443AF0`: no write, no push), a shark's
+  bite hook, types 73, 109 and 110's modifier, and any pair of a possessed
+  body or its craft with a peer's body. A capture (`FUN_0040C910`), the
+  Hive's swallow or impact (`FUN_004259F0`) and a shark's bite need a
+  person (capability `0xC00`), capability bit 13 or a shark on the other
+  side; the host births every creature and person, the bodies a player owns
+  (craft 5, weapons and dropped power-ups 64, drop proxy 0) carry none of
+  those bits, and no arena places or births a shark (their Hives birth
+  types 8, 14, 15, 39, 79, 87, 90, 91 and 116), so those never meet a
+  peer's body;
+
+- a peer's copy of a type the port does not build, or whose record carries
+  no position: hollow copies carry the zeroed Sub-M, so searches and remote
+  damage skip them instead of stopping on unknown words ("a peer's TypeN
+  copy (its constructor is not ported)"); neither idle runs of the six arenas
+  nor firing every weapon in arena 1 sends such a type;
+- the type's hit hook on a hit to a peer's copy other than a weapon body,
+  a power-up (their styles' hit slots are null), the Type10 family's, a
+  gunner's or a native flyer's ("a hit on a peer's TypeN copy's hit hook (a
+  separate port per class)"); a native flyer's copy (types 14, 15, 39, 41, 87 and 108, whose
   styles' hit hooks are `FUN_0040C690` or null; 14 and 41 choose no class 7)
   takes the hit as a peer's craft does;
 - kinds 13 and 15 for an owned body of a type other than Type68, Type74
@@ -581,10 +680,4 @@ Held, each with a logged stop ("Network: ... is held"):
   (`FUN_00421910`);
 - a peer's damage to an owned creature whose type's hit callback or death the
   port's shared damage phase has not ported (the same types its blasts stop
-  at), reported per type ("a peer's damage to an owned TypeN");
-- the rest of `FUN_00412DA0`'s bit-31 branch (above), which runs on this
-  machine for a peer's body: its Sub-H frames (`FUN_0041D0A0`; "a peer's
-  Sub-H frames"), a peer craft's fan loops (`FUN_00420920`; "a peer craft's
-  fan loops"), and the change word `+84`, which the port neither sends
-  (flag 2) nor reads, so a damaged peer craft trails no plume ("a peer's
-  change word"); and the dying record's `FUN_00417D30`.
+  at), reported per type ("a peer's damage to an owned TypeN").

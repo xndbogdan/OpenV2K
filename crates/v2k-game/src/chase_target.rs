@@ -45,8 +45,8 @@ pub enum ChaseTargetConstructorSuffixError {
 
 /// Successful post-allocation writes performed by `FUN_00403360`.
 ///
-/// Disassembly of the retail executable disproves the earlier RNG hypothesis:
-/// this constructor consumes no random word.  When Sub-A exists, it resets
+/// Its own body draws no random word; the `FUN_00406030` -> `FUN_00406070`
+/// arms it reaches first draw Sub-A's (callers run those).  When Sub-A exists, it resets
 /// runtime dword `+0x00` to signed `(descriptor[+4] * 4) / 3`.  When Sub-F
 /// exists, it calls `FUN_00424390(component, 1)`, which writes mode byte one
 /// and phase `0x1000`.

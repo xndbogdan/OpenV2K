@@ -31,8 +31,8 @@ another entity):
    (the per-entity behavior block), calls activation fn `record+0x40 = 0x4464f0`
    which rebuilds the behavior/render node. The swap is instant.
 4. Integrator dispatch each frame (`FUN_00446640` :35785-35794) indexes the
-   **static .data** table `DAT_004cd8d0` (`{reader, integrator}` pairs) by the
-   mirrored style at `*(*param_1+0x28)`:
+   **static .data** table `0x004CD8D0` (`{reader, integrator}` pairs) by the
+   mirrored style at `+0x28` of the record the first argument points to:
    styles 0/4 → hover `FUN_00444CF0`; 1/3 → fly `FUN_00445310`; 2 → `0x438050`.
    Reader is `FUN_004445E0` for all styles (bindings identical in both modes).
 5. **Fuel empty in fly** → `FUN_00445310` presents positional global sound
@@ -40,18 +40,56 @@ another entity):
    (game_logic.c:34986-34994) → auto-morph back to hover next consume. The
    earlier note that treated `0x0B` as the sound selector was wrong.
 
+**The swap ends the visit, not the frame.** `FUN_00446640` takes `+0x20d`
+at `0x446A42`, after the reader, the integrator of the style still installed
+and the low-hull plume: it runs the style's hook and returns the static error
+record `0x4C20C8` (code `0x9C02`) before the Targetter program's step
+(`FUN_0044CF70`), the only later step a type-46 craft has. The task runner
+`FUN_00401120` frees a `0x9C02` result and returns 0, so `FUN_00412DA0`
+integrates the craft's position and the walk, the static programs, the eye,
+the particles and the contacts all run. The retail lab logged the visit's
+`0x4C20C8` beside a zero from `FUN_00412DA0`, `FUN_0044FFA0` and the frame
+pump on the same pass. The port raises the same request for TAB and takes it
+at the end of the craft's visit.
+
+**A load from the frontend swaps on the first visit.** The world start
+(`FUN_00451AF0`) builds the body in the controller's style (`FUN_004438A0`
+reads `+0x86` and clears `+0x20d`) and then copies the saved profile in
+(`FUN_00443560`), which raises `+0x20d` when the style changed. The frontend's
+return (`FUN_0044FEB0`) had reset the controller to Hover, so a VTOL save
+plays its first visit as Hover and swaps at its end: in the lab the body's
+style record was `0x4CD940` on visit 1 and `0x4CD988` from visit 2. A campaign
+warp keeps the controller's style, and Replay this World (`FUN_004561A0`)
+copies its snapshot into the controller before the reload, so neither raises
+the flag. Loading a VTOL save and pressing TAB twice, the port's position,
+angles and velocity equal retail's on each of 200 ticks; a second VTOL save
+equals retail on each too, once retail's heap starts zeroed. Left as the
+process found it, the fresh body's `+0xB2` held 16000 on the first visit after
+loading two of three saves (0 from the second visit), and that mass makes the
+wind drag (`FUN_0044EC60`) round to nothing, so that one tick falls 29 units
+where a zeroed body, and the port, falls 28.
+
+`FUN_00443560` compares the saved style byte with the controller's, so any
+byte but the built style's raises the flag, and the swap goes by the built
+style, not by the byte: saves with style 2, 3 and 4 on body 0 ran event for
+event as the style-1 save over 271 ticks in the lab. The port keeps the saved
+byte until that first visit takes the request, and refuses a byte above 1
+only with a body selector other than 0 or 2, whose styles it does not own.
+
 **Empty-fuel Hover→VTOL is an immediate callback round trip, not a separate
 input gate.** User observation correctly established that pressing TAB with an
 empty fuel bar leaves the craft in skimmer. Disassembly now closes the
 mechanism: `FUN_004442B0` unconditionally raises `+0x20d`; `0x00447970` commits
 style 1; then the first `FUN_00445310` callback sees `+0x88 < 1`, plays
 positional global sound `0x31`, submits deduplicated resource event `0x0B`, and
-raises `+0x20d` for the return to Hover. `DAT_004CAD80[0x0B]` selects global
+raises `+0x20d` for the return to Hover. `0x004CAD80[0x0B]` selects global
 Section-2 string `0xEC`, authored as
 `You cannot fly without any fuel`. Normal keyboard processing supplies one
-callback request per TAB down edge. The port collapses the short-lived
-VTOL→Hover presentation into `VehicleModeToggleOutcome::RefusedNoFuel`, while
-preserving the exact sound and once-per-level resource notification. This path
+callback request per TAB down edge. The port runs the same round trip: the
+swap ends the TAB visit, the next visit flies one empty-tank tick, gives the
+sound and the once-per-level notification and swaps back, and the visit after
+is Hover again (lab: visits 52, 53 and 54 after a TAB; visits 1, 2 and 3
+after loading a VTOL save with an empty tank). This path
 is distinct from the throttled direct low-fuel string `0xE0`; direct string
 `0xDE` belongs to a generic lethal-entity branch and is not a fuel message.
 
@@ -68,7 +106,7 @@ without sound or removal. The strict 70-tick non-positional low-fuel warning is
 wired with both global sound `0x31` and its replaceable direct text `0xE0`.
 Fuel reaching zero during a powered callback does not switch immediately: the
 following empty-fuel VTOL callback raises the return request, after which Hover
-is selected and further VTOL attempts are refused until another refill.
+is selected, and each further VTOL attempt lasts one visit until another refill.
 
 **Runtime topology confirmation (2026-07-16).** The keyed
 `skimmer-heli-mode-gear` trace captured both TAB transitions. Style 0→1 changed
@@ -295,7 +333,7 @@ height cap to zero. Nonzero mode uses the current vector; mode 2 alone
 updates it through `0044EBD0`.
 
 `0044EBD0` adds the active frame delta to wrapping process-global
-`DAT_004D04C8`, then scales each authored signed word by
+`0x004D04C8`, then scales each authored signed word by
 `retail_sine_q15(phase >> 7) >> 15`. It runs once before world actor
 callbacks, never once per actor. `44EB40` does not reset this phase on a
 level change. The executable initializes this .data word to `0x12345678`
@@ -359,6 +397,11 @@ wind/drag callback follow, then `FUN_00412DA0` integrates signed 8.8 position wo
 This is the specialized player `FUN_00444CF0` path: direct disassembly calls
 Sub-C at `0x444DE0`, Sub-B at `0x444EF1`, and Sub-A at `0x444F30`. Generic
 entity callbacks do call A before B, but they are not the player's Hover path.
+Between C and B, while the craft is active, it calls the surface emitter
+`FUN_00440E80` (`0x444EAE`) with the body's position, velocity and basis as
+Sub-C left them: on the pass the lift stops a fall, the class-19 probe is
+born with the fall already cancelled. Fly (`FUN_00445310`) calls it
+(`0x4455F2`) before its lift (`FUN_004185C0`, `FUN_0041A690`).
 
 #### Submerged VTOL-to-Hover launch ordering (resolved 2026-07-30)
 
@@ -560,7 +603,7 @@ the proxy in the same simulation pass, so no frame renders both. Class `0x33`
 uses seven Section-3 frames `794,795,796,797,796,795,794`, lifetime 31,
 animation rate `0x10`, radius 20, and draw scale `0x0800`. Successful collection
 uses the same particle and global sound 8 at the cargo position. Type 68 then
-emits deduplicated resource event `0x15`; executable table `DAT_004CAD80` maps
+emits deduplicated resource event `0x15`; executable table `0x004CAD80` maps
 it to global Section-2 string `0xF5`, whose authored text is `This should make
 your ship heavier`. A full currently unlocked attachment list follows the
 separate failure branch:
@@ -571,8 +614,8 @@ direct slot first and resource slot second. Both use the yellow Section-4 font
 and their authored three-second/30-ms type-on prefixes; layouts 4 and 1 resolve
 to percentage triples `(x=25, baseline=78, width=60)` and `(25,87,50)`. Only
 the resource slot adds the 200-ms blinking `" _"` cursor. Their type-on sound
-shares `DAT_004F72E8`'s strict three-tick throttle and physical global
-Section-11 slot 0 (`*DAT_004FE64C`; `0x2D` in the routine is a layout
+shares `0x004F72E8`'s strict three-tick throttle and physical global
+Section-11 slot 0 (`*0x004FE64C`; `0x2D` in the routine is a layout
 baseline). The port now implements this complete feedback contract without
 conflating either HUD resource event with the independent positional sounds.
 
@@ -595,7 +638,7 @@ passing a 1920-pixel host viewport here was the cause of the port's tiny-weapon
 regression.
 
 The selected resource is one entry in a compact occupied-descriptor carousel.
-When its compact index changes, `FUN_004292B0` seeds `DAT_004DB1BC` from level-3
+When its compact index changes, `FUN_004292B0` seeds `0x004DB1BC` from level-3
 point 13's signed vertical spacing, with explicit one-step shortcuts for
 last-to-zero and zero-to-last wraparound. Each accepted HUD draw then moves that
 offset toward zero by `1 + abs(offset)/4`. While it is nonzero, retail submits
@@ -617,11 +660,11 @@ entity's type at runtime `+0x58`, then bypasses live/Section-13 model overrides
 and resolves that type record's primary Section-12 model at `+0x0C`. The model
 uses raw depth 4000. Rigid 3D cargo uses
 `FUN_0042A2E0(cargo_spin,0,0)`, where the independent
-`DAT_004DB1A8` accumulator advances by
+`0x004DB1A8` accumulator advances by
 `(min(dt,125000)*20000)>>20`. The C loop supplies that common matrix for every
 occupied entry, but user-verified retail presentation disproves the earlier
-inference that planar people visibly spin: structurally camera-facing actors
-remain upright and face-on while retaining callback `0x42A520`'s four-phase
+inference that planar people visibly spin: their stream's `0x0F`, `0x10` keeps
+them face-on while retaining callback `0x42A520`'s four-phase
 walk/mirror animation. The marker/model row is submitted before the selected
 weapon and orb layers. The port implements this full empty/occupied presentation
 and the separate one-unlocked/five-authored capacity state.
@@ -637,7 +680,7 @@ Moved verbatim to [VTOL_FLIGHT.md](VTOL_FLIGHT.md) during the cohesion split.
 
 The player controller owns 32 fixed 24-byte descriptors at `+0x2A8`.
 `FUN_00445A90` accepts weapon selectors below `0x32`, scans
-`DAT_004CDC08`..`DAT_004CDE48` for the matching 24-byte master, takes the first
+`0x004CDC08`..`0x004CDE48` for the matching 24-byte master, takes the first
 slot that is empty or already holds that selector, copies that master when
 empty, and stores `max(previous,incoming)` under the routine's signed
 comparisons. `FUN_00448420` returns the slot holding a given selector, or
@@ -673,7 +716,7 @@ described below.
 `FUN_00414870` → `FUN_0044E770` and frees it in the same update. This is why a
 retail main-entity lifecycle capture shows no spawn or despawn when firing.
 
-The default descriptor is weapon id 1 (`DAT_004CDC08`, record 0). Its cadence
+The default descriptor is weapon id 1 (`0x004CDC08`, record 0). Its cadence
 byte is 8, giving an exact **8 × 20 ms = 160 ms** repeat interval, and its
 sound word is global id **88**. A controlled retail capture confirmed both
 Enter and right mouse invoke this same primary: a tap fires once immediately;
@@ -691,14 +734,14 @@ particle.
 `FUN_00444FA0` copies the selected descriptor dword into weapon-component
 `+0x10`. `FUN_0044EA60` classifies that selector: `5`, `0xC`, `0xD`, `0xE`,
 `0xF`, `0x11`, `0x15`, and `0x1F` are straight-ray; every other selector is
-ballistic. Targetter consumes that switch plus `DAT_004D02C0` speed. Firing
+ballistic. Targetter consumes that switch plus `0x004D02C0` speed. Firing
 emits recovered `FUN_0043F590`, `FUN_0043F6E0`, `FUN_0043F780`, and
-`FUN_0043F7C0` `DAT_004D02C0` rows, including factory selector `0x12`
+`FUN_0043F7C0` `0x004D02C0` rows, including factory selector `0x12`
 and Antidote selector7.
 
 The factory machine gun's master at `0x004CDDE8` contains callback 15,
 cadence 2 ticks (**40 ms / 25 shots per second**), decay 5, flags `0x07`,
-sound 88 and HUD model 116. `DAT_004D02C0 + 0x12 * 16` (`0x004D03E0`)
+sound 88 and HUD model 116. `0x004D02C0 + 0x12 * 16` (`0x004D03E0`)
 is `[0,4000,2,0]`: ballistic speed 4000 and particle class 2. Its descriptor
 at `0x004CC1A0` matches class 1 except for draw scale `0x400` instead of
 `0x300`. It therefore shares `FUN_0043EF30` flight/underwater damping,
@@ -767,7 +810,7 @@ selectors 10/22/26, so plasma alternates once per event like the machine guns.
 All six pairs receive the shared barrel-elevation transform. Other
 callback-word-4 branches remain unresolved gun-mount policies;
 their meshes alone do not prove alternating rather than simultaneous discharge.
-Player shots whose `DAT_004D02C0` class uses `FUN_0043F590`, `FUN_0043F6E0`,
+Player shots whose `0x004D02C0` class uses `FUN_0043F590`, `FUN_0043F6E0`,
 `FUN_0043F780`, or `FUN_0043F7C0` now fire from the live descriptor plus that
 table. Selector 8 emits class 5 (speed
 2000, cadence 80 ms, sound 64). `FUN_0043F780` entity hits skip F610, skip
@@ -791,7 +834,7 @@ bit 0 skips the write, otherwise `FUN_00427DE0` is `FUN_00433720` of the
 The extra cdecl `0x7D0` / `g_default_param` arguments are unused. F920 does
 not call F610; `FUN_0043FF10` still recycles the parent.
 Selector7's terrain-clearing binding is now statically established by the
-locally retained `V2000-nocd.exe` and the exact `DAT_004D02C0`/particle tables:
+locally retained `V2000-nocd.exe` and the exact `0x004D02C0`/particle tables:
 selector7 selects class6, whose surface slot is `FUN_0043E1A0`, entity slot
 is `FUN_0043F7C0`, and static slot is `FUN_0043F950`. `43E1A8` pushes zero
 into shared `FUN_0043E1C0`; `43F972` calls `FUN_00427E00`, which forwards
@@ -850,7 +893,7 @@ words (class 4 `0x004CD818`: radii 255/1023, impulse 1000,
 Class 4 then runs `FUN_00441A50` (class-1 debris, count
 `(0x13880 >> 10) * scale >> 16` min 1, velocity table X / `abs(Y >> 1)` / Z,
 no allocator abort); class 54 runs `FUN_004410B0` class `0x27`
-`DAT_004F72CC >> 12` times whatever `+0x1D` says (zero takes one; packed
+`0x004F72CC >> 12` times whatever `+0x1D` says (zero takes one; packed
 table dword `* 2` plus independent `Z * 2`; at or below sea, class `0x2E` and
 Y-100). F890 ends with sound 62. Class-77/78 `FUN_00456710` stays
 fail-closed.
@@ -881,9 +924,9 @@ previous side at `65535 - 50000 = 15535` when the other side is pulsed. The
 port retains and publishes this exact state after successful shots only; an
 empty-ammunition cadence attempt neither pulses a joint nor advances A/B.
 
-Projectile class 1 (`DAT_004D02C0`, 0x10-byte stride) supplies raw speed 4000,
+Projectile class 1 (`0x004D02C0`, 0x10-byte stride) supplies raw speed 4000,
 particle class 1, and ordinary entity type 0. Particle class 1 is record 1 in
-the exact 96 × 0x34-byte array at `DAT_004CC138` (ending at `0x004CD4B8`) and
+the exact 96 × 0x34-byte array at `0x004CC138` (ending at `0x004CD4B8`) and
 renders global sprite **705**: a 5×5
 indexed/shaded yellow-orange luminous dot, scale `0x0300`, lifetime 200 retail
 ticks, update/collision mode 3, flags 5, radius 40. It belongs in the
@@ -958,7 +1001,11 @@ ordinary primary bullets do not ignite trees and consume no shared RNG there.
 | At or below sea | 42 | 787 | `0x10` / `0x0100` | 64 / 80 | `[0,400,0]` |
 
 Class 42 rises with underwater drag and remains a bubble only while fully
-submerged. Class 34 uses the same recovered 23-frame sprite sequence as the
+submerged. Its callback `FUN_0043EFD0` (shared by classes 43 and 44) works in
+the i16 velocity words: Y gains `dt >> 10`, X and Z each lose
+`v * (dt >> 2) >> 15`, an arithmetic shift that rounds toward minus infinity.
+A float drag rounds differently and moves the frees by a pass, which shifts
+the particle pool's slots. Class 34 uses the same recovered 23-frame sprite sequence as the
 meteor trail but has its own lifetime, scale, and callback.
 
 Surface response selectors are level data, not hard-coded terrain colors.
@@ -1060,7 +1107,7 @@ the shared Type59 body also serves selector4 Depth Charges. The accepted
 evidence, forward replay coverage and remaining target actor
 custody are owned by [ALPINE_INSECTS.md](ALPINE_INSECTS.md).
 
-The weapon master descriptors and `DAT_004D02C0` settle the usable loadouts:
+The weapon master descriptors and `0x004D02C0` settle the usable loadouts:
 
 | Selector | Callback | Body/model | Launch speed raw | Cadence | Firing alias → PCM |
 |---:|---:|---|---:|---|---|
@@ -1247,6 +1294,23 @@ agreement and audited player pair interface. Missing/mismatched metadata or a
 foreign selected descriptor retains its unresolved context rather than acquiring
 Player Control from model identity alone.
 
+The world start's body draws three words before the world's first authored
+body (the lab's Level 1 load after Intro2, pass 854): `FUN_00409A80` reaches
+Sub-G's `FUN_0041B8C0` (`0041B903`) before Sub-A's `FUN_00420450`
+(`00420475`), then the type constructor's `FUN_004381F0` -> `FUN_0040AC60` ->
+`FUN_00425680` (`004256CF`) draws one over type 46's single Always choice,
+Player Control. `FUN_004438A0` has two callers, the world start
+(`FUN_00451AF0`) and the style rebuild (`FUN_00447C20`). The extra-life
+respawn draws the same three after the pass's particle traversal (the lab's
+Level 1 craft killed at pass 1119 respawns at 1269), and the port draws them
+at both. `FUN_00451AF0` draws them before a network entry's two arrival words
+(`00451B44` X, `00451B4D` Z), as the port's re-entry does. The port's first
+network entry still draws the arrival first and only Sub-A's: retail builds
+that body at the pose the controller was made with (`FUN_00443110` copies the
+session's), which the lab cannot reach without the network frontend.
+Its craft flight does not read Sub-G, whose record stays pending: `+0x41` is
+the controller's Self Righting byte, written after the constructor.
+
 The local production death entry authenticates Type46's rule1/class25 alternate,
 its current Player Control context, clean/infected dying model slot1/3, empty
 cargo, null logical sound `+8C`, and the independently retained null pending
@@ -1258,7 +1322,9 @@ wrapper. The host's `PlayerDeathLifecycle` owns that wrapper and begins charging
 elapsed time on the following controlled visit, before common physics. Its
 primary-weapon reset is local adapter cleanup. Dying style masks `+34/+38` are
 zero, so living controls and Sub-O fan retunes stop; `00447280` has no fan-loop stop
-call. Terrain/water `00447AF0` owns strict signed latch comparison, contact burst
+call. With slots 2 and 1 cleared, `FUN_00446640` (hull warning, low-hull plume,
+fuel) no longer runs from the death to the game over (lab `g120-death`: its last
+visit at pass 1328, the death at 1329). Terrain/water `00447AF0` owns strict signed latch comparison, contact burst
 and `rng16>>11 + tick` reseed; static `00447C90` has no burst/latch/Y1000 suffix.
 Pending replacement `00446D70`, non-null logical attachment release, nonempty cargo,
 and the capability20 post-death objective continuation report named preflight
@@ -1298,7 +1364,7 @@ The repeated-contact capture also crosses the independently recovered warning
 threshold at entity tick 1929 (`9145 -> 4188`). `FUN_00446640` snapshots health
 at controller-callback entry, requires it to be strictly below `0x1389`, and
 repeats only when the absolute shared-tick distance from process-global
-`DAT_004DE858` is strictly greater than `0x3C`. The port retains that cadence
+`0x004DE858` is strictly greater than `0x3C`. The port retains that cadence
 across level/player resets and submits direct text `0xDF` plus physical global
 sound slot `0xB4 / 4 = 45` at centered Q16 gain `0x8000` (one half). Because
 solid contact occurs later in the world update, a newly low hull becomes
@@ -1479,7 +1545,7 @@ rather than the superseded automatic 2000-ms effect.
   0 is copied into draw-request dword 15 and pair dword 1 into dword 16.
   `FUN_00465870` then propagates those values to render context `+0x58/+0x5C`
   (with the separate external-attachment pair at `+0x60/+0x64`). The old
-  claim that `DAT_004fec90/94/98` supplied this callback was wrong: those are
+  claim that `0x004FEC90/0x004FEC94/0x004FEC98` supplied this callback was wrong: those are
   the signed global render-direction values consumed by `FUN_00433BD0` and
   copied to render/model state `+0x3C/+0x40/+0x44` by `FUN_00433FA0`. The
   concrete callback idx→value map remains runtime evidence; do not infer
@@ -1580,6 +1646,64 @@ The controller is the player's `0x5AC`-byte record (`+68` its body, `+74` the
 | `FUN_00447750` | places one of a dying network player's Type61 power-ups (operation and amount in `+20`) at a random point around the body (x and z within 0x200, y up to 0x1FF above), kept between 0x80 above the ground and 0x800 above the higher of ground and sea, and creates it through the network birth (`FUN_00438080`) |
 | `FUN_00450980` | the player's death, from the gameplay frame (`FUN_0044FFA0`) once the body is gone: clears the message queue (`FUN_00437F30`), takes the dying controller's snapshot (`FUN_00443260`), restores the checkpoint state into the session (`FUN_00448E50`, in an error scope) and the world's control words (`FUN_0042ECC0`, then bit 4 with `FUN_0042EEE0`), keeps and re-applies the cheats (`+1C4`, `FUN_0044F830`), sets health 40000 (`+50`), carries one life fewer (`+158`, not below zero) and the snapshot's other fields over (all 64 dwords at `+54` in single play, two in network play), and refills the cargo list `+160` from the snapshot without types 7-9, 78, 79, 86, 90, 91, 95 and 116, zeroing every second slot after them up to the capacity `+15D` |
 
+The port runs `FUN_00447590` for the craft's hold inside the death, before the
+burst: each row takes the drop key's `FUN_00443D30` path (a Type93, the
+release, the link, sound 8) from the craft's matrix. A craft whose controller
+drives a possessed body drops nothing (`FUN_00443AF0` fails first).
+
+The respawned body is built (`FUN_004438A0`) at the controller's stored pose:
+at `0x450286`, after every tick, `FUN_00443260` -> `FUN_00443440` copies the
+craft's position, velocity, attitude and hull into controller `+0x74`..`+0x8C`,
+the wreck's too, until the expiry tick's sweep frees it (the lab's Level 1
+craft killed at pass 1119 respawns at 1269 from its pass-1268 pose,
+(19708, -646, 14383)); the record carries that pose's velocity and attitude
+too, which `FUN_004104B0` copies before the constructor. `FUN_00443560` then
+gives the body the checkpoint's pose, the craft's pose as the world was
+entered, before the arrival lift (Level 1: (19712, -500, 14848) at rest; world
+18 reached by Skip to World: (19708, -604, 13935) moving at (2, 10, -129),
+pitch 251, roll -12). It is not the session's own
+`+0x38`, which `0x451800` saves after the lift. `FUN_00451C00` then clears and
+recomputes both surface bits there (`0x451C4C`, `0x451CC3`) and lifts the body
+0x200 above the ground. What the constructor took from the stored cell stays:
+its terrain type's infected-model bit (`0x2000`). A network re-entry draws its
+arrival (`0x451B44` X, `0x451B4D` Z) after the body's construction words and
+replaces only the checkpoint's position (the same lab with the network flag
+`004F741C` forced for the respawn tick). The port keeps both poses and does
+the same, and gives the craft's own pitch and roll words the new body's.
+
+A world's load builds its player the same way, before `FUN_0042E570` swaps
+the map slot (`FUN_004438A0` -> `FUN_00438080` -> `FUN_0040D720` ->
+`FUN_004104B0`). The constructor therefore reads the outgoing world's map, with
+that world's wave flag, at the controller's pose, and an empty slot after the
+frontend, which frees the map and copies the boot record back over the
+controller. Lab `g128-newgame-skip18` and `g128-skip18-zone`: New Game builds
+Level 1's player on Intro2's map (slot 37) at (19712, -500, 14848); Skip to
+world 18 builds it on Level 1's map (slot 0, sea -847, cell floor -896) at
+(19708, -604, 13935); a Load from the frontend, cold or after a demo
+(`g128-load-cold`, `g128-load-after-demo`), finds slot 0 empty. `FUN_00451C00`
+classifies the surface again on the new map (world 18: fully below), so what
+the outgoing map decides is the cell's terrain-type bit. The port keeps the
+outgoing map until the player is built.
+
+The new body is at the tail of the live list, so its terrain, water and
+static phases (`FUN_00411AD0`) come at its place there. A retail lab respawn
+on world 18 (an Extra Life from the Repairs cheat, Skip to World, then
+LSHIFT+D) re-enters at (19708, -210, 13935) moving at (2, 10, -129), pitch 251,
+roll -12, and its first tick sets the above-surface bit (`0x400000`). A death
+landing before the craft's visit in its frame (LSHIFT+D's does, from the key
+callbacks) has retail's visit (`FUN_0040E870`) charge the 150-tick wreck clock
+in that same frame; the port's visit does the same, and a port run matches the
+lab's respawn tick for tick for 520 ticks (position, velocity, pitch and roll).
+
+`FUN_00451C00` runs whole there, as at a world's load. Its hold is the
+controller's last packing: `FUN_00443260` packs only while a body exists, and
+the death has dropped the hold, so it is normally empty. A world-style-6 world
+builds and attaches a fresh ballast (Type 68) when the attached mass is under
+200: the lab's world-22 craft, killed carrying its ballast, respawns with a new
+one (one random word, from `0x4256CF`), and the dropped one stays where it
+fell. The owned-object list is empty (`FUN_00450980` clears `+184`). The port
+keeps the last packing after every tick and runs the same step.
+
 ### Mind control
 
 | Routine | Does |
@@ -1601,11 +1725,11 @@ The controller is the player's `0x5AC`-byte record (`+68` its body, `+74` the
 | `FUN_00409320`, `FUN_004093B0` | the MindBall task and its 0x24-byte record, copied from the birth's words (body, craft, then the birth frame's unwritten stack, with the phase `+14` at -1) |
 | `FUN_00409460` | the MindBall's flight: a craft gone ends it (`FUN_00410C10`); phase 0 (500 ms) holds it on the body, phase 1 (500 ms) raises it `t >> 4` from where it was, phase 2 (the octagonal distance times 256 plus 250000 us) brings it from that offset to the craft, `t >> 5` high, never under the bilinear ground, phase 3 (500 ms) holds it `0x800 - (t >> 5)` over the craft, then it dies; `t` is the phase's elapsed time times 64 over its length `>> 10`, at most `0xFFFF`, and `+20` the fade (`t / 2`, `(t + 0x10000) / 2`, none, `0xFFFF - t`) |
 | `FUN_00409420` | the MindBall's end: the session follows the craft (`+04`) again and the record is freed |
-| `FUN_004097A0` | the MindBall's draw: the process-global spin `DAT_004DAEDC` grows by the frame's microseconds over 32; eight instances of global model 243 with the frame callback `FUN_00421570`, each turning the ball's matrix once more by the spin about its lateral axis (`FUN_00457A90`) and twice it about its forward axis (`FUN_00457DD0`), the first four of size `0xFFFF - fade`, the next four `0xFFFF - (fade >> 3)`. The spin advances at entry; each ring of four takes the root test (`FUN_00465840` at `0x4098D7`/`0x409929`, a reject ending the whole draw); all eight share the ball's wrapped origin, so the port advances the spin then gates the draw once with model 243's radius (this census-missing function starts at `0x4097A0`, inside the `0x409775-0x409950` gap) |
+| `FUN_004097A0` | the MindBall's draw: the process-global spin `0x004DAEDC` grows by the frame's microseconds over 32; eight instances of global model 243 with the frame callback `FUN_00421570`, each turning the ball's matrix once more by the spin about its lateral axis (`FUN_00457A90`) and twice it about its forward axis (`FUN_00457DD0`), the first four of size `0xFFFF - fade`, the next four `0xFFFF - (fade >> 3)`. The spin advances at entry; each ring of four takes the root test (`FUN_00465840` at `0x4098D7`/`0x409929`, a reject ending the whole draw); all eight share the ball's wrapped origin, so the port advances the spin then gates the draw once with model 243's radius (this census-missing function starts at `0x4097A0`, inside the `0x409775-0x409950` gap) |
 
 The Possession Ray is weapon selector `0x1B` (Cheats -> Weapons code
 `0x3E71B`): infinite, 400 ms cadence, no sound, no auxiliary command. Its
-`DAT_004D02C0` row `{0, 1000, 0, 0}` names neither a particle nor a body, so
+`0x004D02C0` row `{0, 1000, 0, 0}` names neither a particle nor a body, so
 `FUN_0044E770` only starts the lock (`FUN_00421800`) on the shooter. The lock
 record is the shooter body's component `+0x38`: mode `+34`, mode time `+38`,
 target `+3C`, locked time `+40`, reticle size `+44` and angle `+48`.
@@ -1614,10 +1738,10 @@ target `+3C`, locked time `+40`, reticle size `+44` and angle `+48`.
 TAB, the cargo keys, Passive Player's smoke, the Hive's swallow and the shots
 and blasts that reach the possessed body, its pairs with bodies other
 than the craft, and the craft's pairs with bodies other than weapons,
-sharks and `0xC00` carriers, are ported for a Type17, empty-handed or carrying the body it
-captured; other targets, the body's own pickups, the craft's pairs with
-weapons, sharks and `0xC00` carriers, and the
-release of a body that still carries are held.** Selector `0x1B` fires on its 400 ms cadence with no sound
+sharks and `0xC00` carriers, are ported for Types 2, 12, 16, 17, 18, 26, 28,
+30, 31, 32, 33, 38, 40, 47, 53, 58, 71, 73, 76, 77, 94, 109, 119, 122, 127, 128
+and 129, empty-handed or carrying the body they captured; other targets and the craft's
+pairs with weapons, sharks and `0xC00` carriers are held.** Selector `0x1B` fires on its 400 ms cadence with no sound
 (`FUN_00424650` skips a zero sound) and the A/B gun phase of any weapon; each
 launch, drained at the craft's draw, starts the lock. The lock's advance,
 search, hold test and reticle run as retail's: the retail lab's Level 1 lock
@@ -1627,11 +1751,23 @@ the takeover. The event log's `player` line carries the record while it runs
 (`mind_control_lock`: mode, mode time, target id, locked time, reticle,
 angle).
 
-The lock advances at the craft's place in the frame, before the actor pass,
-as the craft leads retail's live list: it reads the other bodies before their
-visits and the craft's previous matrix, and a takeover replaces the target's
-behavior before the target's own visit, so on the takeover frame the target's
-only visit is its first Player Control one.
+The lock advances at the tail of the craft's visit (`FUN_00446640`), which
+runs at the craft's place in `FUN_00413500`'s walk, after the integrator,
+the surface bursts (`FUN_00440E80`) and before the fire (`FUN_00444FA0`): it
+reads the craft's new matrix, the bodies before the craft after their visits
+and those after it before theirs. A takeover replaces the target's behavior;
+a target further on has its first Player Control visit at its own place in the
+same walk, one the walk already passed has it on the next frame.
+
+The visit ends with the integrator (the hover lift's own ground clamp is
+part of it) and `FUN_00412DA0`'s cargo pose. The craft's terrain
+(`FUN_00412870`), water (`FUN_004129B0`) and static-object phases run later,
+in `FUN_00411A80`'s contact walk at the craft's place, before its pairs: the
+retail lab's Level 1 flight (189 ticks) had every craft terrain and water
+phase inside that walk's visit of the craft and none inside its
+`FUN_00446640`. The static damage programs, the eye and the particles of
+that frame therefore see the craft before its contacts move it, and a ground
+impact that kills the craft comes after that frame's lock and fire.
 
 The takeover (`FUN_004480E0`) draws one word for each behavior source it
 installs (`FUN_00425680`: the target's, then the craft's), installs Player
@@ -1653,12 +1789,102 @@ common tail runs with the style's environment mask `0x10010` over the type's
 test: from retail's entry state, each of 301 Player Control visits lands on
 retail's next entry except where a contact moves the body (one pass of the
 later contact walk, and the static contacts, whose responses depend on the
-legs' Sub-H frames the capture does not hold). The craft runs Passive Player:
+legs' Sub-H frames the capture does not hold). That walk resolves a possessed
+body in `FUN_00411AD0`'s order: ground and water first (state bit `0x10000`),
+then buildings and objects (`FUN_00412CF0`), then pairs. The craft runs Passive Player:
 no reader, lock, weapon or warnings; its fan channels ease toward full and it
 keeps the Hover tail without Sub-A; under 20000 health at its entry one
 shared word gives a 1-in-`health >> 13` chance (at least 2) of Player
 Control's plume behind it (`FUN_00441670`). The session's followed body is
 the possessed body, so the chase camera follows it.
+
+**A craft left behind.** When the possessed body goes without a death and the
+player has a spare craft, `FUN_00450980` builds the new craft at the entry and
+ends nothing on the old one: it keeps its Passive Player task and the
+controller's `+6C` still names it (`+68` is the new craft). The lab (Level 1,
+the body removed at pass 2100) shows the old craft losing its detail bits on
+its next visit and running on from there: `FUN_00412DA0`'s random gate (`+6C`,
+span 125000) skips most ticks and hands the time it saved to the next visit,
+where Passive Player's lift, lateral step and the Hover tail run with that
+longer step; between visits the craft does not move. `FUN_00411A80` walks it
+every tick, and its ground, water and static phases run on the ticks where
+its scan gate (`+70`) is zero. Nothing of the controller reaches it:
+`FUN_00443AF0` fails for a body that is not the controller's `+68`, so the
+static hook `FUN_00447C90` and the pickups of `FUN_00427E20` (`FUN_004464B0`'s
+operations) do nothing for it. The port runs the same update on the craft
+left behind, with its own fan channels, attitude words and hull, and puts the
+controller's craft behind the same gate (which passes every tick while the
+craft is in view).
+
+**TAB after such a respawn.** `FUN_004442B0` finds the old craft alive at
+`+6C` and sets `+70` to 1 instead of asking for the mode change. The new
+craft's next Player Control visit (`FUN_00446640`) counts it down and returns
+through `FUN_00446D70`, before its forces: the old craft takes Type46's
+source and the controller back, the new craft loses both, each reinstalls
+(one selector word each, the old craft's first), `+68` is the old craft and
+`+6C` is empty, and a MindBall is born at the new craft for the old one
+(`FUN_00409950`), which the session follows. The new craft keeps Player
+Control, whose entry lookup now fails: from that visit on it runs only the
+Hover tail (the lab's craft falls 28 a tick with its attitude words
+unchanged). The old craft is the player's again and runs Player Control at
+the gate's pace until the view reaches it. With no live craft at `+6C` TAB
+is the mode change as before.
+
+The lab's 587 single steps of each run (the port's craft set to the lab's
+state and visit schedule every tick) match in position, velocity and
+attitude once the port's terrain has the lab's cell (152,159): there the
+possessed body had run into a kind-9 object at pass 2092 and
+`FUN_00427B20` had swapped it for its wrecked model (cell flag bit 3), which
+has no collision. The static scan itself (`FUN_00411AD0`'s tile box,
+`FUN_00427100`) agrees.
+
+**Damage, death and end of a craft the controller left.** A hit reaches it
+as any craft's: `FUN_00415040` filters the packet through Type46's table (the
+lab's primary shot takes 1800), and the craft's modifier `FUN_004484A0` fails
+`FUN_00443AF0` and skips its feedback and its walk of the hold, leaving only
+its hull cue. `FUN_00414E90` lowers the craft's own health (`+30`), and at
+zero `FUN_00410C10` sets the dying bit and wreck model (`0x4000`) and calls
+the death constructor `FUN_00447280`, which fails the same lookup (`0x8802`)
+and skips everything of the controller's: no drop of the hold
+(`FUN_00447590`), no burst (`FUN_004475F0`), no sound, no burst clock
+(`+208`). It only clears task words 2 and 1 and installs the 3000 ms Dying
+task. A later hit on the wreck does nothing. The wreck keeps its attitude
+words and bounces at the gate's pace (`FUN_00447AF0` writes its upward speed
+with no burst), the Dying task takes the time of each visit, and at the first
+visit past 3000 ms the "Dead:" initializer (`FUN_004478E0`) fails the lookup
+too and only stages the body: no life is lost and `FUN_00450980` does not
+run. The lab's wreck (killed at pass 2210) ends at pass 2360.
+
+**TAB to a wreck.** `FUN_004442B0` and `FUN_00446640` read the craft's
+record, not its health, so the release runs. `FUN_0040AC60` on a body with the
+dying bit (`FUN_00416460`) installs the style's Dying entry instead of picking
+one (`FUN_00425660`, no selector word), which runs `FUN_00447280` again, now
+with the controller: the hold's drop, the burst and its sound, the death
+sound, the burst clock and a new 3000 ms. The craft the controller leaves
+still picks its style (one word) and the MindBall is born. When the wreck
+ends (150 passes after the release in the lab) the player dies with it:
+`FUN_00450980` builds the next craft, the MindBall dies on the next pass and
+the craft the controller left stays in the world. A wreck that ended earlier
+in the very pass of the release is only staged, so the release runs the same
+way and `FUN_00450980` follows in that pass.
+
+**Its pairs.** `FUN_00447D70` on a craft that is not the controller's
+returns `0x4C20C0` against a body without `0xC00`, as for the craft that
+waits during a possession: as the subject it skips the other body's hook, the
+response and the collision damage run, and its pair pass ends. The lab's
+contact with the player's new craft pushes both apart (68 units each on the
+first pass) with no damage.
+
+The port keeps a craft's hull in the body's own words, gives each craft left
+behind its own wreck timer, and runs the death constructor with or without
+the controller as above. The lab's single steps match the port's: 248 for
+the shots, the death and the end, 188 for TAB to a wreck up to the player's
+death, and 489 for each craft of the contact.
+
+State bits `0x20` and `0x40` on a craft are the peer builder's dirty bits
+(`FUN_00412DA0`'s motion sets `0x20` when it moves a body, `FUN_00420A50`
+sets `0x40` while the throttle word is set, and `FUN_00417240` reads both);
+the port keeps neither in the state word.
 
 A static-model contact runs `FUN_00412CF0` in its order: the type's contact
 sound (`+8A`, none for a Type17), the style's `+1C` hook `FUN_00447C90` (the
@@ -1671,8 +1897,27 @@ The reader's keys act through the controller on the possessed body: C and D
 set the `+20E` countdown, which then runs on the body's Player Control visit
 (a collect does nothing for a body without capability bit 0; a drop pops the
 body's hold, `FUN_00446D30`), E turns the body's hold (`FUN_004442E0`), the
-weapon keys need its Sub-E (a Type17 has none), and TAB releases the body on
-the following visit (`FUN_004442B0`).
+weapon keys need a callback word in its Sub-E (`FUN_00444180`; no armed type
+binds one, so they do nothing), and TAB releases the body on the following
+visit (`FUN_004442B0`).
+
+**A possessed armed body fires.** `FUN_00446640` puts its Sub-E in direct mode
+(`FUN_00424F10`) and `FUN_00444CF0` ends in `FUN_00444FA0`, after Sub-A: the
+controller's slot 0 (the infinite default gun, whatever the craft had
+selected) gives the repeat interval and the 888-shot budget, the reader's
+held-fire time accumulates, and `FUN_00424650` queues one shot of the body's
+own method per interval along its forward axis, with its own Sub-E sound. The
+armed types bind no barrel or gun joint words, so the aim does not elevate.
+The drain launches them like its own shots. The slot reads back 888 less the
+visit's shots. Nothing clears direct mode at the release (`FUN_00424F10`'s
+clearing call is the takeover's, on the craft), so by the code a released body
+never fires again: its Aim task reaches `FUN_00424650` with no held time. The
+retail lab flew Types 16 (world 18), 18 (16), 58 (14), 76 and 77 (26), 94 and
+122 (24) with the fire key, thrust and both turns. A retail-backed test matches
+327 visits of each and the velocity of all 17 shots of each exactly (but for
+one visit each of Types 94 and 122, after which retail's later damage moved the
+body). Their spawn points are within 8 raw units: retail stamps a drawn body's
+muzzle through the camera view.
 
 The possessed body's pairs take Player Control's pair hook, `FUN_00447D70`
 (every Player Control style's `+18`). A Type17 lacks capability bit 0, so
@@ -1713,6 +1958,18 @@ and capability bit 3's class 5 particle at the model's front). A blast
 body's death inside the damage call, which releases it as below; the
 session's MindBall flight then starts at the next possession visit.
 
+`FUN_00411AD0` never rereads the body between its phases. A flyer or swimmer
+killed by the ground hit (or by `FUN_00448280`'s lava packet) is released
+inside that damage call, and the walk goes on with it under the style its
+release installed, with the entry model and entry flags: the water phase (only
+a class11 tumble holds a `+14` hook, which explodes it), the building contact
+(`FUN_00412CF0`; the tumble's `+1C` explodes it, the other dying styles hold
+null, so there is no force feedback and no `FUN_00427B20`) and then its pairs.
+A body killed by the building contact itself takes its pairs too. The retail
+lab drove a possessed Type55 (world 19), Type126 (25) and Type41 (22) into the
+ground beside a building with one health left, and a retail-backed test lands
+on retail's positions; the Type41 takes the building contact while dying.
+
 The body's loss takes retail's two paths, both seen in the retail lab (the
 Level 1 possession above):
 
@@ -1727,7 +1984,21 @@ Level 1 possession above):
 - Its removal without a death (the lab's direct `FUN_00410B70` at pass
   2100): the controller has no body at the frame's end, and `FUN_0044FFA0`
   runs `FUN_00450980`, the player's death, at the next tick, as at the end of
-  the craft's own Dying bounce; the port ends the world the same way.
+  the craft's own Dying bounce: the cheats sound again, then a spare craft
+  respawns, else the frontend. `FUN_00443440` keeps the possessed body's last
+  pose at `+74`. With two spare craft (lab `g119-vanish-lives2`) the lives
+  byte falls to 1 and a new craft (`04950001`) stands at the world's entry
+  pose, (19712, -256, 14848) at rest, then -257 and -259 as it settles;
+  session `+2A8` follows it. The craft that waited at `+6C` stays in the world
+  (`04BE0001` still resolves at pass 2390) and `+6C` keeps naming it, `+70`
+  zero. The same pass rebuilds the view for the new craft as a world's load
+  does (`FUN_00451710`: `FUN_0040F390`, then `FUN_0040ED10` with no stick
+  words), so the focus spring `0x004DAF18` reads (19712, -223, 14841) at rest
+  at pass 2101 and that pass's draw gives the new craft both detail bits
+  (state `0x06478805`): `FUN_00412DA0` does not gate its first visit. The port
+  respawns the same way, rebuilds the view before that tick's draw and keeps
+  the old craft, which runs on as a craft its controller left; the new
+  craft's words match the lab on all 598 passes from 2101.
 
 At zero, or after TAB, the release (`FUN_00446D70`) draws the craft's
 behavior word, gives the Type17 its own behavior again (the native owner's
@@ -1739,45 +2010,125 @@ lab's 140 visits is matched pass for pass, position and record. Its draw is
 `FUN_004097A0`'s eight rings of model 243. The session follows it until its
 end, then the craft.
 
+A body that still carries at the release keeps its row: `FUN_0040AC60` is the
+plain weighted choice and never looks at the hold, and `FUN_00418640` poses
+the row in every component pass of the carrier, whatever its style. Only
+Capture People's variants 2-5 drop on death (`FUN_0040D040`); any other style
+keeps the row through dying, so the corpse still holds the captive, and the
+sweep's component free (`FUN_0040A620` to `FUN_004183D0`) runs the row's
+second callback, `FUN_00443D10`: the captive is released and destroyed with
+it. A retail-backed test runs this on world 14's captor.
+
 A dying Hive's mouth releases a possessed body that falls into it
 (`FUN_00448760`) and swallows any other body: see
 [the Hive's mouth](HIVE_WRECK.md#the-mouth-walk).
 
+**Types 26, 28, 53 and 73.** These bodies take the same Player Control as a
+Type17's; only the type's own words and parts differ (Sub-D turns them by
+their own divisor; Type26 has no hold, Type73 neither a hold nor Sub-H legs).
+The retail lab flew world 21's Type28, world 14's Type53 and world 18's
+Type26 and Type73 through the throttle, both turns and the throttle with a
+turn, and retail-backed tests match them visit for visit (397, 219, 397 and
+398 visits; the Type53 then runs into another body). Types 26 and 28 hold
+`0x400` in `+C0`, which the Hovering style keeps, so `FUN_0040D920` still
+crushes what they touch (`FUN_0040D9B0`: 40000 to the cell) ahead of
+`FUN_00447C90`: the captured Type26 loses the object it walked into after 25
+visits. The release gives each its own weighted choice and its native owner
+back. A lethal hit gives Types 26, 28 and 53 their class-12 death; a Type73
+keeps its `416820` damage modifier while possessed, so it splits first and
+then takes its class-2 quiet death (`FUN_0040C470`).
+
+**Swimmers (Types 19, 20, 21, 25, 37 and 117).** A swimmer has Sub-D and
+Sub-F, some also Sub-B, Sub-E or Sub-K, and neither Sub-C nor Sub-I. Its first
+possessed visit is the hover integrator, which turns it, runs Sub-B and any
+fire, finds no lift and asks for the TAB hook (`+20D`, `FUN_00447970`):
+`FUN_0040C6B0` installs Player Control's second style (`0x4CD988`) and the
+swim step does not run. Every later visit is `FUN_00445310`: Sub-D turns
+heading and roll together, Sub-F leaves nothing else to run (no lift, no
+Sub-B, no drive, so the throttle does nothing), and the fire tail follows.
+Player Control then eases Sub-F's turn word (`+= (step - word) >> 4`) and
+Sub-K's (`>> 2`) toward Sub-D's step, poses Sub-K and runs the swim step
+(`FUN_004236D0`), which propels and poses the body on its own record. The
+second style has no environment masks and clears `0x10010`, so the flight has
+no terrain attitude, and the reader's Absolute joystick steers as for a flyer
+(controller `+86`). Gravity stays off (`+C0` bit 2) and Types 20, 21, 25 and
+37 take the wind drag (bit 3). Types 19 and 117 fire method 20 (sound 70, and
+silent on 117), Type21 method 24; 20, 25 and 37 are unarmed. The takeover
+keeps the swim record the fish's own task had running. The retail lab flew
+each (world 22, Type117 in world 23) with fire, thrust and both turns, and a
+retail-backed test matches every visit's pose, velocity, angles, swim record
+and shots (about 470 visits each). The release gives the fish its own
+weighted choice and its owner back. Types 19 and 20 die by class 1 and Type117
+by class 63; Types 21, 25 and 37 take their class-12 flip under the fish
+owner.
+
+**Flyers (Types 5, 10, 11, 13, 14, 15, 29, 39, 41, 55, 57, 80, 81, 87, 108
+and 126).** A flyer has Sub-D and Sub-G and no Sub-C. Its first possessed visit is
+the hover integrator (`FUN_00444CF0`), which switches to the flight style as a
+swimmer's does. Every later visit is `FUN_00445310`: Sub-D turns heading and
+roll together; with fuel left the lift is the altitude assist plus the
+throttle's share, the craft's fuel burns (`FUN_00445A40`), Sub-G takes the lift
+in `+34` and runs (`FUN_0041A690`), and the low-fuel warning follows; dry,
+sound `0x31` and the fuel-empty message send the body back to the hover style.
+The fire tail follows (`FUN_00444F60`). Every Player Control install sets
+Sub-G byte `+0x42`, which turns its terrain attitude off and which no release
+clears. A shot appended by a body with capability bit 3 and state bit
+`0x04000000` sets Sub-G `+30` to `0x3000`, a wing pulse (`FUN_004147A0`, which
+also raises hint event 9 for an infected body). Every infected unit's own
+fire goes through the same append, so the AI flyers that bind `+30` to a model
+word (Types 5, 10, 13, 29, 55, 57, 80, 81 and 126) pulse as they shoot, and
+any infected unit drawn in full detail raises the hint. The lift samples the
+water at the level clock (`0x004FED60`).
+
+A flyer keeps state bit `0x10000`, as a swimmer does, so a possessed one has
+terrain and water contact: `FUN_00411AD0` runs the type's contact response and
+the Player Control style's `+10` hook `FUN_00448280`, whose lava response
+delivers the 15000 packet on channel 3. Retail and the port run terrain,
+water, then static models; the port queues no player feedback for a terrain
+collision's damage.
+
+The retail lab flew Types 5 and 108 in world 42, 13 and 29 in world 24, 14,
+15, 57 and 87 in world 20, 41 in world 22, 55 in world 19, 126 in world 25, 39
+in world 31, 81 in world 38, 80 and 10 in world 39 and a Hive-born 11 in
+world 17, each with fire, thrust,
+both turns and TAB, and Type5 also with no fuel. Retail-backed tests match
+every compared visit's position, velocity, angles, Sub-G, Sub-K and Sub-L
+words and shots (about 470 visits each; Types 14 and 41 are unarmed). Not
+compared: visits that retail's later damage or a pair moves. A queued shot
+leaves after the pass's contacts (`FUN_00414870` reads the shooter's velocity
+at launch), so a flyer sliding on the ground fires with the velocity the
+contact left.
+
+The release gives each its own behavior and native owner back. A lethal hit
+gives Types 5, 10, 11, 29 and 55 their class-11 tumble, as Type57 its own; Types
+80, 81 and 126 the class-63 radial death; Types 13, 14 and 39 their class-1
+death; Type41 its class-12 death; and Types 15, 87 and 108 the class-2 quiet
+death. These deaths are run by port tests, not captured in the retail lab.
+
+Nothing shipped creates a Type44, so none is possessed. None of the 160 level
+descriptors in the retail and demo overlays names it in a placement (6,170 of
+them), a placement's argument words or config block, or any of the 452
+animation rows (the Hives' births among them); the splitting deaths birth Types
+3, 4, 56, 105 or the parent's own type; and no weapon method row births it.
+
+**Type43.** It has Sub-E alone, so neither style holds it: the hover visit
+finds no lift and asks for the flight style, and the flight visit, with no
+Sub-G or Sub-F, takes the dry tank's path whatever the fuel (sound `0x31`, the
+fuel-empty message and the way back). The two alternate for as long as it is
+possessed, firing in both. It never turns, and `FUN_0040DF70` keeps it on the
+ground. The retail lab flew one in world 42 and a retail-backed test matches
+its 470 visits and 50 shots. The release gives it its class-7 search back; a
+lethal hit explodes it (class 1), run by a port test only.
+
 Held, each with one logged stop a run:
 
-- A target other than an empty-handed Type17 in custody; the lock ends there
-  as before. Every lockable type (capability bit 3) whose body can lose state
-  bit `0x8000000` is a target in retail: types 2, 5, 10-21, 25, 26, 28-33,
-  37-41, 43, 44, 47, 53, 55-58, 71, 73, 76, 77, 80, 81, 87, 94, 105, 108,
-  109, 117, 119, 122 and 126-129. Each needs Player Control on its own components
-  (`FUN_00446640`'s Sub-E fire through `FUN_00424E70`, `FUN_00444CF0`'s Sub-E
-  elevation, Sub-F/I/K/L steps, and the TAB style's switch to the VTOL styles
-  for a body with neither Sub-C nor Sub-I, `+20D`) and its own behavior's
-  reinstall at the release.
-- The release of a body that still carries (the countdown or TAB; at 20 ms
-  steps the drop key never drops, below): `FUN_00446D70`'s `FUN_0040AC60`
-  gives the captor its own behavior with a full hold, which the port's captor
-  owners do not take (they take a hold only from their own Capture root, and
-  a Capture People pursuit with a full hold fails `FUN_00418410`'s test
-  rather than capturing). The release itself runs (the craft's controller and
-  the MindBall); the body keeps its captured body and stays without an owner,
-  with a logged stop.
-- The possessed body's pickup: `FUN_00447D70` on a body without capability
-  bit 0 picks up a live body with a nonzero state word, without the dying
-  bit and with capability `0xC00`, when `FUN_00418410` finds room in its
-  hold. The retail lab (Level 1, a person moved onto the possessed Type17 at
-  pass 2100) shows it: `FUN_00443B50` pushes the row with the player's row
-  callbacks `FUN_00443D30`/`FUN_00443D10` into the body's hold, then
-  `FUN_00416700`, and the hook returns the `0xA300` tag `0x4C20D0`, so the
-  pair has no physical response. The port holds that pair before its visit
-  (`PossessedPickup`): it needs a carrier other than the craft for the
-  port's Sub-J append, `FUN_00443D30`'s Type93 drop from the body's own basis
-  and the rows' pose. The death drop of such a row is the same callback: the
-  lab's body died with the person in its hold, and `FUN_00418500` ->
-  `FUN_00443D30` put a Type93 at the drop point and ran `FUN_00416750`
-  before the release and its MindBall. At 20 ms steps the drop key never
-  drops: its `+20E` countdown of -80 reaches exactly zero, which
-  `FUN_00446640` takes as no expiry.
+- A Type44 in custody (nothing creates one), and any of the types above
+  holding something else than its captured body; the lock ends there as
+  before. Every
+  lockable type (capability bit 3) whose body can lose state bit `0x8000000`
+  is a target in retail: types 2, 5, 10-21, 25, 26, 28-33, 37-41, 43, 44, 47,
+  53, 55-58, 71, 73, 76, 77, 80, 81, 87, 94, 105, 108, 109, 117, 119, 122 and
+  126-129.
 - The craft's pairs while a body is possessed. Passive Player's
   `FUN_00447D70` (capability bit 0) fails `FUN_00443AF0`, the controller's
   `+68` being the body, and returns `0x4C20C0` (code `0x8802`, not `0xA300`)
@@ -1799,12 +2150,123 @@ Held, each with one logged stop a run:
   gate as the possessed body is), the collision damage runs in both
   directions (to the craft through the player path, to the possessed body
   through its release path), and the pass ends after the pair. The port's
-  split-off pair passes after its walk (the Main Base conversion, factory
-  arrivals and the craft's Power-Up pickups) still run on such a tick. A retail-backed test
-  runs this on world 14's craft against a second spider, with a person
-  holding the `0xC00` stop in the same walk. Held: the craft's pairs with
-  weapons and sharks, whose lanes assume the craft's own controller, and
-  against a body with `0xC00`, whose branch is not ported (`PassivePlayer`).
+  split-off pair passes after its walk (the Main Base conversion and factory
+  arrivals) still run on such a tick.
+
+  Weapons and sharks are bodies without `0xC00` and take the same rule. A
+  shark's bite is an A900 hook, so the parked craft is still bitten. A weapon
+  born after the craft follows it in the live list, so the craft is the
+  subject and the weapon's `+18` hook does not run from this pair.
+
+  Against a body with `0xC00` (a person) `447D70` returns null: an ordinary
+  pair, both behaviour hooks, and the pass goes on. The retail lab shows
+  both rules with a body moved onto the parked craft: a Type25 and a Type20
+  in world 22 (`0x4C20C0`, collision damage to both, 3 walks on the tick)
+  and a Type9 on Level 1 (the hook returns 0, collision damage to both, the
+  usual 39 or 40 walks).
+
+  Retail-backed tests run the spider and two people on world 14, a shark on
+  world 22 and a grenade; the lab did not move a weapon onto the craft.
+
+  A Power-Up gives the parked craft nothing: `FUN_00425AF0`'s pickup
+  (`FUN_00445A90`) fails `FUN_00443AF0` and returns zero, and the hook still
+  returns its `0xA300`. The Power-Up behind the craft in the live list gets
+  the rule above (its hook is skipped; it neither moves nor takes damage, so
+  the craft bounces off it). A Power-Up ahead of the craft runs its hook
+  first, then the craft's: `FUN_00411AD0` drops the response, goes to the
+  next body without testing the `0x4C20C0`, and the pass goes on. The lab
+  (Level 1, Power-Up `04750001`) shows both, the second after relinking the
+  Power-Up ahead of the craft in the live list (`4DB090`), an order no
+  single-player load makes: births go to the tail and a death reloads the
+  world. A peer's dying craft ends the walk the same way and can follow a
+  dropped Power-Up. The port's own pickup pass takes none while possessed.
+
+**Types 2, 12, 30, 32, 33, 38, 119, 127 and 129.** These armed bodies also
+run the two steps that follow Sub-H on a possessed visit: Sub-L
+(`FUN_0041BA00`) and Sub-K (`FUN_004243B0`), each writing two model bank words
+from the visit's turn (a Type2 has only Sub-K). The words move only the model, and with it the muzzles.
+Their shots leave as their own family's Sub-E queues them. The retail lab flew
+each (Types 30 in world 17, 127 in 27, 12 in 31, 32 in 32, 129 in 41, 33 and
+38 in 42, 119 in 46, 2 in 47) for about 470 visits with the fire key, thrust
+and both turns, then TAB. Retail-backed tests match position, velocity, angles,
+bank words, shot count and shot velocity on every compared visit, and shot
+origins within 8 raw units (12 for Types 12, 30, 119 and 127). Not compared:
+one visit each of Types 12, 32 and 119, which later damage or static contacts
+move, one shot of Type32, and seven visits of Type38 with a contact. In the
+windy worlds 32 and 47 the wind turns the angle words after the body matrix is
+built, so those tests seed the matrix from retail's. A Type119 walked in world
+46 crushes the building at cell (18, 88). Its first visits graze that building
+by about one unit; they match since contact points became retail's integers
+([the format notes](FORMAT_DOCUMENTATION.md)).
+
+A lethal hit runs each body's own death while possessed: the release and the
+MindBall, with a Type30 or 33 taking its class-12 death, a Type2, 12, 32, 38 or
+119 its class-1 death and a Type127 or 129 its class-63 radial death. A
+Type32's damage multipliers are all zero, so no hit kills it; a Type119 takes
+damage from one channel only. The release gives each its own behavior and
+native owner back. These deaths are run by port tests, not captured in the
+retail lab.
+
+**Types 47, 71 and 128.** Type128 is Type16's row with a silent emitter. Types
+47 and 71 are the gunners: a possessed one queues into their own Sub-E FIFO
+(methods 30 and 24, sounds 70 and 105) in the same direct mode, and their
+release is the type's own weighted choice (Guard Location or Wander). The
+retail lab flew Types 128 and 71 in world 28 and Type47 in world 14 for 469
+visits each with the fire key, thrust and both turns, then TAB; retail-backed
+tests match position, velocity, angles and all 25 shot velocities, but for
+three Type128 visits that a later pair moves. A lethal hit gives Type47 its
+class-12 death, and Types 71 and 128 their class-63 radial death with its
+Type61; these deaths are run by port tests, not captured in the retail lab.
+
+**Types 31, 40 and 109.** A possessed one fires its own Sub-E in the same
+direct mode: Type40 method 1 (silent), Type31 method 30 at speed 1500 (sound
+105), Type109 method 16 (class 50, sound 64). Neither a Type31 nor a Type109
+has an Aim task, so only a possessed one fires. The release gives each its own
+weighted choice and native owner back. The retail lab flew a Type40 in world
+17, a Type31 in world 16 and a Type109 in world 26 for about 470 visits each
+as above; retail-backed tests match position, velocity, angles and all 25 shot
+velocities, but for one Type109 visit that damage moves. A lethal hit splits a
+Type40 into eight Type56s and a Type31 into eight Type105s (class 18, which a
+possessed body already dying takes at its release); a Type109 splits first and
+then takes its quiet death, as a Type73 does. These deaths are run by port
+tests, not captured in the retail lab. The other world-17 Type40 walks against
+a building: the port takes exactly retail's static contacts, and shots born
+there leave with retail's velocity (`static_graze_replay_tests`).
+
+**Types 56 and 105.** Only a split births them: a Type40's death its eight
+Type56s, a Type31's its eight Type105s. A possessed one walks as its parent
+does and fires method 30 (the Type56 with sound 70 at the table's speed, the
+Type105 with sound 105 at speed 1500). The release gives each its own weighted
+choice and native owner back, and a lethal hit its class-2 quiet death. In the
+retail lab a Type40 (world 17) and a Type31 (world 16) were killed by a direct
+`FUN_00410C10` call and one child of each was taken over, then flown as above;
+retail-backed tests match position, velocity, angles and all 25 shot velocities
+of 470 and 469 visits, but for one pair visit of the Type105. The releases and
+deaths are run by port tests, not captured in the retail lab.
+
+The other children's virus gas (class 5) reaches the possessed one in nine
+visits of each flight; its own method-30 shots and gas never do. `FUN_0043F780`
+delivers packet `0x004CBFD0` (channel 6, which these types ignore), turns all
+three angle words by -0x400 after the body matrix is built and sets state bit
+`0x2000`. The tests give each of retail's gas particles to the port's sweep and
+particle visit and compare those visits too.
+
+**The possessed body's pickup.** `FUN_00447D70` on a body without
+capability bit 0 picks up a live body with a nonzero state word, without the
+dying bit and with capability `0xC00`, when `FUN_00418410` finds room in its
+hold. `FUN_00443B50` pushes the row with the player's row callbacks
+`FUN_00443D30`/`FUN_00443D10` into the body's hold, then `FUN_00416700`, the
+collected hints and the child's `0x40000` clear, and the hook returns the
+`0xA300` tag `0x4C20D0`, so the pair has no physical response (retail lab,
+Level 1, a person moved onto the possessed Type17 at pass 2100). The drop key
+and the death pop that row through `FUN_00443D30`: a Type93 at the drop point
+from the body's up and forward axes, the release (`FUN_00416750`), the link
+(`FUN_00408F00`) and sound 8 (in the lab the body died with the person in its
+hold and did exactly this before the release and its MindBall). At 20 ms
+steps the drop key never drops: its `+20E` countdown of -80 reaches exactly
+zero, which `FUN_00446640` takes as no expiry. The port runs this on a native
+captor's row. Held: the drop of a peer's body, whose `FUN_00443D30` message
+is not built for a possessed parent.
 
 Two things retail does not allow, so nothing is held for them:
 
@@ -1825,6 +2287,14 @@ Two things retail does not allow, so nothing is held for them:
   The port matches: it keeps the body's own state word. Those hooks reach
   only a possessed body whose own state word holds `0x10000`.
 
+The possessed body's visit is scheduled as any body's (`FUN_00412DA0`): the
+time it saved up while off screen is added, capped at 125 ms with the rest
+carried, and a body still off screen can be left out of a tick. The drawn
+frame publishes its detail bits like every live body's (`FUN_00411720`), so a
+body on screen runs each frame's own time. The lab's takeovers called
+`FUN_004480E0` on bodies out of view, and their first visits ran 40 to
+120 ms.
+
 The port runs the possessed body in the craft's phase of the frame, after
 the actor pass, as it runs the craft; retail visits it at its own place in
 the live list. In the lab, the release came 3000 passes after the takeover
@@ -1833,18 +2303,18 @@ and the MindBall's flight took 140.
 ### Special weapons
 
 What each of the remaining Cheats -> Weapons rows is, from the master
-descriptors, `DAT_004D02C0`, the Section-12 types and their behavior
+descriptors, `0x004D02C0`, the Section-12 types and their behavior
 programs ([class table](ACTOR_TASK_PROGRAMS.md#task-programs-of-the-other-classes-static)).
 A row's code is the power-up word: operation in the low byte, amount above.
 
 | Weapon | Row | Firing | Body and program | Port |
 | --- | --- | --- | --- | --- |
-| Possession Ray | `0x3E71B` | selector `0x1B`, infinite, 400 ms; row `{0, 1000, 0, 0}` | no body: `FUN_0044E770` starts the [lock](#mind-control) | ported for a Type17; other targets held |
+| Possession Ray | `0x3E71B` | selector `0x1B`, infinite, 400 ms; row `{0, 1000, 0, 0}` | no body: `FUN_0044E770` starts the [lock](#mind-control) | ported for Types 2, 12, 16, 17, 18, 19, 20, 21, 25, 26, 28, 30, 31, 32, 33, 37, 38, 40, 47, 53, 58, 71, 73, 76, 77, 94, 109, 117, 119, 122, 127, 128 and 129; other targets held |
 | Guided Missiles | `0x3E711` | selector `0x11`, 999, 1 s, sound 79; row `{1, 1, 0, 45}` | Type45 (model 240), class 28 | ported |
 | Proximity Mines | `0xA09` (10) | selector 9, 1 s, sound 60; row `{0, 1000, 0, 48}`; `FUN_00424650` aims selectors 4 and 9 alike, so a mine is dropped as a depth charge is | Type48 (model 241), class 34, death class 49 | ported |
 | Virus Bomb, Antidote Bomb | `0x3E71C`, `0x3E71D` | selectors `0x1C`/`0x1D`, 400 ms; particles 77/78 at 2000 | no body; see below | ported |
 | Megablast | `0x539` | operation `0x39`; deployed by A and `/` held together | Type65 (model 243), class 55 | ported |
-| Defender Ball | `0x3F38` | operation `0x38`: a Type63 born at the player into the hold | Type63 (model 244), class 50 | ported; its pair hook held |
+| Defender Ball | `0x3F38` | operation `0x38`: a Type63 born at the player into the hold | Type63 (model 244), class 50 | ported |
 | Autobot | `0x4038` | operation `0x38` with Type64 | Type64 (model 248), class 53 Defender Drone, death class 11 | ported |
 
 **Proximity Mines.** Class 34's first style (`0x4C8548`, initializer
@@ -1944,7 +2414,7 @@ bulk reset `FUN_00441B10` calls no callback. The bombs' case of
 `FUN_00441850` plays sound 90 (one random word for its rate), runs
 `FUN_00456710` at the particle with radius 500, infecting (77) or curing
 (78), then the debris (`FUN_00441A50`, class 5 or 6, 40000, the null owner
-`DAT_004DCA00` and the particle's `+1D` bit 0).
+`0x004DCA00` and the particle's `+1D` bit 0).
 
 `FUN_00456710` is `FUN_00437630` then `FUN_00414C50`:
 
@@ -2003,7 +2473,7 @@ static sweep run, then the water entry and the terrain test each call
 `+0x18`, `FUN_0043E300`, with the material's selector and the surface word
 (the wave, or the ground: `FUN_0043DB60`'s bilinear height while the record's
 `+1D` bit `0x10` says it is on screen, else the cell's). `FUN_0043E300`
-bursts the class `DAT_004CD788[selector]` (`FUN_00440DC0`, scale 10000, the
+bursts the class `0x004CD788[selector]` (`FUN_00440DC0`, scale 10000, the
 null owner), plays sound 90 and, while both horizontal velocity words are
 below `0x4B1`, returns one so the record is freed (and its `+2C` runs);
 otherwise it puts Y on the surface and halves and reverses the vertical
@@ -2188,7 +2658,8 @@ The port runs the Defender Ball whole on the class0 constructor (model 244,
 mass 10, capability `0x40`, health 1, initializer state `0x404`, axis
 `{0, 8}`, alternate class2, death cue 62): class50's Primary, the pitch draw,
 the visit, and the class2 death (`FUN_00410C10`: health 0, dying, cue 62,
-tasks cleared, removal staged) from the hold walk, a particle hit or a radial.
+tasks cleared, removal staged) from the hold walk, a particle hit, a radial
+or a pair's collision damage (a spider walking into it).
 The walk runs in every player hit that goes through the checked-damage owner
 (shots, particles, radials) and in a collision on the craft. Without a live
 ball, each live Autobot in the list takes the packet under a temporary
@@ -2229,7 +2700,7 @@ yaw rate (`FUN_00420260`) from the lateral projection and the pitch rate
 over the divisor added, twice when it opposes the rate, clamped to
 ±`0x20000` over the divisor) from the vertical one, both by the visit's
 elapsed time. `FUN_00420360` turns them into steps by the frame's elapsed
-time (`DAT_004D04E4`): the yaw step comes off the heading and, coupled,
+time (`0x004D04E4`): the yaw step comes off the heading and, coupled,
 the roll, the pitch step off the pitch. Sub-E then fires straight from the
 visit (`FUN_00424650(self, owner, target, null, ...)`, the emitter every
 Aim and Fire task calls): its runtime is `FUN_00424E30`'s zeroed record
@@ -2324,7 +2795,10 @@ takes a checked `{1, 40000}` attributed to the ball (its type and handle),
 then the visit goes on. A Main Base (Type6) takes it through its own
 `FUN_00415040` entry, whose lethal hit is its `FUN_00410C10` revival; a
 Level 1 run had logged that pair as held ("Active pair Type6 x Type63
-stopped before its visit"), and a test now walks it with no stop. The ball never meets the craft it sits on: retail's
+stopped before its visit"), and a test now walks it with no stop. A Hive, a
+Power-Up, both boulders and the turrets take it too; a turret the hit has just
+killed still takes that visit's collision damage on its finished class1 or
+class49 style. The ball never meets the craft it sits on: retail's
 pair probe finds no overlap at their shared centre, and a retail lab run
 (Level 1, F9: the ball lived ticks 811 to 1669 on the player) logs no
 `FUN_00415040` from the hook; the port's probe agrees. A collision on the
@@ -2336,7 +2810,7 @@ unresolved (a typed block of the pass). `FUN_004484A0`'s closing cue is ported f
 every hit it modifies: with no shield buffer (`+50`) and the craft's health
 (`+30`) less the modifier's returned damage (zero when a ball took it) in
 5,001..30,000, and the clock more than 120 ticks from the last cue (its own
-process-global latch `DAT_004DE85C`, from zero), it plays sample `0x2D`
+process-global latch `0x004DE85C`, from zero), it plays sample `0x2D`
 through `FUN_004958C0` at half gain, apart from `FUN_00446640`'s warning and
 its latch.
 
@@ -2353,7 +2827,7 @@ power-up carries), leaves the power-up with a logged stop; both of these
 worlds' payloads now have one.
 
 **Seedpods.** Selector `0x10` (world 20's power-up `0x6410`, or the master
-descriptor's callback 11, as the bombs) fires `DAT_004D02C0` row
+descriptor's callback 11, as the bombs) fires `0x004D02C0` row
 `{0, 2000, 50, 0}`: the class50 carrier at speed 2000, cadence and sound 88
 from its master descriptor. Its contacts (`FUN_00441EA0` surface,
 `FUN_00441FA0` entity, `FUN_00442070` static) burst into class5 virus

@@ -29,6 +29,8 @@ pub struct PlayerDyingSurfaceContactFrame<'a> {
     pub source_extent_raw: u16,
     pub sea_level_raw: Option<i16>,
     pub retail_tick: u32,
+    /// The burst's surroundings at creation (440A60).
+    pub environment: crate::world_fx::ParticleEnvironment<'a>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -145,6 +147,7 @@ pub fn apply_player_dying_surface_contact(
                     sea_level_raw: frame.sea_level_raw,
                     retail_tick: frame.retail_tick,
                 },
+                frame.environment,
             );
     velocity_raw[1] = 1000;
     Ok(PlayerDyingSurfaceContactOutcome {
@@ -206,6 +209,7 @@ mod tests {
         let mut v = [1, -2000, 3];
         let result = apply_player_dying_surface_contact(
             PlayerDyingSurfaceContactFrame {
+                environment: crate::world_fx::ParticleEnvironment::Dry,
                 request: PlayerContactStyleRequest {
                     behavior_context: RetailRuntimeValue::Known(Some(control)),
                     entity_handle: 46,

@@ -54,20 +54,42 @@ struct FishHitFrame<'a> {
     scheduler: &'a mut crate::specialized_actor_task_production::SpecializedActorTaskScheduler,
     notifications: &'a mut crate::gameplay_notifications::GameplayNotifications,
     retail_tick: u32,
+    /// The shared frame's read-only world; Playing's is the auto-pilot's.
+    shared_resources: Option<&'a crate::resource_cache::ResourceCache>,
     auto_pilot: Option<FishAutoPilotWorld<'a>>,
+    /// `10EB0` reads each model slot's `+08` extent after the delivery.
+    model_extents: [Option<u16>; 4],
+}
+
+fn model_extents(
+    entities: &crate::entity::EntityManager,
+    resources: &crate::resource_cache::ResourceCache,
+    id: u32,
+) -> [Option<u16>; 4] {
+    entities
+        .iter_all()
+        .find(|entity| entity.id == id)
+        .map_or([None; 4], |entity| {
+            entity
+                .model_slots
+                .map(|model| Some(resources.global_model(model?)?.radius))
+        })
 }
 
 pub(crate) fn apply_shared_fish_particle_hit(
     frame: crate::shared_actor_impact::SharedActorImpactFrame<'_>,
     impact: ParticleEntityImpact,
 ) -> SharedFishImpactOutcome {
+    let model_extents = model_extents(frame.entities, frame.resources, impact.target_entity_id);
     apply(
         FishHitFrame {
+            model_extents,
             entities: frame.entities,
             world_fx: frame.world_fx,
             scheduler: frame.scheduler,
             notifications: frame.notifications,
             retail_tick: frame.retail_tick,
+            shared_resources: Some(frame.resources),
             auto_pilot: None,
         },
         impact,
@@ -89,13 +111,16 @@ pub(crate) fn apply_playing_exploding_fish_particle_hit(
             committed_prefix: false,
         };
     }
+    let model_extents = model_extents(frame.entities, frame.resources, id);
     let result = apply(
         FishHitFrame {
+            model_extents,
             entities: &mut *frame.entities,
             world_fx: frame.world_fx,
             scheduler: &mut *frame.scheduler,
             notifications: frame.notifications,
             retail_tick: frame.retail_tick,
+            shared_resources: None,
             auto_pilot: Some(FishAutoPilotWorld {
                 resources: frame.resources,
                 static_damage: frame.static_damage,
@@ -151,15 +176,19 @@ fn apply(frame: FishHitFrame<'_>, impact: ParticleEntityImpact) -> SharedFishImp
         scheduler,
         notifications,
         retail_tick,
+        shared_resources,
         auto_pilot,
+        model_extents,
     } = frame;
     let result = run(
         FishHitFrame {
+            model_extents,
             entities: &mut *entities,
             world_fx,
             scheduler,
             notifications,
             retail_tick,
+            shared_resources,
             auto_pilot,
         },
         impact,
@@ -199,7 +228,9 @@ fn run(
         scheduler,
         notifications,
         retail_tick,
-        auto_pilot,
+        shared_resources,
+        mut auto_pilot,
+        model_extents,
     } = frame;
     let id = impact.target_entity_id;
     let static_route = particle_uses_static_route_entity_hit(impact.source_particle_class);
@@ -397,20 +428,20 @@ fn run(
                     manager, id, world_fx, scheduler,
                 );
             }
-            let (Some(world), Some(feedback)) = (auto_pilot, feedback) else {
+            let (Some(world), Some(feedback)) = (auto_pilot.as_mut(), feedback) else {
                 return Err(SharedFishDeathBlock::Runtime("class63 radial owner"));
             };
             super::death::run_exploding_fish_death(
                 crate::class49_terminal::Class49TerminalFrame {
                     entities: manager,
-                    resources: world.resources,
+                    resources: &mut *world.resources,
                     world_fx,
-                    static_damage: world.static_damage,
+                    static_damage: &mut *world.static_damage,
                     notifications: &mut *feedback.notifications,
                     retail_tick,
                     world: crate::class49_terminal::Class49WorldContext::for_contact(
                         &mut *scheduler,
-                        world.player,
+                        world.player.take(),
                     ),
                 },
                 id,
@@ -427,8 +458,8 @@ fn run(
     if checked.death_publication.is_some() {
         scheduler.retire_shared_fish(manager, id);
     }
-    // 10EB0's accepted-hit suffix follows damage/death. The retail fish have
-    // capability0 and sound+80 zero; keep those independent runtime checks.
+    // 10EB0's accepted-hit suffix follows damage/death: the +80 sound while
+    // living, then capability 8's class 5 from the model's +08 below it.
     if !static_route && !infected && !cured && checked.filtered_damage_raw != 0 {
         let entity = manager.entity_mut(id).unwrap();
         let RetailRuntimeValue::Known(dying) =
@@ -447,7 +478,38 @@ fn run(
             }
         }
         if entity.capability_flags & 8 != 0 {
-            return Err(Block::Runtime("capability8 accepted-hit suffix"));
+            let RetailRuntimeValue::Known(flags) = entity
+                .collision
+                .state_flags_at_0x08
+                .masked(0x2000 | 0x4000 | 0x8000_0000)
+            else {
+                return Err(Block::Runtime("accepted-hit model state"));
+            };
+            let slot = crate::entity_collision_state::active_model_slot_from_state_flags(flags);
+            let (Some(model), Some(extent)) = (entity.model_slots[slot], model_extents[slot])
+            else {
+                return Err(Block::Runtime("accepted-hit model"));
+            };
+            let mut position = entity.position_raw();
+            position[2] = position[2].wrapping_sub(extent as i16);
+            world_fx.emit_primary_hit_capability_follow_up_raw(
+                crate::primary_hit::PrimaryHitCapabilityEmission {
+                    target_handle: id,
+                    target_allocation_identity: u64::from(id),
+                    selected_model_slot: slot,
+                    selected_global_model_id: model as u16,
+                    position_raw: position,
+                    particle_class: 5,
+                    particle_scale_raw: 0x800,
+                    owner_sign: flags >> 31,
+                },
+                crate::world_fx::ParticleBirthContext::current_level(
+                    shared_resources
+                        .or(auto_pilot.as_ref().map(|world| &*world.resources))
+                        .ok_or(Block::Runtime("accepted-hit terrain"))?,
+                    retail_tick,
+                ),
+            );
         }
     }
     Ok(checked)
@@ -650,6 +712,19 @@ mod tests {
                 other => panic!("fish dispatch: {other:?}"),
             }
         }
+    }
+
+    #[v2k_test_support::retail_test]
+    fn a_surviving_capability8_fish_sheds_its_class5_and_swims_on() {
+        let mut f = World::with_type(33, 20);
+        let first = f.hit(16, 2_500);
+        let SharedFishImpactOutcome::Applied(applied) = first else {
+            panic!("{first:?}")
+        };
+        assert!(applied.filtered_damage_raw != 0 && applied.death_publication.is_none());
+        // One class-5 carrier at cold pacing.
+        assert_eq!(f.fx.particle_count(), 1);
+        assert!(!f.scheduler.shared_fish_has_pending_prefix(f.id));
     }
 
     #[v2k_test_support::retail_test]

@@ -128,16 +128,19 @@ pub fn apply_flare_particle_damage(
             if let Some(extent) = resources.global_model(model).map(|model| model.radius) {
                 let mut position = entity.position_raw();
                 position[2] = position[2].wrapping_sub(extent as i16);
-                world_fx.emit_primary_hit_capability_follow_up_raw(PrimaryHitCapabilityEmission {
-                    target_handle: id,
-                    target_allocation_identity: u64::from(id),
-                    selected_model_slot: slot,
-                    selected_global_model_id: model as u16,
-                    position_raw: position,
-                    particle_class: 5,
-                    particle_scale_raw: 0x800,
-                    owner_sign: flags >> 31,
-                });
+                world_fx.emit_primary_hit_capability_follow_up_raw(
+                    PrimaryHitCapabilityEmission {
+                        target_handle: id,
+                        target_allocation_identity: u64::from(id),
+                        selected_model_slot: slot,
+                        selected_global_model_id: model as u16,
+                        position_raw: position,
+                        particle_class: 5,
+                        particle_scale_raw: 0x800,
+                        owner_sign: flags >> 31,
+                    },
+                    crate::world_fx::ParticleBirthContext::current_level(resources, retail_tick),
+                );
             }
         }
     }

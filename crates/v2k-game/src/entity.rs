@@ -28,7 +28,7 @@ mod hive_wreck_exit_tests;
 pub use attract_craft::{AttractCraftArrival, AttractWorld};
 pub use authored_world::{
     AuthoredPlayerArrival, AuthoredWorldConstruction, AuthoredWorldLoadRequest,
-    NativeSaveWorldState,
+    CompletedWorldState, NativeSaveWorldState, PlayerBuildMap,
 };
 mod campaign_cargo;
 mod campaign_cargo_identity;
@@ -38,14 +38,19 @@ mod gate_helpers;
 mod hive_birth_host;
 mod hive_child;
 mod hive_runtime;
+pub(crate) use hive_runtime::HiveWalkDeath;
 pub use hive_runtime::{HiveGenericDeath, HiveGenericDeathBlock, HiveMouthSwallow};
 mod native_type105_construction;
 mod native_type69_construction;
 mod possessed_body;
 pub use native_type69_construction::Type69BirthRequest;
+#[cfg(test)]
+pub(crate) use possessed_body::flight_parts;
+#[cfg(test)]
+pub(crate) use possessed_body::kl_components;
 pub use possessed_body::{
-    MindBallBlock, PossessedBodyBlock, PossessedBodyFrame, PossessedStaticContact,
-    PossessionReleaseBlock,
+    MindBallBlock, PossessedBodyBlock, PossessedBodyFrame, PossessedFuelCue,
+    PossessedStaticContact, PossessionReleaseBlock,
 };
 mod native_type56_construction;
 pub mod network_body;
@@ -229,7 +234,6 @@ use crate::main_base_abort::{
     LEVEL_ONE_TYPE52_QUIET_DEATH_SPAWN_INDICES, LEVEL_ONE_TYPE62_QUIET_DEATH_SPAWN_INDICES,
     LEVEL_ONE_TYPE68_QUIET_DEATH_SPAWN_INDICES, ORDINARY_DEATH_STATE_SKIP_MASK,
 };
-use crate::main_base_conversion_physical::MainBaseType9PhysicalPlan;
 use crate::main_base_type17_abort::{
     actual_type17_style_address, captured_main_base_type17_predecessor_matches,
     MainBaseType17DeathAdvance, MainBaseType17DeathBlock, MainBaseType17DeathOutcome,
@@ -275,9 +279,7 @@ use crate::main_base_type9_abort::{
     LEVEL_ONE_TYPE9_SUB_A_DESCRIPTOR,
 };
 use crate::main_base_type9_component::FIRST_WORLD_TYPE9_PAIR_CALLBACK_ADDRESS;
-use crate::main_base_type9_component::{
-    commit_type9_main_base_component, validate_type9_main_base_component,
-};
+use crate::native_model_frame::NativeModelFrame;
 use crate::ordinary_type47_death_live::{
     publish_fresh_level_one_type47_standard_death, Type47StandardDeathOutcome,
     TYPE47_COMMON_DYING_ENTITY_TYPE,
@@ -342,7 +344,7 @@ use crate::whole_body_surface::{
 use crate::world_complete_results::{
     fun_0042e210_bucket_counts, Fun0042e210CapabilityCensus, Fun0042e210EntitySample,
 };
-use crate::world_fx::WorldFx;
+use crate::world_fx::{ParticleBirthContext, WorldFx};
 use crate::wrapped_axis_range::WrappedAxisRange;
 
 const PLAYER_ENTITY_TYPE: u32 = 46;
@@ -589,14 +591,6 @@ pub enum MainBaseScientistSpawnError {
     NativeWorkerPublication,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum MainBaseType9SuffixCommitError {
-    MainBaseUnavailable { entity_id: u32 },
-    SourceUnavailable { entity_id: u32 },
-    PhysicalSnapshotChanged { entity_id: u32 },
-    ComponentSnapshotChanged,
-}
-
 /// World state required only when a negative beam timer starts retail's
 /// type-93 cargo presentation proxy. Keeping the basis as plain data avoids an
 /// EntityManager dependency on [`crate::player::PlayerCraft`].
@@ -630,6 +624,17 @@ pub struct PlayerUpdateRequest<'a> {
     pub body_pitch_roll_raw: [i16; 2],
     pub vtol_boost: VtolBoost,
     pub vtol_height_policy: VtolHeightPolicy,
+}
+
+/// The craft's terrain and water phases' input, at its place in
+/// `FUN_00411A80`'s walk.
+#[derive(Debug, Clone, Copy)]
+pub struct PlayerEnvironmentRequest<'a> {
+    pub terrain: &'a TerrainGrid,
+    pub sea_level: Option<f32>,
+    pub retail_tick: u32,
+    pub water_response_selectors: [u8; 8],
+    pub active_model_collision_radius_raw: u16,
 }
 
 /// Data copied into retail's invisible class-19 surface-effect emitter.
@@ -851,7 +856,7 @@ pub enum CheckedProjectileDamageOutcome {
     /// Level-1 Hive lethal entity transition: health 0, dying slot 3/model 343,
     /// class-46 variant 1. Shared `FUN_0041BEB0` continues on the wreck
     /// because dying-slot-0 `FUN_004260F0` calls it; Sub-K ramps the bound
-    /// u16 on detailed ticks. Burst/radial follow on the host. Slot 0 is
+    /// u16 on detailed ticks. The host runs burst/radial within the hit. Slot 0 is
     /// `FUN_00401020`-reallocated onto that dying tick.
     HiveDeathStarted(CheckedProjectileHiveDeathStarted),
     Unresolved {
@@ -860,8 +865,8 @@ pub enum CheckedProjectileDamageOutcome {
     },
 }
 
-/// Committed Level-1 Hive lethal entity writes. The host then owns the shared
-/// burst and radial. `FUN_004260F0` keeps the shared `FUN_0041BEB0` program.
+/// Committed Level-1 Hive lethal entity writes. The host runs the shared
+/// burst and radial within the same hit. `FUN_004260F0` keeps the shared `FUN_0041BEB0` program.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CheckedProjectileHiveDeathStarted {
     pub target_id: u32,
@@ -882,8 +887,8 @@ pub enum BaseFactoryProgressionEvent {
     ModelEffectStage {
         target_id: u32,
         model_index: usize,
-        model_origin_raw: [i16; 3],
-        heading: f32,
+        /// The walk's root: the stored matrix (+0x0C) at the position.
+        frame: NativeModelFrame,
         effect: ProgressiveModelEffect,
     },
     /// Stage 32 re-enters `FUN_00410C10`. The callback no longer clears the
@@ -1168,52 +1173,6 @@ impl BaseFactoryRuntimeState {
         }
         vars
     }
-}
-
-/// Entity types whose type-record `+0x78` pair has been observed as
-/// `{FUN_0040D320, FUN_0040D350}`. Selector zero returns the low 16 bits of
-/// the retail 50-Hz clock; other selectors remain zero unless a separately
-/// recovered component publishes them.
-///
-/// Types 13/26/47 come from the accepted Intro2 actor trace. Types 9/17/47
-/// are independently present in the 2026-07-24 ordinary-gameplay friendly and
-/// enemy traces. Type 61 is retained in the validated 2026-07-19 pair-runtime
-/// census with the same callback pair. The six plasma turret rows retain the
-/// Section12 loader's pair, independently of their live task owner; see
-/// PLASMA_WEAPON_PRESENTATION.md for the type/model census and override audit.
-/// Type71's Section-12 row equals Type47's apart from data words and Sub-E,
-/// so the loader gives it the same pair. The native Type83 radar's row gets
-/// it too; its selector 1 is the Sub-K word 405610 counts. The loader sets
-/// every row's pair (`FUN_00410090` writes `+0x78` for each row), so Type33
-/// on the Type30 owner, the Type100 mortar, the Type74 Remote Beamer, the
-/// Type65 Megablast seedpod and the Type110 Queen read the same clock.
-/// Keeping this as an explicit evidence policy prevents an unobserved type
-/// from acquiring animation merely because its model happens to look similar.
-pub(crate) const fn uses_audited_clock_model_callback(entity_type: u32) -> bool {
-    matches!(
-        entity_type,
-        9 | 13
-            | 17
-            | 26
-            | 30
-            | 33
-            | 40
-            | 47
-            | 56
-            | 61
-            | 65
-            | 71
-            | 74
-            | 83
-            | 92
-            | 96
-            | 97
-            | 99
-            | 100
-            | 102
-            | 103
-            | 110
-    )
 }
 
 fn base_factory_runtime_from_constructor(
@@ -1603,6 +1562,7 @@ pub struct Entity {
     pub native_type30_aim_runtime: Option<crate::native_type30::aim::Type30AimRuntime>,
     pub native_type40_runtime: Option<crate::native_type40::Type40Runtime>,
     pub native_type40_aim_runtime: Option<crate::native_type40::aim::Type40AimRuntime>,
+    pub native_type31_aim_runtime: Option<crate::native_type31::aim::Type31AimRuntime>,
     /// Native ordinary Type43 E allocation and its queued Aim transactions.
     pub native_type43_runtime: Option<crate::native_type43::Type43Runtime>,
     pub native_type43_aim_runtime: Option<crate::native_type43::aim::Type43AimRuntime>,
@@ -1819,6 +1779,7 @@ impl Entity {
             native_type30_aim_runtime: self.native_type30_aim_runtime.clone(),
             native_type40_runtime: self.native_type40_runtime,
             native_type40_aim_runtime: self.native_type40_aim_runtime.clone(),
+            native_type31_aim_runtime: self.native_type31_aim_runtime.clone(),
             native_type43_runtime: self.native_type43_runtime,
             portable_radar_runtime: self.portable_radar_runtime,
             network_body: self.network_body.clone(),
@@ -1945,6 +1906,7 @@ impl Entity {
             native_type30_aim_runtime: None,
             native_type40_runtime: None,
             native_type40_aim_runtime: None,
+            native_type31_aim_runtime: None,
             native_type43_runtime: None,
             portable_radar_runtime: None,
             network_body: None,
@@ -2025,7 +1987,6 @@ impl Entity {
         if !crate::hive_death::hive_dying_initializer_ready(
             self.entity_type,
             self.model_slots,
-            active_model_slot,
             current_style,
         ) {
             return None;
@@ -2046,16 +2007,13 @@ impl Entity {
                 dying_style,
             ),
         }?;
-        let selected = self.select_active_model_slot(3);
+        // 425F60 keeps state bit 0x2000 and takes the dying model within it.
+        let selected = self.select_active_model_slot(active_model_slot | 1);
         debug_assert_eq!(selected, Some(dying_model));
         self.current_behavior_context = RetailRuntimeValue::Known(Some(dying_context));
         self.publish_hive_radial_slot0(HiveRadialTaskState::dying());
-        let wreck_contact = hive_wreck_contact_origin(self).is_some();
         if let Some(emitter) = self.authored_radial_emitter.as_mut() {
             emitter.enter_dying_slot0();
-            if wreck_contact {
-                emitter.arm_wreck_suction();
-            }
         }
         Some(dying_model)
     }
@@ -2120,10 +2078,11 @@ impl Entity {
         let mut vars = match self.base_factory_runtime {
             RetailRuntimeValue::Known(Some(state)) => state.anim_vars(retail_tick),
             RetailRuntimeValue::Known(None) | RetailRuntimeValue::Unresolved => {
+                // FUN_00410090 gives every Section-12 type row the callback
+                // pair at 0x4C8A28 (FUN_0040D320, FUN_0040D350): selector
+                // zero is the low 16 bits of the 50-Hz clock.
                 let mut vars = AnimVars::default();
-                if uses_audited_clock_model_callback(self.entity_type) {
-                    vars.dynamic[0] = i32::from(retail_tick as u16);
-                }
+                vars.dynamic[0] = i32::from(retail_tick as u16);
                 vars
             }
         };
@@ -2166,6 +2125,12 @@ impl Entity {
             }
         }
         if let Some(runtime) = &self.native_type30_runtime {
+            runtime.publish_model_variables(&mut vars);
+        }
+        if let Some(runtime) = &self.native_type12_runtime {
+            runtime.publish_model_variables(&mut vars);
+        }
+        if let Some(runtime) = &self.native_type38_runtime {
             runtime.publish_model_variables(&mut vars);
         }
         if let Some(runtime) = self.portable_radar_runtime {
@@ -2284,6 +2249,10 @@ impl Entity {
                 if let Some(aim) = &self.intro2_flyer_aim_runtime {
                     vars.dynamic[4] = i32::from(aim.weapon_var_raw());
                 }
+                // The wreck model's word 7, which 447280 zeroed.
+                if let Some(wreck) = flyer.craft_wreck {
+                    vars.dynamic[7] = i32::from(wreck.death.control_output_7_raw());
+                }
             }
             if let Some(selectors) = crate::intro2_flyers_live::flyer_sub_k(flyer.entity_type) {
                 for (selector, value) in selectors.into_iter().zip(flyer.sub_k_output_raw) {
@@ -2376,6 +2345,30 @@ impl Entity {
         live_owner.entry_flags_at_0x84_raw |= before.entry_flags_at_0x84_or_mask;
         self.collision.health_raw = RetailRuntimeValue::Known(before.current_health_raw);
         true
+    }
+
+    /// The loop flags `+0xB4` of a factory (`FUN_00418F30`).
+    pub(crate) fn factory_loop_flags(&self) -> Option<u32> {
+        match self.base_factory_runtime {
+            RetailRuntimeValue::Known(Some(state)) => {
+                state.live_owner.map(|owner| owner.animation_state_raw)
+            }
+            _ => None,
+        }
+    }
+
+    /// `FUN_00418F60` with a peer's word: retune the loops that differ.
+    pub(crate) fn set_factory_loop_flags(&mut self, flags: u32) {
+        let RetailRuntimeValue::Known(Some(state)) = &mut self.base_factory_runtime else {
+            return;
+        };
+        let Some(live_owner) = state.live_owner.as_mut() else {
+            return;
+        };
+        if let Some(production) = state.production.as_mut() {
+            production.retune_voices_from_animation_state(flags, live_owner.animation_state_raw);
+        }
+        live_owner.animation_state_raw = flags;
     }
 
     /// Apply `FUN_00418F60`'s already-derived channel mutation to one exact
@@ -2573,6 +2566,23 @@ impl Entity {
     /// rather than rebuilding the matrix from angle words on demand.
     pub fn physical_body_basis_q31(&self) -> RetailRuntimeValue<Type9BodyBasis> {
         self.physical_body_basis_q31
+    }
+
+    /// `FUN_00419C90` hands the effect walk the stored matrix, tilt and all;
+    /// the angle words stand in only where no writer has run.
+    pub fn effect_walk_frame(&self) -> NativeModelFrame {
+        NativeModelFrame::world(self.position_raw(), self.stored_or_angle_basis())
+    }
+
+    /// The stored matrix; the angle words stand in only where no writer has run.
+    pub fn stored_or_angle_basis(&self) -> Type9BodyBasis {
+        match self.physical_body_basis_q31 {
+            RetailRuntimeValue::Known(basis) => basis,
+            RetailRuntimeValue::Unresolved => {
+                let [heading, pitch, roll] = self.rotation_heading_pitch_roll_raw();
+                Type9BodyBasis::from_angle_words(heading, pitch, roll)
+            }
+        }
     }
 
     /// Atomically commit entity `+0xA2/+0xA4/+0xA6` in contiguous storage order.
@@ -2789,15 +2799,22 @@ pub struct EntityManager {
     born_native_type69: Vec<crate::native_type69::Type69Owner>,
     player_id: Option<u32>,
     player_dying_contact_runtime: Option<player_hit::PlayerDyingContactRuntime>,
+    /// Crafts the controller's `+68` no longer names: `FUN_00443AF0` fails
+    /// for them, in their own visits and in every hit they take.
+    controller_less_crafts: Vec<u32>,
     /// In a network game, each damage the local player took
     /// (`FUN_00414E90`'s kill and hit reports). `None` outside one.
     pub(crate) network_player_hits: Option<Vec<network_body::PlayerHitReport>>,
     /// `FUN_00447280`'s network inputs, refreshed by the host each frame.
     pub(crate) network_death_drops: network_body::NetworkDeathDrops,
+    /// A network death the host has not cleared its weapon selection for.
+    network_death_selection_clear: bool,
     /// Fresh 443 constructor initializes controller+6C to invalid; takeover
     /// 446D70 must own any future non-null replacement, independently of cargo.
     player_pending_replacement_handle: RetailRuntimeValue<Option<u32>>,
     next_entity_id: u32,
+    /// The bodies' handles in retail's run-long table ([`crate::body_slots`]).
+    body_slots: crate::body_slots::ManagerSlots,
     /// Immutable cumulative Section-12 primary model by entity type. Retail's
     /// cargo HUD reads this table directly, bypassing Section-13 live overrides.
     type_primary_models: Vec<Option<usize>>,
@@ -2818,6 +2835,10 @@ pub struct EntityManager {
     factory_output_materialiser_births: Vec<FactoryOutputMaterialiserBirthProvenance>,
     cargo_drop_proxies: Vec<CargoDropProxy>,
     cargo_proxy_events: Vec<CargoProxyEvent>,
+    /// Retail `0x456DB0` -> `0x42F160` raises one controller flag (`+0x1F8`)
+    /// that the campaign selector consumes later in the frame; this is that
+    /// flag, raised by the shared death epilogue of a `capability & 0x20` body.
+    campaign_loss_requested: bool,
     hover_physics: HoverPhysicsConfig,
     environment_physics: CommonEnvironmentPhysics,
 }
@@ -2860,7 +2881,6 @@ pub enum AuthoredHiveInfectionBlock {
     MissingTerrain,
     UnresolvedObjectiveState { entity_id: u32 },
     UnauthenticatedHiveComponent { entity_id: u32 },
-    UnsupportedHiveComponentDeathEffects { entity_id: u32 },
     UnresolvedHiveHealth { entity_id: u32 },
     MissingAuthoredHiveHealth { entity_id: u32 },
     HiveDeathContinuationRequired { entity_id: u32 },
@@ -3334,6 +3354,7 @@ fn build_type93_materialiser_entity(
         native_type30_aim_runtime: None,
         native_type40_runtime: None,
         native_type40_aim_runtime: None,
+        native_type31_aim_runtime: None,
         native_type43_runtime: None,
         portable_radar_runtime: None,
         network_body: None,
@@ -3500,7 +3521,6 @@ struct NativeSavedPlayerConstruction {
     player: crate::save::SavedPlayerState,
     cargo_unlock_raw: u8,
     pre_health_damage_buffer_raw: i32,
-    current_world_flags: u32,
 }
 
 /// Types whose authored record the port publishes through its type's own
@@ -3605,6 +3625,8 @@ fn native_authored_publication_type(entity_type: u32) -> bool {
 #[derive(Clone, Copy)]
 struct LevelSpawnConstruction<'m, 'r> {
     type_metadata: &'m [EntityTypeRuntimeMetadata],
+    /// The level's rules for its births' water classification (440A60).
+    level: Option<&'m LevelDescriptor>,
     resources: EntityConstructionResources<'r>,
     construction_provenance: LevelEntityConstructionProvenance,
     retail_first_world: bool,
@@ -3675,6 +3697,7 @@ pub enum CapturedIntro2EntityConstructionError {
     Type30Publication(crate::native_type30::Type30Block),
     Type40Publication(crate::native_type40::Type40Error),
     Type122Publication(crate::native_type122::Type122Error),
+    Type76Publication(crate::native_type76::Type76Error),
     Type16Publication(crate::intro2_type16::Intro2Type16Error),
     Type58Publication(crate::intro2_type58::Intro2Type58Error),
     Type94Publication(crate::intro2_type94::Intro2Type94Error),
@@ -3685,6 +3708,7 @@ pub enum CapturedIntro2EntityConstructionError {
     Type17Publication(crate::intro2_type17::Intro2Type17Error),
     Type8Publication(crate::intro2_type8::Intro2Type8Block),
     Type9Publication(crate::intro2_type9::Intro2Type9Error),
+    GateHelperConstruction(String),
     FlyerPublication(crate::intro2_flyers_live::Intro2FlyerPublicationError),
     MeteorPublication(crate::intro2_meteors::Intro2MeteorError),
 }
@@ -4055,6 +4079,8 @@ fn apply_progressive_death_animation_idle(entity: &mut Entity) {
 enum PlayerPairCandidateDeath {
     Type17,
     Boulder(crate::rolling_boulder::RollingBoulderProfile),
+    /// Every other type's `15040` is the pair walk's.
+    Walk,
 }
 
 /// What `40BDC0`'s Type85 branch reads beyond the dying body: the cache for
@@ -4108,10 +4134,13 @@ impl EntityManager {
             born_native_type69: self.born_native_type69.clone(),
             player_id: self.player_id,
             player_dying_contact_runtime: self.player_dying_contact_runtime,
+            controller_less_crafts: self.controller_less_crafts.clone(),
             network_player_hits: self.network_player_hits.clone(),
             network_death_drops: self.network_death_drops.clone(),
+            network_death_selection_clear: self.network_death_selection_clear,
             player_pending_replacement_handle: self.player_pending_replacement_handle,
             next_entity_id: self.next_entity_id,
+            body_slots: self.body_slots.clone(),
             type_primary_models: self.type_primary_models.clone(),
             type_metadata: self.type_metadata.clone(),
             player_cargo_unlock_raw: self.player_cargo_unlock_raw,
@@ -4121,6 +4150,7 @@ impl EntityManager {
             factory_output_materialiser_births: self.factory_output_materialiser_births.clone(),
             cargo_drop_proxies: self.cargo_drop_proxies.clone(),
             cargo_proxy_events: self.cargo_proxy_events.clone(),
+            campaign_loss_requested: self.campaign_loss_requested,
             hover_physics: self.hover_physics,
             environment_physics: self.environment_physics,
         }
@@ -4315,6 +4345,8 @@ impl EntityManager {
             LevelEntityConstructionProvenance::Generic,
             None,
             None,
+            false,
+            None,
         )
         .expect("generic level construction cannot enter fresh behavior production")
     }
@@ -4345,6 +4377,58 @@ impl EntityManager {
             next_random,
             None,
         )
+    }
+
+    /// Give an Intro2 birth's Sub-D the seed `FUN_004203D0` wrote: the process
+    /// counter at 0x004DB0B0, which is past zero once any world has been
+    /// built (an attract demo before New Game). The capture tables' seeds are
+    /// that counter in a process whose first world was Intro2.
+    fn set_intro2_process_sub_d_seed(entity: &mut Entity, seed: u8) {
+        let owners = [
+            entity
+                .ordinary_type9_selected_component_runtime
+                .as_mut()
+                .map(|runtime| runtime.sub_d_frame_owner_mut()),
+            entity.type8_sub_d_frame_owner.as_mut(),
+            entity.type17_sub_d_frame_owner.as_mut(),
+            entity.intro2_type26_sub_d_frame_owner.as_mut(),
+            entity.intro2_type47_sub_d_frame_owner.as_mut(),
+            entity
+                .intro2_type13_common_mover_runtime
+                .as_mut()
+                .map(|runtime| &mut runtime.sub_d_frame_owner),
+            entity
+                .intro2_type16_runtime
+                .as_mut()
+                .map(|runtime| &mut runtime.sub_d_owner),
+            entity
+                .intro2_type58_runtime
+                .as_mut()
+                .map(|runtime| &mut runtime.sub_d_owner),
+            entity
+                .intro2_type94_runtime
+                .as_mut()
+                .map(|runtime| &mut runtime.sub_d_owner),
+            entity
+                .intro2_type53_runtime
+                .as_mut()
+                .map(|runtime| &mut runtime.sub_d_owner),
+            entity
+                .intro2_type10_runtime
+                .as_mut()
+                .map(|runtime| &mut runtime.sub_d_frame_owner),
+            entity
+                .intro2_type57_runtime
+                .as_mut()
+                .map(|runtime| &mut runtime.sub_d_frame_owner),
+            entity
+                .intro2_flyer_frame_owner
+                .as_mut()
+                .map(|owner| &mut owner.sub_d_frame_owner),
+        ];
+        for owner in owners.into_iter().flatten() {
+            owner.set_process_seed(seed);
+        }
     }
 
     /// Frontend production retains the process Sub-D allocation history through
@@ -4404,6 +4488,24 @@ impl EntityManager {
         // Mode2 suppresses the player through 450390, but 451797 still reserves
         // its ordinal. Generic templates above have not attempted native bodies.
         manager.begin_common_body_attempt();
+        // 4517AB -> 42E570 -> 42EA30 births the warp-marker helpers ahead of
+        // the records, at the list's head (42EF60 sets no exit bit outside the
+        // 37-world table); 42EFB0's cleanup follows the records.
+        let helpers = match counters.as_ref() {
+            Some(context) => {
+                let templates = std::mem::take(&mut manager.entities);
+                manager.body_slots = Default::default();
+                manager
+                    .construct_authored_gate_helpers(resources, context.retail_tick, 0, next_random)
+                    .map_err(CapturedIntro2EntityConstructionError::GateHelperConstruction)?;
+                let helpers = manager.entities.len();
+                for entity in templates {
+                    manager.append_live_entity(entity);
+                }
+                helpers
+            }
+            None => 0,
+        };
         for spawn in &level_desc.entities {
             let construction_stamp_at_0xb4 = manager.begin_common_body_attempt();
             let native_sub_d = counters.as_mut().and_then(|counters| {
@@ -4418,7 +4520,7 @@ impl EntityManager {
                     descriptor,
                 ))
             });
-            let (preceding, remaining) = manager.entities.split_at_mut(spawn.index);
+            let (preceding, remaining) = manager.entities.split_at_mut(helpers + spawn.index);
             let entity = remaining
                 .first_mut()
                 .ok_or(CapturedIntro2EntityConstructionError::MissingCapturedEntity)?;
@@ -4602,7 +4704,7 @@ impl EntityManager {
                             .lease,
                             entity,
                             metadata,
-                            spawn,
+                            record: NativeCreationRecord::authored(spawn),
                             preceding,
                             resources,
                             constructor_surface_bits,
@@ -5034,6 +5136,50 @@ impl EntityManager {
                     publication
                         .map_err(CapturedIntro2EntityConstructionError::Type47Publication)?;
                 }
+                // The template took the Hive's binding; only the native
+                // stream's selector word (40AC60 -> 425680) is left.
+                _ if spawn.entity_type == HIVE_ENTITY_TYPE && counters.is_some() => {
+                    next_random();
+                }
+                _ if spawn.entity_type == 77 && counters.is_some() => {
+                    use crate::native_type76::Type76Error;
+                    let error = CapturedIntro2EntityConstructionError::Type76Publication;
+                    let metadata = type_metadata.get(77).ok_or(error(Type76Error::Metadata))?;
+                    let terrain = resources
+                        .terrain
+                        .ok_or(error(Type76Error::ComponentStorage))?;
+                    let sub_d = native_sub_d.ok_or(error(Type76Error::ComponentStorage))?;
+                    let tick = counters
+                        .as_ref()
+                        .expect("native constructor clock")
+                        .retail_tick;
+                    let constructor_surface_bits =
+                        crate::entity_initializer::constructor_surface_bits_at_tick(
+                            spawn.position_raw(),
+                            terrain,
+                            tick,
+                            level_desc.raw_u32(0x84).unwrap_or(0) != 0,
+                        )
+                        .ok_or(error(Type76Error::Runtime("constructor surface")))?;
+                    crate::native_type76::publish_native_type76(
+                        crate::native_type76::NativeType76ConstructionRequest {
+                            allocation: observe_main_base_abort_actor(
+                                entity,
+                                manager.allocation_generation,
+                            )
+                            .lease,
+                            entity,
+                            metadata,
+                            record: NativeCreationRecord::authored(spawn),
+                            resources,
+                            constructor_surface_bits,
+                            retail_tick: tick,
+                            sub_d,
+                        },
+                        next_random,
+                    )
+                    .map_err(error)?;
+                }
                 index if INTRO2_TYPE26_SPAWN_INDICES.contains(&index) => {
                     let metadata = type_metadata
                         .get(INTRO2_DEFECATE_VIRUS_ENTITY_TYPE as usize)
@@ -5075,6 +5221,12 @@ impl EntityManager {
                 }
                 _ => {}
             }
+            if let Some(native) = native_sub_d.as_ref() {
+                Self::set_intro2_process_sub_d_seed(entity, native.seed);
+            }
+        }
+        if helpers != 0 {
+            manager.cleanup_authored_gate_helpers();
         }
         Ok(manager)
     }
@@ -5109,6 +5261,8 @@ impl EntityManager {
             LevelEntityConstructionProvenance::FreshNewGamePostIntro,
             Some((current_tick, world_fx)),
             None,
+            false,
+            None,
         )
     }
 
@@ -5118,7 +5272,9 @@ impl EntityManager {
         resources: EntityConstructionResources<'_>,
         construction_provenance: LevelEntityConstructionProvenance,
         mut fresh_initial_runtime: Option<(u32, &mut WorldFx)>,
-        mut completed_world: Option<NativeSaveWorldState<'_>>,
+        mut completed_world: Option<CompletedWorldState<'_>>,
+        network_client: bool,
+        player_build: Option<PlayerBuildMap<'_>>,
     ) -> Result<Self, FreshNewGameEntityConstructionError> {
         let terrain = resources.terrain;
         let retail_first_world = is_retail_first_world(level_desc);
@@ -5126,11 +5282,14 @@ impl EntityManager {
             construction_provenance,
             LevelEntityConstructionProvenance::NativeOrdinary { .. }
         );
+        // 42E570 -> 42E440 reads the live world word on every load: a save,
+        // a campaign warp and a replay alike.
         let restored_world_flags = match construction_provenance {
             LevelEntityConstructionProvenance::NativeOrdinary {
-                restored_player: Some(restore),
+                logical_world_index,
+                exit_marker_bits,
                 ..
-            } => restore.current_world_flags,
+            } if (0..37).contains(&logical_world_index) => exit_marker_bits,
             _ => 0,
         };
         let environment_physics = CommonEnvironmentPhysics::from_level(level_desc);
@@ -5164,10 +5323,13 @@ impl EntityManager {
             born_native_type69: Vec::new(),
             player_id: None,
             player_dying_contact_runtime: None,
+            controller_less_crafts: Vec::new(),
             network_player_hits: None,
             network_death_drops: Default::default(),
+            network_death_selection_clear: false,
             player_pending_replacement_handle: RetailRuntimeValue::Known(None),
             next_entity_id: 1,
+            body_slots: Default::default(),
             type_primary_models: type_metadata
                 .iter()
                 .map(|metadata| {
@@ -5185,6 +5347,7 @@ impl EntityManager {
             factory_output_materialiser_births: Vec::new(),
             cargo_drop_proxies: Vec::new(),
             cargo_proxy_events: Vec::new(),
+            campaign_loss_requested: false,
             hover_physics: HoverPhysicsConfig::default(),
             environment_physics,
         };
@@ -5207,11 +5370,14 @@ impl EntityManager {
             if let Some(terrain) = terrain {
                 position[1] = terrain.height_at(position[0], position[2]) + HOVER_SPAWN_CLEARANCE;
             }
-            manager.append_persistent_player(
+            let build = player_build
+                .unwrap_or_else(|| manager.own_map_build(terrain, world_position_raw(position)));
+            manager.append_persistent_player_built_from(
                 metadata,
                 position,
                 FIRST_WORLD_PLAYER_HEADING,
-                terrain,
+                build,
+                fresh_initial_runtime.as_ref().map(|runtime| runtime.0),
             );
         }
 
@@ -5220,11 +5386,14 @@ impl EntityManager {
             ..
         } = construction_provenance
         {
-            manager.place_or_spawn_player_at_campaign_arrival(
+            let build = player_build
+                .unwrap_or_else(|| manager.own_map_build(terrain, arrival.position_raw));
+            manager.place_or_spawn_player_built_from(
                 type_metadata.get(PLAYER_ENTITY_TYPE as usize),
                 arrival.position_raw,
                 arrival.heading_raw,
-                terrain,
+                build,
+                fresh_initial_runtime.as_ref().map(|runtime| runtime.0),
             );
         }
         if let LevelEntityConstructionProvenance::NativeOrdinary {
@@ -5236,11 +5405,14 @@ impl EntityManager {
             // 451AF0 -> 443560 restores the player before 42E570 enters its
             // authored allocation loop. Candidate selectors and allocation
             // stamps must observe this player first, with its saved pose.
-            manager.place_or_spawn_player_at_campaign_arrival(
+            let build =
+                player_build.unwrap_or_else(|| manager.own_map_build(terrain, saved.position_raw));
+            manager.place_or_spawn_player_built_from(
                 type_metadata.get(PLAYER_ENTITY_TYPE as usize),
                 saved.position_raw,
                 saved.heading_raw,
-                terrain,
+                build,
+                fresh_initial_runtime.as_ref().map(|runtime| runtime.0),
             );
             let player = manager.player_mut().expect("native saved player");
             player.set_motion_raw(saved.position_raw, saved.velocity_raw);
@@ -5287,11 +5459,24 @@ impl EntityManager {
                     }
                 }
             }
-            // 09A80 constructs Sub-D before Sub-A. 20450 consumes the process
-            // RNG here, before the first authored actor, even on a native load.
+            // 09A80 constructs Sub-D before Sub-A. The body's words consume
+            // the process RNG here, before the first authored actor.
             manager
-                .construct_player_propulsion(world_fx)
+                .construct_world_start_player(world_fx)
                 .map_err(FreshNewGameEntityConstructionError::PlayerComponentConstruction)?;
+            if let (true, Some(terrain)) = (
+                player_build.is_some_and(|build| build.network_entry),
+                terrain,
+            ) {
+                let position = crate::network::arena::entry_position_on(terrain, &mut || {
+                    world_fx.next_shared_retail_random_u16()
+                });
+                if let Some(player) = manager.player_mut() {
+                    player.set_motion_raw(position, [0; 3]);
+                    // FUN_00447F70 ends with FUN_00413F70.
+                    player.apply_d720_euler_body_basis();
+                }
+            }
             let LevelEntityConstructionProvenance::NativeOrdinary {
                 logical_world_index,
                 exit_marker_bits,
@@ -5312,7 +5497,10 @@ impl EntityManager {
                     resources,
                     fresh_initial_runtime.as_ref().expect("native clock").0,
                     exit_marker_bits,
-                    fresh_initial_runtime.as_mut().expect("native process").1,
+                    &mut || {
+                        let world_fx = fresh_initial_runtime.as_mut().expect("native process");
+                        u32::from(world_fx.1.next_shared_retail_random_u16())
+                    },
                 )
                 .map_err(FreshNewGameEntityConstructionError::GateHelperConstruction)?;
         }
@@ -5322,6 +5510,7 @@ impl EntityManager {
                 spawn,
                 LevelSpawnConstruction {
                     type_metadata,
+                    level: Some(level_desc),
                     resources,
                     construction_provenance,
                     retail_first_world,
@@ -5333,7 +5522,7 @@ impl EntityManager {
             )?;
         }
 
-        if native_ordinary {
+        if native_ordinary && !network_client {
             manager.cleanup_authored_gate_helpers();
         }
         Ok(manager)
@@ -5347,10 +5536,11 @@ impl EntityManager {
         spawn: &v2k_formats::levels::EntitySpawn,
         construction: LevelSpawnConstruction<'_, '_>,
         fresh_initial_runtime: &mut Option<(u32, &mut WorldFx)>,
-        completed_world: &mut Option<NativeSaveWorldState<'_>>,
+        completed_world: &mut Option<CompletedWorldState<'_>>,
     ) -> Result<(), FreshNewGameEntityConstructionError> {
         let LevelSpawnConstruction {
             type_metadata,
+            level,
             resources,
             construction_provenance,
             retail_first_world,
@@ -5458,10 +5648,12 @@ impl EntityManager {
                 position = raw_position_world(constructor_position);
             }
         }
+        // FUN_004381F0's FUN_0041BC20 reads the placed body: the mouth
+        // takes its Y, not the record's.
         let sub_n_runtime = entity_sub_n_runtime_from_constructor(
             metadata,
             spawn.animation.is_some(),
-            authored_position_raw,
+            world_position_raw(position),
             terrain
                 .zip(resources.terrain_objects)
                 .map(|(terrain, terrain_objects)| SubNConstructorTerrain {
@@ -5469,6 +5661,14 @@ impl EntityManager {
                     terrain_objects,
                 }),
         );
+        // `0x0041BC20` ends by clearing capability 8 of a Sub-N body (only
+        // the Hive has one) when the session is in phase 4.
+        let demo_sub_n_clears = match sub_n_runtime {
+            RetailRuntimeValue::Known(Some(_)) if manager.session_phase_4 => {
+                crate::hive_controller::OBJECTIVE_CAPABILITY_BIT
+            }
+            _ => 0,
+        };
         let authored_radial_emitter = match initializer.initial_behavior {
             RetailRuntimeValue::Known(Some(selection)) => {
                 AuthoredRadialEmitterController::from_authored_spawn(
@@ -5715,7 +5915,8 @@ impl EntityManager {
             velocity: [0.0, 0.0, 0.0],
             surface_lifetime_timer_ms_at_0x48: RetailRuntimeValue::Known(0),
             mass_raw: metadata.map_or(0, |metadata| metadata.mass_raw),
-            capability_flags: metadata.map_or(0, |metadata| metadata.capability_flags),
+            capability_flags: metadata.map_or(0, |metadata| metadata.capability_flags)
+                & !demo_sub_n_clears,
             attached_to: None,
             model_slots,
             model_index,
@@ -5776,6 +5977,7 @@ impl EntityManager {
             native_type30_aim_runtime: None,
             native_type40_runtime: None,
             native_type40_aim_runtime: None,
+            native_type31_aim_runtime: None,
             native_type43_runtime: None,
             portable_radar_runtime: None,
             network_body: None,
@@ -5841,6 +6043,7 @@ impl EntityManager {
                 resources,
                 *retail_tick,
                 waves_enabled,
+                level,
                 native_sub_d,
                 world_fx,
             );
@@ -5854,6 +6057,8 @@ impl EntityManager {
                             completed_world.as_mut(),
                             type_metadata,
                             world_fx,
+                            level,
+                            *retail_tick,
                         )
                         .map_err(|reason| {
                             FreshNewGameEntityConstructionError::NativeActorConstruction {
@@ -6039,9 +6244,16 @@ impl EntityManager {
                 LEVEL_ONE_TYPE54_INITIAL_BEHAVIOR_CLASS,
             );
         }
+        if spawn.entity_type == HIVE_ENTITY_TYPE {
+            // 40AC60 -> 425680 draws the selector's word for the Hive's sole
+            // Always choice, an authored record's or a peer's copy alike.
+            if let Some((_, world_fx)) = fresh_initial_runtime.as_mut() {
+                world_fx.next_shared_retail_random_u16();
+            }
+        }
         let _ = manager.bind_alien_hive_initializer_success(id);
         if restored_world_flags & 3 != 0 {
-            let (_, world_fx) = fresh_initial_runtime
+            let (retail_tick, world_fx) = fresh_initial_runtime
                 .as_mut()
                 .expect("native save construction");
             manager
@@ -6052,6 +6264,8 @@ impl EntityManager {
                     completed_world.as_mut(),
                     type_metadata,
                     world_fx,
+                    level,
+                    *retail_tick,
                 )
                 .map_err(
                     |reason| FreshNewGameEntityConstructionError::NativeActorConstruction {
@@ -6097,6 +6311,40 @@ impl EntityManager {
         Ok(())
     }
 
+    /// The world start's player body (`FUN_00451AF0` -> `FUN_004438A0` ->
+    /// `FUN_004104B0`) draws three words: `FUN_00409A80` reaches Sub-G's
+    /// `FUN_0041B8C0` before Sub-A's `FUN_00420450`, then the type
+    /// constructor's `FUN_004381F0` -> `FUN_0040AC60` -> `FUN_00425680` draws
+    /// one over type 46's single Always choice (Player Control). The port's
+    /// craft flight does not read Sub-G, whose record stays pending (its
+    /// `+0x41` is the controller's Self Righting byte, written after).
+    pub fn construct_world_start_player(
+        &mut self,
+        world_fx: &mut WorldFx,
+    ) -> Result<(), &'static str> {
+        let Some(player) = self.player() else {
+            return Ok(());
+        };
+        let RetailRuntimeValue::Known(Some(propulsion)) = player.sub_a_propulsion_runtime else {
+            return Err("player Sub-A storage");
+        };
+        if matches!(propulsion.target_speed_raw(), RetailRuntimeValue::Known(_)) {
+            return Ok(());
+        }
+        if player.sub_g_06070_runtime
+            != RetailRuntimeValue::Known(Some(SubG06070RuntimeState::pending()))
+        {
+            return Err("player Sub-G storage");
+        }
+        if !matches!(player.initial_behavior, RetailRuntimeValue::Known(Some(_))) {
+            return Err("player behavior selection");
+        }
+        world_fx.next_shared_retail_random_u16();
+        self.construct_player_propulsion(world_fx)?;
+        world_fx.next_shared_retail_random_u16();
+        Ok(())
+    }
+
     /// Restore the campaign controller's persistent type-46 allocation in a
     /// destination world and commit the route-specific birth pose atomically:
     /// retail builds the body (`FUN_004438A0`) and then applies the staged
@@ -6113,19 +6361,44 @@ impl EntityManager {
         position_raw: [i16; 3],
         heading_raw: u16,
         terrain: Option<&TerrainGrid>,
+        retail_tick: Option<u32>,
+    ) {
+        let build = self.own_map_build(terrain, position_raw);
+        self.place_or_spawn_player_built_from(
+            metadata,
+            position_raw,
+            heading_raw,
+            build,
+            retail_tick,
+        );
+    }
+
+    /// [`Self::place_or_spawn_player_at_campaign_arrival`] with the map and
+    /// pose `FUN_004104B0` reads for a new body.
+    fn place_or_spawn_player_built_from(
+        &mut self,
+        metadata: Option<&EntityTypeRuntimeMetadata>,
+        position_raw: [i16; 3],
+        heading_raw: u16,
+        build: PlayerBuildMap<'_>,
+        retail_tick: Option<u32>,
     ) {
         if let Some(player) = self.player_mut() {
             player.set_motion_raw(position_raw, [0; 3]);
             player.heading = binary_angle_to_radians(heading_raw);
-            return;
+        } else {
+            self.append_persistent_player_built_from(
+                metadata,
+                raw_position_world(position_raw),
+                binary_angle_to_radians(heading_raw),
+                build,
+                retail_tick,
+            );
         }
-
-        self.append_persistent_player(
-            metadata,
-            raw_position_world(position_raw),
-            binary_angle_to_radians(heading_raw),
-            terrain,
-        );
+        // FUN_00447F70 ends with FUN_00413F70.
+        self.player_mut()
+            .expect("placed")
+            .apply_d720_euler_body_basis();
     }
 
     /// Restore portable compatibility motion after generic world construction.
@@ -6147,6 +6420,7 @@ impl EntityManager {
                 raw_position_world(position_raw),
                 binary_angle_to_radians(heading_raw),
                 terrain,
+                None,
             );
         }
 
@@ -6155,14 +6429,45 @@ impl EntityManager {
             .expect("portable save restore must retain the persistent player");
         player.set_motion_raw(position_raw, velocity_raw);
         player.set_heading_raw(heading_raw);
+        player.apply_d720_euler_body_basis();
     }
 
+    /// `retail_tick` is the constructor's clock: with it and the terrain,
+    /// `FUN_004104B0` sets the surface bits from the spawn Y; without it they
+    /// stay unknown until the craft's first `FUN_004129B0`.
     fn append_persistent_player(
         &mut self,
         metadata: Option<&EntityTypeRuntimeMetadata>,
         position: [f32; 3],
         heading: f32,
         terrain: Option<&TerrainGrid>,
+        retail_tick: Option<u32>,
+    ) {
+        let build = self.own_map_build(terrain, world_position_raw(position));
+        self.append_persistent_player_built_from(metadata, position, heading, build, retail_tick);
+    }
+
+    /// The build reads this world's own map at the body's position: a
+    /// respawn, or a world constructed without an outgoing one.
+    fn own_map_build<'t>(
+        &self,
+        terrain: Option<&'t TerrainGrid>,
+        position_raw: [i16; 3],
+    ) -> PlayerBuildMap<'t> {
+        PlayerBuildMap {
+            map: terrain.map(|terrain| (terrain, self.environment_physics.waves_enabled)),
+            controller_position_raw: position_raw,
+            network_entry: false,
+        }
+    }
+
+    fn append_persistent_player_built_from(
+        &mut self,
+        metadata: Option<&EntityTypeRuntimeMetadata>,
+        position: [f32; 3],
+        heading: f32,
+        build: PlayerBuildMap<'_>,
+        retail_tick: Option<u32>,
     ) {
         let construction_stamp_at_0xb4 = self.begin_common_body_attempt();
         let model_slots = [
@@ -6174,19 +6479,35 @@ impl EntityManager {
         let initializer = resolve_entity_initializer(EntityInitializerRequest {
             metadata,
             spawn_param: 0,
-            authored_position_raw: world_position_raw(position),
-            terrain,
+            authored_position_raw: build.controller_position_raw,
+            terrain: build.map.map(|(terrain, _)| terrain),
             resource_domain: ResourceDomainRelation::Current,
         });
         let state_flags = initializer.state_flags;
         let player_id = self.allocate_live_entity_id();
         let mut collision = EntityCollisionRuntimeState::from_constructor(metadata, 0, state_flags);
+        if let Some(bits) = build
+            .map
+            .zip(retail_tick)
+            .and_then(|((terrain, waves), tick)| {
+                crate::entity_initializer::constructor_surface_bits_at_tick(
+                    build.controller_position_raw,
+                    terrain,
+                    tick,
+                    waves,
+                )
+            })
+        {
+            collision.state_flags_at_0x08.overwrite(
+                crate::entity_initializer::CONSTRUCTOR_SURFACE_STATE_MASK,
+                bits,
+            );
+        }
         // Native allocation policy for the unwritten +B2: zero, as 12DA0
         // leaves it after every controlled-player callback.
         collision.animation_offset_at_0xb2 = RetailRuntimeValue::Known(0);
         // Type 46's constructor writes +0x44 = FUN_004484A0 on every world.
-        // Component/type-hit slots stay the captured nulls; the craft basis
-        // is not reconstructed from entity Euler words.
+        // Component/type-hit slots stay the captured nulls.
         if model_for_constructor_state(model_slots, state_flags) == Some(PLAYER4_MODEL_ID) {
             collision.pair_callbacks = EntityPairCallbackRuntimeState::audited_player();
         }
@@ -6266,6 +6587,7 @@ impl EntityManager {
             native_type30_aim_runtime: None,
             native_type40_runtime: None,
             native_type40_aim_runtime: None,
+            native_type31_aim_runtime: None,
             native_type43_runtime: None,
             portable_radar_runtime: None,
             network_body: None,
@@ -6320,6 +6642,11 @@ impl EntityManager {
             active: true,
         });
         self.player_id = Some(player_id);
+        // FUN_0040D720: FUN_00413F70 after the successful FUN_004104B0, so
+        // the craft has its matrix before its first physics pass.
+        self.player_mut()
+            .expect("just appended")
+            .apply_d720_euler_body_basis();
         // 4438A0's local Type46 constructor passes the actual type+118 choice
         // override through 438080/4381F0 -> 0AC60. The owned persistent-craft
         // component/controller boundary is successful here, independently of
@@ -6346,27 +6673,91 @@ impl EntityManager {
     /// The id is independent of the allocation's current vector index.
     ///
     /// Zero is retail's null entity handle (`FUN_0043a580` miss / Chase
-    /// `tracked_entity_handle == 0`). Never allocate it to a live actor.
+    /// `tracked_entity_handle == 0`). Never allocate it to a live actor, nor
+    /// [`crate::search_attack_acquisition::UNWRITTEN_TARGET_ID`].
     fn allocate_live_entity_id(&mut self) -> u32 {
         if self.next_entity_id == 0 {
             self.next_entity_id = 1;
         }
         let id = self.next_entity_id;
         self.next_entity_id = self.next_entity_id.wrapping_add(1);
-        if self.next_entity_id == 0 {
+        if matches!(
+            self.next_entity_id,
+            0 | crate::search_attack_acquisition::UNWRITTEN_TARGET_ID
+        ) {
             self.next_entity_id = 1;
         }
         id
     }
 
     /// Append one successfully initialized allocation at the retail list tail.
-    fn append_live_entity(&mut self, entity: Entity) {
+    fn append_live_entity(&mut self, mut entity: Entity) {
+        // FUN_0044C830 builds the +0x8C record at the body's position.
+        if entity.collision.constructor_sound_follow_position_raw == RetailRuntimeValue::Unresolved
+        {
+            crate::entity_positional_audio::publish_constructor_sound_follow_position(&mut entity);
+        }
         debug_assert!(
             self.entities.iter().all(|current| current.id != entity.id),
             "live entity id {} was allocated twice",
             entity.id
         );
+        self.body_slots.birth(entity.id);
         self.entities.push(entity);
+    }
+
+    /// The body's handle in retail's run-long table, once this manager holds
+    /// it (a peer's body's is its owner's).
+    pub fn body_handle(&self, entity_id: u32) -> Option<u32> {
+        self.body_slots.handle(entity_id)
+    }
+
+    /// Take over the run's table: the births and removals made while this
+    /// manager was built apply now, in their order.
+    pub fn adopt_body_slots(&mut self, slots: crate::body_slots::BodySlots) {
+        self.body_slots.adopt(slots);
+    }
+
+    /// The world's teardown (`FUN_0042E980`): every body but the menu's
+    /// (types 0 and 1, which the port does not hold) is marked in list
+    /// order, and the sweep frees them in that order.
+    pub fn retire_body_slots(&mut self) -> Option<crate::body_slots::BodySlots> {
+        self.release_body_slots();
+        self.body_slots.take()
+    }
+
+    /// `FUN_0042E980`'s sweep: every body gives its handle back, in list order.
+    pub fn release_body_slots(&mut self) {
+        for id in self
+            .entities
+            .iter()
+            .map(|entity| entity.id)
+            .collect::<Vec<_>>()
+        {
+            self.body_slots.release(id);
+        }
+    }
+
+    pub fn body_slots(&self) -> Option<&crate::body_slots::BodySlots> {
+        self.body_slots.slots()
+    }
+
+    /// `FUN_00410BB0` while this world lives: its bodies follow the menu's.
+    pub fn rehandle_body_slots(&mut self, local: u8) {
+        let world: Vec<u32> = self.retail_live_order_ids().collect();
+        if let Some(slots) = self.body_slots.slots_mut() {
+            slots.rehandle(local, world);
+        }
+    }
+
+    /// The handles this world freed since the last call, in the order freed.
+    pub fn take_released_body_handles(&mut self) -> Vec<u32> {
+        self.body_slots.take_released()
+    }
+
+    /// `FUN_004104B0` with a peer's handle: the body just born is the peer's.
+    pub fn register_peer_body_handle(&mut self, entity_id: u32, handle: u32) {
+        self.body_slots.peer_birth(entity_id, handle);
     }
 
     /// Complete retail D720's success suffix in its fixed order: live-list
@@ -6659,6 +7050,12 @@ impl EntityManager {
         {
             self.player_dying_contact_runtime = None;
         }
+        // The sweep frees marked bodies in list order (`FUN_00414990`).
+        for entity in &self.entities {
+            if removed_ids.contains(&entity.id) {
+                self.body_slots.release(entity.id);
+            }
+        }
         self.entities
             .retain(|entity| !removed_ids.contains(&entity.id));
         self.native_class0_actors
@@ -6753,7 +7150,7 @@ impl EntityManager {
     }
 
     /// Captured-only paths may never be inferred from absent native receipts.
-    pub(crate) const fn has_captured_first_world_construction(&self) -> bool {
+    pub const fn has_captured_first_world_construction(&self) -> bool {
         self.fresh_new_game_first_world
             && matches!(
                 self.construction_provenance,
@@ -6803,6 +7200,11 @@ impl EntityManager {
     #[cfg(test)]
     pub(crate) fn set_runtime_wind_mode_for_test(&mut self, mode: u32) {
         self.environment_physics.runtime_wind_mode = mode;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_current_wind_raw_for_test(&mut self, vector_raw: [i16; 3]) {
+        self.environment_physics.current_wind_raw = vector_raw;
     }
 
     pub(crate) fn common_environment_physics(&self) -> CommonEnvironmentPhysics {
@@ -7032,6 +7434,7 @@ impl EntityManager {
                     EntityCollisionRuntimeState::from_constructor(Some(&metadata), 0, state_flags);
                 // 12DA0 visits a power-up every frame and leaves +B2 zero.
                 collision.animation_offset_at_0xb2 = RetailRuntimeValue::Known(0);
+                crate::native_type61::clear_damage_hooks(&mut collision);
                 collision
             },
             initial_behavior: initializer.initial_behavior,
@@ -7090,6 +7493,7 @@ impl EntityManager {
             native_type30_aim_runtime: None,
             native_type40_runtime: None,
             native_type40_aim_runtime: None,
+            native_type31_aim_runtime: None,
             native_type43_runtime: None,
             portable_radar_runtime: None,
             network_body: None,
@@ -7921,9 +8325,10 @@ impl EntityManager {
         &self.pending_actor_deferred_destroy_ids
     }
 
-    /// Run the later `FUN_00414990` deferred sweep for the bounded ordinary
-    /// class-2/class-12/class-38 families without consuming the independent
-    /// Power-Up or Main Base queues.
+    /// Run the `FUN_00414990` sweep that ends each walk: every body marked
+    /// by `FUN_00410B70` goes, in list order, whichever path marked it (the
+    /// class-2/12/38 deaths, and the Power-Up, Main Base conversion and
+    /// Working Factory scientist removals the pair walk queued last frame).
     pub fn cleanup_pending_actor_deferred_destroys(&mut self) -> Vec<u32> {
         let mut removed_ids = Vec::new();
 
@@ -7940,7 +8345,15 @@ impl EntityManager {
             let mut removed_in_pass = false;
 
             for entity_id in scan_order {
-                if !self.pending_actor_deferred_destroy_ids.contains(&entity_id) {
+                if ![
+                    &self.pending_actor_deferred_destroy_ids,
+                    &self.pending_power_up_destroy_ids,
+                    &self.pending_main_base_conversion_destroy_ids,
+                    &self.pending_factory_scientist_destroy_ids,
+                ]
+                .iter()
+                .any(|queue| queue.contains(&entity_id))
+                {
                     continue;
                 }
 
@@ -8050,7 +8463,7 @@ impl EntityManager {
     /// not dying), so its walk hits nothing. Sub-J cargo, such as an
     /// arrival's Type68 ballast, is a separate list it never reads.
     pub(crate) fn player_pair_damage_modifier_context_empty(&self) -> RetailRuntimeValue<bool> {
-        if self.player().is_none() {
+        if self.player().is_none() && self.attract_craft_id().is_none() {
             return RetailRuntimeValue::Unresolved;
         }
         let mut empty = true;
@@ -8067,11 +8480,8 @@ impl EntityManager {
         RetailRuntimeValue::Known(empty)
     }
 
-    /// Run retail's deferred type-61 splice explicitly.
-    ///
-    /// [`Self::update`] calls this at its next entry. The explicit form lets a
-    /// caller with a more exact recovered frame schedule place the splice at
-    /// that ordering point without exposing the generic removal helper.
+    /// Splice only the queued type-61 allocations. The frame's own removal is
+    /// the end-of-walk sweep ([`Self::cleanup_pending_actor_deferred_destroys`]).
     pub fn cleanup_pending_power_up_destroys(&mut self) -> Vec<u32> {
         let removed_ids = self.pending_power_up_destroy_ids.clone();
         self.remove_live_entity_ids(&removed_ids);
@@ -8596,6 +9006,7 @@ impl EntityManager {
             native_type30_aim_runtime: None,
             native_type40_runtime: None,
             native_type40_aim_runtime: None,
+            native_type31_aim_runtime: None,
             native_type43_runtime: None,
             portable_radar_runtime: None,
             network_body: None,
@@ -8886,6 +9297,18 @@ impl EntityManager {
         self.entities.iter().map(|entity| entity.id)
     }
 
+    /// Move a body to the tail of the live list.
+    #[cfg(test)]
+    pub(crate) fn test_move_to_live_tail(&mut self, entity_id: u32) {
+        let index = self
+            .entities
+            .iter()
+            .position(|e| e.id == entity_id)
+            .unwrap();
+        let entity = self.entities.remove(index);
+        self.entities.push(entity);
+    }
+
     /// `13500` samples the intrusive successor after the callback. New tail
     /// allocations are therefore visited during this pass; retirement stays
     /// deferred until the actor pass has completed.
@@ -8896,91 +9319,6 @@ impl EntityManager {
             .position(|entity| entity.id == entity_id)
             .ok_or(())?;
         Ok(self.entities.get(index + 1).map(|entity| entity.id))
-    }
-
-    /// Atomically publish the accepted Main Base/type-9 component and
-    /// no-damage physical suffix after the callback journal has committed.
-    ///
-    /// A successful replacement may already have been tail-appended, so this
-    /// validates the two retained allocations rather than requiring the whole
-    /// list topology to remain unchanged. All component and physical
-    /// snapshots are checked before the first write.
-    pub(crate) fn commit_main_base_conversion_suffix(
-        &mut self,
-        main_base_id: u32,
-        source_id: u32,
-        component: crate::main_base_conversion_live::MainBaseConversionComponentPlan,
-        physical: &MainBaseType9PhysicalPlan,
-    ) -> Result<
-        crate::main_base_conversion_live::MainBaseConversionComponentOutcome,
-        MainBaseType9SuffixCommitError,
-    > {
-        use crate::main_base_conversion_live::{
-            MainBaseConversionComponentOutcome as Outcome, MainBaseConversionComponentPlan as Plan,
-        };
-        if let Plan::Native(plan) = &component {
-            crate::main_base_person_contact::validate_native_person_main_base_components(
-                self, plan,
-            )
-            .map_err(|_| MainBaseType9SuffixCommitError::ComponentSnapshotChanged)?;
-        }
-        let main_base_index = self
-            .entities
-            .iter()
-            .position(|entity| entity.id == main_base_id)
-            .ok_or(MainBaseType9SuffixCommitError::MainBaseUnavailable {
-                entity_id: main_base_id,
-            })?;
-        let source_index = self
-            .entities
-            .iter()
-            .position(|entity| entity.id == source_id)
-            .ok_or(MainBaseType9SuffixCommitError::SourceUnavailable {
-                entity_id: source_id,
-            })?;
-        if main_base_index == source_index {
-            return Err(MainBaseType9SuffixCommitError::PhysicalSnapshotChanged {
-                entity_id: source_id,
-            });
-        }
-
-        let main_base = &self.entities[main_base_index];
-        let source = &self.entities[source_index];
-        if !entity_matches_active_pair_body(main_base, physical.expected_main_base()) {
-            return Err(MainBaseType9SuffixCommitError::PhysicalSnapshotChanged {
-                entity_id: main_base_id,
-            });
-        }
-        if !entity_matches_active_pair_body(source, physical.expected_source()) {
-            return Err(MainBaseType9SuffixCommitError::PhysicalSnapshotChanged {
-                entity_id: source_id,
-            });
-        }
-        if let Plan::CapturedType9(Some(component)) = &component {
-            validate_type9_main_base_component(source, *component)
-                .map_err(|_| MainBaseType9SuffixCommitError::ComponentSnapshotChanged)?;
-        }
-
-        let component_outcome = match component {
-            Plan::Native(plan) => Outcome::Native(
-                crate::main_base_person_contact::commit_native_person_main_base_components(
-                    &mut self.entities[source_index],
-                    &plan,
-                )
-                .expect("native component snapshot was validated immediately before commit"),
-            ),
-            Plan::CapturedType9(Some(component)) => Outcome::CapturedType9(Some(
-                commit_type9_main_base_component(&mut self.entities[source_index], component)
-                    .expect("component snapshot was validated immediately before commit"),
-            )),
-            Plan::CapturedType9(None) => Outcome::CapturedType9(None),
-        };
-        apply_active_pair_body(
-            &mut self.entities[main_base_index],
-            physical.resolved_main_base(),
-        );
-        apply_active_pair_body(&mut self.entities[source_index], physical.resolved_source());
-        Ok(component_outcome)
     }
 
     /// Atomically commit one already-resolved player active-pair pass.
@@ -9137,10 +9475,10 @@ impl EntityManager {
         }
         // A candidate's death runs last, after every body write: retail moves
         // both bodies and delivers the subject direction before 15040 kills
-        // the candidate, and the segment ends at that pair. Admit each owner
-        // before the first write.
+        // the candidate, and the segment ends at that pair. Admit the Type17
+        // and boulder owners before the first write.
         let mut candidate_deaths = Vec::with_capacity(candidate_death_dispatches.len());
-        for &(entity_id, capped_pair_damage_raw, transition) in candidate_death_dispatches {
+        for &(entity_id, capped_pair_damage_raw, _) in candidate_death_dispatches {
             let entity = self
                 .entities
                 .iter()
@@ -9162,12 +9500,7 @@ impl EntityManager {
                 }
                 PlayerPairCandidateDeath::Boulder(runtime.profile)
             } else {
-                return Err(PlayerActivePairError::Core(
-                    crate::active_pair::ActivePairUnresolved::DeathDispatchRequired {
-                        entity_id,
-                        transition,
-                    },
-                ));
+                PlayerPairCandidateDeath::Walk
             };
             candidate_deaths.push((entity_id, capped_pair_damage_raw, death));
         }
@@ -9227,12 +9560,13 @@ impl EntityManager {
                     .set_motion_raw(resolved_subject.position_raw, resolved_subject.velocity_raw);
                 match self.commit_player_checked_damage(
                     plan,
+                    scheduler,
                     player_hull,
                     world_fx,
                     retail_tick,
                     notifications,
                     extra_lives,
-                    cache.terrain(),
+                    cache,
                 ) {
                     PlayerCheckedDamageOutcome::Applied { dying: true, .. } => true,
                     _ => unreachable!("preflight proved the native player terminal"),
@@ -9246,9 +9580,6 @@ impl EntityManager {
         // Motion writes below still apply to the dying bodies: retail moves
         // both participants before each directional 15040 call, and the
         // capture path performs checked damage and death without moving them.
-        // Only native Type17 owns such a dispatch; every other lethal family
-        // preserves the previous fail-closed Core boundary exactly.
-        //
         // 40C730 ran inside the pair walk, before 411760's damage: install
         // rolling style0 on each woken live boulder first. The planned
         // collision copied below already carries the same 40EA10 bits.
@@ -9278,8 +9609,29 @@ impl EntityManager {
                 descriptor_ids.push(original.id);
             }
         }
+        // Only a published Wander has the dedicated Type-9 owner; a native in
+        // any other style lends custody through its completed owner, as in
+        // the native pair lane.
+        let (wander_ids, other_ids): (Vec<u32>, Vec<u32>) =
+            descriptor_ids.iter().partition(|&&id| {
+                self.entities.iter().any(|entity| {
+                    entity.id == id
+                        && entity
+                            .ordinary_type9_selected_component_runtime
+                            .is_some_and(|selected| {
+                                selected.kind()
+                                    == crate::ordinary_type9_live::OrdinaryType9SelectedRuntimeKind::WanderNearPublished
+                            })
+                })
+            });
+        if let Some(&entity_id) = other_ids
+            .iter()
+            .find(|&&id| !scheduler.prepare_native_actor_mutation(&*self, id))
+        {
+            return Err(PlayerActivePairError::TaskCustodyUnavailable { entity_id });
+        }
         scheduler
-            .consume_type9_player_contact_visits(self, &descriptor_ids)
+            .consume_type9_player_contact_visits(self, &wander_ids)
             .map_err(|entity_id| PlayerActivePairError::TaskCustodyUnavailable { entity_id })?;
 
         // Every fallible body and descriptor-owner check has completed. Apply
@@ -9393,6 +9745,31 @@ impl EntityManager {
                     )
                     .map_err(|_| PlayerActivePairError::RollingBoulderPair { entity_id })?;
                 }
+                PlayerPairCandidateDeath::Walk => {
+                    crate::native_actor_capture::pair::apply_pair_checked_damage(
+                        &mut crate::intro2_contacts::Intro2ContactFrame {
+                            entities: &mut *self,
+                            resources: &mut *cache,
+                            world_fx: &mut *world_fx,
+                            static_damage: &mut *static_damage,
+                            notifications: &mut *notifications,
+                            retail_tick,
+                            actor_tasks: &mut *scheduler,
+                        },
+                        entity_id,
+                        delivery,
+                        Some(crate::native_actor_capture::pair::PlayingPlayerContact {
+                            hull: &mut *player_hull,
+                            extra_lives: RetailRuntimeValue::Known(extra_lives),
+                            craft: None,
+                        }),
+                        &mut false,
+                    )
+                    .map_err(|block| {
+                        eprintln!("Player pair death of body {entity_id} stopped: {block:?}");
+                        PlayerActivePairError::CandidateDeath { entity_id }
+                    })?;
+                }
             }
         }
         Ok(descriptor_outcomes)
@@ -9493,16 +9870,16 @@ impl EntityManager {
             {
                 first_block.get_or_insert(block);
             }
+            self.apply_hive_wreck_player_contact(
+                id,
+                crate::hive_controller::HiveWreckPlayerContactFrame {
+                    elapsed_us: frame.elapsed_us,
+                    // This component-only adapter has no campaign controller.
+                    session_aborted: false,
+                },
+            );
             self.finish_authored_hive_component(id, frame.elapsed_us, mode, effects);
         }
-        self.apply_authored_hive_wreck_player_contacts(
-            crate::hive_controller::HiveWreckPlayerContactFrame {
-                elapsed_us: frame.elapsed_us,
-                // This component-only adapter has no campaign controller. The
-                // production caller separately consumes the interior request.
-                session_aborted: false,
-            },
-        );
         if let Some(block) = first_block {
             return Err(block);
         }
@@ -9535,8 +9912,8 @@ impl EntityManager {
     /// transition (health 0, authored dying slot 3, class-46 variant 1).
     /// The shared live Sub-N controller owns protection and restores each
     /// Hive's authored health after its own hostile-clear grace period.
-    /// Surface burst and radial are the host's later `FUN_00440950` /
-    /// `FUN_004566E0` owners. Dying-slot-0 `FUN_004260F0` calls shared
+    /// Surface burst and radial are the host's `FUN_00440950` /
+    /// `FUN_004566E0` owners, within the same hit. Dying-slot-0 `FUN_004260F0` calls shared
     /// `FUN_0041BEB0` and ramps the Sub-K bound u16. `FUN_00425F60`
     /// `FUN_00401020`-publishes that slot-0 wrapper after clearing slots 2
     /// and 1.
@@ -10122,8 +10499,18 @@ impl EntityManager {
         accepted_damage_raw: i32,
         request: CheckedProjectileDamageRequest,
     ) -> CheckedProjectileDamageOutcome {
+        // 41BEB0 holds a locked Hive's health at 1e9 and never relocks one that
+        // has become vulnerable, so a lethal hit on a vulnerable Hive kills it
+        // whether or not an objective hostile has returned.
+        let vulnerable = self.entities[target_index]
+            .authored_radial_emitter
+            .as_ref()
+            .is_some_and(|emitter| {
+                emitter.controller_state() == crate::entity_emitters::HIVE_CONTROLLER_VULNERABLE
+            });
         match objective_hostile_present(self.iter()) {
             Ok(false) => {}
+            Ok(true) if vulnerable => {}
             Ok(true) | Err(_) => {
                 return CheckedProjectileDamageOutcome::Unresolved {
                     target_id,
@@ -10184,7 +10571,7 @@ impl EntityManager {
         };
 
         let target_position_raw = target.position_raw();
-        // This exact plan selects slot 3 below, retaining +0x08 bit 0x4000.
+        // This exact plan selects a dying slot below, retaining +0x08 bit 0x4000.
         // 10EB0 tests that final dying bit after 415040, suppressing the +0x80 cue.
         let accepted_hit_presentation = request.accepted_presentation(true, accepted_hit_sound_id);
         let entity = &mut self.entities[target_index];
@@ -10302,14 +10689,13 @@ impl EntityManager {
 
             runtime.progressive_death = advance.state;
             entity.base_factory_runtime = RetailRuntimeValue::Known(Some(runtime));
-            let model_origin_raw = entity.position_raw();
             if let Some(model_index) = model_index {
+                let frame = entity.effect_walk_frame();
                 events.extend(advance.effects.into_iter().map(|effect| {
                     BaseFactoryProgressionEvent::ModelEffectStage {
                         target_id: entity.id,
                         model_index,
-                        model_origin_raw,
-                        heading: entity.heading,
+                        frame: frame.clone(),
                         effect,
                     }
                 }));
@@ -10358,7 +10744,7 @@ impl EntityManager {
                 debug_assert!(selected.is_some());
                 events.push(BaseFactoryProgressionEvent::TerminalDeath {
                     target_id: entity.id,
-                    target_position_raw: model_origin_raw,
+                    target_position_raw: entity.position_raw(),
                     death_sound_id,
                     full_frame_sequence_requested: crate::intro2_type66::is_working_factory_type(
                         entity.entity_type,
@@ -11476,6 +11862,7 @@ impl EntityManager {
         active_model_extent_raw: u16,
         network_session: MainBaseType54NetworkSession,
         world_fx: &mut WorldFx,
+        birth: ParticleBirthContext<'_>,
     ) -> Result<MainBaseType54DeathAdvance, MainBaseType54DeathBlock> {
         self.apply_main_base_abort_type54_death_with_allocator(
             lease,
@@ -11485,6 +11872,7 @@ impl EntityManager {
             world_fx,
             &mut HostMainBaseType54PrimaryTaskAllocator,
             None,
+            birth,
         )
     }
 
@@ -11506,6 +11894,7 @@ impl EntityManager {
             world_fx,
             &mut HostMainBaseType54PrimaryTaskAllocator,
             Some(world),
+            ParticleBirthContext::current_level(world.resources, world.retail_tick),
         )
     }
 
@@ -11573,6 +11962,7 @@ impl EntityManager {
         world_fx: &mut WorldFx,
         allocator: &mut impl MainBaseType54PrimaryTaskAllocator,
         world: Option<Class38DeathWorld<'_>>,
+        birth: ParticleBirthContext<'_>,
     ) -> Result<MainBaseType54DeathAdvance, MainBaseType54DeathBlock> {
         let entity_id = lease.entity_id;
         let Some(entity_index) = self
@@ -11810,6 +12200,8 @@ impl EntityManager {
                 active_model_extent_raw,
                 Some(sea_level_raw),
                 entity_id,
+                self.entities[entity_index].entity_type as u8,
+                birth,
             );
         }
         let entity = &mut self.entities[entity_index];
@@ -12987,6 +13379,13 @@ impl EntityManager {
         player.select_active_model_slot(if high == 0 { 1 } else { 3 })
     }
 
+    /// `FUN_00450980` after a possessed body's loss: the craft that waited at
+    /// controller `+6C` stays in the world with its hold, no longer the
+    /// controller's body.
+    pub fn release_player_craft(&mut self) -> Option<u32> {
+        self.player_id.take()
+    }
+
     /// Remove the dead player and allocations directly attached to it.
     ///
     /// Retail's `"Dead:"` initializer (`FUN_004478E0`) also kills owned
@@ -12994,6 +13393,49 @@ impl EntityManager {
     /// The entity-owned Sub-J array is the exact ordered teardown authority
     /// (retail pops every row through FUN_004183D0); inverse relation
     /// backlinks cannot add or recover membership.
+    /// Names the craft the craft update runs on (the controller's, or one it
+    /// left behind for that craft's own visit) and returns the one named
+    /// before.
+    pub fn swap_player_craft(&mut self, craft: Option<u32>) -> Option<u32> {
+        std::mem::replace(&mut self.player_id, craft)
+    }
+
+    /// Names the crafts left in the world that the controller's `+68` does
+    /// not name (a respawn's, or the one a TAB release left).
+    pub fn set_controller_less_crafts(&mut self, crafts: Vec<u32>) {
+        self.controller_less_crafts = crafts;
+    }
+
+    pub fn is_controller_less_craft(&self, id: u32) -> bool {
+        self.controller_less_crafts.contains(&id)
+    }
+
+    /// `FUN_00443AF0` fails (`0x4C20C0`) for the craft the update runs on.
+    pub fn player_has_no_controller(&self) -> bool {
+        self.player_id
+            .is_some_and(|id| self.controller_less_crafts.contains(&id))
+    }
+
+    /// A hit on a craft the controller left runs on that craft, with the
+    /// hull words it carries itself; the caller names the controller's
+    /// craft again afterwards.
+    fn lend_controller_less_craft(
+        &mut self,
+        target_id: u32,
+        hull: &PlayerHull,
+    ) -> Option<(Option<u32>, PlayerHull)> {
+        if self.player_id == Some(target_id) || !self.controller_less_crafts.contains(&target_id) {
+            return None;
+        }
+        let target = self
+            .entities
+            .iter()
+            .find(|entity| entity.id == target_id && entity.active)?;
+        let mut own = *hull;
+        own.readback_entity_damage_state(&target.collision);
+        Some((self.player_id.replace(target_id), own))
+    }
+
     pub fn remove_player_and_attached_entities(&mut self) -> bool {
         let Some(player_id) = self.player_id else {
             return false;
@@ -13014,6 +13456,20 @@ impl EntityManager {
                 .any(|entity| entity.id == proxy.proxy_id || entity.id == proxy.cargo_id)
         });
         true
+    }
+
+    /// `FUN_0044FEB0`'s world teardown `FUN_0042E980`: `FUN_0042EA00` stages
+    /// every body whose type word (`+0x58`) is not 0 or 1 (`FUN_00410B70`)
+    /// and the sweep frees them, drawing no random words, before the tick's
+    /// record selector counts the world.
+    pub fn remove_game_over_bodies(&mut self) {
+        let ids: Vec<u32> = self
+            .entities
+            .iter()
+            .filter(|entity| entity.entity_type > 1)
+            .map(|entity| entity.id)
+            .collect();
+        self.remove_live_entity_ids(&ids);
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &Entity> {
@@ -13046,19 +13502,6 @@ impl EntityManager {
                 RetailRuntimeValue::Known(None) | RetailRuntimeValue::Unresolved => None,
             },
         }))
-    }
-
-    /// Publish leftover `FUN_0044C920` follow positions for sound-11 owners
-    /// that did not visit `FUN_00412DA0` this frame.
-    pub fn publish_remaining_constructor_sound_follow_positions(&mut self) {
-        for entity in &mut self.entities {
-            if entity.collision.constructor_sound_follow_published {
-                entity.collision.constructor_sound_follow_published = false;
-                continue;
-            }
-            crate::entity_positional_audio::publish_constructor_sound_follow_position(entity);
-            entity.collision.constructor_sound_follow_published = false;
-        }
     }
 
     /// Borrow the immutable construction record for one cumulative entity
@@ -13284,10 +13727,13 @@ impl EntityManager {
             born_native_type69: Vec::new(),
             player_id,
             player_dying_contact_runtime: None,
+            controller_less_crafts: Vec::new(),
             network_player_hits: None,
             network_death_drops: Default::default(),
+            network_death_selection_clear: false,
             player_pending_replacement_handle: RetailRuntimeValue::Known(None),
             next_entity_id,
+            body_slots: Default::default(),
             type_primary_models: Vec::new(),
             type_metadata: Vec::new(),
             player_cargo_unlock_raw: 0,
@@ -13297,6 +13743,7 @@ impl EntityManager {
             factory_output_materialiser_births: Vec::new(),
             cargo_drop_proxies: Vec::new(),
             cargo_proxy_events: Vec::new(),
+            campaign_loss_requested: false,
             hover_physics: HoverPhysicsConfig::default(),
             environment_physics: CommonEnvironmentPhysics {
                 runtime_wind_mode: 0,
@@ -13513,6 +13960,16 @@ impl EntityManager {
             timer.wrapping_sub(narrowed_step)
         };
         None
+    }
+
+    /// The death epilogue's `FUN_00456DB0`: raise the campaign loss flag.
+    pub fn request_campaign_loss(&mut self) {
+        self.campaign_loss_requested = true;
+    }
+
+    /// Consume the flag the campaign selector reads once per frame.
+    pub fn take_campaign_loss_request(&mut self) -> bool {
+        std::mem::take(&mut self.campaign_loss_requested)
     }
 
     /// Drain type-93 presentation events without coupling the entity core to
@@ -13949,6 +14406,68 @@ impl EntityManager {
         slots
     }
 
+    /// `FUN_00418640` on the player's hold, once per tick (single player): a
+    /// carried body is set on the craft with its velocity cleared (the Type-46
+    /// slot offsets are all zero), and a row whose body is gone, dying or
+    /// state-zero is dropped without any callback. Rows whose state is not
+    /// resolved or that belong to a peer (the network branch) are left alone.
+    fn pose_player_cargo(&mut self) {
+        let Some(player) = self.player() else {
+            return;
+        };
+        let position_raw = player.position_raw();
+        let Some(ids) = self
+            .player_sub_j_runtime()
+            .map(|runtime| runtime.ordered_entity_ids().to_vec())
+        else {
+            return;
+        };
+        let mut kept = Vec::with_capacity(ids.len());
+        for id in &ids {
+            let Some(index) = self.entities.iter().position(|entity| entity.id == *id) else {
+                continue;
+            };
+            let entity = &self.entities[index];
+            let state = entity.collision.state_flags_at_0x08;
+            if entity.is_network_remote() {
+                kept.push(*id);
+            } else if state.masked(DYING_STATE_BIT) == RetailRuntimeValue::Known(DYING_STATE_BIT) {
+                // Known dying: dropped.
+            } else if is_live_sub_j_profile_row(entity) {
+                self.entities[index].set_motion_raw(position_raw, [0; 3]);
+                kept.push(*id);
+            } else if state.known_mask() == u32::MAX && state.known_value_bits() == 0 {
+                // Known state zero: dropped.
+            } else {
+                kept.push(*id);
+            }
+        }
+        if kept.len() != ids.len() {
+            if let Some(runtime) = self.player_sub_j_runtime_mut() {
+                runtime.commit_stable_compaction(kept);
+            }
+        }
+    }
+
+    /// `FUN_00420A50`'s census of the player's hold: live bodies (not dying,
+    /// state non-zero) of `entity_type`.
+    pub fn player_carried_count_of_type(&self, entity_type: u32) -> u32 {
+        let Some(runtime) = self.player_sub_j_runtime() else {
+            return 0;
+        };
+        runtime
+            .ordered_entity_ids()
+            .iter()
+            .filter(|id| {
+                self.entities.iter().any(|entity| {
+                    entity.id == **id
+                        && is_live_sub_j_profile_row(entity)
+                        && entity.entity_type == entity_type
+                })
+            })
+            .count() as u32
+    }
+
     /// Apply retail type-0x3A's "Larger Cargo Capacity" target value.
     ///
     /// This is only `FUN_00418620`'s live attachment-list side: it raises and
@@ -14303,30 +14822,45 @@ impl EntityManager {
         &mut self,
         request: PlayerUpdateRequest<'_>,
         terrain_water_collision_enabled: bool,
-        mut contact_dispatch: F,
+        contact_dispatch: F,
     ) -> (PlayerUpdateOutcome, Option<R>)
     where
         F: FnMut(&mut EntityManager, PlayerSurfaceContactPhase) -> PlayerSurfaceContactDispatch<R>,
     {
-        // Power-Up FUN_00425AF0 queues destruction while the active-pair walk
-        // still owns its intrusive-list cursors. Splice only on the following
-        // manager update (or an explicit caller-selected cleanup point).
-        self.cleanup_pending_power_up_destroys();
-        // Main Base FUN_004258A0 has the same deferred lifetime requirement,
-        // but owns a distinct accepted-native queue and spawn-failure boundary.
-        self.cleanup_pending_main_base_conversion_destroys();
-        // Working Factory FUN_00418D30 also returns through the active-pair
-        // walk after acceptance. Its type-8 queue is spliced only here.
-        self.cleanup_pending_factory_scientist_destroys();
+        let environment = PlayerEnvironmentRequest {
+            terrain: request.terrain,
+            sea_level: request.sea_level,
+            retail_tick: request.retail_tick,
+            water_response_selectors: request.water_response_selectors,
+            active_model_collision_radius_raw: request.active_model_collision_radius_raw,
+        };
+        let mut outcome = self.update_player_motion(request);
+        let contact_result = self.player_environment_contacts(
+            &mut outcome,
+            environment,
+            terrain_water_collision_enabled,
+            contact_dispatch,
+        );
+        (outcome, contact_result)
+    }
+
+    /// The craft's visit (`FUN_00446640`): forces, the common environment
+    /// tail and integration. Its terrain and water phases are
+    /// [`Self::player_environment_contacts`], at its place in `FUN_00411A80`.
+    pub fn update_player_motion(
+        &mut self,
+        request: PlayerUpdateRequest<'_>,
+    ) -> PlayerUpdateOutcome {
         let PlayerUpdateRequest {
             elapsed_micros,
             terrain,
             sea_level,
             retail_tick,
-            water_response_selectors,
+            // The terrain and water phases' (`player_environment_contacts`).
+            water_response_selectors: _,
             attached_cargo_mass,
             active_model_half_radius_raw,
-            active_model_collision_radius_raw,
+            active_model_collision_radius_raw: _,
             frame,
             body_pitch_roll_raw,
             vtol_boost,
@@ -14335,9 +14869,7 @@ impl EntityManager {
         let elapsed_micros = elapsed_micros.min(RETAIL_FRAME_DELTA_MAX_US);
         let hover_physics = self.hover_physics;
         let environment_physics = self.environment_physics;
-        let allocation_generation = self.allocation_generation;
         let mut outcome = PlayerUpdateOutcome::default();
-        let mut contact_result = None;
         if let Some(pid) = self.player_id {
             if let Some(player) = self.entities.iter_mut().find(|e| e.id == pid) {
                 let mut position_raw = world_position_raw(player.position);
@@ -14350,19 +14882,12 @@ impl EntityManager {
                     VehicleFrameForces::DyingCommon => {
                         hover_physics.environment_flags_at_type_record_0xc0
                     }
+                    VehicleFrameForces::HoverCommon => {
+                        (hover_physics.environment_flags_at_type_record_0xc0
+                            | HOVER_BEHAVIOR_ENVIRONMENT_OR_MASK)
+                            & !HOVER_BEHAVIOR_ENVIRONMENT_CLEAR_MASK
+                    }
                     VehicleFrameForces::Hover(frame) => {
-                        if player.active {
-                            outcome.surface_effect = Some(PlayerSurfaceEffectEmission {
-                                position_raw: emitter_position_raw,
-                                velocity_raw: emitter_velocity_raw,
-                                lateral_q31: frame.basis.lateral,
-                                up_q31: frame.basis.up,
-                                forward_q31: frame.basis.forward,
-                                strength_raw: 1000,
-                                owner_entity_id: player.id,
-                            });
-                        }
-
                         // Sub-C byte 13 moves only the terrain/wave probe 200 raw
                         // units down the previous-frame body-up axis. Arithmetic
                         // narrows to signed words before the toroidal lookup.
@@ -14406,6 +14931,20 @@ impl EntityManager {
                             hover_physics.lift,
                             frame.basis,
                         );
+                        // 00444EAE: the emitter reads the body's position and
+                        // velocity after Sub-C, so a craft that has just settled
+                        // births its probe with the fall already cancelled.
+                        if player.active {
+                            outcome.surface_effect = Some(PlayerSurfaceEffectEmission {
+                                position_raw,
+                                velocity_raw,
+                                lateral_q31: frame.basis.lateral,
+                                up_q31: frame.basis.up,
+                                forward_q31: frame.basis.forward,
+                                strength_raw: 1000,
+                                owner_entity_id: player.id,
+                            });
+                        }
                         apply_horizontal_velocity_raw(
                             hover_physics,
                             frame.target_speed_raw,
@@ -14580,7 +15119,35 @@ impl EntityManager {
                 outcome.vtol_diagnostics = vtol_diagnostics;
             }
         }
+        // FUN_00412DA0 poses the Sub-J cargo after the visit's callback.
+        self.pose_player_cargo();
+        outcome
+    }
 
+    /// `FUN_00411AD0`'s terrain (`FUN_00412870`) and water (`FUN_004129B0`)
+    /// phases for the craft, with the caller's hook for each.
+    /// `terrain_water_collision_enabled` is the shared outer-walker gate:
+    /// when false, retail skips both.
+    pub fn player_environment_contacts<R, F>(
+        &mut self,
+        outcome: &mut PlayerUpdateOutcome,
+        request: PlayerEnvironmentRequest<'_>,
+        terrain_water_collision_enabled: bool,
+        mut contact_dispatch: F,
+    ) -> Option<R>
+    where
+        F: FnMut(&mut EntityManager, PlayerSurfaceContactPhase) -> PlayerSurfaceContactDispatch<R>,
+    {
+        let PlayerEnvironmentRequest {
+            terrain,
+            sea_level,
+            retail_tick,
+            water_response_selectors,
+            active_model_collision_radius_raw,
+        } = request;
+        let environment_physics = self.environment_physics;
+        let allocation_generation = self.allocation_generation;
+        let mut contact_result = None;
         if terrain_water_collision_enabled && self.player().is_some() {
             match contact_dispatch(self, PlayerSurfaceContactPhase::Terrain) {
                 PlayerSurfaceContactDispatch::Terrain(result) => contact_result = Some(result),
@@ -14682,33 +15249,8 @@ impl EntityManager {
                 }
             }
         }
-        (outcome, contact_result)
+        contact_result
     }
-}
-
-fn entity_matches_active_pair_body(entity: &Entity, expected: &ActivePairBody) -> bool {
-    if entity.id != expected.id
-        || entity.position_raw() != expected.position_raw
-        || entity.velocity_raw() != expected.velocity_raw
-        || entity.mass_raw != expected.mass_raw
-        || entity.collision != expected.collision
-    {
-        return false;
-    }
-    match expected.active_model {
-        ActivePairModelState::Resolved(model) => {
-            entity.model_in_slot(model.active_slot) == Some(model.global_id)
-        }
-        ActivePairModelState::Missing {
-            active_slot,
-            global_id,
-        } => entity.model_in_slot(active_slot) == global_id,
-    }
-}
-
-fn apply_active_pair_body(entity: &mut Entity, resolved: &ActivePairBody) {
-    entity.set_motion_raw(resolved.position_raw, resolved.velocity_raw);
-    entity.collision = resolved.collision.clone();
 }
 
 /// FUN_00446C80 accepts any entity whose Section-12-derived runtime capability
@@ -14773,11 +15315,6 @@ fn unit_to_q31(component: f32) -> i32 {
 
 /// Match the executable's signed `imul`, then doubled high-dword extraction:
 /// `(q31 * distance) >> 31`, narrowed to the position word used by `sub cx,ax`.
-fn q31_distance_raw(component: f32, distance_raw: i32) -> i16 {
-    let product = i64::from(unit_to_q31(component)) * i64::from(distance_raw);
-    (product >> 31) as i16
-}
-
 /// D4A0's terrain/model/Sub-C placement before the immutable +90 copy.
 pub(crate) fn type47_d4a0_immutable_anchor_raw(
     metadata: Option<&EntityTypeRuntimeMetadata>,
@@ -14859,26 +15396,32 @@ fn cargo_drop_target_raw(
     carrier_orientation: [[f32; 3]; 3],
     terrain: &TerrainGrid,
 ) -> [i16; 3] {
-    let carrier_raw = world_position_raw(carrier_position);
-    let mut x_raw = carrier_raw[0].wrapping_sub(q31_distance_raw(
-        carrier_orientation[0][1],
-        CARGO_DROP_BODY_OFFSET_RAW,
-    ));
-    let mut z_raw = carrier_raw[2].wrapping_sub(q31_distance_raw(
-        carrier_orientation[2][1],
-        CARGO_DROP_BODY_OFFSET_RAW,
-    ));
+    cargo_drop_target_q31(
+        world_position_raw(carrier_position),
+        std::array::from_fn(|axis| unit_to_q31(carrier_orientation[axis][1])),
+        std::array::from_fn(|axis| unit_to_q31(carrier_orientation[axis][2])),
+        terrain,
+    )
+}
+
+/// `FUN_00443D30`'s target: 200 back along the carrier's up axis onto the
+/// ground, and when the carrier is under 400 above it, 400 back along its
+/// forward axis.
+fn cargo_drop_target_q31(
+    carrier_raw: [i16; 3],
+    up_q31: [i32; 3],
+    forward_q31: [i32; 3],
+    terrain: &TerrainGrid,
+) -> [i16; 3] {
+    let back =
+        |component: i32, distance: i32| ((i64::from(component) * i64::from(distance)) >> 31) as i16;
+    let mut x_raw = carrier_raw[0].wrapping_sub(back(up_q31[0], CARGO_DROP_BODY_OFFSET_RAW));
+    let mut z_raw = carrier_raw[2].wrapping_sub(back(up_q31[2], CARGO_DROP_BODY_OFFSET_RAW));
     let mut terrain_y_raw = terrain_height_raw(terrain, x_raw, z_raw);
 
     if i32::from(carrier_raw[1]) - i32::from(terrain_y_raw) < CARGO_DROP_LOW_ALTITUDE_RAW {
-        x_raw = x_raw.wrapping_sub(q31_distance_raw(
-            carrier_orientation[0][2],
-            CARGO_DROP_LOW_ALTITUDE_RAW,
-        ));
-        z_raw = z_raw.wrapping_sub(q31_distance_raw(
-            carrier_orientation[2][2],
-            CARGO_DROP_LOW_ALTITUDE_RAW,
-        ));
+        x_raw = x_raw.wrapping_sub(back(forward_q31[0], CARGO_DROP_LOW_ALTITUDE_RAW));
+        z_raw = z_raw.wrapping_sub(back(forward_q31[2], CARGO_DROP_LOW_ALTITUDE_RAW));
         terrain_y_raw = terrain_height_raw(terrain, x_raw, z_raw);
     }
 
@@ -15046,8 +15589,9 @@ pub(crate) fn apply_type9_carried_environment_raw(
 /// Type-17 Section-12 mass at `+0x04`, consumed by `FUN_0040E100`.
 pub(crate) const LEVEL_ONE_TYPE17_SELF_MASS_RAW: u16 = 100;
 
-/// E100 for an effective-8 flyer with no Sub-C and no water response:
-/// gravity, then EC60. Mode zero keeps the established drag fallback. A
+/// E100 for an effective-8 flyer: gravity, the water response when the
+/// type's Sub-C `+0x0C` byte is set (`attached_cargo_mass` is 4185C0's Sub-J
+/// sum), then EC60. Mode zero keeps the established drag fallback. A
 /// nonzero mode (E100 passes the callback delta through unchanged) reads the
 /// terrain and the post-F70 basis and moves pitch/roll without a rebuild.
 /// Every input is checked before any write.
@@ -15055,16 +15599,37 @@ pub(crate) fn apply_effective8_flyer_environment(
     entity: &mut Entity,
     physics: CommonEnvironmentPhysics,
     terrain: Option<&TerrainGrid>,
+    water_response_enabled: bool,
+    attached_cargo_mass: u32,
     elapsed_micros: u32,
 ) -> Result<(), &'static str> {
     let mut velocity = entity.velocity_raw();
+    let position = entity.position_raw();
+    let solid_or_sea_y_raw = match (water_response_enabled, terrain) {
+        (false, _) => 0,
+        (true, Some(terrain)) => common_environment_surface_raw(terrain, position[0], position[2]),
+        (true, None) => return Err("water frame"),
+    };
+    let underwater = CommonUnderwaterFrame {
+        effective_environment_flags: 8,
+        water_response_enabled,
+        position_y_raw: position[1],
+        solid_or_sea_y_raw,
+        self_mass_raw: entity.mass_raw,
+        attached_cargo_mass,
+    };
     if physics.runtime_wind_mode == 0 {
-        apply_type13_common_environment_raw(
+        apply_common_gravity_and_underwater_raw(&mut velocity, elapsed_micros, underwater);
+        apply_common_no_wind_drag_raw(
             &mut velocity,
             elapsed_micros,
+            8,
+            CommonEnvironmentPhysics {
+                runtime_wind_mode: 0,
+                drag_strength: physics.drag_strength,
+                ..CommonEnvironmentPhysics::default()
+            },
             entity.mass_raw,
-            physics.runtime_wind_mode,
-            physics.drag_strength,
         );
     } else {
         let (Some(terrain), RetailRuntimeValue::Known(basis), Some(mass)) = (
@@ -15074,18 +15639,7 @@ pub(crate) fn apply_effective8_flyer_environment(
         ) else {
             return Err("wind frame");
         };
-        apply_common_gravity_and_underwater_raw(
-            &mut velocity,
-            elapsed_micros,
-            CommonUnderwaterFrame {
-                effective_environment_flags: 8,
-                water_response_enabled: false,
-                position_y_raw: 0,
-                solid_or_sea_y_raw: 0,
-                self_mass_raw: entity.mass_raw,
-                attached_cargo_mass: 0,
-            },
-        );
+        apply_common_gravity_and_underwater_raw(&mut velocity, elapsed_micros, underwater);
         let mut angles = entity.rotation_heading_pitch_roll_raw();
         crate::common_mover::environment::apply_common_wind_drag_raw(
             &mut velocity,
@@ -15106,7 +15660,9 @@ pub(crate) fn apply_effective8_flyer_environment(
 }
 
 /// Type-13's admitted Intro2 E100 profile: live effective flags 8, no Sub-C,
-/// then mode-zero 4EC60 drag from the current level.
+/// then mode-zero 4EC60 drag from the current level. Every caller's type
+/// (16, 17, 26, 34, 47, 57, 58) has no Sub-C or a zero `+0x0C`, so E100
+/// takes no water response.
 pub(crate) fn apply_type13_common_environment_raw(
     velocity_raw: &mut [i16; 3],
     elapsed_micros: u32,
@@ -16224,7 +16780,12 @@ mod tests {
             Some((origin_raw, template))
         }
 
-        fn commit_static_radial(&mut self, world_fx: &mut WorldFx, prepared: Self::Prepared) {
+        fn commit_static_radial(
+            &mut self,
+            world_fx: &mut WorldFx,
+            prepared: Self::Prepared,
+            _retail_tick: u32,
+        ) {
             self.commits.push(prepared);
             let _ = world_fx.next_shared_retail_random_u16();
         }
@@ -18277,14 +18838,8 @@ mod tests {
             "acceptance only stages the later live-list splice"
         );
 
-        assert_eq!(manager.cleanup_pending_power_up_destroys(), [1, 4]);
-        assert_eq!(manager.retail_live_order_ids().collect::<Vec<_>>(), [2, 3]);
-        assert_eq!(
-            manager.pending_main_base_conversion_destroy_ids(),
-            [2],
-            "the independent Main Base queue survives the Power-Up splice"
-        );
-        assert_eq!(manager.cleanup_pending_main_base_conversion_destroys(), [2]);
+        // FUN_00414990 frees every FUN_00410B70 mark in one list-order pass.
+        assert_eq!(manager.cleanup_pending_actor_deferred_destroys(), [1, 2, 4]);
         assert_eq!(manager.retail_live_order_ids().collect::<Vec<_>>(), [3]);
     }
 
@@ -18864,10 +19419,8 @@ mod tests {
         assert!(generic_manager
             .iter()
             .all(|entity| entity.ordinary_type9_pending_initial_selection.is_none()));
+        // Every body, the craft included, has 413F70's matrix from its build.
         assert!(generic_manager.iter().all(|entity| {
-            if entity.authored_spawn_index.is_none() {
-                return entity.physical_body_basis_q31 == RetailRuntimeValue::Unresolved;
-            }
             let [heading, pitch, roll] = entity.rotation_heading_pitch_roll_raw();
             entity.physical_body_basis_q31
                 == RetailRuntimeValue::Known(Type9BodyBasis::from_angle_words(heading, pitch, roll))
@@ -18924,9 +19477,12 @@ mod tests {
         for entity in manager.iter() {
             let Some(spawn_index) = entity.authored_spawn_index else {
                 assert_eq!(entity.ordinary_type9_pending_initial_selection, None);
+                let [heading, pitch, roll] = entity.rotation_heading_pitch_roll_raw();
                 assert_eq!(
                     entity.physical_body_basis_q31,
-                    RetailRuntimeValue::Unresolved
+                    RetailRuntimeValue::Known(Type9BodyBasis::from_angle_words(
+                        heading, pitch, roll,
+                    ))
                 );
                 continue;
             };
@@ -19489,15 +20045,11 @@ mod tests {
     }
 
     #[test]
-    fn captured_actor_types_receive_only_the_proven_clock_model_channel() {
+    fn every_type_row_reads_the_clock_on_selector_zero() {
         let manager = EntityManager::from_level(&make_level(&[9, 13, 17, 26, 47, 34]), &[], None);
         for entity in &manager.entities {
             let vars = entity.presentation_anim_vars(0x1_2345);
-            if matches!(entity.entity_type, 9 | 13 | 17 | 26 | 47) {
-                assert_eq!(vars.dynamic[0], 0x2345, "type {}", entity.entity_type);
-            } else {
-                assert_eq!(vars.dynamic[0], 0, "type {}", entity.entity_type);
-            }
+            assert_eq!(vars.dynamic[0], 0x2345, "type {}", entity.entity_type);
             assert!(vars.dynamic[1..].iter().all(|value| *value == 0));
         }
     }
@@ -19966,6 +20518,48 @@ mod tests {
     }
 
     #[test]
+    fn lethal_hit_kills_a_vulnerable_hive_while_an_objective_hostile_remains() {
+        let mut manager =
+            checked_damage_manager(&[crate::hive_controller::HIVE_ENTITY_TYPE], 1_800);
+        manager.entities[0].collision.state_flags_at_0x08.overwrite(
+            ACTIVE_MODEL_SLOT_HIGH_STATE_BIT,
+            ACTIVE_MODEL_SLOT_HIGH_STATE_BIT,
+        );
+        manager.entities[0].model_index = Some(341);
+        let program = behavior_program(46).unwrap();
+        let mut header = [0u8; 24];
+        header[..4].copy_from_slice(&10_000_u32.to_le_bytes());
+        header[4..8].copy_from_slice(&5_000_u32.to_le_bytes());
+        let mut emitter =
+            crate::entity_emitters::AuthoredRadialEmitterController::from_authored_spawn(
+                program,
+                Some([0; 10]),
+                Some(&v2k_formats::levels::EntityAnimation {
+                    header,
+                    frames: Vec::new(),
+                }),
+                Some([1, 0]),
+            )
+            .unwrap();
+        emitter.enter_vulnerable();
+        manager.entities[0].authored_radial_emitter = Some(emitter);
+        let mut hostile = Entity::unresolved_port_entity(17, EntityKind::Unknown(17), 17);
+        hostile.capability_flags = crate::hive_controller::OBJECTIVE_CAPABILITY_BIT;
+        hostile.collision.state_flags_at_0x08 =
+            RetailStateWord::exact(crate::hive_controller::OBJECTIVE_STATE_BIT);
+        manager.append_entity_for_test(hostile);
+
+        let outcome = manager.apply_audited_base_factory_projectile_damage(
+            1,
+            primary_damage_request(crate::damage::PRIMARY_PROJECTILE_DAMAGE_PACKET, 97_200),
+        );
+        assert!(
+            matches!(outcome, CheckedProjectileDamageOutcome::HiveDeathStarted(_)),
+            "{outcome:?}"
+        );
+    }
+
+    #[test]
     fn live_hive_requires_the_current_null_instance_damage_modifier() {
         for modifier in [
             RetailRuntimeValue::Unresolved,
@@ -20332,6 +20926,7 @@ mod tests {
         let expected_selector_word = expected_fx.next_shared_retail_random_u16();
         let expected_constructor_word = expected_fx.next_shared_retail_random_u16();
         let expected_type93_word = expected_fx.next_shared_retail_random_u16();
+        expected_fx.next_shared_retail_random_u16(); // The link's ADB0 None (06070).
         expected_fx.next_shared_retail_random_u16(); // CE90 release selector.
         expected_fx.next_shared_retail_random_u16(); // AD10 fresh Wander task.
         let expected_next_word = expected_fx.next_shared_retail_random_u16();
@@ -20497,7 +21092,7 @@ mod tests {
         assert_eq!(
             world_fx.next_shared_retail_random_u16(),
             expected_next_word,
-            "20450, worker selector/task, Type93 selector and release selector/task each draw once"
+            "20450, worker selector/task, Type93 selector, the link's None and release selector/task each draw once"
         );
     }
 
@@ -23066,6 +23661,7 @@ mod tests {
                 LEVEL_ONE_TYPE54_MODEL_EXTENT_RAW,
                 MainBaseType54NetworkSession::SoloNetworkingDisabled,
                 &mut world_fx,
+                crate::world_fx::ParticleBirthContext::DRY,
             )
             .expect("spawn-8/type-54 class-38 initializer")
         else {
@@ -23582,9 +24178,10 @@ mod tests {
 
         assert_eq!(type47_scheduler.registered_len(), 3);
         assert_eq!(type17_scheduler.registered_len(), 4);
-        assert_eq!(world_fx.pending_event_count(), 15);
+        // The sound queued before an immediate one has left the queue ahead of it.
+        assert_eq!(world_fx.pending_event_count(), 14);
         assert!(world_fx.particle_count() >= 2);
-        assert_eq!(world_fx.take_positional_sounds().len(), 1);
+        assert_eq!(world_fx.take_positional_sounds().len(), 2);
 
         let mut player_hull = PlayerHull::default();
         for (source_offset, captured) in LEVEL_ONE_TYPE61_CAPTURED_SPAWNS.into_iter().enumerate() {
@@ -23626,6 +24223,7 @@ mod tests {
                     &mut player_hull,
                     &mut world_fx,
                     &mut world_effects,
+                    0,
                 )
                 .expect("exact Type-61 class-49 continuation")
             else {
@@ -23831,9 +24429,7 @@ mod tests {
         let mut cache_terrain = exact_level_one_type54_terrain();
         cache_terrain.cells[187 * GRID_SIZE + 129].attribute = 255;
         let mut cache = main_base_abort_world_cache(cache_terrain);
-        assert!(cache
-            .apply_main_base_abort_terrain_transform(|| 0)
-            .is_some());
+        assert!(cache.claim_main_base_abort_terrain_transform());
         let mut static_damage = StaticDamageScheduler::new();
         let mut world_fx = WorldFx::new();
         let mut player_hull = PlayerHull::default();
@@ -23923,9 +24519,7 @@ mod tests {
         let mut cache_terrain = exact_level_one_type54_terrain();
         cache_terrain.cells[187 * GRID_SIZE + 129].attribute = 255;
         let mut cache = main_base_abort_world_cache(cache_terrain);
-        assert!(cache
-            .apply_main_base_abort_terrain_transform(|| 0)
-            .is_some());
+        assert!(cache.claim_main_base_abort_terrain_transform());
         let constructor_terrain = exact_level_one_type54_terrain();
         let mut world_fx = WorldFx::new();
         let Type60ConstructionOutcome::ActorLinked(ring) = manager
@@ -24066,9 +24660,7 @@ mod tests {
         let mut cache_terrain = exact_level_one_type54_terrain();
         cache_terrain.cells[187 * GRID_SIZE + 129].attribute = 255;
         let mut cache = main_base_abort_world_cache(cache_terrain);
-        assert!(cache
-            .apply_main_base_abort_terrain_transform(|| 0)
-            .is_some());
+        assert!(cache.claim_main_base_abort_terrain_transform());
         let mut world_fx = WorldFx::new();
         let Type60ConstructionOutcome::ActorLinked(ring) = manager
             .construct_hard_water_type60_ring(
@@ -24177,9 +24769,7 @@ mod tests {
         let mut cache_terrain = exact_level_one_type54_terrain();
         cache_terrain.cells[187 * GRID_SIZE + 129].attribute = 255;
         let mut cache = main_base_abort_world_cache(cache_terrain);
-        assert!(cache
-            .apply_main_base_abort_terrain_transform(|| 0)
-            .is_some());
+        assert!(cache.claim_main_base_abort_terrain_transform());
         let mut world_fx = WorldFx::new();
         let Type60ConstructionOutcome::ActorLinked(ring) = manager
             .construct_hard_water_type60_ring(
@@ -24345,9 +24935,7 @@ mod tests {
         let mut cache_terrain = exact_level_one_type54_terrain();
         cache_terrain.cells[187 * GRID_SIZE + 129].attribute = 255;
         let mut cache = main_base_abort_world_cache(cache_terrain);
-        assert!(cache
-            .apply_main_base_abort_terrain_transform(|| 0)
-            .is_some());
+        assert!(cache.claim_main_base_abort_terrain_transform());
         let mut static_damage = StaticDamageScheduler::new();
         let mut player_hull = PlayerHull::default();
         let mut scheduler =
@@ -24430,9 +25018,7 @@ mod tests {
         let mut cache_terrain = exact_level_one_type54_terrain();
         cache_terrain.cells[187 * GRID_SIZE + 129].attribute = 255;
         let mut cache = main_base_abort_world_cache(cache_terrain);
-        assert!(cache
-            .apply_main_base_abort_terrain_transform(|| 0)
-            .is_some());
+        assert!(cache.claim_main_base_abort_terrain_transform());
         let mut static_damage = StaticDamageScheduler::new();
         let mut world_fx = WorldFx::new();
         let mut player_hull = PlayerHull::default();
@@ -24532,9 +25118,7 @@ mod tests {
         let mut cache_terrain = exact_level_one_type54_terrain();
         cache_terrain.cells[187 * GRID_SIZE + 129].attribute = 255;
         let mut cache = main_base_abort_world_cache(cache_terrain);
-        assert!(cache
-            .apply_main_base_abort_terrain_transform(|| 0)
-            .is_some());
+        assert!(cache.claim_main_base_abort_terrain_transform());
         let mut static_damage = StaticDamageScheduler::new();
         let mut world_fx = WorldFx::new();
         let mut player_hull = PlayerHull::default();
@@ -24754,9 +25338,7 @@ mod tests {
             "failed speculative callbacks must restore the shared RNG cursor"
         );
         assert!(
-            cache
-                .apply_main_base_abort_terrain_transform(|| 0)
-                .is_some(),
+            cache.claim_main_base_abort_terrain_transform(),
             "rollback must restore the one-shot terrain-transform latch"
         );
     }
@@ -24940,6 +25522,7 @@ mod tests {
                 LEVEL_ONE_TYPE54_MODEL_EXTENT_RAW,
                 MainBaseType54NetworkSession::SoloNetworkingDisabled,
                 &mut world_fx,
+                crate::world_fx::ParticleBirthContext::DRY,
             )
             .unwrap()
         else {
@@ -25036,6 +25619,7 @@ mod tests {
                     1,
                     MainBaseType54NetworkSession::NetworkingEnabled,
                     &mut world_fx,
+                    crate::world_fx::ParticleBirthContext::DRY,
                 )
                 .unwrap()
             else {
@@ -25103,6 +25687,7 @@ mod tests {
                     extent,
                     network,
                     &mut world_fx,
+                    crate::world_fx::ParticleBirthContext::DRY,
                 )
                 .expect_err("preflight must fail");
             assert!(match (expected, error) {
@@ -25145,6 +25730,7 @@ mod tests {
                     LEVEL_ONE_TYPE54_MODEL_EXTENT_RAW,
                     MainBaseType54NetworkSession::SoloNetworkingDisabled,
                     &mut world_fx,
+                    crate::world_fx::ParticleBirthContext::DRY,
                 )
                 .expect_err("unsupported +0x88 authority must fail closed");
             assert_eq!(
@@ -25179,6 +25765,7 @@ mod tests {
                 LEVEL_ONE_TYPE54_MODEL_EXTENT_RAW,
                 MainBaseType54NetworkSession::SoloNetworkingDisabled,
                 &mut WorldFx::new(),
+                crate::world_fx::ParticleBirthContext::DRY,
             )
             .unwrap();
         let outcome = match advance {
@@ -25222,6 +25809,7 @@ mod tests {
                 &mut world_fx,
                 &mut allocator,
                 None,
+                crate::world_fx::ParticleBirthContext::DRY,
             )
             .unwrap()
         else {
@@ -25292,6 +25880,7 @@ mod tests {
                 LEVEL_ONE_TYPE54_MODEL_EXTENT_RAW,
                 MainBaseType54NetworkSession::SoloNetworkingDisabled,
                 &mut world_fx,
+                crate::world_fx::ParticleBirthContext::DRY,
             )
             .unwrap()
         else {
@@ -26582,6 +27171,7 @@ mod tests {
                 ratio_denominator: 0,
             },
             PlayerCheckedDamageFrame {
+                tasks: &mut Default::default(),
                 hull: &mut hull,
                 resources: &crate::resource_cache::ResourceCache::new(Vec::new()),
                 world_fx: &mut WorldFx::new(),
@@ -26784,6 +27374,84 @@ mod tests {
     }
 
     #[test]
+    fn a_craft_the_controller_left_takes_a_hit_in_its_own_hull_words() {
+        let level = make_level(&[PLAYER_ENTITY_TYPE, PLAYER_ENTITY_TYPE]);
+        let mut manager = EntityManager::from_level(&level, &[], None);
+        let player_id = manager.player().unwrap().id;
+        let left_id = manager
+            .iter_all()
+            .find(|entity| entity.entity_type == PLAYER_ENTITY_TYPE && entity.id != player_id)
+            .unwrap()
+            .id;
+        {
+            let left = manager.entity_mut_for_test(left_id).unwrap();
+            left.collision.damage_profile =
+                RetailRuntimeValue::Known(crate::damage::TYPE_46_DAMAGE_PROFILE);
+            left.collision.health_raw = RetailRuntimeValue::Known(4_000);
+            left.collision.pre_health_damage_buffer_raw = RetailRuntimeValue::Known(0);
+            left.collision.state_flags_at_0x08 = RetailStateWord::from_known_bits(
+                CHECKED_DAMAGE_ENABLED_STATE_BIT,
+                CHECKED_DAMAGE_ENABLED_STATE_BIT | DYING_STATE_BIT | REMOTE_OWNED_STATE_BIT,
+            );
+            left.collision.generic_hit_sound_id = RetailRuntimeValue::Known(None);
+            left.collision.death_sound_id = RetailRuntimeValue::Known(None);
+            left.collision.pair_callbacks =
+                EntityPairCallbackRuntimeState::audited_local(None, RetailRuntimeValue::Unresolved);
+        }
+        let mut player_hull = PlayerHull::default();
+        let controller_health = player_hull.health_raw;
+        let request = PlayerCheckedDamageRequest {
+            entry: PlayerDamageEntry::Checked,
+            target_id: left_id,
+            delivery: DamageDeliveryRecord {
+                packet: crate::damage::PRIMARY_PROJECTILE_DAMAGE_PACKET,
+                source_entity_type_raw: 0x22,
+                owner_handle: 0,
+            },
+            ratio_numerator: 0,
+            ratio_denominator: 0,
+        };
+        let hit = |manager: &mut EntityManager, hull: &mut PlayerHull| {
+            manager.apply_player_checked_damage(
+                request,
+                PlayerCheckedDamageFrame {
+                    tasks: &mut Default::default(),
+                    hull,
+                    resources: &crate::resource_cache::ResourceCache::new(Vec::new()),
+                    world_fx: &mut WorldFx::new(),
+                    retail_tick: 0,
+                    notifications: &mut crate::gameplay_notifications::GameplayNotifications::new(),
+                    extra_lives: 0,
+                },
+            )
+        };
+
+        // Unnamed, a second Type46 is not the player's.
+        assert_eq!(
+            hit(&mut manager, &mut player_hull),
+            PlayerCheckedDamageOutcome::NotPlayer
+        );
+
+        manager.set_controller_less_crafts(vec![left_id]);
+        assert!(matches!(
+            hit(&mut manager, &mut player_hull),
+            PlayerCheckedDamageOutcome::Applied {
+                filtered_damage_raw: 1_800,
+                dying: false,
+                ..
+            }
+        ));
+        let left = manager
+            .iter_all()
+            .find(|entity| entity.id == left_id)
+            .unwrap();
+        assert_eq!(left.collision.health_raw, RetailRuntimeValue::Known(2_200));
+        assert_eq!(player_hull.health_raw, controller_health);
+        assert_eq!(manager.player().unwrap().id, player_id);
+        assert!(!manager.player_has_no_controller());
+    }
+
+    #[test]
     fn type47_projectile_player_15040_applies_filtered_damage() {
         let level = make_level(&[PLAYER_ENTITY_TYPE]);
         let mut manager = EntityManager::from_level(&level, &[], None);
@@ -26823,6 +27491,7 @@ mod tests {
                 ratio_denominator: 0,
             },
             PlayerCheckedDamageFrame {
+                tasks: &mut Default::default(),
                 hull: &mut player_hull,
                 resources: &crate::resource_cache::ResourceCache::new(Vec::new()),
                 world_fx: &mut WorldFx::new(),
@@ -27426,6 +28095,45 @@ mod tests {
             manager.update_cargo_drop_proxies(20_000, &terrain);
         }
         assert_eq!(manager.iter().count(), 3);
+    }
+
+    #[test]
+    fn carried_cargo_is_posed_on_the_craft_and_a_dying_body_is_dropped_from_the_hold() {
+        // 18640 via 12DA0: each row's body takes the carrier's position with
+        // zero velocity; a dying body's row is removed.
+        let mut manager = make_cargo_manager(2);
+        set_entity_position(&mut manager, 1, [10.0, 0.0, 10.0]);
+        for id in 2..=3 {
+            set_entity_position(&mut manager, id, [10.0 + id as f32 * 0.25, 0.0, 10.0]);
+            manager.queue_beam(BeamCommand::Collect);
+            assert!(matches!(
+                manager.tick_beam(81_000),
+                Some(BeamOutcome::Collected { .. })
+            ));
+        }
+        set_entity_position(&mut manager, 1, [20.0, 0.0, 30.0]);
+        let player_raw = manager.player().unwrap().position_raw();
+        manager
+            .entity_mut(2)
+            .unwrap()
+            .set_motion_raw([1, 2, 3], [4, 5, 6]);
+        manager.pose_player_cargo();
+        for id in 2..=3 {
+            let cargo = manager.iter_all().find(|entity| entity.id == id).unwrap();
+            assert_eq!(cargo.position_raw(), player_raw, "cargo {id}");
+            assert_eq!(cargo.velocity_raw(), [0; 3], "cargo {id}");
+        }
+        manager
+            .entity_mut(2)
+            .unwrap()
+            .collision
+            .state_flags_at_0x08
+            .overwrite(DYING_STATE_BIT, DYING_STATE_BIT);
+        manager.pose_player_cargo();
+        assert_eq!(
+            manager.player_sub_j_runtime().unwrap().ordered_entity_ids(),
+            [3]
+        );
     }
 
     #[test]
@@ -28068,6 +28776,46 @@ mod tests {
     }
 
     #[test]
+    fn a_craft_without_the_controller_gets_no_lift_and_the_update_follows_the_named_craft() {
+        let terrain = TerrainGrid {
+            header: [4 * 65_536, 0, 0, 0, 0],
+            cells: vec![
+                v2k_formats::terrain::TerrainCell {
+                    height: 0,
+                    attribute: 0,
+                    terrain_type: 0,
+                };
+                v2k_formats::terrain::GRID_SIZE * v2k_formats::terrain::GRID_SIZE
+            ],
+        };
+        let request = || PlayerUpdateRequest {
+            sea_level: Some(4.0),
+            frame: VehicleFrameForces::HoverCommon,
+            ..player_update_request(&terrain, idle_vtol_frame())
+        };
+        let mut manager = make_cargo_manager(1);
+        set_entity_position(&mut manager, 1, [10.0, 2.0, 10.0]);
+
+        // No craft named: nothing moves.
+        assert_eq!(manager.swap_player_craft(None), Some(1));
+        manager.update(request());
+        assert_eq!(manager.swap_player_craft(Some(1)), None);
+        assert_eq!(manager.player().unwrap().velocity[1], 0.0);
+
+        // The bare tail has none of Hover's lift and births no surface probe.
+        let outcome = manager.update(request());
+        let mut lifted = make_cargo_manager(1);
+        set_entity_position(&mut lifted, 1, [10.0, 2.0, 10.0]);
+        let hover = lifted.update(PlayerUpdateRequest {
+            frame: VehicleFrameForces::Hover(HoverFrameForces::default()),
+            ..request()
+        });
+        assert!(manager.player().unwrap().velocity[1] < lifted.player().unwrap().velocity[1]);
+        assert!(hover.surface_effect.is_some());
+        assert!(outcome.surface_effect.is_none());
+    }
+
+    #[test]
     fn model_ids_come_from_type_records() {
         let level = make_level(&[6, 7, 8]);
         let mut table = vec![[0u16; 4]; 9];
@@ -28311,6 +29059,32 @@ mod tests {
     }
 
     #[test]
+    fn effective8_flyer_water_response_follows_sub_c_and_cargo_mass() {
+        let mut terrain = flat_terrain(0);
+        terrain.header[0] = 400 << 8;
+        let run = |terrain: Option<&TerrainGrid>, water: bool, cargo: u32| {
+            let mut entity = Entity::unresolved_port_entity(1, EntityKind::Unknown(46), 46);
+            entity.mass_raw = 100;
+            entity.set_motion_raw([0x0180, 0, 0x0180], [1000, 0, -1000]);
+            apply_effective8_flyer_environment(
+                &mut entity,
+                CommonEnvironmentPhysics::default(),
+                terrain,
+                water,
+                cargo,
+                20_000,
+            )
+            .map(|()| entity.velocity_raw())
+        };
+        // Y 0 under a sea at 400 is the -400 depth of the cutoff test above.
+        assert_eq!(run(Some(&terrain), true, 50), Ok([991, 94, -990]));
+        assert_eq!(run(Some(&terrain), true, 51), Ok([991, -6, -990]));
+        assert_eq!(run(Some(&terrain), false, 51), Ok([1000, -29, -1000]));
+        assert_eq!(run(None, false, 0), Ok([1000, -29, -1000]));
+        assert_eq!(run(None, true, 0), Err("water frame"));
+    }
+
+    #[test]
     fn common_no_wind_drag_preserves_each_runtime_gate() {
         let active = CommonEnvironmentPhysics {
             runtime_wind_mode: 0,
@@ -28464,7 +29238,9 @@ mod tests {
         let terrain = flat_terrain(0);
         let force_frame = match vtol_frame(0x1_0000, true) {
             VehicleFrameForces::Vtol(frame) => frame,
-            VehicleFrameForces::Hover(_) | VehicleFrameForces::DyingCommon => unreachable!(),
+            VehicleFrameForces::Hover(_)
+            | VehicleFrameForces::DyingCommon
+            | VehicleFrameForces::HoverCommon => unreachable!(),
         };
         let force_request = VtolForceRequest {
             frame: force_frame,
@@ -28585,7 +29361,9 @@ mod tests {
         let terrain = flat_terrain(0);
         let frame = match vtol_frame(0, true) {
             VehicleFrameForces::Vtol(frame) => frame,
-            VehicleFrameForces::Hover(_) | VehicleFrameForces::DyingCommon => unreachable!(),
+            VehicleFrameForces::Hover(_)
+            | VehicleFrameForces::DyingCommon
+            | VehicleFrameForces::HoverCommon => unreachable!(),
         };
 
         // At zero clearance the powered VTOL controller contributes altitude

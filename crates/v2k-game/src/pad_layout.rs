@@ -93,7 +93,8 @@ pub enum PadAction {
     Continue,
     /// In-play pause (`FUN_00455D60`), which also skips the level opening.
     Pause,
-    /// Mission abort (`+0x28D`); not ported.
+    /// Mission abort (`FUN_00455C90`, flag `+0x28D`), in play and on the
+    /// progress map.
     Abort,
     OpenMap,
     CloseMap,

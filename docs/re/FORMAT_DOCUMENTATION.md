@@ -129,6 +129,13 @@ data, and mixed indexed/raw atlas with 2048-byte stride. `FUN_004788D0` is a
 masked software scanline filler that consumes a resolved sprite record; it is
 not the Section-3 loader.
 
+**One shared pool:** every Section 3 loaded reads its rectangles into one
+buffer (`0x004FC2FC`, reallocated only when the size changes), so a record's
+neighbours include other overlays' rectangles. A retail dump of it matched the
+union of the loaded rectangles byte for byte, zero elsewhere. Software ground
+spans step one texel past a tile's edge, so the port binds its software
+terrain records to the same pool.
+
 **Texel format and flags:** the low byte at `+0x04` selects rendering:
 `0x01` keys zero, `0x02` selects raw RGB555 words instead of indexed bytes,
 `0x04` selects fixed palette row 28 (`pal_offset + 0x380`) for indexed
@@ -262,8 +269,8 @@ and preserves the captured OVL fields rather than embedding another parser.
 +0x00  uint32  width       screen width in pixels
 +0x04  uint32  height      screen height in pixels
 +0x08  uint32  reserved    always 0
-+0x0C  uint32  param_1     display parameter (0x02000010 — bit depth + flags)
-+0x10  uint32  param_2     display parameter (0x00010101 — mode flags)
++0x0C  uint32  display_flags   display parameter (0x02000010 — bit depth + flags)
++0x10  uint32  mode_flags      display parameter (0x00010101 — mode flags)
 ```
 
 **Display modes (4 records):**
@@ -274,7 +281,7 @@ and preserves the captured OVL fields rather than embedding another parser.
 | 2 | 800×600 | 4:3 |
 | 3 | 1024×768 | 4:3 |
 
-All records share identical param_1 (0x02000010) and param_2 (0x00010101) values, indicating 16-bit color mode with consistent display flags.
+All records share identical display_flags (0x02000010) and mode_flags (0x00010101) values, indicating 16-bit color mode with consistent display flags.
 
 **Present in:** 1 level (level 2 × 4 variants = 4 OVLs). Block size: 80 bytes.
 
@@ -485,6 +492,11 @@ also runs slot bytes equal to `0x30` as mount steps (model 15, `testcros`).
 `every_shipped_collision_program_walks_including_mount_ops` walks every
 program of every world biome both ways.
 
+The staged-effect walk is whole-number: its root is the entity's stored 3x3
+matrix and position (`FUN_00419C90`), each Q31 product is shifted on its own,
+points come from the intrinsic table's `+0x78` handlers (tf13 `FUN_0046EB60`
+pins Y to `-0x7FFF`), and the explosion takes each coordinate's low word.
+
 Each primitive is tested by the query's table: one table per query shape, one
 entry per primitive. The Targetter's probe uses the point and sphere tables
 (`FUN_0044D950`).
@@ -528,6 +540,30 @@ intake runs it with the factory as the moving model, as retail's live walk
 does. On the Remote Beamer lab capture the world-aligned Main Base box
 reproduces retail's final Type93 push to Z -32100 exactly; the earlier
 candidate-local frame stopped one unit short.
+
+**Contact points are retail's integers.** Every walker point comes from the
+intrinsic table `0x004D4A78`, in whole raw units. A plain vertex
+(`FUN_0046D610`) shifts each of its nine Q31 products down by itself before
+adding them, and a mirrored slot negates its X product. A static terrain
+object's context (`FUN_00427100`) is marked identity, so its points are taken
+as authored; an entity matrix is always multiplied, even a level one, so a
+positive coordinate loses one unit. Generated points are computed from rotated
+points. A collision child adds its attachment to the query offset, and an
+imported slot keeps the parent's point (`FUN_00470410`), so the attachment
+moves it a second time. The port resolves contact points with the same
+`NativeModelFrame` the effect walk uses. Rotating in floating point missed
+and invented grazes of about one unit: lab flights of a world-46 Type119 and
+the world-17 Type40 `047E0001` now match visit for visit, the latter taking
+exactly retail's 153 contacts.
+
+The table's type-13 handler (`FUN_0046EB60`) pins height at -32767. One
+shipped collision program names such slots, `ptero`'s 2 and 3: retail's
+terrain test takes them as buried some 32,000 units, and throws a Type29 on
+the ground that far up (lab, world 20: y -8 to 32475 in one pass). The port's
+fix `fixes.ptero_ground_contact`, on by default, ignores pinned points.
+An attract demo with such a flyer (the seventh of a rotation from a cold
+start) follows retail pass for pass only with the fix off; with it on the
+demo plays on differently from that pass.
 
 The child command is also valid on the **query** side. `FUN_0046AF20`
 case `0x05` calls `FUN_0046B6D0`, which copies the selected callback context
@@ -630,7 +666,7 @@ Slot layout (20 bytes): +0x00/+0x04/+0x08 = view-space X/Y/Z (i32),
 0x80 = view coords valid, low 7 bits = clip flags from projection:
 0x40 = behind camera, x: 2 in / 4 right / 1 left, y: 0x10 in / 0x20 / 8),
 +0x11 = fog/shade byte (far pass only). Face visibility = table lookup
-`DAT_004C5268[OR of all corner clip flags]`.
+`0x004C5268[OR of all corner clip flags]`.
 
 **Half-model mirror instancing:** mirrored faces use SEPARATE OPCODES
 (unlike Infestation's bit 10): the 0x_7/0x_8/0x27/0x28 families draw the
@@ -702,23 +738,27 @@ undefined opcodes reach `FUN_00466150`, an endless loop.
 80 commands in 20 shipped models (5,366 Section-8 streams across all Overlay
 tiers plus `PRELOAD.DAT`, walked with the canonical dispatch including both
 sides of every conditional branch; zero unknown-opcode or truncation stops).
-Every use is the pair `0x0F, 0x10` — mount reset to identity, then restore
-of the node's saved basis: `player3`, `man2`, `lev1sci2`, `rockman2`,
-`lev2sci2`, `caveman2`, `lev3sci2`, `eskimo2`, `ressci2`, `vulc2`, `diver2`
-at stream offset 1, and `grock`/`grock2`/`grock3`, `boulder`/`boulder2`/
-`boulder3`, `lavarock`/`lavarock2`/`lavarock3` mid-stream after an
-`0xFFFF`-terminated slot list. Read from retail (`FUN_00467010`):
-the `0x10` handler copies the composed basis (`ctx+0xC4`, the target of
-every mount op: `0x0F` reset, `0x1C` rotation, `0x3C`/`0x5C` composition)
-to the current mount (`ctx+0x18`) and its global copy at `0x004FEEA0`,
-and clears `+0x3C`. The port's `v2k-formats::models` skips `0x10`, which is
-exact on shipped data precisely because every `0x10` immediately follows
-an `0x0F`: the composed basis is Q1.31 identity there, so the publish is a
-fixed point. `model_mount_policy::every_restore_follows_a_reset` asserts
-that precondition (and a live `0x10` count) over the full corpus; if any
-stream ever uses `0x10` elsewhere, implement the real restore. The port
-holds no global copy (the collision projector block at that address is set
-up by its own walk).
+Every use is the pair `0x0F, 0x10`: `player3`, `man2`, `lev1sci2`,
+`rockman2`, `lev2sci2`, `caveman2`, `lev3sci2`, `eskimo2`, `ressci2`,
+`vulc2`, `diver2` at stream offset 1, and `grock`/`grock2`/`grock3`,
+`boulder`/`boulder2`/`boulder3`, `lavarock`/`lavarock2`/`lavarock3`
+mid-stream after an `0xFFFF`-terminated slot list.
+
+`0x0F` sets the mount (`ctx+0xC4`) to identity **in VIEW space**.
+`FUN_00467010` copies it to the node basis (`ctx+0x18`, the block the
+vertex handlers read) and the global at `0x004FEEA0`, and clears `+0x3C`.
+So every plain slot first evaluated afterwards is camera-aligned: the sprite
+people and `player3` are screen-parallel cards, and the rock shadows' four
+ground points follow the camera. Slots already evaluated keep their points;
+the node's culling and light keep the basis of node setup. A code-6 `0x0E`
+after `0x0F` (the factory and lifter `meter` and `factpole`) copies the same
+view identity, so those children face the camera too.
+
+The port does the same in `v2k-formats::models`: the draw's vertex owner
+supplies the camera axes for the float geometry, and the integer path uses a
+Q31 identity. `model_mount_policy::every_restore_follows_a_reset` asserts
+that only faces and branches follow a shipped `0x10`; the port does not carry
+the published basis into later mounts or the global copy.
 
 **Variable ops** `[dst][a][b]` decode both operands with `FUN_00470840` and
 store a 16-bit result in register `dst`:
@@ -839,7 +879,7 @@ are NOT mesh-vertex generators. They emit a screen-space rotated quad
 `size` and `angle` are packed operands (FUN_00470840); the half-extent is
 perspective-scaled by the slot's view depth (FUN_004594C0:
 `px = size*xscale/z`, clamped to 0x1FFF), the quad corners are rotated by
-`angle` (sine table DAT_004D14D0, 0x4000 = 90°), and the result is pushed
+`angle` (sine table 0x004D14D0, 0x4000 = 90°), and the result is pushed
 to the deferred render queue. 0x68/0xE8 fill with a flat color looked up
 via ctx[0x1B](color_id) (device callbacks +0x1080 near / +0x1084 far+fog);
 0x78/0xB8/0xF8 fetch a sprite via ctx[0x1A](sprite_id) and keep its aspect
@@ -970,7 +1010,7 @@ For entity draws, `FUN_004138F0` reads the dynamic callback/data pair through
 the active entity type record at `+0x78`; `FUN_00465870` copies that pair into
 render context `+0x58/+0x5C`. The callback address can therefore be identified
 from a read-only type-record trace. It must not be confused with the unrelated
-global render-direction triple `DAT_004FEC90/94/98` installed at model state
+global render-direction triple `0x004FEC90/0x004FEC94/0x004FEC98` installed at model state
 `+0x3C/+0x40/+0x44` by `FUN_00433FA0`.
 
 Packed operands (jump comparands, factors) decode via `FUN_00470840` —
@@ -1167,7 +1207,7 @@ the model placed *on* a cell.
 
 ### Section 10: Terrain Heightmaps
 
-**Handler:** `FUN_00437E60` — Reads block, assigns entries at stride 0x30000 (196,608 bytes = 256 × 256 × 3).
+**Handler:** `FUN_00437E60` — Reads block, assigns entries at stride 0x30014 (196,628 bytes: the 20-byte header and 256 × 256 × 3).
 
 **Record size:** 196,628 bytes = 20-byte header + 196,608 bytes grid data (256 × 256 × 3 bytes per cell).
 
@@ -1234,7 +1274,7 @@ Bit 3:     Used by the terrain-scatter/object path; exact semantic still open
    Five fixed-row infection shapes at base+120..124 feed the terrain bit-`0x10`
    overlay; five shoreline shapes at base+125..129 feed the second water pass.
    Both overlays use the same 16-case marching-square rotation table at
-   `DAT_004CACC8/CC`.
+   `0x004CACC8/0x004CACCC`.
 4. Per-corner `(type >> 5) + local_light - underwater_darkness` selects the
    0..7 shade input used while rasterizing the selected sprite.
 5. Biome sprite/palette resources come from system levels 6–11:
@@ -1244,7 +1284,7 @@ Bit 3:     Used by the terrain-scatter/object path; exact semantic still open
 Section 9 still supplies animation metadata for biome resources, but it is not
 the direct opaque-quad lookup previously documented here. The opaque pass is
 `FUN_0042FCC0` → `FUN_00430430`; its sprite id comes from the 625→120 table at
-`DAT_004DB270`, not `Section9[type]`.
+`0x004DB270`, not `Section9[type]`.
 
 **Section 7 biome palettes (48 entries):** the 48-entry grouping is real, but
 the old "height chooses one of four LOD groups / classes 6–7 are grayscale"
@@ -1291,7 +1331,7 @@ village.
 "0x00425FE0" attribution was wrong — that address is mid-function game code).
 Reads block containing a table of 0x14-byte entries followed by PCM blobs,
 patches each entry in place, and appends entry pointers to the **global
-sound pool** `DAT_004FE64C` (only levels 2 and 3 contribute: L2 = global ids
+sound pool** `0x004FE64C` (only levels 2 and 3 contribute: L2 = global ids
 0–6, L3 = ids 7–109; `global_id = level_base + local_index`).
 
 **Entry format (0x14 = 20 bytes), corrected 2026-07-05:**
@@ -1342,10 +1382,10 @@ Game event (collision, weapon fire, entity spawn, etc.)
       if type=5: resolve alias recursively, apply freq modulation
       if type=1: create DirectSoundBuffer from PCM blob
     → FUN_004957c0 (SetParams): frequency, pan, volume
-    → Insert into active sound linked list (DAT_004fbe60)
+    → Insert into active sound linked list (0x004FBE60)
 
 Max simultaneous sounds: 24 (0x18)
-Master volume: DAT_004fbe6c (0x00000–0x10000)
+Master volume: 0x004FBE6C (0x00000–0x10000)
 ```
 
 **DirectSoundBuffer control functions:**
@@ -1365,7 +1405,7 @@ Master volume: DAT_004fbe6c (0x00000–0x10000)
 | FUN_00496890 | 0x00496890 | Query position ("status cdaudio position") |
 | FUN_004961d0 | 0x004961D0 | CD audio shutdown (MCI close) |
 
-**Globals:** DAT_004fbf94 = initialized flag, DAT_004fbf98 = MCI device ID.
+**Globals:** the initialised flag is at 0x004FBF94 and the MCI device ID at 0x004FBF98.
 
 **Status:** CD audio is disc media and intentionally lives outside the source tree.
 
@@ -1373,7 +1413,7 @@ Master volume: DAT_004fbe6c (0x00000–0x10000)
 
 Mesh animation is program-driven: model streams select and move geometry with the register-file operations and the `0x2B`/`0x2C` frame-select jumps described above. Neither V2000 nor Infestation stores frame-marker records. Entity-level animation is driven by:
 
-1. **Movement patterns:** 100-entry displacement lookup table at DAT_004cd4b8 (6 bytes per entry: int16 x, int16 y, int16 z). Frame counter DAT_004de840 cycles via `counter % 100`. Displacement is scaled by distance and normalized.
+1. **Movement patterns:** 100-entry displacement lookup table at 0x004CD4B8 (6 bytes per entry: int16 x, int16 y, int16 z). Frame counter 0x004DE840 cycles via `counter % 100`. Displacement is scaled by distance and normalized.
 
 2. **Section 9 frame tables:** 256 entries × 0xC00 (3,072) bytes each. Loaded by handler FUN_00428a20. Used for terrain and entity sprite frame selection.
 
@@ -1402,13 +1442,13 @@ collision load/unload callbacks.
 
 > **Section 12 = the entity TYPE-RECORD pool (DECODED 2026-07-06).** These
 > 0x128-byte records ARE the per-entity-type records the spawner indexes by
-> `entity+0x58` (the entity's type). The runtime pool `DAT_004FE650` is
-> Section-12 data; `DAT_004FE640` is Section-8 (models) — both are just
-> entries [12] and [8] of the section-pointer table `DAT_004FE620[N]`, filled
+> `entity+0x58` (the entity's type). The runtime pool `0x004FE650` is
+> Section-12 data; `0x004FE640` is Section-8 (models) — both are just
+> entries [12] and [8] of the section-pointer table `0x004FE620[N]`, filled
 > by the concatenating loader `FUN_00493860` across the preloaded system OVLs
 > (L2 first, then L3, L5). **The type→model chain:** an entity's model index
 > `entity+0xA8` = the type record's **+0xC** u16 (all 4 LOD slots), and the
-> renderer draws `DAT_004FE640[ that index ]` (Section-8 model). Because L2
+> renderer draws `0x004FE640[ that index ]` (Section-8 model). Because L2
 > loads first with 2 records → **types 0,1**, then L3's 128 → **types 2-129**.
 > The two **menu-only types 0/1 live in L2's Section 12**. Menu use: type 0 (record 0,
 > type_tag 0xE0, activation-dist 99999) +0xC = model **1 = `klaus`** (the
@@ -1422,7 +1462,7 @@ collision load/unload callbacks.
 >
 > **ACTIVE BIOME MODEL POOL (resolved 2026-07-11):** gameplay model ids do not
 > stop at the core/menu pool's final id 323. Loaded system/biome OVLs 6..11
-> append their Section-8 models to `DAT_004FE640`. Intro2 proves the boundary:
+> append their Section-8 models to `0x004FE640`. Intro2 proves the boundary:
 > its type-34 meteor overrides model id 560, which resolves to `grock` in the
 > loaded level-6 model block after L2 + L3 + L5. Omitting active biome layers
 > made nearly every Intro2 actor invisible in the port.
@@ -1448,15 +1488,15 @@ collision load/unload callbacks.
 +0x038  uint32[5]  render_params render state flags ([256,256,0–512,128–750,0–512])
 ...
 +0x070  uint32     field_1c      collision parameter index (0 or 441–66014)
-+0x078  uint32     vtable_1      (set at load to PTR_LAB_004c8a28)
-+0x07C  uint32     vtable_2      (set at load to PTR_LAB_004c8a30)
++0x078  uint32     vtable_1      (set at load to 0x004C8A28)
++0x07C  uint32     vtable_2      (set at load to 0x004C8A30)
 +0x080  uint16     accepted_hit_presentation_sound_id  FUN_00410D30 positional cue; 0 = none
 +0x082  uint16     infected_model_presentation_sound_id FUN_00411250 positional cue; 0 = none
 +0x090  uint16     death_sound_id                      FUN_00410C10 cue; 0 = none
 +0x098  uint16     generic_hit_sound_id                FUN_00414E90 live-hit cue; 0 = none
 ...
 +0x0B8  uint32     col_load      (set at load to FUN_004381f0 — collision load handler)
-+0x0BC  uint32     col_unload    (set at load to LAB_004382b0 — collision unload handler)
++0x0BC  uint32     col_unload    (set at load to 0x004382B0 — collision unload handler)
 +0x0C0  uint32     initializer_state_flags  authored policy translated into live entity +0x08 and copied raw to +0xC8
 ...
 +0x0C8  uint32     flags         bitmask flags (0x000, 0xC00, 0xE00, 0xF00, 0x1900)
@@ -1606,7 +1646,7 @@ The long legs are opcode-`0x22`
 sprite ribbons (spider 985/986) plus palette `0x02` hairlines: selector
 vertices occur in those commands, not triangle faces. Near-pass
 `FUN_00459000` extrudes a `FUN_0047AA20` quad using the sprite and the raw
-`FUN_004594C0` size short (not `FUN_00470840` packed decode). `DAT_004c5268` queues when the combined outcode is
+`FUN_004594C0` size short (not `FUN_00470840` packed decode). `0x004C5268` queues when the combined outcode is
 non-zero, and `FUN_0047AA20` thunks to `FUN_0047EF10` (device `+0x1098`)
 for the textured fill with implicit UVs and Section-3 blend flags. The
 port constructs and clips that path and fills live by painting those
@@ -2123,7 +2163,7 @@ does not yet represent.
 ### State payload, level domain, and current restoration boundary
 
 The state record is one indivisible `0x248`-byte payload. Retail copies all
-`0x92` dwords between the selected frame and `DAT_004DEEC8`; the former
+`0x92` dwords between the selected frame and `0x004DEEC8`; the former
 448-byte-plus-"trailing data" split was incorrect. Mapped fields are:
 
 | State offset | Type | Proven meaning | Current port handling |
@@ -2201,11 +2241,11 @@ checkpoint after writing JSON, and never changes either retail import path.
 - `FUN_00448CF0`: write the same eight-record sequence
 - `FUN_00448E70`: probe a slot and cache its 32-byte name/status
 - `FUN_00448CD0`: format a slot's path
-- `FUN_00448E50`: copy the `0x92`-dword state out of `DAT_004DEEC8`
+- `FUN_00448E50`: copy the `0x92`-dword state out of `0x004DEEC8`
 - `FUN_00448E10`: return the 15 rows to the writer, because `FUN_00449110`
   always returns 2
 - `FUN_00448920`: build the CRC table; `FUN_00448910` frees the buffer at
-  `DAT_004DEEC0`
+  `0x004DEEC0`
 - `FUN_00448930` / `FUN_00448940`: open and close the module record at
   `0x004CE008`
 

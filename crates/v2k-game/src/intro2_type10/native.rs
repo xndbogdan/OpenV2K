@@ -115,6 +115,7 @@ pub(crate) fn publish_intro2_type10(
         profile,
         entity,
         Some(spawn_index),
+        false,
         Type9SubDRuntime::from_constructor(),
         // Source203D0 increments once for each earlier successful D allocation:
         // the normal Intro2 authored prefix supplies own seeds22/23. Flags0
@@ -131,6 +132,8 @@ pub(crate) struct Type10AuthoredConstruction<'a> {
     pub allocation: crate::main_base_abort::MainBaseAbortActorLease,
     pub metadata: &'a EntityTypeRuntimeMetadata,
     pub spawn: &'a v2k_formats::levels::EntitySpawn,
+    /// The live list before this body, for rule 10.
+    pub preceding: &'a [Entity],
     pub constructor_surface_bits: u32,
     pub sub_d: crate::common_mover::sub_d::NativeSubDConstruction,
 }
@@ -146,6 +149,7 @@ pub(crate) fn publish_authored_type10_family(
         allocation,
         metadata,
         spawn,
+        preceding,
         constructor_surface_bits,
         sub_d,
     } = request;
@@ -193,10 +197,12 @@ pub(crate) fn publish_authored_type10_family(
         .pair_callbacks
         .damage_modifier_identity_context_empty = RetailRuntimeValue::Known(true);
     entity.collision.pair_callbacks.type_hit_callback_address = RetailRuntimeValue::Known(None);
+    let people_nearby = people_nearby(profile, entity, preceding)?;
     publish_birth(
         profile,
         entity,
         Some(spawn.index),
+        people_nearby,
         sub_d.runtime,
         sub_d.frame_owner,
         Some(allocation),
@@ -208,6 +214,8 @@ pub(crate) struct NativeType10FamilyConstructionRequest<'a> {
     pub entity: &'a mut Entity,
     pub allocation: crate::main_base_abort::MainBaseAbortActorLease,
     pub metadata: &'a EntityTypeRuntimeMetadata,
+    /// The live list before this body, for rule 10.
+    pub preceding: &'a [Entity],
 }
 
 /// A Hive child from the zeroed record: 09A80 reaches G's word before 203D0's
@@ -220,17 +228,20 @@ pub(crate) fn publish_native_type10_family(
         entity,
         allocation,
         metadata,
+        preceding,
     } = request;
     let profile = authenticate_native_type10_family_body(entity, allocation, metadata)?;
     let word = world_fx.next_shared_retail_random_u16();
     let sub_d = world_fx.construct_entity_sub_d(profile.sub_d());
     // The common type-vtable+30 is null; 104B0 already nulled +44.
     entity.collision.pair_callbacks.type_hit_callback_address = RetailRuntimeValue::Known(None);
+    let people_nearby = people_nearby(profile, entity, preceding)?;
     let mut words = std::iter::once(u32::from(word));
     publish_birth(
         profile,
         entity,
         None,
+        people_nearby,
         sub_d.runtime,
         sub_d.frame_owner,
         Some(allocation),
@@ -308,6 +319,7 @@ fn publish_birth(
     profile: Type10Profile,
     entity: &mut Entity,
     spawn_index: Option<usize>,
+    people_nearby: bool,
     sub_d_runtime: Type9SubDRuntime,
     sub_d_frame_owner: Type9SubDFrameOwner,
     ordinary_allocation: Option<crate::main_base_abort::MainBaseAbortActorLease>,
@@ -351,7 +363,7 @@ fn publish_birth(
     // once at birth. Reselection preserves every later contribution.
     entity.collision.animation_offset_at_0xb2 = RetailRuntimeValue::Known(0);
     // A newborn's +34 is zero, so rule2's recent-hit window cannot hold.
-    let (selection, selector_word) = select(profile, false, next_random)?;
+    let (selection, selector_word) = select(profile, false, people_nearby, next_random)?;
     let context = BehaviorContextRuntime::from_fresh_weighted_selection(selection)
         .ok_or(Intro2Type10Error::Selection)?;
     entity.initial_behavior = RetailRuntimeValue::Known(Some(selection));
@@ -366,6 +378,7 @@ fn publish_birth(
 fn select(
     profile: Type10Profile,
     under_attack: bool,
+    people_nearby: bool,
     next_random: &mut impl FnMut() -> u32,
 ) -> Result<(BehaviorSelection, u32), Intro2Type10Error> {
     let mut selector_word = 0;
@@ -375,6 +388,7 @@ fn select(
         |rule| match rule {
             BehaviorWeightRule::Always => 1,
             BehaviorWeightRule::UnderAttack => i32::from(under_attack),
+            BehaviorWeightRule::PeopleNearby => i32::from(people_nearby),
             _ => unreachable!("authenticated Type10-family rule list"),
         },
         || {
@@ -406,12 +420,54 @@ fn under_attack(
     Ok(tick.wrapping_sub(last_hit) < 250 && (tick as i32) > 249)
 }
 
+/// 425680's rule 10, `FUN_00416590`: 164D0 with the people mask 0xC00 within
+/// the live axis, read only when the row's list holds it (Type11's).
+fn people_nearby<'a>(
+    profile: Type10Profile,
+    entity: &Entity,
+    candidates: impl IntoIterator<Item = &'a Entity>,
+) -> Result<bool, Intro2Type10Error> {
+    if !profile.choices().iter().any(|choice| {
+        BehaviorWeightRule::from_raw(choice.weight_rule_id)
+            == Some(BehaviorWeightRule::PeopleNearby)
+    }) {
+        return Ok(false);
+    }
+    let RetailRuntimeValue::Known(axis) = entity.actor_common_axis_descriptor else {
+        return Err(Intro2Type10Error::ComponentStorage);
+    };
+    let mut owner = crate::native_ground_actor::candidate(entity);
+    owner.attached_entity_handle = entity.collision.recent_relation_id_at_0x60;
+    let candidates: Vec<_> = candidates
+        .into_iter()
+        .filter(|candidate| candidate.active)
+        .map(crate::native_ground_actor::candidate)
+        .collect();
+    crate::native_ground_actor::nearby_within(owner, &candidates, 0xc00, axis.strict_axis_limit_raw)
+        .map_err(|_| Intro2Type10Error::Selection)
+}
+
+/// [`people_nearby`] for a living body over the manager's live list, before
+/// its C690 reentry borrows the body.
+pub(super) fn manager_people_nearby(
+    manager: &crate::entity::EntityManager,
+    id: u32,
+) -> Result<bool, Intro2Type10Error> {
+    let entity = manager
+        .iter_all()
+        .find(|entity| entity.id == id)
+        .ok_or(Intro2Type10Error::Identity)?;
+    let profile = type10_profile(entity).ok_or(Intro2Type10Error::Identity)?;
+    people_nearby(profile, entity, manager.iter_all())
+}
+
 /// Living C690/AC60 reentry; caller owns task-result suppression and completed
 /// task custody. The allocated behavior context and DEGKL state survive.
 pub(super) fn reselect_acquiring(
     entity: &mut Entity,
     metadata: &EntityTypeRuntimeMetadata,
     tick: u32,
+    people_nearby: bool,
     next_random: &mut impl FnMut() -> u32,
 ) -> Result<Intro2Type10Publication, Intro2Type10Error> {
     let profile = type10_profile(entity).ok_or(Intro2Type10Error::Identity)?;
@@ -435,7 +491,7 @@ pub(super) fn reselect_acquiring(
         return Err(Intro2Type10Error::ComponentStorage);
     }
     let under_attack = under_attack(profile, entity, tick)?;
-    let (selection, selector_word) = select(profile, under_attack, next_random)?;
+    let (selection, selector_word) = select(profile, under_attack, people_nearby, next_random)?;
     let context = previous
         .reselect_named_type_default(
             selection.program,

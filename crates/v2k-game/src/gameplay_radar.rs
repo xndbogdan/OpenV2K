@@ -23,6 +23,7 @@ use v2k_formats::fixed_math::retail_sine_q15;
 use v2k_formats::radar_projection::RadarProjectionTables;
 use v2k_formats::system::PaletteEntry;
 use v2k_formats::terrain::{TerrainCell, TerrainGrid};
+use v2k_render::software::GlobeRimPixel;
 
 use crate::entity::{Entity, EntityManager};
 use crate::entity_collision_state::{RetailRuntimeValue, RetailStateWord};
@@ -36,7 +37,10 @@ const COVERAGE_BYTES: usize = WORLD_PIXELS / 2;
 const TERRAIN_PALETTE_LEN: usize = 35;
 const SHADE_PALETTE_LEN: usize = 16;
 const MARKER_PALETTE_LEN: usize = 7;
-const PACKED_HALF_MASK_RGB565: u16 = 0x7bef;
+/// `FUN_004494A0` reads its half mask from colour entry 15 of the converted
+/// table at `DAT_004FE63C`: disk 0x3DEF, whose green moves up one place and
+/// so keeps its low bit clear.
+const PACKED_HALF_MASK_RGB565: u16 = 0x7bcf;
 const PLAYER_ENTITY_TYPE: u32 = 46;
 const MAP_BLINK_INTERVAL_US: u32 = 100_000;
 
@@ -53,6 +57,9 @@ pub struct RadarImage {
     pub rgba: Vec<u8>,
     pub width: u32,
     pub height: u32,
+    /// The globe's rim words, for a renderer that can mix them with what is
+    /// under them. `rgba` holds the see-through stand-in for the others.
+    pub rim: Vec<GlobeRimPixel>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -131,7 +138,11 @@ impl RadarHudFrame {
         }
         if self.origin != previous.hud_origin
             || self.virtual_size != previous.virtual_size
-            || [self.image.width as usize, self.image.height as usize] != previous.globe_size
+            // A frame with a blip on the globe's far edge is one pixel larger.
+            || ![self.image.width as usize, self.image.height as usize]
+                .iter()
+                .zip(previous.globe_size)
+                .all(|(&size, globe)| size == globe || size == globe + 1)
         {
             return Err(GameplayRadarRelayoutError::FrameLayoutMismatch);
         }
@@ -264,6 +275,8 @@ pub struct GameplayRadar {
     fullscreen_raster: Option<FullscreenRasterImages>,
     map_icons: HashMap<u32, DecodedMapIcon>,
     lifecycle: MapLifecycle,
+    /// `PortFixes::smooth_map_colour`.
+    pub smooth_map_colour: bool,
 }
 
 impl GameplayRadar {
@@ -303,6 +316,7 @@ impl GameplayRadar {
             fullscreen_raster: None,
             map_icons,
             lifecycle: MapLifecycle::default(),
+            smooth_map_colour: true,
         })
     }
 
@@ -356,10 +370,14 @@ impl GameplayRadar {
             terrain.indices,
             player.position_raw(),
         );
+        let globe = [self.config.width as i32, self.config.height as i32];
         for entity in entities.iter() {
-            if let Some(marker) = self.hud_marker(terrain, player, entity, retail_tick, next_random)
+            let handle = entities.body_handle(entity.id);
+            if let Some(marker) =
+                self.hud_marker(terrain, player, entity, handle, retail_tick, next_random)
             {
-                plot_marker(&mut image, marker);
+                grow_for_marker(&mut image, globe, marker);
+                plot_marker(&mut image, globe, marker);
             }
         }
         Some(RadarHudFrame {
@@ -400,20 +418,24 @@ impl GameplayRadar {
         if !self.lifecycle.open {
             return;
         }
-        if self.lifecycle.pass < 4 {
+        if self.lifecycle.pass < 3 {
             self.lifecycle.pass += 1;
             if self.lifecycle.pass == 3 {
+                // Pass three draws phase 1 and stamps the clock.
                 self.lifecycle.blink_phase = 1;
                 self.lifecycle.blink_elapsed_us = 0;
             }
             return;
         }
+        self.lifecycle.pass = 4;
+        // Each later frame steps at most one phase, once more than 100 ms
+        // have passed since the last step; the remainder is dropped.
         self.lifecycle.blink_elapsed_us = self
             .lifecycle
             .blink_elapsed_us
             .saturating_add(elapsed_micros);
-        while self.lifecycle.blink_elapsed_us > MAP_BLINK_INTERVAL_US {
-            self.lifecycle.blink_elapsed_us -= MAP_BLINK_INTERVAL_US;
+        if self.lifecycle.blink_elapsed_us > MAP_BLINK_INTERVAL_US {
+            self.lifecycle.blink_elapsed_us = 0;
             self.lifecycle.blink_phase = (self.lifecycle.blink_phase + 1) % 3;
         }
     }
@@ -435,13 +457,13 @@ impl GameplayRadar {
                     terrain.indices,
                     &self.palette.terrain,
                     self.config.map_rect,
-                    false,
+                    None,
                 ),
                 bilinear: build_fullscreen_map(
                     terrain.indices,
                     &self.palette.terrain,
                     self.config.map_rect,
-                    true,
+                    Some(self.smooth_map_colour),
                 ),
             });
         }
@@ -498,9 +520,13 @@ impl GameplayRadar {
         terrain: TerrainRadarView<'_>,
         player: &Entity,
         entity: &Entity,
+        handle: Option<u32>,
         retail_tick: u32,
         next_random: &mut impl FnMut() -> u16,
     ) -> Option<Marker> {
+        // 44B000: a handle the table doesn't hold looks up no body, before
+        // any gate or random draw.
+        let handle = handle?;
         let capabilities = entity.capability_flags;
         if capabilities & 0x10 == 0 {
             let state = entity.collision.state_flags_at_0x08;
@@ -533,8 +559,11 @@ impl GameplayRadar {
         let distance = integer_sqrt(distance_input.max(0) as u64).saturating_mul(2) as i32;
         let center_x = self.config.width as i32 / 2;
         let center_y = self.config.height as i32 / 2;
+        // 44B144: a near blip's halo shows when the tick's 20s plus its body
+        // handle's high word is odd, so bodies built one after the other
+        // pulse in turn.
         let variant = if distance < 0x4000 {
-            ((retail_tick / 20) & 1) as u8
+            ((retail_tick / 20).wrapping_add(handle >> 16) & 1) as u8
         } else {
             0
         };
@@ -552,10 +581,6 @@ impl GameplayRadar {
                 q31_mul(sine_q31, dz_i32.wrapping_mul(self.config.height as i32) / 2) / distance;
             (center_x + projected_x, center_y - projected_y)
         };
-
-        // The high word of retail's allocation handle is not retained by
-        // Entity yet. `variant` therefore uses only the proven process-time
-        // half of the parity.
 
         let (palette_index, shape) =
             marker_style(capabilities, entity.collision.state_flags_at_0x08, variant)?;
@@ -908,6 +933,7 @@ fn project_globe(
     let mut rgba = vec![0_u8; projection.width * projection.height * 4];
     let half_width = projection.half_width();
     let half_height = projection.half_height();
+    let mut rim = Vec::new();
     for sy in 0..projection.height {
         let top = sy < half_height;
         let hy = if top { sy } else { projection.height - 1 - sy };
@@ -955,6 +981,12 @@ fn project_globe(
                         count += 1;
                     }
                 }
+                rim.push(GlobeRimPixel {
+                    x: sx as u16,
+                    y: sy as u16,
+                    samples,
+                    mask,
+                });
                 if count != 0 {
                     out[0] = (sum[0] / count) as u8;
                     out[1] = (sum[1] / count) as u8;
@@ -968,6 +1000,7 @@ fn project_globe(
         rgba,
         width: projection.width as u32,
         height: projection.height as u32,
+        rim,
     }
 }
 
@@ -977,56 +1010,102 @@ fn packed_mean_four(colors: [u16; 4]) -> u16 {
     pair_a.wrapping_add(pair_b) >> 1 & PACKED_HALF_MASK_RGB565
 }
 
+/// The full-screen map: pass three samples nearest (`FUN_0044C1F0`), later
+/// passes blend (`FUN_0044BCF0`). `fine` blends in 8 bits per channel
+/// (`PortFixes::smooth_map_colour`).
 fn build_fullscreen_map(
     terrain: &[u8],
     palette: &[u16; TERRAIN_PALETTE_LEN],
     rect: RadarRect,
-    bilinear: bool,
+    smooth: Option<bool>,
 ) -> RadarImage {
     let width = rect.width as usize;
     let height = rect.height as usize;
-    let x_step = 0x00fe_0000_i64 / (i64::from(rect.width) - 1);
-    let z_step = -0x00fe_0000_i64 / (i64::from(rect.height) - 1);
+    let x_step = 0x00fe_0000_u32 / (rect.width - 1);
+    let z_step = 0x00fe_0000_u32 / (rect.height - 1);
     let mut rgba = vec![0_u8; width * height * 4];
-    for y in 0..height {
-        let z_q16 = 0x00fe_8000_i64 + z_step * y as i64;
-        for x in 0..width {
-            let x_q16 = 0x0000_8000_i64 + x_step * x as i64;
-            let color = if bilinear {
-                bilinear_raster_color(terrain, palette, x_q16, z_q16)
-            } else {
-                let cell_x = ((x_q16 >> 16) as usize).min(WORLD_SIZE - 1);
-                let cell_z = ((z_q16 >> 16) as usize).min(WORLD_SIZE - 1);
-                rgb565_to_rgba(palette[usize::from(terrain[cell_z * WORLD_SIZE + cell_x])])
-            };
-            rgba[(y * width + x) * 4..(y * width + x) * 4 + 4].copy_from_slice(&color);
+    for (y, line) in rgba.chunks_exact_mut(width * 4).enumerate() {
+        let down = z_step * y as u32;
+        match smooth {
+            Some(fine) => smooth_map_row(terrain, palette, 0x00fe_0000 - down, x_step, fine, line),
+            None => {
+                let cell_z = ((0x00fe_8000 - down) >> 16) as usize;
+                for (x, pixel) in line.chunks_exact_mut(4).enumerate() {
+                    let cell_x = ((0x0000_8000 + x_step * x as u32) >> 16) as usize;
+                    let color = palette[usize::from(terrain[cell_z * WORLD_SIZE + cell_x])];
+                    pixel.copy_from_slice(&rgb565_to_rgba(color));
+                }
+            }
         }
     }
     RadarImage {
         rgba,
         width: rect.width,
         height: rect.height,
+        rim: Vec::new(),
     }
 }
 
-fn bilinear_raster_color(
+/// One row of `FUN_0044BCF0`'s walk. Each cell takes its left samples from the
+/// previous cell's right ones; the first ones are column 0 of rows `z & 1` and
+/// the next, and the last pixel repeats its column.
+fn smooth_map_row(
     terrain: &[u8],
     palette: &[u16; TERRAIN_PALETTE_LEN],
-    x_q16: i64,
-    z_q16: i64,
-) -> [u8; 4] {
-    let x0 = ((x_q16 >> 16) as usize).min(WORLD_SIZE - 1);
-    let z0 = ((z_q16 >> 16) as usize).min(WORLD_SIZE - 1);
-    let x1 = (x0 + 1).min(WORLD_SIZE - 1);
-    let z1 = (z0 + 1).min(WORLD_SIZE - 1);
-    let fx = (x_q16 & 0xffff) as u64;
-    let fz = (z_q16 & 0xffff) as u64;
-    let colors = [
-        rgb565_to_rgba(palette[usize::from(terrain[z0 * WORLD_SIZE + x0])]),
-        rgb565_to_rgba(palette[usize::from(terrain[z0 * WORLD_SIZE + x1])]),
-        rgb565_to_rgba(palette[usize::from(terrain[z1 * WORLD_SIZE + x0])]),
-        rgb565_to_rgba(palette[usize::from(terrain[z1 * WORLD_SIZE + x1])]),
-    ];
+    z_q16: u32,
+    x_step: u32,
+    fine: bool,
+    line: &mut [u8],
+) {
+    let row = (z_q16 >> 16) as usize;
+    let fz = z_q16 & 0xffff;
+    let pair = |row: usize, column: usize| {
+        [row, row + 1].map(|row| palette[usize::from(terrain[row * WORLD_SIZE + column])])
+    };
+    let width = line.len() / 4;
+    let (mut x, mut i) = (0_u32, 0);
+    let mut right = pair(row & 1, 0);
+    while i < width {
+        let left = right;
+        right = pair(row, (x >> 16) as usize + 1);
+        let mut fx = x & 0xffff;
+        loop {
+            let color = if fine {
+                blend_fine(left, right, fx, fz)
+            } else {
+                blend_retail(left, right, fx as i32, fz as i32)
+            };
+            line[i * 4..i * 4 + 4].copy_from_slice(&color);
+            fx += x_step;
+            i += 1;
+            if fx >= 0x1_0000 || i >= width - 1 {
+                break;
+            }
+        }
+        x = (x & !0xffff) + fx;
+    }
+}
+
+/// Retail's blend: 5-bit channels, down each column to a byte, then across.
+fn blend_retail(left: [u16; 2], right: [u16; 2], fx: i32, fz: i32) -> [u8; 4] {
+    // Green loses its low bit, as the `& 0xF8` masks do.
+    let bytes = |c: u16| {
+        let c = i32::from(c);
+        [(c >> 8) & 0xf8, (c >> 3) & 0xf8, (c << 3) & 0xf8]
+    };
+    let lerp = |a: i32, b: i32, f: i32| a + (((b - a) * f) >> 16);
+    let column = |pair: [u16; 2]| {
+        let (top, bottom) = (bytes(pair[0]), bytes(pair[1]));
+        [0, 1, 2].map(|c| lerp(top[c], bottom[c], fz))
+    };
+    let (left, right) = (column(left), column(right));
+    let [r, g, b] = [0, 1, 2].map(|c| (lerp(left[c], right[c], fx) & 0xf8) as u16);
+    rgb565_to_rgba((r << 8) | (g << 3) | (b >> 3))
+}
+
+fn blend_fine(left: [u16; 2], right: [u16; 2], fx: u32, fz: u32) -> [u8; 4] {
+    let colors = [left[0], right[0], left[1], right[1]].map(rgb565_to_rgba);
+    let (fx, fz) = (u64::from(fx), u64::from(fz));
     let mut out = [0_u8; 4];
     for channel in 0..3 {
         let top =
@@ -1112,34 +1191,118 @@ fn marker_style(capabilities: u32, state: RetailStateWord, variant: u8) -> Optio
     (capabilities & 0x8000 != 0).then_some((5, 3))
 }
 
+/// A blip can project to column `W` or row `H`, one past the globe. Retail
+/// plots it there on the HUD surface, so the frame gains that column or row.
+fn grow_for_marker(image: &mut RadarImage, globe: [i32; 2], marker: Marker) {
+    let grown = |size: u32, at: i32, globe: i32| {
+        if at == globe {
+            size.max(globe as u32 + 1)
+        } else {
+            size
+        }
+    };
+    let width = grown(image.width, marker.x, globe[0]);
+    let height = grown(image.height, marker.y, globe[1]);
+    if [width, height] == [image.width, image.height] {
+        return;
+    }
+    let mut rgba = vec![0_u8; width as usize * height as usize * 4];
+    let row = image.width as usize * 4;
+    for (y, source) in image.rgba.chunks_exact(row).enumerate() {
+        let at = y * width as usize * 4;
+        rgba[at..at + row].copy_from_slice(source);
+    }
+    *image = RadarImage {
+        rgba,
+        width,
+        height,
+        rim: std::mem::take(&mut image.rim),
+    };
+}
+
 /// Retail `FUN_0044B950`: the centre pixel unless shape bit 2, and with bit 1
-/// a halo of edge neighbours at half and diagonals at a quarter.
-fn plot_marker(image: &mut RadarImage, marker: Marker) {
+/// a halo. `globe` is 0x4EF128/0x4DF110: neighbours to the right or below are
+/// drawn only inside it, those to the left or above only off column or row 0.
+/// The centre itself is clipped by the surface alone.
+fn plot_marker(image: &mut RadarImage, globe: [i32; 2], marker: Marker) {
     if marker.shape & 2 == 0 {
         blend_image_pixel(image, marker.x, marker.y, marker.color, 255);
     }
     if marker.shape & 1 == 0 {
         return;
     }
-    for (dx, dy, alpha) in [
-        (1, 0, 128),
-        (-1, 0, 128),
-        (0, 1, 128),
-        (0, -1, 128),
-        (1, 1, 64),
-        (1, -1, 64),
-        (-1, 1, 64),
-        (-1, -1, 64),
+    let open = |at: i32, step: i32, size: i32| match step {
+        1 => at + 1 < size,
+        -1 => at != 0,
+        _ => true,
+    };
+    for (dx, dy) in [
+        (1, 0),
+        (-1, 0),
+        (0, 1),
+        (0, -1),
+        (1, 1),
+        (1, -1),
+        (-1, 1),
+        (-1, -1),
     ] {
-        blend_image_pixel(image, marker.x + dx, marker.y + dy, marker.color, alpha);
+        if open(marker.x, dx, globe[0]) && open(marker.y, dy, globe[1]) {
+            let quarter = dx != 0 && dy != 0;
+            blend_halo_pixel(image, marker.x + dx, marker.y + dy, marker.color, quarter);
+        }
     }
 }
 
-/// One halo pixel: an even blend (`FUN_0044B6F0`) or a quarter (`FUN_0044B810`).
+fn rgba_to_rgb565(color: [u8; 4]) -> u16 {
+    (u16::from(color[0] >> 3) << 11) | (u16::from(color[1] >> 2) << 5) | u16::from(color[2] >> 3)
+}
+
+/// One halo pixel. Over a globe pixel it is the RGB565 word blend of
+/// `FUN_0044B6F0` (half) and `FUN_0044B810` (quarter): `& 0xf8` lanes, the
+/// surface weighted 3/4 under a diagonal, the green low bit dropped.
+fn blend_halo_pixel(image: &mut RadarImage, x: i32, y: i32, color: [u8; 4], quarter: bool) {
+    if x < 0 || y < 0 || x >= image.width as i32 || y >= image.height as i32 {
+        return;
+    }
+    let offset = (y as usize * image.width as usize + x as usize) * 4;
+    if image.rgba[offset + 3] != 255 {
+        // shortcut: retail blends with the scene pixel behind an empty globe
+        // pixel; an overlay image only has alpha for that, so the 565 rounding
+        // is lost there until the radar is drawn straight into the frame.
+        let alpha = if quarter { 64 } else { 128 };
+        blend_image_pixel(image, x, y, color, alpha);
+        return;
+    }
+    let under = u32::from(rgba_to_rgb565([
+        image.rgba[offset],
+        image.rgba[offset + 1],
+        image.rgba[offset + 2],
+        255,
+    ]));
+    let new = u32::from(rgba_to_rgb565(color));
+    let lane = |under: u32, new: u32| {
+        if quarter {
+            (new + 3 * under) >> 2 & 0xf8
+        } else {
+            (under + new) >> 1 & 0xf8
+        }
+    };
+    let red = lane(under >> 8 & 0xf8, new >> 8 & 0xf8);
+    let green = lane(under >> 3 & 0xf8, new >> 3 & 0xf8);
+    let blue = lane(under << 3 & 0xf8, new << 3 & 0xf8);
+    let word = ((red << 8) | (green << 3) | (blue >> 3)) as u16;
+    image.rgba[offset..offset + 3].copy_from_slice(&rgb565_to_rgba(word)[..3]);
+}
+
+/// The centre pixel: a plain composite, which at alpha 255 is a copy.
 fn blend_image_pixel(image: &mut RadarImage, x: i32, y: i32, color: [u8; 4], alpha: u8) {
     if x < 0 || y < 0 || x >= image.width as i32 || y >= image.height as i32 {
         return;
     }
+    // A plotted word replaces whatever the globe left there.
+    image
+        .rim
+        .retain(|pixel| [i32::from(pixel.x), i32::from(pixel.y)] != [x, y]);
     let offset = (y as usize * image.width as usize + x as usize) * 4;
     let source_alpha = u32::from(alpha);
     let destination_alpha = u32::from(image.rgba[offset + 3]);
@@ -1491,10 +1654,17 @@ mod tests {
             entity.capability_flags = capability;
             entity.collision.state_flags_at_0x08 = state;
             let mut draws = 0;
-            let marker = presenter.hud_marker(terrain, &player, &entity, 20, &mut || {
-                draws += 1;
-                word
-            });
+            let marker = presenter.hud_marker(
+                terrain,
+                &player,
+                &entity,
+                Some(0x04FC_0001),
+                20,
+                &mut || {
+                    draws += 1;
+                    word
+                },
+            );
             assert_eq!(
                 draws, expected_draws,
                 "type={entity_type} cap={capability:#x} state={state:?}"
@@ -1505,6 +1675,38 @@ mod tests {
                 "type={entity_type} cap={capability:#x} state={state:?}"
             );
         }
+    }
+
+    #[v2k_test_support::retail_test]
+    fn near_blips_of_consecutive_handles_pulse_in_turn() {
+        let (_session, presenter) = presentation_fixture();
+        let player =
+            Entity::unresolved_port_entity(1, crate::entity::EntityKind::from_type(46), 46);
+        let coverage = vec![0x11; COVERAGE_BYTES];
+        let indices = vec![0; WORLD_PIXELS];
+        let terrain = TerrainRadarView {
+            coverage: &coverage,
+            indices: &indices,
+            revision: 1,
+        };
+        let mut entity =
+            Entity::unresolved_port_entity(2, crate::entity::EntityKind::from_type(2), 2);
+        entity.capability_flags = 4;
+        entity.collision.state_flags_at_0x08 = RetailStateWord::exact(0x80);
+        let halo = |entry: u32, tick: u32| {
+            let handle = Some(0x0400_0001 | entry << 16);
+            let marker = presenter.hud_marker(terrain, &player, &entity, handle, tick, &mut || 0);
+            marker.unwrap().shape & 1 == 1
+        };
+        assert_eq!([halo(0xFC, 0), halo(0xFB, 0)], [false, true]);
+        assert_eq!([halo(0xFC, 19), halo(0xFB, 19)], [false, true]);
+        assert_eq!([halo(0xFC, 20), halo(0xFB, 20)], [true, false]);
+        // No body under a handle the table doesn't hold.
+        assert!(presenter
+            .hud_marker(terrain, &player, &entity, None, 0, &mut || panic!(
+                "drew RNG"
+            ))
+            .is_none());
     }
 
     #[v2k_test_support::retail_test]
@@ -1578,11 +1780,58 @@ mod tests {
             presenter.advance_fullscreen(0);
         }
         presenter.advance_fullscreen(0);
+        // One step per frame, however slow: two frames reach the blank phase.
         presenter.advance_fullscreen(MAP_BLINK_INTERVAL_US * 2 + 1);
+        assert_eq!(presenter.lifecycle.blink_phase, 2);
+        presenter.advance_fullscreen(MAP_BLINK_INTERVAL_US + 1);
         assert_eq!(presenter.lifecycle.blink_phase, 0);
         assert!(presenter
             .fullscreen_icon_placements(terrain, &entities, &mut || panic!("blank blink drew RNG"))
             .is_empty());
+    }
+
+    #[v2k_test_support::retail_test]
+    fn the_blink_clock_counts_from_pass_three_and_drops_the_remainder() {
+        let (_session, mut presenter) = presentation_fixture();
+        presenter.enter_fullscreen();
+        for _ in 0..3 {
+            presenter.advance_fullscreen(0);
+        }
+        assert_eq!(presenter.lifecycle.blink_phase, 1);
+        // 0x44C340 compares the first later frame with pass three's stamp.
+        presenter.advance_fullscreen(MAP_BLINK_INTERVAL_US + 1);
+        assert_eq!(presenter.lifecycle.blink_phase, 2);
+        // The remainder is dropped: 60 ms more is not yet a step.
+        presenter.advance_fullscreen(60_000);
+        presenter.advance_fullscreen(60_000);
+        assert_eq!(presenter.lifecycle.blink_phase, 0);
+        presenter.advance_fullscreen(60_000);
+        assert_eq!(presenter.lifecycle.blink_phase, 0);
+    }
+
+    #[test]
+    fn smooth_map_walks_as_retail_and_blends_in_either_depth() {
+        let mut terrain = vec![0_u8; WORLD_SIZE * WORLD_SIZE];
+        let mut palette = [0_u16; TERRAIN_PALETTE_LEN];
+        palette[1..4].copy_from_slice(&[0xf800, 0x001f, 0xffff]);
+        // Column 0 of raster row 0 seeds the first pixel; each later pixel
+        // starts from the previous cell's right sample.
+        terrain[0] = 1;
+        terrain[254 * WORLD_SIZE + 1] = 2;
+        terrain[254 * WORLD_SIZE + 128] = 3;
+        let rect = RadarRect {
+            x: 0,
+            y: 0,
+            width: 3,
+            height: 2,
+        };
+        for fine in [true, false] {
+            let image = build_fullscreen_map(&terrain, &palette, rect, Some(fine));
+            assert_eq!(&image.rgba[0..4], &rgb565_to_rgba(0xf800));
+            assert_eq!(&image.rgba[4..8], &rgb565_to_rgba(0x001f));
+            let white = if fine { 0xffff } else { 0xffdf };
+            assert_eq!(&image.rgba[8..12], &rgb565_to_rgba(white));
+        }
     }
 
     #[v2k_test_support::retail_test]
@@ -1600,7 +1849,7 @@ mod tests {
             terrain.indices,
             &presenter.palette.terrain,
             presenter.config.map_rect,
-            false,
+            None,
         );
         assert_eq!(presenter.fullscreen_image(terrain), Some(&nearest));
         let cached_pointer = presenter.fullscreen_image(terrain).unwrap().rgba.as_ptr();
@@ -1613,7 +1862,7 @@ mod tests {
             terrain.indices,
             &presenter.palette.terrain,
             presenter.config.map_rect,
-            true,
+            Some(true),
         );
         assert_eq!(presenter.fullscreen_image(terrain), Some(&bilinear));
         assert_eq!(
@@ -1818,14 +2067,25 @@ mod tests {
 
     #[test]
     fn packed_mean_matches_retail_two_stage_masking() {
-        assert_eq!(packed_mean_four([0xffff; 4]), 0x7bef);
+        assert_eq!(packed_mean_four([0xffff; 4]), 0x7bcf);
         assert_eq!(packed_mean_four([0, 0, 0, 0]), 0);
         assert_eq!(
             packed_mean_four([0xf800, 0x07e0, 0x001f, 0xffff]),
-            (((0xf800_u16.wrapping_add(0x07e0) >> 1) & 0x7bef)
-                .wrapping_add((0x001f_u16.wrapping_add(0xffff) >> 1) & 0x7bef)
+            (((0xf800_u16.wrapping_add(0x07e0) >> 1) & 0x7bcf)
+                .wrapping_add((0x001f_u16.wrapping_add(0xffff) >> 1) & 0x7bcf)
                 >> 1)
-                & 0x7bef
+                & 0x7bcf
+        );
+    }
+
+    #[v2k_test_support::retail_test]
+    fn half_mask_is_colour_entry_fifteen_as_loaded() {
+        let (session, _) = presentation_fixture();
+        let entry = session.cache.global_palette_entry(15).unwrap();
+        assert_eq!(radar_palette_rgb565(entry), PACKED_HALF_MASK_RGB565);
+        assert_eq!(
+            PACKED_HALF_MASK_RGB565,
+            v2k_render::software::GLOBE_HALF_MASK_RGB565
         );
     }
 
@@ -1915,9 +2175,11 @@ mod tests {
             rgba: vec![0; 3 * 3 * 4],
             width: 3,
             height: 3,
+            rim: Vec::new(),
         };
         plot_marker(
             &mut image,
+            [3, 3],
             Marker {
                 x: 1,
                 y: 1,
@@ -1928,5 +2190,59 @@ mod tests {
         assert_eq!(image.rgba[(1 * 3 + 1) * 4 + 3], 0);
         assert_eq!(image.rgba[(1 * 3 + 2) * 4 + 3], 128);
         assert_eq!(image.rgba[3], 64);
+    }
+
+    #[test]
+    fn a_blip_on_the_globe_far_edge_is_drawn_one_column_outside_it() {
+        let mut image = RadarImage {
+            rgba: vec![0; 3 * 3 * 4],
+            width: 3,
+            height: 3,
+            rim: Vec::new(),
+        };
+        let marker = Marker {
+            x: 3,
+            y: 1,
+            color: [255, 0, 0, 255],
+            shape: 1,
+        };
+        grow_for_marker(&mut image, [3, 3], marker);
+        plot_marker(&mut image, [3, 3], marker);
+        assert_eq!([image.width, image.height], [4, 3]);
+        let alpha = |x: usize, y: usize| image.rgba[(y * 4 + x) * 4 + 3];
+        // The centre, the pixel above it and the left side draw.
+        assert_eq!(
+            [alpha(3, 1), alpha(3, 0), alpha(2, 1), alpha(2, 0)],
+            [255, 128, 128, 64]
+        );
+    }
+
+    #[test]
+    fn halo_pixels_blend_on_the_rgb565_word_like_44b6f0_and_44b810() {
+        // Red 0xF800 over a surface word of 0x07E0 (pure green).
+        let mut image = RadarImage {
+            rgba: [rgb565_to_rgba(0x07e0); 9].concat(),
+            width: 3,
+            height: 3,
+            rim: Vec::new(),
+        };
+        plot_marker(
+            &mut image,
+            [3, 3],
+            Marker {
+                x: 1,
+                y: 1,
+                color: rgb565_to_rgba(0xf800),
+                shape: 3,
+            },
+        );
+        let word = |x: usize, y: usize| {
+            let at = (y * 3 + x) * 4;
+            rgba_to_rgb565([image.rgba[at], image.rgba[at + 1], image.rgba[at + 2], 255])
+        };
+        // Half: r (0xf8+0)>>1 &0xf8 = 0x78, g (0+0xf8)>>1 &0xf8 = 0x78 (low bit dropped).
+        assert_eq!(word(2, 1), (0x78 << 8) | (0x78 << 3));
+        // Quarter: r 0xf8>>2 &0xf8 = 0x38, g 3*0xf8>>2 &0xf8 = 0xb8.
+        assert_eq!(word(0, 0), (0x38 << 8) | (0xb8 << 3));
     }
 }

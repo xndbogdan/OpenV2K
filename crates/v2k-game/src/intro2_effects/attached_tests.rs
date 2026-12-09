@@ -132,6 +132,7 @@ fn run_class84(playing: bool, living: bool) {
                 retail_tick: 26,
             },
             &mut PlayingParticleHost {
+                retail_tick: 0,
                 cache: &mut session.cache,
                 static_damage: &mut static_damage,
                 owner_motions,

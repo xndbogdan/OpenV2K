@@ -25,6 +25,8 @@ pub struct PlayingParticleHost<'a, EntityHandler, TerrainHandler> {
     pub attachment_owners: Vec<crate::world_fx::ParticleAttachmentOwner>,
     pub on_actor_event: EntityHandler,
     pub on_terrain_event: TerrainHandler,
+    /// The frame's tick, for the births a static burn makes (440A60).
+    pub retail_tick: u32,
 }
 
 /// Both projections follow the completed callback: radial impulses can change
@@ -88,8 +90,14 @@ where
         &mut self,
         world_fx: &mut WorldFx,
         mutations: &[ParticleTerrainMutation],
+        retail_tick: u32,
     ) -> ParticleTerrainPublication {
-        crate::infection_listeners::publish_particle_terrain_writes(self.cache, world_fx, mutations)
+        crate::infection_listeners::publish_particle_terrain_writes(
+            self.cache,
+            world_fx,
+            mutations,
+            retail_tick,
+        )
     }
 
     fn context(&self) -> ParticleTraversalContext<'_> {
@@ -267,14 +275,21 @@ where
                 ..
             }) => {
                 if let Err(error) = crate::static_terrain_burn::apply_immediate_static_burn(
-                    cell, self.cache, world_fx,
+                    cell,
+                    self.cache,
+                    world_fx,
+                    self.retail_tick,
                 ) {
                     eprintln!("Playing static burn callback blocked: {error:?}");
                 }
             }
+            // FUN_00427950's burned kind-10 branch, synchronous inside F800
+            // (class 37's 4CC018 packet reaches it).
             ParticleTerrainResponse::StaticDamage(
-                StaticDamageOutcome::BurnedKind10Transition { .. },
-            ) => unreachable!("the exact F800 packets cannot reach kind-10's immediate mutation"),
+                StaticDamageOutcome::BurnedKind10Transition { cell, .. },
+            ) => {
+                self.cache.apply_burned_kind_10_transition(cell);
+            }
             _ => {}
         }
         None

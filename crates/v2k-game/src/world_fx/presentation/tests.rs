@@ -223,6 +223,11 @@ fn ordinary_d410_hard_cull_still_frees_only_its_real_slot() {
     assert_eq!(visits[0], 15);
     assert_eq!(visits[1..], [55; 10]);
     assert_eq!(frame.particles().len(), 0);
+    // 43D4DC only sets +1D 0x80; 40120 frees the record at its next visit.
+    assert!(fx.particles.slots[ordinary].unwrap().pending_destruction);
+    assert!(!fx.particles.slots[streak].unwrap().pending_destruction);
+    assert_eq!(fx.particle_count(), 2);
+    fx.update(ParticleUpdateRequest::dry(0, 1));
     assert_eq!(fx.particles.slots[ordinary], None);
     assert!(fx.particles.slots[streak].is_some());
     assert_eq!(fx.particle_count(), 1);
@@ -509,20 +514,34 @@ fn backward_streak_samples_finish_before_next_intrusive_particle_without_allocat
 fn attached_records_survive_the_draw_walk_and_only_orphans_are_marked() {
     let mut fx = WorldFx::new();
     let slots = [(83, 7), (84, 7), (86, 9)].map(|(particle_class, target_handle)| {
-        fx.emit_attached_static_particle_raw(AttachedStaticEmission {
-            target_handle,
-            position_world: [0.0, 2.0, 0.0],
-            offset_raw: [0; 3],
-            particle_class,
-        })
+        fx.emit_attached_static_particle_raw(
+            AttachedStaticEmission {
+                target_handle,
+                position_world: [0.0, 2.0, 0.0],
+                offset_raw: [0; 3],
+                particle_class,
+            },
+            crate::world_fx::ParticleBirthContext::DRY,
+        )
         .expect("attached birth in an empty pool")
         .slot
     });
-    assert!(fx.mark_orphaned_attached_particles(|id| id == 7));
+    fx.mark_orphaned_attached_particles(|id| id == 7);
     let frame = fx.prepare_presentation(VIEWPORT, FAR, |_| center(0x100, 0));
     assert_eq!(frame.particles().len(), 0);
     let pending = slots.map(|slot| fx.particles.slots[slot].map(|p| p.pending_destruction));
     assert_eq!(pending, [Some(false), Some(false), Some(true)]);
-    assert!(!fx.mark_orphaned_attached_particles(|_| false));
+    // The two on a live owner queue their descriptor's model (+4: 22, 20)
+    // in walk order, newest first, unfaded at birth.
+    assert_eq!(
+        frame
+            .attached_models()
+            .map(|&(at, model)| (at, model.model_id, model.owner_id, model.fade_raw))
+            .collect::<Vec<_>>(),
+        [(0, 22, 7, 0xffff), (0, 20, 7, 0xffff)]
+    );
+    fx.mark_orphaned_attached_particles(|_| false);
+    let frame = fx.prepare_presentation(VIEWPORT, FAR, |_| center(0x100, 0));
+    assert_eq!(frame.attached_models().count(), 0);
     fx.particles.assert_valid_topology();
 }

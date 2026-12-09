@@ -158,9 +158,10 @@ fn real_model560_terrain_contact_enters_class1_then_defers_once() {
         .bilinear_height_raw(x, z);
     entity.set_motion_raw([x, y.wrapping_sub(300), z], [0, -10000, 0]);
     let mut fx = WorldFx::new();
-    let receipt = resolve_intro2_meteor_terrain_contact(&mut manager, id, &session.cache, &mut fx)
-        .unwrap()
-        .expect("real oriented model sphere hits terrain");
+    let receipt =
+        resolve_intro2_meteor_terrain_contact(&mut manager, id, &session.cache, &mut fx, 0)
+            .unwrap()
+            .expect("real oriented model sphere hits terrain");
     assert_eq!(receipt.radial_damage.inner_radius_raw, 512);
     assert_eq!(receipt.radial_damage.outer_radius_raw, 1024);
     assert_eq!(receipt.radial_damage.packet.channels, [1, 3]);
@@ -284,6 +285,7 @@ fn four_authored_meteors_complete_live_scheduler_contacts_and_radial_without_rep
     let mut notifications = GameplayNotifications::new();
     let mut removed = Vec::new();
     let mut impacts = Vec::new();
+    let mut pair_deaths = Vec::new();
     let mut commands =
         v2k_game::intro2_commands::Intro2Commands::from_cache(&session.cache).unwrap();
     commands.present(&mut manager, 0);
@@ -425,6 +427,21 @@ fn four_authored_meteors_complete_live_scheduler_contacts_and_radial_without_rep
                 );
             }
         }
+        // A meteor can also die inside an 11AD0 pair hit. This test runs no
+        // mover pass, so the peasants stay at their births: spawn31 comes
+        // down on the one that retail walks off before its tick-298 landing.
+        // That peasant's static contacts still run, so the hit falls on 296.
+        for &(spawn, id) in &ids {
+            if impacts.iter().any(|(previous, _, _)| *previous == spawn)
+                || !manager.pending_actor_deferred_destroy_ids().contains(&id)
+            {
+                continue;
+            }
+            let entity = manager.iter_all().find(|entity| entity.id == id).unwrap();
+            assert!(Intro2MeteorOwner::adopt_published(entity).is_err());
+            pair_deaths.push((spawn, tick));
+            impacts.push((spawn, tick, entity.position_raw()));
+        }
         assert_eq!(
             commands.camera_subject(&manager),
             camera_anchor,
@@ -432,6 +449,7 @@ fn four_authored_meteors_complete_live_scheduler_contacts_and_radial_without_rep
         );
     }
     eprintln!("controlled detailed Intro2 meteor impacts: {impacts:?}");
+    assert_eq!(pair_deaths, [(31, 296)]);
     assert_eq!(
         impacts.len(),
         4,

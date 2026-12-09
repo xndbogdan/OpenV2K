@@ -445,3 +445,20 @@ fn census_rows_lose_on_an_empty_bucket_and_unknown_rows_stop() {
         );
     }
 }
+
+#[test]
+fn death_epilogue_text_and_loss_follow_abort_saved_and_the_record_bit() {
+    use super::{death_epilogue_effects as effects, DeathEpilogueEffects as E};
+    let on = |queue_text, request_loss| E {
+        queue_text,
+        request_loss,
+    };
+    assert_eq!(effects(false, false, false, Some(1)), on(false, false));
+    assert_eq!(effects(true, false, false, Some(1)), on(true, true));
+    // 456CB0 / 456CD0 silence the text only; the flag still reaches 42F160.
+    assert_eq!(effects(true, true, false, Some(1)), on(false, true));
+    assert_eq!(effects(true, false, true, Some(1)), on(false, true));
+    // Network arenas 25/27/28 have bit 0 clear: the text, but no loss.
+    assert_eq!(effects(true, false, false, Some(0x10)), on(true, false));
+    assert_eq!(effects(true, false, false, None), on(true, true));
+}

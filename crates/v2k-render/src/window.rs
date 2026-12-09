@@ -4,7 +4,7 @@ use std::time::Instant;
 use sdl2::controller::{Axis, Button, GameController};
 use sdl2::event::Event;
 use sdl2::joystick::Joystick;
-use sdl2::keyboard::Keycode;
+use sdl2::keyboard::{Keycode, Scancode};
 use sdl2::mouse::{MouseButton, MouseWheelDirection};
 use sdl2::Sdl;
 use sdl2::VideoSubsystem;
@@ -12,11 +12,13 @@ use sdl2::{EventPump, GameControllerSubsystem, JoystickSubsystem};
 
 use crate::config::DisplayModes;
 
+mod background_mouse;
 mod display;
 mod pad;
-pub use display::{apply_display, display_modes};
-pub use pad::PadButton;
+use background_mouse::BackgroundMouse;
+pub use display::{apply_display, display_modes, set_window_keeps_monitor};
 use pad::{pad_button, Routing};
+pub use pad::{PadButton, PadFamily};
 
 /// Make this process per-monitor DPI aware, so windows, display modes and
 /// the desktop are measured in physical pixels, as games are. Call it before
@@ -66,8 +68,20 @@ pub enum GameEvent {
     Resize(u32, u32),
     KeyDown(Keycode),
     KeyUp(Keycode),
+    /// A character the keyboard layout produced. Controls follow the key's
+    /// position (`physical_keycode`); typed text follows the layout, as the
+    /// Windows dialog the game hands text entry to does.
+    Text(char),
     /// Relative motion, reported only while the pointer is captured.
     MouseMotion {
+        xrel: i32,
+        yrel: i32,
+    },
+    /// Device motion read while the pointer is not captured (the window in
+    /// the background, or a free pointer), when `PortFixes::
+    /// ignore_background_mouse` is off. Retail's mouse reads it in every
+    /// state.
+    UncapturedMouseMotion {
         xrel: i32,
         yrel: i32,
     },
@@ -83,6 +97,19 @@ pub enum GameEvent {
     PadButton {
         button: PadButton,
         pressed: bool,
+    },
+    /// A controller was plugged in after start-up.
+    PadConnected {
+        name: String,
+    },
+    /// A controller went away; `was_active` if it was the one in use.
+    PadRemoved {
+        name: String,
+        was_active: bool,
+    },
+    /// Another pad became the active one.
+    PadInUse {
+        family: PadFamily,
     },
     FocusLost,
     FocusGained,
@@ -168,21 +195,28 @@ const PAD_BUTTONS: [Button; 10] = [
 ];
 
 enum OpenController {
-    Pad(GameController),
+    Pad(GameController, PadFamily),
     Joystick(Joystick),
 }
 
 impl OpenController {
     fn instance_id(&self) -> u32 {
         match self {
-            Self::Pad(pad) => pad.instance_id(),
+            Self::Pad(pad, _) => pad.instance_id(),
             Self::Joystick(joystick) => joystick.instance_id(),
+        }
+    }
+
+    fn name(&self) -> String {
+        match self {
+            Self::Pad(pad, _) => pad.name(),
+            Self::Joystick(joystick) => joystick.name(),
         }
     }
 
     fn sample(&self) -> ControllerSample {
         match self {
-            Self::Pad(pad) => ControllerSample::Pad(PadSnapshot {
+            Self::Pad(pad, _) => ControllerSample::Pad(PadSnapshot {
                 left_x: pad.axis(Axis::LeftX),
                 left_y: pad.axis(Axis::LeftY),
                 right_x: pad.axis(Axis::RightX),
@@ -211,11 +245,45 @@ struct Controllers {
     joysticks: JoystickSubsystem,
     open: Vec<OpenController>,
     routing: Routing,
+    /// The first poll is over: devices opened from here on were plugged in.
+    started: bool,
     /// The small-motor state last sent, and when.
     motor: Option<(bool, Instant)>,
 }
 
 /// Each routed change as the game's pad event.
+/// The key a physical position has on a US keyboard. V2000 reads the
+/// keyboard through DirectInput (`GetDeviceState`, binding rows hold DIK scan
+/// codes), so a binding is a position whatever the Windows layout: A stays on
+/// the key left of S on an AZERTY keyboard. Keys that carry the same meaning
+/// in every layout keep SDL's own keycode.
+fn physical_keycode(scancode: Option<Scancode>, layout_keycode: Keycode) -> Keycode {
+    let Some(scancode) = scancode else {
+        return layout_keycode;
+    };
+    let code = scancode as i32;
+    let us = match code {
+        // A..Z, then 1..9 and 0.
+        4..=29 => 97 + (code - 4),
+        30..=38 => 49 + (code - 30),
+        39 => 48,
+        // - = [ ] \ ; ' ` , . /
+        45 => 45,
+        46 => 61,
+        47 => 91,
+        48 => 93,
+        49 => 92,
+        51 => 59,
+        52 => 39,
+        53 => 96,
+        54 => 44,
+        55 => 46,
+        56 => 47,
+        _ => return layout_keycode,
+    };
+    Keycode::from_i32(us).unwrap_or(layout_keycode)
+}
+
 fn emit(changes: Vec<pad::Change>, events: &mut Vec<GameEvent>) {
     events.extend(
         changes
@@ -231,6 +299,7 @@ impl Controllers {
             joysticks: sdl.joystick()?,
             open: Vec::new(),
             routing: Routing::default(),
+            started: false,
             motor: None,
         })
     }
@@ -255,10 +324,9 @@ impl Controllers {
         events: &mut Vec<GameEvent>,
     ) {
         if let Some(button) = pad_button(button) {
-            let mut changes = Vec::new();
-            self.routing
-                .button(instance_id, button, pressed, &mut changes);
-            emit(changes, events);
+            self.route(events, |routing, changes| {
+                routing.button(instance_id, button, pressed, changes)
+            });
         }
     }
 
@@ -269,17 +337,56 @@ impl Controllers {
         value: i16,
         events: &mut Vec<GameEvent>,
     ) {
+        self.route(events, |routing, changes| {
+            routing.axis(instance_id, axis, value, changes)
+        });
+    }
+
+    /// Route one device input, announcing a change of active pad first.
+    fn route(
+        &mut self,
+        events: &mut Vec<GameEvent>,
+        input: impl FnOnce(&mut Routing, &mut Vec<pad::Change>),
+    ) {
+        let before = self.routing.active();
         let mut changes = Vec::new();
-        self.routing.axis(instance_id, axis, value, &mut changes);
+        input(&mut self.routing, &mut changes);
+        let active = self.routing.active();
+        if active != before {
+            let family = self.open.iter().find_map(|open| match open {
+                OpenController::Pad(_, family) if Some(open.instance_id()) == active => {
+                    Some(*family)
+                }
+                _ => None,
+            });
+            if let Some(family) = family {
+                events.push(GameEvent::PadInUse { family });
+            }
+        }
         emit(changes, events);
     }
 
     /// A plain joystick has no pad buttons; using it only makes it active.
     fn joystick_used(&mut self, instance_id: u32, events: &mut Vec<GameEvent>) {
         if self.is_joystick(instance_id) {
-            let mut changes = Vec::new();
-            self.routing.joystick_used(instance_id, &mut changes);
-            emit(changes, events);
+            self.route(events, |routing, changes| {
+                routing.joystick_used(instance_id, changes)
+            });
+        }
+    }
+
+    /// SDL reports a pad's raw axes here too; `pad_axis_moved` has those.
+    fn joystick_axis_moved(
+        &mut self,
+        instance_id: u32,
+        axis: u8,
+        value: i16,
+        events: &mut Vec<GameEvent>,
+    ) {
+        if self.is_joystick(instance_id) {
+            self.route(events, |routing, changes| {
+                routing.joystick_axis(instance_id, axis, value, changes)
+            });
         }
     }
 
@@ -305,7 +412,7 @@ impl Controllers {
         }
         self.motor = Some((on, now));
         let active = self.sampled().map(OpenController::instance_id);
-        if let Some(OpenController::Pad(pad)) = self
+        if let Some(OpenController::Pad(pad, _)) = self
             .open
             .iter_mut()
             .find(|open| Some(open.instance_id()) == active)
@@ -317,11 +424,11 @@ impl Controllers {
 
     /// Open device `index` once; SDL announces every device present at
     /// start-up the same way as a later hot-plug.
-    fn attach(&mut self, index: u32) {
+    fn attach(&mut self, index: u32, events: &mut Vec<GameEvent>) {
         let device = if self.pads.is_game_controller(index) {
             self.pads
                 .open(index)
-                .map(OpenController::Pad)
+                .map(|pad| OpenController::Pad(pad, pad_family(index)))
                 .map_err(|e| e.to_string())
         } else {
             self.joysticks
@@ -336,6 +443,11 @@ impl Controllers {
                     .iter()
                     .all(|open| open.instance_id() != device.instance_id())
                 {
+                    if self.started {
+                        events.push(GameEvent::PadConnected {
+                            name: device.name(),
+                        });
+                    }
                     self.open.push(device);
                 }
             }
@@ -344,10 +456,31 @@ impl Controllers {
     }
 
     fn detach(&mut self, instance_id: u32, events: &mut Vec<GameEvent>) {
+        let was_active = self.routing.active() == Some(instance_id);
         let mut changes = Vec::new();
         self.routing.removed(instance_id, &mut changes);
         emit(changes, events);
-        self.open.retain(|open| open.instance_id() != instance_id);
+        if let Some(index) = self
+            .open
+            .iter()
+            .position(|open| open.instance_id() == instance_id)
+        {
+            let name = self.open.remove(index).name();
+            events.push(GameEvent::PadRemoved { name, was_active });
+        }
+    }
+}
+
+/// The family of device `index` by SDL's pad type; unknown pads read as Xbox,
+/// the layout SDL's names follow.
+fn pad_family(index: u32) -> PadFamily {
+    use sdl2::sys::SDL_GameControllerType as Type;
+    // SAFETY: SDL answers "unknown" for an index it does not have.
+    match unsafe { sdl2::sys::SDL_GameControllerTypeForIndex(index as i32) } {
+        Type::SDL_CONTROLLER_TYPE_PS3
+        | Type::SDL_CONTROLLER_TYPE_PS4
+        | Type::SDL_CONTROLLER_TYPE_PS5 => PadFamily::PlayStation,
+        _ => PadFamily::Xbox,
     }
 }
 
@@ -404,6 +537,9 @@ pub struct GameWindow {
     pub video: VideoSubsystem,
     event_pump: EventPump,
     mouse_captured: bool,
+    /// Device motion while the pointer is not captured, once asked for.
+    background_mouse: Option<BackgroundMouse>,
+    read_background_mouse: bool,
     /// The mode last applied; `None` forces the next request through.
     pointer_mode: Option<PointerMode>,
     controllers: Option<Controllers>,
@@ -428,17 +564,23 @@ pub struct KeyEventTimes {
 impl GameWindow {
     /// Initialize SDL2. Call this before creating a window or renderer.
     pub fn new() -> Result<Self, String> {
-        Self::create(false)
+        Self::create(false, true)
     }
 
     /// For unattended test runs: game windows stay hidden, nothing plays on
     /// the speakers and no attached controller is read, so only scripted
     /// input reaches the game.
     pub fn new_hidden() -> Result<Self, String> {
-        Self::create(true)
+        Self::create(true, false)
     }
 
-    fn create(hidden: bool) -> Result<Self, String> {
+    /// `new_hidden`, but reading controllers, for the virtual-joystick test.
+    #[doc(hidden)]
+    pub fn new_hidden_with_controllers() -> Result<Self, String> {
+        Self::create(true, true)
+    }
+
+    fn create(hidden: bool, read_controllers: bool) -> Result<Self, String> {
         // Physical pixels throughout (see `declare_dpi_awareness`); window
         // sizes stay unscaled pixels too.
         sdl2::hint::set("SDL_WINDOWS_DPI_AWARENESS", "permonitorv2");
@@ -446,13 +588,16 @@ impl GameWindow {
         // and X/Y the other way round, and SDL would otherwise follow the
         // print, moving their bottom button to "B".
         sdl2::hint::set("SDL_GAMECONTROLLER_USE_BUTTON_LABELS", "0");
+        // Look for plugged devices on a thread of their own; on Windows the
+        // scan otherwise runs in the event pump and can stall a frame.
+        sdl2::hint::set("SDL_JOYSTICK_THREAD", "1");
         if hidden {
             sdl2::hint::set("SDL_AUDIODRIVER", "dummy");
         }
         let sdl = sdl2::init()?;
         let video = sdl.video()?;
         // Controllers are optional: the keyboard and mouse still play.
-        let controllers = (!hidden)
+        let controllers = read_controllers
             .then(|| {
                 Controllers::new(&sdl)
                     .map_err(|error| eprintln!("Controller support unavailable: {error}"))
@@ -468,6 +613,8 @@ impl GameWindow {
             video,
             event_pump,
             mouse_captured: false,
+            background_mouse: None,
+            read_background_mouse: false,
             pointer_mode: None,
             controllers,
             primary_window_id: Cell::new(None),
@@ -486,7 +633,10 @@ impl GameWindow {
         display_modes(&self.video, display)
     }
 
-    /// Create an SDL2 window suitable for the OpenGL backend.
+    /// Create an SDL2 window suitable for the OpenGL backend. Retail's
+    /// surface setup (`FUN_004A8920`) adds the Direct3D device and viewport
+    /// to its DirectDraw surfaces when the mode's table byte is 1 (Hardware);
+    /// with 0 it makes only the surfaces, as [`Self::create_sw_window`] does.
     pub fn create_gl_window(
         &self,
         title: &str,
@@ -618,21 +768,28 @@ impl GameWindow {
                     timestamp,
                     window_id,
                     keycode: Some(kc),
+                    scancode,
                     repeat: false,
                     ..
                 } if self.primary_window_id.get() == Some(window_id) || kc == Keycode::F12 => {
                     self.key_times.events_ms.push(timestamp);
-                    events.push(GameEvent::KeyDown(kc));
+                    events.push(GameEvent::KeyDown(physical_keycode(scancode, kc)));
+                }
+                Event::TextInput {
+                    window_id, text, ..
+                } if self.primary_window_id.get() == Some(window_id) => {
+                    events.extend(text.chars().map(GameEvent::Text));
                 }
                 Event::KeyUp {
                     timestamp,
                     window_id,
                     keycode: Some(kc),
+                    scancode,
                     repeat: false,
                     ..
                 } if self.primary_window_id.get() == Some(window_id) => {
                     self.key_times.events_ms.push(timestamp);
-                    events.push(GameEvent::KeyUp(kc));
+                    events.push(GameEvent::KeyUp(physical_keycode(scancode, kc)));
                 }
                 Event::MouseMotion {
                     window_id,
@@ -676,7 +833,7 @@ impl GameWindow {
                 }
                 Event::JoyDeviceAdded { which, .. } => {
                     if let Some(controllers) = self.controllers.as_mut() {
-                        controllers.attach(which);
+                        controllers.attach(which, &mut events);
                     }
                 }
                 Event::JoyDeviceRemoved { which, .. } => {
@@ -706,14 +863,26 @@ impl GameWindow {
                         controllers.joystick_used(which, &mut events);
                     }
                 }
-                Event::JoyAxisMotion { which, value, .. }
-                    if value.unsigned_abs() >= pad::ACTIVITY as u16 =>
-                {
+                Event::JoyAxisMotion {
+                    which,
+                    axis_idx,
+                    value,
+                    ..
+                } => {
                     if let Some(controllers) = self.controllers.as_mut() {
-                        controllers.joystick_used(which, &mut events);
+                        controllers.joystick_axis_moved(which, axis_idx, value, &mut events);
                     }
                 }
                 _ => {}
+            }
+        }
+        if let Some(controllers) = self.controllers.as_mut() {
+            controllers.started = true;
+        }
+        if let Some(background) = self.background_mouse.as_ref() {
+            let (xrel, yrel) = background.take();
+            if (xrel, yrel) != (0, 0) {
+                events.push(GameEvent::UncapturedMouseMotion { xrel, yrel });
             }
         }
         events
@@ -732,10 +901,36 @@ impl GameWindow {
         }
         let mouse = self.sdl.mouse();
         let captured = mode == PointerMode::Captured;
+        if captured {
+            // SDL's relative mode takes the process's raw mouse registration.
+            if let Some(background) = self.background_mouse.as_mut() {
+                background.set_listening(false);
+            }
+        }
         mouse.set_relative_mouse_mode(captured);
         mouse.show_cursor(mode == PointerMode::Visible);
         self.mouse_captured = captured;
         self.pointer_mode = Some(mode);
+        self.sync_background_mouse();
+    }
+
+    /// Read the mouse's device motion while the pointer is not captured, as
+    /// retail's background DirectInput mouse does, and report it as
+    /// [`GameEvent::UncapturedMouseMotion`]. Windows only; elsewhere, and in
+    /// hidden runs, it does nothing.
+    pub fn set_background_mouse(&mut self, read: bool) {
+        self.read_background_mouse = read;
+        if read && self.background_mouse.is_none() && !self.hidden {
+            self.background_mouse = BackgroundMouse::new();
+        }
+        self.sync_background_mouse();
+    }
+
+    fn sync_background_mouse(&mut self) {
+        let listening = self.read_background_mouse && !self.mouse_captured;
+        if let Some(background) = self.background_mouse.as_mut() {
+            background.set_listening(listening);
+        }
     }
 
     /// Free and show the pointer now, for example before another window
@@ -746,6 +941,7 @@ impl GameWindow {
         mouse.show_cursor(true);
         self.mouse_captured = false;
         self.pointer_mode = None;
+        self.sync_background_mouse();
     }
 
     /// State of the active controller after the latest poll: the one used
@@ -806,6 +1002,28 @@ fn app_icon_rgba() -> Option<(u32, u32, Vec<u8>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keys_follow_their_physical_position_not_the_layout() {
+        // AZERTY: the key left of S reports A's letter 'q' to SDL.
+        assert_eq!(physical_keycode(Some(Scancode::A), Keycode::Q), Keycode::A);
+        assert_eq!(physical_keycode(Some(Scancode::Q), Keycode::A), Keycode::Q);
+        // Punctuation and digits move the same way.
+        assert_eq!(
+            physical_keycode(Some(Scancode::Comma), Keycode::Semicolon),
+            Keycode::Comma
+        );
+        assert_eq!(
+            physical_keycode(Some(Scancode::Num1), Keycode::Ampersand),
+            Keycode::Num1
+        );
+        // Layout-free keys and an unknown position keep SDL's keycode.
+        assert_eq!(
+            physical_keycode(Some(Scancode::LCtrl), Keycode::LCtrl),
+            Keycode::LCtrl
+        );
+        assert_eq!(physical_keycode(None, Keycode::Q), Keycode::Q);
+    }
 
     #[test]
     fn pointer_is_captured_only_in_focused_gameplay() {

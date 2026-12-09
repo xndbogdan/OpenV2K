@@ -122,6 +122,8 @@ The local single-player Sub-J pose phase18640 runs after DCA0/E870 and before
 zeros each surviving child's velocity and copies the captor position. Child
 bit800 enables the signed slot offset transformed by the captor's full Q31
 basis. This updates the actual child used by presentation, not a visual copy.
+In network play (`DAT_004F741C`) the phase also drops a row whose child now
+hangs from another parent; single player keeps it.
 
 Presentation is independent of relation bit1000. The11720 live traversal calls
 11400 for the child itself;11400 admits its main-model callback through bit800,

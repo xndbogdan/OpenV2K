@@ -243,10 +243,12 @@ fn run<P: NativeGroundActorProfile>(
                 if matches!(
                     style.frame_address,
                     // Retail4C7930 and 4C7738: +20/+24/+28 all 40C690.
+                    // Class15 4C76F0 (Trash Buildings) likewise: all three 40C690.
                     // Class5 variant1 at 4C7978 instead has all three null;
                     // it is not the ordinary native Class5 task graph.
                     0x004C_7930
                         | 0x004C_7738
+                        | 0x004C_76F0
                         | 0x004C_79C0
                         | 0x004C_7BB8
                         | 0x004C_7C00
@@ -454,16 +456,22 @@ fn run<P: NativeGroundActorProfile>(
                 .radius;
             let mut position = entity.position_raw();
             position[2] = position[2].wrapping_sub(extent as i16);
-            world_fx.emit_primary_hit_capability_follow_up_raw(PrimaryHitCapabilityEmission {
-                target_handle: id,
-                target_allocation_identity: u64::from(id),
-                selected_model_slot: slot,
-                selected_global_model_id: model as u16,
-                position_raw: position,
-                particle_class: 5,
-                particle_scale_raw: 0x800,
-                owner_sign: flags >> 31,
-            });
+            world_fx.emit_primary_hit_capability_follow_up_raw(
+                PrimaryHitCapabilityEmission {
+                    target_handle: id,
+                    target_allocation_identity: u64::from(id),
+                    selected_model_slot: slot,
+                    selected_global_model_id: model as u16,
+                    position_raw: position,
+                    particle_class: 5,
+                    particle_scale_raw: 0x800,
+                    owner_sign: flags >> 31,
+                },
+                crate::world_fx::ParticleBirthContext::current_level(
+                    resources.cache(),
+                    retail_tick,
+                ),
+            );
         }
     }
     Ok(checked)

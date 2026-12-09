@@ -28,7 +28,10 @@ use crate::{
         GuardLocationCandidateRequest, GuardLocationCandidateSelection, GuardLocationEntityRef,
     },
     resource_cache::ResourceCache,
-    world_fx::{ParticleEnvironment, ParticleOwnerAtBirth, TerrainCollisionContext, WorldFx},
+    world_fx::{
+        ParticleBirthContext, ParticleEnvironment, ParticleOwnerAtBirth, TerrainCollisionContext,
+        WorldFx,
+    },
 };
 use grenade::{step_rolling_primary, GrenadePrimaryStepRequest, RollingPrimaryProfile};
 use guided::{search_guided_missile_target, steer_guided_missile, GuidedMissileCandidate};
@@ -497,6 +500,7 @@ pub fn tick_entity_weapon<E>(
                         velocity,
                         dt,
                         &mut |fx| u32::from(fx.next_shared_retail_random_u16()),
+                        ParticleBirthContext::current_level(frame.resources, frame.retail_tick),
                     ) as u32;
                     manager
                         .entity_mut(id)

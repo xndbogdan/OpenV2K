@@ -311,6 +311,7 @@ fn the_shared_hit_frame_holds_a_lethal_carrier_hit() {
         &session.cache,
         &mut fx,
         &mut tasks,
+        &mut Default::default(),
         ParticleEntityImpact {
             no_packet: false,
             source_particle_class: 16,

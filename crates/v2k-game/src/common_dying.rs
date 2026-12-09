@@ -32,6 +32,9 @@ pub const COMMON_DYING_EFFECT_ADDRESS: u32 = 0x0041_EC70;
 pub const COMMON_DYING_ATTACHED_MASS_ADDRESS: u32 = 0x0041_85C0;
 pub const COMMON_DYING_TASK_LIFETIME_MS: u32 = 9_000;
 pub const COMMON_DYING_INITIAL_VERTICAL_VELOCITY_RAW: i16 = 500;
+/// The Sub-A target speed `FUN_00404120` leaves a dying body: it brakes to a
+/// near stop instead of keeping `FUN_00406070`'s randomized speed.
+pub const COMMON_DYING_SUB_A_TAIL_TARGET_SPEED_RAW: i32 = 1;
 
 pub const COMMON_DYING_SCHEDULER_SINGLETON_ADDRESS: u32 = 0x004B_E170;
 pub const COMMON_DYING_OWNER_TRANSITION_TAG: u32 = 0x0000_9C01;
@@ -130,6 +133,11 @@ pub enum CommonDyingConstructorEffect {
     WriteSubATargetSpeed {
         target_speed_raw: i32,
         random_sample_low16: u16,
+    },
+    /// `FUN_00404120`'s tail: runtime dword `+0x00` (the target speed, not
+    /// the direction) becomes [`COMMON_DYING_SUB_A_TAIL_TARGET_SPEED_RAW`].
+    WriteSubATailTargetSpeed {
+        target_speed_raw: i32,
     },
     WriteOwnerVerticalVelocity {
         velocity_raw: i16,
@@ -236,8 +244,8 @@ impl<T> PreparedCommonDyingTask<T> {
         });
 
         if topology.sub_a {
-            apply(CommonDyingConstructorEffect::WriteSubADirection {
-                direction_multiplier: 1,
+            apply(CommonDyingConstructorEffect::WriteSubATailTargetSpeed {
+                target_speed_raw: COMMON_DYING_SUB_A_TAIL_TARGET_SPEED_RAW,
             });
         }
         if topology.sub_h {
@@ -688,6 +696,7 @@ mod tests {
         ATarget(i32, u16),
         Velocity(i16),
         ADirection(i32),
+        ATailTarget(i32),
         Published,
     }
 
@@ -736,6 +745,9 @@ mod tests {
             CommonDyingConstructorEffect::WriteSubADirection {
                 direction_multiplier,
             } => LoggedConstructorEffect::ADirection(direction_multiplier),
+            CommonDyingConstructorEffect::WriteSubATailTargetSpeed { target_speed_raw } => {
+                LoggedConstructorEffect::ATailTarget(target_speed_raw)
+            }
         };
         log.borrow_mut().push(event);
     }
@@ -793,7 +805,7 @@ mod tests {
                 LoggedConstructorEffect::ADirection(1),
                 LoggedConstructorEffect::ATarget(2_815, 0xFF00),
                 LoggedConstructorEffect::Velocity(500),
-                LoggedConstructorEffect::ADirection(1),
+                LoggedConstructorEffect::ATailTarget(1),
                 LoggedConstructorEffect::H(0),
                 LoggedConstructorEffect::GMode(1),
                 LoggedConstructorEffect::Published,
@@ -981,7 +993,7 @@ mod tests {
                 LoggedConstructorEffect::ADirection(1),
                 LoggedConstructorEffect::ATarget(-101, 0x0100),
                 LoggedConstructorEffect::Velocity(500),
-                LoggedConstructorEffect::ADirection(1),
+                LoggedConstructorEffect::ATailTarget(1),
             ]
         );
     }

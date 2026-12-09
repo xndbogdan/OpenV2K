@@ -52,6 +52,9 @@ const EMPTY_AMMO_SUCCESSORS: [(u32, u32); 8] = [
     (0x1c, 0x08),
 ];
 
+/// `FUN_00444FA0`'s fire budget for an infinite descriptor.
+const INFINITE_AMMO_BUDGET: u32 = 0x378;
+
 /// Byte-exact runtime descriptor installed in the default weapon slot.
 pub const DEFAULT_WEAPON_DESCRIPTOR_RAW: [u8; WEAPON_DESCRIPTOR_BYTES] = [
     0x01, 0x00, 0x00, 0x00, 0x78, 0x03, 0x00, 0x00, 0x00, 0x01, 0x08, 0x05, 0x07, 0x00, 0x58, 0x00,
@@ -393,12 +396,16 @@ pub enum AmmoCommit {
     },
 }
 
+/// The weapon `FUN_00446640` recharges while the craft is fully underwater.
+const UNDERWATER_RECHARGE_SELECTOR: u32 = 0x1a;
+const UNDERWATER_RECHARGE_CAP: u32 = 999;
+
 /// Fixed 32-slot retail weapon inventory.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WeaponInventory {
     slots: [WeaponDescriptor; WEAPON_SLOT_COUNT],
     selected_slot: usize,
-    last_fired_slot: usize,
+    fire_slot_seen: usize,
 }
 
 impl WeaponInventory {
@@ -409,7 +416,7 @@ impl WeaponInventory {
         Self {
             slots,
             selected_slot: 0,
-            last_fired_slot: 0,
+            fire_slot_seen: 0,
         }
     }
 
@@ -427,7 +434,7 @@ impl WeaponInventory {
     /// `+0x196`) and the slot `FUN_00444FA0` compares with (`+0x5A8`).
     pub fn clear_network_selection(&mut self) {
         self.selected_slot = 0;
-        self.last_fired_slot = 0;
+        self.fire_slot_seen = 0;
     }
 
     /// Restore 32 inventory slots from the 0x248-byte native retail save state
@@ -471,7 +478,7 @@ impl WeaponInventory {
         Some(Self {
             slots,
             selected_slot,
-            last_fired_slot: selected_slot,
+            fire_slot_seen: selected_slot,
         })
     }
 
@@ -504,14 +511,24 @@ impl WeaponInventory {
         self.slots.get(index)
     }
 
+    /// `FUN_00443260`'s copy on a possessed body with its own runtime weapon
+    /// state: `+0x196` takes that state's `+14` index, which only the
+    /// craft's controller paths write, so slot zero.
+    pub fn with_selected_slot_zero(&self) -> Self {
+        Self {
+            selected_slot: 0,
+            ..self.clone()
+        }
+    }
+
     /// Currently selected controller slot.
     pub const fn selected_slot(&self) -> usize {
         self.selected_slot
     }
 
-    /// Slot whose ammunition was most recently committed successfully.
-    pub const fn last_fired_slot(&self) -> usize {
-        self.last_fired_slot
+    /// Controller `+0x5A8`: the slot `FUN_00444FA0` last saw selected.
+    pub const fn fire_slot_seen(&self) -> usize {
+        self.fire_slot_seen
     }
 
     /// Descriptor currently selected for firing and HUD presentation.
@@ -570,29 +587,80 @@ impl WeaponInventory {
         }
     }
 
-    /// Move to the next/previous usable occupied slot with wraparound.
+    /// `FUN_004440D0` with the next (`FUN_004441D0`) or previous
+    /// (`FUN_00444260`) slot callback.
     ///
-    /// `FUN_004440D0` calls the next/previous slot callback, then rejects a
-    /// finite zero count at `0x00444129..0x00444145`. The descriptor remains
-    /// owned for HUD transitions, persistence and later reacquisition; its
-    /// selector is never cleared by this selection path. Flag-bit-0 infinite
-    /// descriptors remain usable even when their stored count is zero.
+    /// While the callback's slot is occupied the selection moves onto it, and
+    /// stops there unless it is a finite descriptor at zero (`0x00444129..
+    /// 0x00444145`; flag-bit-0 infinite descriptors stay usable). Next wraps
+    /// to slot 0 at slot 31 or when the following slot is empty; previous
+    /// wraps from slot 0 to the highest occupied slot. A step onto an empty
+    /// slot (a hole) ends the walk where it is, as retail's does.
+    /// The descriptor stays owned for HUD transitions, persistence and later
+    /// reacquisition; its selector is never cleared by this path.
     pub fn cycle(&mut self, direction: WeaponCycleDirection) -> usize {
-        for distance in 1..=WEAPON_SLOT_COUNT {
-            let index = match direction {
-                WeaponCycleDirection::Forward => {
-                    (self.selected_slot + distance) % WEAPON_SLOT_COUNT
+        let step = |slots: &[WeaponDescriptor; WEAPON_SLOT_COUNT], selected: usize| match direction
+        {
+            WeaponCycleDirection::Forward => {
+                let next = selected + 1;
+                if next == WEAPON_SLOT_COUNT || slots[next].is_empty() {
+                    0
+                } else {
+                    next
                 }
-                WeaponCycleDirection::Backward => {
-                    (self.selected_slot + WEAPON_SLOT_COUNT - distance) % WEAPON_SLOT_COUNT
-                }
-            };
-            if !self.slots[index].is_empty() && self.slots[index].has_usable_ammunition() {
-                self.selected_slot = index;
+            }
+            WeaponCycleDirection::Backward => match selected.checked_sub(1) {
+                Some(previous) => previous,
+                None => slots.iter().rposition(|slot| !slot.is_empty()).unwrap_or(0),
+            },
+        };
+        // Retail would spin forever on an inventory with no usable weapon
+        // (selector 1 is infinite and always installed); stop instead.
+        for _ in 0..=2 * WEAPON_SLOT_COUNT {
+            let candidate = step(&self.slots, self.selected_slot);
+            if self.slots[candidate].is_empty() {
+                break;
+            }
+            self.selected_slot = candidate;
+            if self.slots[candidate].has_usable_ammunition() {
                 break;
             }
         }
         self.selected_slot
+    }
+
+    /// `FUN_00446640` 0x446847-0x446894: fully submerged, every record of
+    /// selector 0x1A (up to the first empty slot) gains `dt >> 11`, held at
+    /// 999.
+    pub fn recharge_underwater(&mut self, elapsed_micros: u32) {
+        for slot in self.slots.iter_mut().take_while(|slot| !slot.is_empty()) {
+            if slot.selector() == UNDERWATER_RECHARGE_SELECTOR {
+                let count = slot
+                    .stored_resource_count()
+                    .wrapping_add(elapsed_micros >> 11);
+                slot.set_stored_resource_count(count.min(UNDERWATER_RECHARGE_CAP));
+            }
+        }
+    }
+
+    /// `FUN_00444FA0`'s relocation on a held trigger: when the selected slot
+    /// is not the one it last saw (`+0x5A8`), the selected record is swapped
+    /// with its successor until the next record is empty, so the weapon about
+    /// to fire ends last and the selection and `+0x5A8` follow it. Returns
+    /// whether the list moved (the callback word is then to be re-read).
+    /// The caller guarantees no pending possession replacement (`+0x6C`).
+    pub fn relocate_selected_to_tail_on_fire(&mut self) -> bool {
+        if self.selected_slot == self.fire_slot_seen {
+            return false;
+        }
+        let mut index = self.selected_slot;
+        while index + 1 < WEAPON_SLOT_COUNT && !self.slots[index + 1].is_empty() {
+            self.slots.swap(index, index + 1);
+            index += 1;
+        }
+        self.selected_slot = index;
+        self.fire_slot_seen = index;
+        true
     }
 
     /// Consume one finite round, or acknowledge an infinite-ammo fire.
@@ -607,7 +675,6 @@ impl WeaponInventory {
         let slot = self.selected_slot;
         let selector = self.slots[slot].selector();
         if self.slots[slot].commit_round() {
-            self.last_fired_slot = slot;
             let remaining = self.slots[slot].ammunition();
             let automatic_successor_slot = if remaining == Ammunition::Finite(0) {
                 self.first_usable_successor_slot(selector)
@@ -625,6 +692,18 @@ impl WeaponInventory {
             }
         } else {
             AmmoCommit::Empty { slot, selector }
+        }
+    }
+
+    /// `0x00445233`: every fire visit stores the budget it has left, so an
+    /// infinite slot reads 888 less that visit's shots (network death drops
+    /// and saves carry the word). Finite slots count in `commit_round`.
+    pub fn store_infinite_budget(&mut self, slot: usize, shots: usize) {
+        if let Some(slot) = self.slots.get_mut(slot) {
+            if slot.ammunition() == Ammunition::Infinite {
+                let shots = u32::try_from(shots).unwrap_or(u32::MAX);
+                slot.set_stored_resource_count(INFINITE_AMMO_BUDGET.saturating_sub(shots));
+            }
         }
     }
 
@@ -834,7 +913,7 @@ mod tests {
 
         assert_eq!(inventory.occupied_slot_count(), 1);
         assert_eq!(inventory.selected_slot(), 0);
-        assert_eq!(inventory.last_fired_slot(), 0);
+        assert_eq!(inventory.fire_slot_seen(), 0);
         assert_eq!(descriptor.raw(), &DEFAULT_WEAPON_DESCRIPTOR_RAW);
         assert_eq!(descriptor.selector(), 1);
         assert_eq!(descriptor.stored_resource_count(), 888);
@@ -984,6 +1063,82 @@ mod tests {
     }
 
     #[test]
+    fn cycle_steps_like_the_retail_callbacks_across_a_hole() {
+        // 0x4441D0 / 0x444260: next from the last occupied slot or before a
+        // hole wraps to slot 0; previous from 0 wraps to the highest occupied
+        // slot; a step onto an empty slot ends the walk.
+        let mut inventory = WeaponInventory::new();
+        inventory.slots[2] = master_descriptor(0x12).unwrap();
+        inventory.selected_slot = 0;
+        assert_eq!(inventory.cycle(WeaponCycleDirection::Forward), 0);
+        assert_eq!(inventory.cycle(WeaponCycleDirection::Backward), 2);
+        assert_eq!(inventory.cycle(WeaponCycleDirection::Backward), 2);
+    }
+
+    #[test]
+    fn selector_1a_recharges_by_nine_per_tick_underwater_up_to_999() {
+        // lab_confirmations.md §3: +9 per 20 ms tick, capped at 999.
+        let mut inventory = WeaponInventory::new();
+        inventory.acquire_weapon(PowerUpPayload {
+            selector: 0x1a,
+            amount: 990,
+        });
+        let count =
+            |inventory: &WeaponInventory| inventory.slot(1).unwrap().stored_resource_count();
+        assert_eq!(inventory.slot(1).unwrap().selector(), 0x1a);
+        inventory.recharge_underwater(20_000);
+        assert_eq!(count(&inventory), 999);
+        inventory.recharge_underwater(20_000);
+        assert_eq!(count(&inventory), 999);
+        // Selector 1's infinite 888 is not selector 0x1A.
+        assert_eq!(inventory.slot(0).unwrap().stored_resource_count(), 888);
+    }
+
+    #[test]
+    fn firing_moves_the_selected_weapon_to_the_tail_once_per_selection() {
+        // lab_confirmations5.md §3d: the picked weapon is relocated on the
+        // first held-trigger visit; Next from the tail wraps to the head.
+        let mut inventory = WeaponInventory::new();
+        inventory.acquire_weapon(selector_two(5));
+        inventory.acquire_weapon(PowerUpPayload {
+            selector: FACTORY_LEVEL_ONE_WEAPON_SELECTOR,
+            amount: 50,
+        });
+        let selectors = |inventory: &WeaponInventory| -> Vec<u32> {
+            (0..4)
+                .map(|slot| inventory.slot(slot).unwrap().selector())
+                .collect()
+        };
+        assert_eq!(selectors(&inventory)[..3], [1, 2, 0x12]);
+        inventory.cycle(WeaponCycleDirection::Backward);
+        assert_eq!(inventory.selected_slot(), 1);
+        assert!(inventory.relocate_selected_to_tail_on_fire());
+        assert_eq!(selectors(&inventory)[..3], [1, 0x12, 2]);
+        assert_eq!(inventory.selected_slot(), 2);
+        assert_eq!(inventory.fire_slot_seen(), 2);
+        assert!(!inventory.relocate_selected_to_tail_on_fire(), "once");
+        assert_eq!(inventory.cycle(WeaponCycleDirection::Forward), 0);
+    }
+
+    /// An infinite slot reads 888 less its last fire visit's shots.
+    #[test]
+    fn an_infinite_slot_stores_the_budget_its_last_visit_left() {
+        let mut inventory = WeaponInventory::new();
+        for (shots, stored) in [(2, 886), (0, 888)] {
+            inventory.store_infinite_budget(0, shots);
+            assert_eq!(
+                inventory.selected_descriptor().stored_resource_count(),
+                stored
+            );
+            assert_eq!(inventory.selected_ammunition(), Ammunition::Infinite);
+        }
+        inventory.acquire_weapon(selector_two(5));
+        let finite = inventory.selected_slot();
+        inventory.store_infinite_budget(finite, 2);
+        assert_eq!(inventory.selected_ammunition(), Ammunition::Finite(5));
+    }
+
+    #[test]
     fn ammo_commit_preserves_infinite_and_decrements_finite_to_empty() {
         let mut inventory = WeaponInventory::new();
         assert_eq!(
@@ -1007,7 +1162,11 @@ mod tests {
                 automatic_successor_slot: None,
             }
         );
-        assert_eq!(inventory.last_fired_slot(), 1);
+        assert_eq!(
+            inventory.fire_slot_seen(),
+            0,
+            "only the fire visit moves +0x5A8"
+        );
         assert_eq!(
             inventory.commit_selected_round(),
             AmmoCommit::Fired {

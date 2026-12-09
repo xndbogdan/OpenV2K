@@ -72,6 +72,7 @@ pub(crate) fn tertiary<P: NativeGroundActorProfile>(
     fx: &mut WorldFx,
     mode: CommonMoverDispatchMode,
     dt: u32,
+    retail_tick: u32,
 ) -> Result<bool, NativeGroundActorBlock> {
     use NativeGroundActorBlock as Block;
     if !P::manager_authenticates(manager, id) {
@@ -107,11 +108,14 @@ pub(crate) fn tertiary<P: NativeGroundActorProfile>(
                 Err(Block::Runtime("class4 model extent"))
             }
             DefecateVirusCallbackPlan::DetailedParticle(emission) => {
-                fx.emit_defecate_virus_particle_raw(emission);
+                fx.emit_defecate_virus_particle_raw(
+                    emission,
+                    crate::world_fx::ParticleBirthContext::current_level(&**resources, retail_tick),
+                );
                 Ok(())
             }
             DefecateVirusCallbackPlan::CoarseTerrainMutation(write) => {
-                resources.apply_infection_write(write, fx)
+                resources.apply_infection_write(write, fx, retail_tick)
             }
         }
     }));

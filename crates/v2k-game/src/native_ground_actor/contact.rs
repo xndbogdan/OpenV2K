@@ -41,6 +41,7 @@ use crate::{
         LiveActorDeathResult,
     },
     native_actor_capture::pair::PlayingPlayerContact,
+    shared_fish::surface_contact::SHARK_ATTACK_STYLE,
     static_contact::{
         apply_contact_response_raw, scan_deepest_static_contact, static_contact_subject_eligible,
         StaticContactError, StaticContactQuery, StaticModelContact,
@@ -58,6 +59,7 @@ pub enum NativeStaticActorDeathBlock {
     /// An alternate-class1 actor's BAF0/BAC0 terminal blocked after its prefix.
     Class1(Box<crate::class49_terminal::Class49TerminalBlock>),
     RollingBoulder(crate::rolling_boulder::death::RollingBoulderDeathBlock),
+    Fish(crate::shared_fish::death::SharedFishDeathBlock),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -599,8 +601,9 @@ fn resolve_flying_static_contact_entry(
     let kind = entity.entity_type;
     if !matches!(
         kind,
-        13 | 14 | 15 | 39 | 41 | 87 | 108 | 10 | 5 | 80 | 126 | 55 | 81 | 29 | 57
-    ) {
+        13 | 14 | 15 | 39 | 41 | 87 | 108 | 10 | 5 | 80 | 126 | 55 | 81 | 29 | 11 | 57
+    ) && !entity.is_attract_craft()
+    {
         return NativeGroundContactOutcome::Ineligible;
     }
     let RetailRuntimeValue::Known(Some(context)) = entity.current_behavior_context else {
@@ -636,11 +639,14 @@ fn resolve_flying_static_contact_entry(
                 .find(|entity| entity.id == id)
                 .is_some_and(|entity| match entity.entity_type {
                     13 => crate::intro2_type13_live::authenticate_intro2_type13(entity).is_ok(),
-                    10 | 5 | 80 | 126 | 55 | 81 | 29 => {
+                    10 | 5 | 80 | 126 | 55 | 81 | 29 | 11 => {
                         crate::intro2_type10::intro2_type10_allocation_authenticates(entity)
                     }
                     57 => crate::intro2_type57::intro2_type57_allocation_authenticates(entity),
                     14 | 15 | 39 | 41 | 87 | 108 => {
+                        crate::intro2_flyers_live::flyer_identity_authenticates(entity)
+                    }
+                    46 if entity.is_attract_craft() => {
                         crate::intro2_flyers_live::flyer_identity_authenticates(entity)
                     }
                     _ => false,
@@ -663,7 +669,7 @@ fn resolve_flying_static_contact_entry(
                         || (!tasks.intro2_type13_has_pending_prefix(id)
                             && tasks.intro2_type13_completed_owner(manager, id))
                 }
-                10 | 5 | 55 | 29 => {
+                10 | 5 | 55 | 29 | 11 => {
                     !tasks.intro2_type10_has_pending_prefix(id)
                         && tasks.intro2_type10_completed_owner(manager, id)
                 }
@@ -686,7 +692,7 @@ fn resolve_flying_static_contact_entry(
                         manager, id,
                     ) || tasks.intro2_flyer_completed_owner(manager, id)
                 }
-                41 => tasks.intro2_flyer_completed_owner(manager, id),
+                41 | 46 => tasks.intro2_flyer_completed_owner(manager, id),
                 _ => false,
             }
         },
@@ -724,6 +730,104 @@ fn resolve_flying_static_contact_entry(
     resolve_profile_static_contact(frame, id, profile, playing)
 }
 
+/// A fish's 11AD0 static phase: the same 12CF0 scan, A8B0 task hooks and
+/// D920/11760 as the ground families. A living fish's Primary was built by
+/// 02B10, 02E20, 03650, 4032A0 or the Run Away installers, so its `+20` is
+/// 02CA0, except Shark Attack's (056D0 leaves it null). B/D/F has no Sub-A or
+/// Sub-G, and 019C0 reverses Sub-F.
+pub fn resolve_shared_fish_static_contact_with_playing(
+    frame: &mut Intro2ContactFrame<'_>,
+    id: u32,
+    playing: Option<PlayingPlayerContact<'_>>,
+) -> NativeGroundContactOutcome {
+    resolve_shared_fish_static_contact_entry(frame, id, None, playing)
+}
+
+/// Suffix of the same admitted fish 11AD0 surface visit, on its entry model.
+pub fn resolve_shared_fish_static_contact_continuation_with_playing(
+    frame: &mut Intro2ContactFrame<'_>,
+    id: u32,
+    entry_model_id: usize,
+    playing: Option<PlayingPlayerContact<'_>>,
+) -> NativeGroundContactOutcome {
+    resolve_shared_fish_static_contact_entry(frame, id, Some(entry_model_id), playing)
+}
+
+fn resolve_shared_fish_static_contact_entry(
+    frame: &mut Intro2ContactFrame<'_>,
+    id: u32,
+    retained_entry_model_id: Option<usize>,
+    playing: Option<PlayingPlayerContact<'_>>,
+) -> NativeGroundContactOutcome {
+    let Some(entity) = frame.entities.iter_all().find(|entity| entity.id == id) else {
+        return NativeGroundContactOutcome::Ineligible;
+    };
+    let kind = entity.entity_type;
+    if !crate::shared_fish::is_shared_fish_type(kind) {
+        return NativeGroundContactOutcome::Ineligible;
+    }
+    let Some(initializer) = frame
+        .entities
+        .type_runtime_metadata(kind)
+        .and_then(|metadata| metadata.initializer.as_ref())
+    else {
+        return NativeGroundContactOutcome::Blocked {
+            reason: NativeGroundContactBlock::Runtime("fish static default policy"),
+            committed_prefix: false,
+        };
+    };
+    let profile = StaticActorProfile {
+        publish_lethal_split: None,
+        entity_type: kind,
+        default_flags: initializer.initializer_state_flags_raw,
+        retained_entry_model_id,
+        manager_authenticates: crate::shared_fish::allocation_authenticates,
+        metadata_authenticates: |metadata| {
+            crate::shared_fish::authenticate_metadata(metadata).is_ok()
+        },
+        completed_owner: |tasks, manager, id| {
+            !tasks.shared_fish_has_pending_prefix(id)
+                && tasks.shared_fish_completed_owner(manager, id)
+        },
+        publish_standard_death: |manager, id, context| {
+            let entity_type = manager
+                .iter_all()
+                .find(|entity| entity.id == id)
+                .map(|entity| entity.entity_type)
+                .ok_or(NativeStaticActorDeathBlock::Fish(
+                    crate::shared_fish::death::SharedFishDeathBlock::Runtime("fish allocation"),
+                ))?;
+            let result = crate::shared_fish::surface_contact::run_fish_death(
+                crate::class49_terminal::Class49TerminalFrame {
+                    entities: manager,
+                    resources: context.resources,
+                    world_fx: context.world_fx,
+                    static_damage: context.static_damage,
+                    notifications: context.notifications,
+                    retail_tick: context.retail_tick,
+                    world: crate::class49_terminal::Class49WorldContext::for_contact(
+                        context.tasks,
+                        context.player.as_mut().map(PlayingPlayerContact::reborrow),
+                    ),
+                },
+                id,
+                entity_type,
+            )
+            .map_err(NativeStaticActorDeathBlock::Fish)?;
+            // The fish's own owner retires as at its solid contact; no ground
+            // terminal publication stands in for it.
+            if let Some(death) = result.publication {
+                context.tasks.retire_shared_fish_with(id, death.dying_shark);
+            }
+            Ok(LiveActorDeathResult {
+                returned_nonzero: result.returned_nonzero,
+                publication: None,
+            })
+        },
+    };
+    resolve_profile_static_contact(frame, id, profile, playing)
+}
+
 fn resolve_profile_static_contact(
     frame: &mut Intro2ContactFrame<'_>,
     id: u32,
@@ -737,7 +841,7 @@ fn resolve_profile_static_contact(
             if committed {
                 // A completed death publication has already replaced the living
                 // owner. The scheduler parks whichever exact prefix survived.
-                if matches!(profile.entity_type, 14 | 15 | 39 | 41 | 87 | 108) {
+                if matches!(profile.entity_type, 14 | 15 | 39 | 41 | 46 | 87 | 108) {
                     if !frame
                         .actor_tasks
                         .park_native_contact_prefix(frame.entities, id)
@@ -815,9 +919,7 @@ fn resolve(
         model_pool: &*frame.resources,
         tick: frame.retail_tick,
         active_model: model,
-        active_model_to_world_basis: basis
-            .orientation_world_from_model()
-            .map(|row| row.map(f64::from)),
+        active_model_basis: basis,
         active_anim_vars: &entity.presentation_anim_vars(frame.retail_tick),
         position_raw: entity.position_raw(),
     })
@@ -880,6 +982,7 @@ fn resolve(
                 | 55
                 | 81
                 | 29
+                | 11
                 | 57
                 | 16
                 | 128
@@ -908,6 +1011,17 @@ fn resolve(
         || (matches!(profile.entity_type, 15 | 87 | 108)
             && profile.retained_entry_model_id.is_some()
             && context.active_style().style_address() == 0x4c7420)
+        // Phase 4's wreck: the Dying bounce, +1C 447C90.
+        || (profile.entity_type == 46 && context.active_style().style_address() == 0x4cdaa8)
+        // A living fish's styles: Wander, Type9 Wander, Flocking's search and
+        // route, Search & Attack, Chase, both Run Away rows, Defecate and Shark
+        // Attack. Every one's +1C hook is null.
+        || (crate::shared_fish::is_shared_fish_type(profile.entity_type)
+            && matches!(
+                context.active_style().style_address(),
+                0x4c7930 | 0x4c79c0 | 0x4c7df8 | 0x4c7e40 | 0x4c7a50 | 0x4c7a98 | 0x4c7618
+                    | 0x4c7660 | 0x4c7e88 | SHARK_ATTACK_STYLE
+            ))
         || (matches!(profile.entity_type, 13 | 14 | 39 | 43 | 38 | 119 | 32 | 2 | 12)
             && context.active_style().style_address() == 0x4c7150
             && crate::class49_death::finished_terminal_hit_authenticates(frame.entities, id))
@@ -999,10 +1113,15 @@ fn apply_contact(
         .entities
         .type_runtime_metadata(profile.entity_type)
         .ok_or(Block::Runtime("metadata"))?;
-    if !(profile.metadata_authenticates)(metadata) {
+    // Phase 4's craft carries Sub-A (type 46); its task hook below reads the
+    // topology itself, as 019C0 does.
+    if !(profile.metadata_authenticates)(metadata) && frame.entities.attract_craft_id() != Some(id)
+    {
         return Err(Block::Runtime("metadata"));
     }
     let common_mover_topology = metadata.common_mover_topology;
+    let metadata_capability = metadata.capability_flags;
+    let fish = crate::shared_fish::is_shared_fish_type(profile.entity_type);
     let type_record = frame
         .resources
         .global_entity_type(profile.entity_type as usize)
@@ -1016,6 +1135,11 @@ fn apply_contact(
     let capability = match profile.entity_type {
         3 | 27 => 0x2000,
         107 | 121 if entity.capability_flags == 0x1004 => 0x1004,
+        // Phase 4's craft: bits 0 and 2, as type 51's.
+        46 => 5,
+        // A fish keeps its type's word (0 or 8); allocation_authenticates
+        // already held it to that.
+        _ if fish => metadata_capability,
         _ => 8,
     };
     if entity.capability_flags != capability
@@ -1045,7 +1169,8 @@ fn apply_contact(
             RetailRuntimeValue::Known(None) if !topology.sub_a => None,
             _ => return Err(Block::Runtime("Sub-A runtime")),
         };
-        if topology.sub_i || topology.sub_f {
+        // 019C0 reaches F only on a fish's B/D/F; no other admitted family has it.
+        if topology.sub_i || (topology.sub_f && !(fish && entity.shared_fish_runtime.is_some())) {
             return Err(Block::Runtime("insect static direction topology"));
         }
         if topology.sub_g
@@ -1064,7 +1189,7 @@ fn apply_contact(
                 topology: RetailRuntimeValue::Known(FollowBeaconsStaticContactTopology {
                     sub_i: false,
                     sub_a,
-                    sub_f: false,
+                    sub_f: topology.sub_f,
                     sub_g: topology.sub_g,
                 }),
             },
@@ -1104,7 +1229,9 @@ fn apply_contact(
             ActorTaskRuntime::MobbingApproach(task) => {
                 task.replace_private_state(plan.private_state_after)
             }
-            ActorTaskRuntime::CapturePeoplePursuit(task) => {
+            // Type14's Flocking route runs the same 02CA0 hook.
+            ActorTaskRuntime::CapturePeoplePursuit(task)
+            | ActorTaskRuntime::FishTargetRoute(task) => {
                 let mut stage = task.stage_callback();
                 *stage.private_state_mut() = plan.private_state_after;
                 stage.commit(task);
@@ -1112,6 +1239,15 @@ fn apply_contact(
             _ => unreachable!("preflight retains exact task family"),
         }
         entity.sub_a_propulsion_runtime = RetailRuntimeValue::Known(plan.sub_a_runtime);
+        // 4019E3..4019F7: 424380 with direction == -1, as at a pair contact.
+        if let Some(reverse) = plan.sub_f_reverse_write {
+            entity
+                .shared_fish_runtime
+                .as_mut()
+                .expect("preflight fish Sub-F")
+                .sub_f
+                .set_reversal_raw(u8::from(reverse));
+        }
         if let Some(reverse) = plan.sub_g_reverse_write {
             let RetailRuntimeValue::Known(Some(g)) = &mut entity.sub_g_06070_runtime else {
                 unreachable!("preflight native Sub-G");
@@ -1132,6 +1268,12 @@ fn apply_contact(
         | 0x4c80c8 | 0x4c8110 | 0x4c8158 | 0x4c7e88 | 0x4c7930 | 0x4c7738 | 0x4c74f8 | 0x4c7420
         | 0x4c7150 | 0x4c7198 | 0x4c7618 | 0x4c7660 | 0x4c76f0 | 0x4c7bb8 | 0x4c7c00 | 0x4c7c48
         | 0x4c7c90 | 0x4c7cd8 => profile.default_flags,
+        // Type14's Flocking search and route rows have zero +34/+38 too.
+        0x4c7df8 | 0x4c7e40 => profile.default_flags,
+        // So does Shark Attack's.
+        SHARK_ATTACK_STYLE => profile.default_flags,
+        // The Dying bounce's +34/+38 are zero.
+        0x4cdaa8 => profile.default_flags,
         0x4c7978 => (profile.default_flags | 0x80) & !2,
         // Class29's +34 sets 4027; class49's BD20 style has zero masks.
         0x4c8230 => profile.default_flags | 0x4027,
@@ -1186,14 +1328,27 @@ fn apply_contact(
     // Mobbing's dive holds C750 at +1C: C6B0(1) returns it to the approach.
     if style.active_style().style_address() == crate::intro2_type10::mobbing::DIVE_STYLE_ADDRESS {
         *committed = true;
-        let entity = frame
-            .entities
-            .entity_mut(id)
-            .ok_or(Block::Runtime("Mobbing dive static allocation"))?;
-        crate::intro2_type10::mobbing::dive_contact_returns_to_approach(entity, frame.world_fx)
-            .map_err(|_| Block::Runtime("Mobbing dive static C750"))?;
+        crate::intro2_type10::mobbing::dive_contact_returns_to_approach(
+            frame.entities,
+            frame.actor_tasks,
+            id,
+            frame.world_fx,
+        )
+        .map_err(|_| Block::Runtime("Mobbing dive static C750"))?;
     }
-    // C890 has completed above; all other admitted style+1C hooks are null.
+    // 447C90, the wreck's +1C: the controller lookup passes and the pad
+    // feedback is a PC no-op; a kind-9 static is destroyed (427B20).
+    if style.active_style().style_address() == 0x4cdaa8 && contact.kind_index == 9 {
+        *committed = true;
+        if let crate::static_damage::StaticCraterOutcome::UnsupportedKind { kind_index } = frame
+            .static_damage
+            .submit_crater_destruction(contact.cell, 9)
+        {
+            return Err(Block::UnsupportedStaticKind(kind_index));
+        }
+    }
+    // C890 and 447C90 have completed above; all other admitted style+1C
+    // hooks are null.
     // Re-resolve the survivor after D9B0,
     // then 11760 uses the retained plane with the current motion and mass.
     let entity = frame
@@ -1240,10 +1395,14 @@ fn apply_contact(
                 entity_id: id,
                 delivery,
                 entry: LiveActorDamageEntry::Checked,
-                feedback: None,
+                feedback: Some(crate::live_actor_checked_damage::LiveActorDamageFeedback {
+                    notifications: &mut *frame.notifications,
+                    retail_tick: frame.retail_tick,
+                }),
             },
             profile.publish_lethal_split.is_some(),
-            |manager, world_fx, _feedback, entry| {
+            |manager, world_fx, feedback, entry| {
+                let notifications = crate::live_actor_checked_damage::death_sink(feedback);
                 let death = match (entry, profile.publish_lethal_split) {
                     (LiveActorDeathEntry::LethalSplit(split), Some(publish)) => {
                         return publish(
@@ -1254,7 +1413,7 @@ fn apply_contact(
                                 static_damage: frame.static_damage,
                                 tasks: frame.actor_tasks,
                                 world_fx,
-                                notifications: frame.notifications,
+                                notifications,
                                 retail_tick: frame.retail_tick,
                                 player: playing.as_mut().map(PlayingPlayerContact::reborrow),
                             },
@@ -1271,7 +1430,7 @@ fn apply_contact(
                         static_damage: frame.static_damage,
                         tasks: frame.actor_tasks,
                         world_fx,
-                        notifications: frame.notifications,
+                        notifications,
                         retail_tick: frame.retail_tick,
                         player: playing.as_mut().map(PlayingPlayerContact::reborrow),
                     },
@@ -1364,6 +1523,10 @@ fn contact_task_hook(
         (0x4c8230 | 0x4c71e0, None, None) if matches!(entity.entity_type, 107 | 121) => {
             Ok(NativeGroundStaticTaskHook::Null)
         }
+        // A carried turret's 403230 None has no contact hook.
+        (0x4c7ae0, Some(Task::None), None) if matches!(entity.entity_type, 107 | 121) => {
+            Ok(NativeGroundStaticTaskHook::Null)
+        }
         (0x4c78a0, Some(Task::BoulderRolling(_)), None)
         | (0x4c78e8, Some(Task::BoulderResting(_)), None)
         | (0x4c7150 | 0x4c73d8, None, None)
@@ -1374,6 +1537,8 @@ fn contact_task_hook(
         (0x4c7420, None, None) if matches!(entity.entity_type, 15 | 87 | 108) => {
             Ok(NativeGroundStaticTaskHook::Null)
         }
+        // Phase 4's wreck holds no task; its timed object is the wreck's.
+        (0x4cdaa8, None, None) if entity.is_attract_craft() => Ok(NativeGroundStaticTaskHook::Null),
         (0x4c7150, None, None)
             if matches!(
                 entity.entity_type,
@@ -1389,18 +1554,31 @@ fn contact_task_hook(
         {
             Ok(NativeGroundStaticTaskHook::Furniture)
         }
-        // Type14's Flocking: 02B10's and 03650's Primary hook 02CA0; the
-        // 01F80 search keeps 05FF0's null hook.
+        // Flocking (Type14 and the fish's B640): 02B10's and 03650's Primary
+        // hook 02CA0; the 01F80 search keeps 05FF0's null hook.
         (0x4c7df8, Some(Task::SharedRetarget(task)), Some(Task::GuardLocationAcquisition(_)))
-            if entity.entity_type == 14 =>
+            if entity.entity_type == 14
+                || crate::shared_fish::is_shared_fish_type(entity.entity_type) =>
         {
             Ok(NativeGroundStaticTaskHook::WanderPrivate(
                 task.private_state(),
             ))
         }
-        (0x4c7e40, Some(Task::FishTargetRoute(task)), None) if entity.entity_type == 14 => Ok(
-            NativeGroundStaticTaskHook::WanderPrivate(task.private_state()),
-        ),
+        (0x4c7e40, Some(Task::FishTargetRoute(task)), None)
+            if entity.entity_type == 14
+                || crate::shared_fish::is_shared_fish_type(entity.entity_type) =>
+        {
+            Ok(NativeGroundStaticTaskHook::WanderPrivate(
+                task.private_state(),
+            ))
+        }
+        // 056D0 builds Shark Attack with a null +20 (only 05E10 at +18);
+        // 0D2D0 cleared slots 1 and 2.
+        (SHARK_ATTACK_STYLE, Some(Task::SharkAttack(_)), None)
+            if crate::shared_fish::is_shared_fish_type(entity.entity_type) =>
+        {
+            Ok(NativeGroundStaticTaskHook::Null)
+        }
         // BC90 keeps a carrier's living tasks and A8B0 calls each task's +20
         // without a style or dying test. Only the retained Primary's 02CA0
         // writes; acquisition Secondaries keep 05FF0's null hook.
@@ -1521,6 +1699,7 @@ fn deliver_static(
                 cell,
                 frame.resources,
                 frame.world_fx,
+                frame.retail_tick,
             )
             .map_err(Block::StaticBurn)?;
         }

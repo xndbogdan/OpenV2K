@@ -177,6 +177,7 @@ fn coarse_cleanse_clears_exact_wrapped_cell_without_model_or_basis() {
         &mut fx,
         CommonMoverDispatchMode::Restricted,
         20_000,
+        0,
     )
     .unwrap();
     assert_eq!(

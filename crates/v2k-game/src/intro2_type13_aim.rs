@@ -30,6 +30,7 @@ use crate::generic_projectile_emitter::{
     GenericEmitterResume, GenericEmitterRuntime, GenericEmitterSourceRefreshPoint,
     GenericEmitterSpeedField, GenericEmitterTransactionId,
 };
+use crate::intro2_native_ballistic_aim::{direct_fire, NativeBallisticAimError, PossessedFire};
 use crate::ordinary_type47_shot_math::{
     drain_type13_transient_request, evaluate_type47_aim_error, evaluate_type47_forward_half_space,
     resolve_ballistic_target_launch, Type47ShotMathError,
@@ -156,6 +157,30 @@ pub enum Type13ShotDrainError {
 pub struct Type13ShotDrainOutcome {
     pub consumed_requests: usize,
     pub materialized_particle_classes: Vec<u8>,
+}
+
+/// [`crate::intro2_native_ballistic_aim::fire_possessed`] on Type13's FIFO.
+pub(crate) fn fire_possessed_type13(
+    entity: &mut Entity,
+    metadata: Option<&EntityTypeRuntimeMetadata>,
+    fire: PossessedFire,
+) -> Result<(usize, Option<u16>), NativeBallisticAimError> {
+    ensure_intro2_type13_aim_runtime(entity, metadata)
+        .map_err(|_| NativeBallisticAimError::DescriptorMismatch)?;
+    let id = entity.id;
+    let runtime = entity
+        .intro2_type13_aim_runtime
+        .as_mut()
+        .ok_or(NativeBallisticAimError::RuntimeUnavailable)?;
+    let shots = direct_fire(
+        &mut runtime.emitter_runtime,
+        id,
+        TYPE13_PROJECTILE_METHOD,
+        type13_table_speed_raw(),
+        fire,
+        |request| runtime.transient_shots.push(request),
+    );
+    Ok((shots, (shots != 0).then_some(TYPE13_PROJECTILE_SOUND_ID)))
 }
 
 pub fn ensure_intro2_type13_aim_runtime(
@@ -711,6 +736,7 @@ fn handle_type13_generic_action(
                 .ok_or(Type13AimError::RuntimeUnavailable)?
                 .transient_shots
                 .push(request);
+            entity.shot_appended_4147a0(world_fx);
             Ok(GenericEmitterResume::AppendReturned {
                 phase,
                 result_raw: 0,
@@ -895,6 +921,7 @@ fn is_exact_runtime_shape(runtime: &Type13AimRuntime) -> bool {
                 cadence_raw: runtime.emitter_runtime.cadence_raw,
                 ..TYPE13_EMITTER_RUNTIME
             })
+            .keeping_direct_fire_of(runtime.emitter_runtime)
 }
 
 fn is_exact_transient_request(source_entity_id: u32, request: GenericEmitterAppendRequest) -> bool {

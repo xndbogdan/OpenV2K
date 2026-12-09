@@ -13,7 +13,7 @@ impl EntityManager {
         resources: EntityConstructionResources<'_>,
         retail_tick: u32,
         exit_marker_bits: u32,
-        world_fx: &mut WorldFx,
+        next_random: &mut impl FnMut() -> u32,
     ) -> Result<(), String> {
         let (Some(terrain), Some(objects)) = (resources.terrain, resources.terrain_objects) else {
             return Ok(());
@@ -62,7 +62,7 @@ impl EntityManager {
                     resources,
                     constructor_surface_bits: surface,
                 },
-                &mut || u32::from(world_fx.next_shared_retail_random_u16()),
+                next_random,
             )
             .map_err(|error| format!("Type111 {}:{}: {error:?}", marker.cell[0], marker.cell[1]))?;
             // 16FF0 (FUN_00416FF0) applies these writes after 104B0/D4A0/C490 returns.
@@ -82,7 +82,6 @@ impl EntityManager {
             }
             entity.collision.constructor_sound_follow_position_raw =
                 RetailRuntimeValue::Known(marker.position_raw);
-            entity.collision.constructor_sound_follow_published = true;
             assert_eq!(self.allocate_live_entity_id(), id);
             self.append_live_entity(entity);
             self.native_class0_actors.insert(id, runtime);

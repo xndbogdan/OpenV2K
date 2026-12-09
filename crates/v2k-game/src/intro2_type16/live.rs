@@ -579,6 +579,7 @@ fn run_frame(
                 frame.world_fx,
                 mode,
                 dt,
+                frame.retail_tick,
             )?;
         }
         Some(_) => return Err(Block::Graph),

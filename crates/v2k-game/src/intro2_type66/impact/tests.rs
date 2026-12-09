@@ -54,6 +54,7 @@ fn both_native_factories_filter_hits_without_reselecting_or_jolting_fixed_bodies
             &mut manager,
             &mut fx,
             &mut scheduler,
+            &mut Default::default(),
             impact(id, false, 2500),
             251,
         );
@@ -106,6 +107,7 @@ fn infected_zero_damage_selects_infected_model_without_primary_stamp_or_task_rep
         &mut manager,
         &mut fx,
         &mut SpecializedActorTaskScheduler::new(),
+        &mut Default::default(),
         impact(id, true, 0),
         251,
     );
@@ -176,6 +178,7 @@ fn fixed_factory_reaction_only_reads_gates_reached_before_zero_filter() {
                 &mut manager,
                 &mut fx,
                 &mut SpecializedActorTaskScheduler::new(),
+                &mut Default::default(),
                 impact(id, infected, 2000),
                 251,
             );
@@ -241,6 +244,7 @@ fn lethal_hit_restarts_working_factory_before_next_particle_and_keeps_the_same_a
             &mut manager,
             &mut fx,
             &mut scheduler,
+            &mut Default::default(),
             impact(id, false, 2500),
             251,
         );
@@ -274,6 +278,7 @@ fn lethal_hit_restarts_working_factory_before_next_particle_and_keeps_the_same_a
             &mut manager,
             &mut fx,
             &mut scheduler,
+            &mut Default::default(),
             impact(id, false, 2500),
             252,
         );

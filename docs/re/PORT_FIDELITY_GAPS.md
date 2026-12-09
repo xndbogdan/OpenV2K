@@ -90,7 +90,7 @@ Last observation pass: 2026-09-07 (first-world lighting/lens and peasant animati
     until a camera pan. A same-shot recapture is still required, and the port's
     floating centre projector is not yet the retail Q31 implementation. The
     Intro2 captions now use `FUN_00452790`'s authored integer 30-ms character
-    interval and its cursor: `DAT_004D145C`'s `" _"`, appended while the
+    interval and its cursor: `0x004D145C`'s `" _"`, appended while the
     50-Hz clock divided by 10 is odd, whether or not the line is still typing
     (absent at tick 4003 in the faststart04 recording). Every narrative record selects
     placement style 2 (3 on the final page): x at 5%, baseline at 16% and wrap
@@ -323,7 +323,7 @@ Last observation pass: 2026-09-07 (first-world lighting/lens and peasant animati
     long-lived particle or inferred one-for-one from particle births.
     Static rendering now proves that this presentation is direct terrain
     ownership, not a callback-created decal: `FUN_00430430` maps the four
-    corner bits through `DAT_004CACC8/CC` onto fixed-row-28 sprites at terrain
+    corner bits through `0x004CACC8/0x004CACCC` onto fixed-row-28 sprites at terrain
     base `+120..124`. The port loads and draws that keyed/opaque overlay and
     hashes the live type-byte grid so stationary-camera mutations rebuild the
     bounded mesh. `FUN_0042FCC0`/`FUN_00430140` additionally apply
@@ -677,7 +677,7 @@ Last observation pass: 2026-09-07 (first-world lighting/lens and peasant animati
   separate task/first-query admission boundaries; constructed legs do not
   authorize substituting another creature's mover.
   Retail near-pass `FUN_00459000` builds a tapered screen-space quad,
-  `DAT_004c5268` queues when the combined outcode is non-zero, and
+  `0x004C5268` queues when the combined outcode is non-zero, and
   `FUN_0047AA20` thunks to `FUN_0047EF10`. The port constructs and clips that
   path headlessly and fills live by painting those pixel corners in a
   HUD-style ortho with window Z matched to the 3D pass. World-triangle
@@ -1238,22 +1238,17 @@ Last observation pass: 2026-09-07 (first-world lighting/lens and peasant animati
     This does **not** invent or alter tree trunks: `bigtree1` has no type-14
     vertices. Its authored type-13 body/crown composition now follows the
     recovered world-surface policy above and still needs visual acceptance.
-  - Implemented 2026-07-14, visual recapture required: flat Section-8 entity
-    actors are cylindrically camera-facing. `man2` and `lev1sci2` are not 3-D
-    characters or Section-8 billboard commands: each is one textured XY quad
-    (two triangles) plus type-13 footprint vertices. The renderer now detects
-    that structural actor family at entity submission and replaces authored
-    heading with an upright camera-facing basis. Left-handed world cameras
-    also reflect local +X at that submission so implicit sprite U tracks
-    screen-right; parsed UVs stay authored. Do not treat `Camera.left_handed`
-    as a flipped map or compensate with a heading/UV rewrite; see
-    [RENDER_PIPELINE.md](RENDER_PIPELINE.md#port-live-world-camera-adapter).
+  - Flat Section-8 entity actors face the camera. `man2` and `lev1sci2` are not
+    3-D characters or Section-8 billboard commands: each is textured quads in
+    the XY plane plus type-13 footprint vertices, drawn after `0x0F`, `0x10`,
+    so they lie parallel to the screen
+    ([opcode `0x10`](FORMAT_DOCUMENTATION.md)).
     Flat world props such as fences retain their authored orientation.
   - Do not replace these with generic 3D meshes or fixed crossed planes merely
     because that looks less obviously like a billboard; the camera-following
     appearance is original behavior.
   - **Insect leg edge quads: construction/LUT recovered; live pixel-ortho fill.**
-    Headless gate and `DAT_004c5268` are in `v2k-render::edge_quads`. Live GL
+    Headless gate and `0x004C5268` are in `v2k-render::edge_quads`. Live GL
     paints constructor screen corners in a HUD-style ortho
     (`LIVE_MODEL_EDGE_QUAD_FILL` / `LIVE_MODEL_EDGE_LINE_FILL`) with window Z
     matched to the 3D pass. World-triangle submission through the entity
@@ -1460,13 +1455,13 @@ Last observation pass: 2026-09-07 (first-world lighting/lens and peasant animati
     invent a hive1xa morph; the recovered consumer is this word-bank write.
     Live `FUN_00425760` and dying `FUN_00425790` both
     `FUN_00401020`-publish slot 0 after clearing slots 2 then 1.
-    `DAT_004d1204` now places sprites 3733..=3762 at overlay-51 Section-1
+    `0x004D1204` now places sprites 3733..=3762 at overlay-51 Section-1
     percents of overlay-3 S1 33. `FUN_00454c70` then draws sprite 3765
-    (`DAT_004fe62c+0x3AD4`) at each visible `FUN_00454ff0` world-node origin.
+    (`0x004FE62C+0x3AD4`) at each visible `FUN_00454ff0` world-node origin.
     `FUN_00454460` blinks the current slot on odd `session+0x270 / 100`.
-    Flag 8/0x20 extras blit sprite 532 (`DAT_004fe62c+0x850`) from the tile
+    Flag 8/0x20 extras blit sprite 532 (`0x004FE62C+0x850`) from the tile
     center plus overlay-3 S1 31/32. When bit 4 is clear, sprite 583
-    (`DAT_004fe62c+0x91c`) is stretched over the 3765 rectangle.
+    (`0x004FE62C+0x91c`) is stretched over the 3765 rectangle.
     Hive death now records completion through `FUN_004567B0` without
     opening the map or forcing controller state 5. `FUN_00452CB0` draws
     the timed `0xBD..0xC4` statistics alongside HUD/radar and the fly-down
@@ -1682,7 +1677,7 @@ Last observation pass: 2026-09-07 (first-world lighting/lens and peasant animati
     and `0x4000` children, reuses vacated slot ordinals, and applies the
     conditional Q31 offset at the owner's post-callback,
     pre-master pose. Wrong/null backlinks are intentionally ignored because
-    retail gates their reconciliation on multiplayer global `DAT_004F741C`.
+    retail gates their reconciliation on multiplayer global `0x004F741C`.
     The direct update invokes neither row callback. Missing-parent Type-93
     recovery and its stable release are live; multiplayer relation/network
     repair and other-owner pop/destruction callbacks remain separate scopes.
@@ -1751,8 +1746,12 @@ The authoritative ordered queue is the
 V2000 priority queue. Keep this
 file as the detailed evidence/acceptance ledger rather than maintaining a
 second order that becomes stale. The immediate action is the renderer
-acceptance bundle; the remaining Intro2 camera, entity lifecycle/pair
-collision, and native actor behavior follow in that order. The delayed
+acceptance bundle; the remaining entity lifecycle/pair collision and native
+actor behavior follow in that order. The Intro2 camera offsets (`FUN_0040ED10`'s
+eye/focus springs) were closed by
+the loading-card/handoff work and the natural-end chase (OpenV2K `0e01774e`,
+`533750a3`), and the ordinary-world far-actor and flyer static-contact lanes
+by `3a341025`, `d8f9b642` and `a79c71ba`. The delayed
 player-wreck burst was closed from the stable 2026-07-22 retail trace.
 
 ## Suggested comparison captures

@@ -90,8 +90,11 @@ Section-8 collision and signed-8.8 toroidal deltas, stages inventory,
 Targetter/Turbo capabilities, hull, and campaign progress transactionally, and
 queues accepted ids
 without mutating the list during the scan. Pending ids cannot be acquired again
-in the same frame; the next `EntityManager::update` splices them while retaining
-survivor order. The ordered result keeps accepted and rejected feedback in the
+in the same frame; they stay in the list through the next frame's walk (each
+visited with its callbacks off) and its closing `FUN_00414990` sweep frees
+them, with the walk's other marked bodies, in list order (lab: a Level 1
+power-up taken on tick 598 is visited on 599 with state `0x0E308805`, then
+gone). The ordered result keeps accepted and rejected feedback in the
 same live-list order. Selector 2 derives event 6/7 and direct-text arguments
 from the installed descriptor; selector `0x3C` owns its first/duplicate sound
 rates and acquisition messages; selector `0x3E` owns its first/duplicate
@@ -327,7 +330,7 @@ whole-sweep attachment remains engineering work, not evidence or another
 capture request.
 
 The real Level-1 fixture is payload `0x0001F412` (weapon selector `0x12`,
-amount 500). `FUN_00445A90` finds that selector in `DAT_004CDC08` record 20
+amount 500). `FUN_00445A90` finds that selector in `0x004CDC08` record 20
 and installs the 24-byte master into the first empty inventory slot. Its
 flag `0x01` grants infinite ammunition despite that stored amount; the live
 40-ms firing, larger gun pair and class-2 damage path are described in
@@ -387,9 +390,22 @@ the terminal `FUN_00419750` suffix: production `+0x68/+0x04` clear, both
 animation channels `FUN_0044C8E0(0,0,0x10000)`, and `FUN_00419630` Sub-M
 republication. After that stage walk, `FUN_00419B50` still calls
 `FUN_00418F60(..., 0)` whenever `+0xB4` is nonzero, so a staffed or
-delivery pose idles on the first dying frame. Stage 32 with `param_3 == 0`
+delivery pose idles on the first dying frame. Stage 32 with a zero third argument
 requests the shared session-`+0x295` flash through `FUN_00456750`. A zero
 or missing pickup handle is still a no-op.
+
+Retail runs `FUN_00419B50` only from the factory's or Main Base's own task
+callback: `FUN_00425C60 -> FUN_00419010` (the task `FUN_00425BD0` installs)
+and `FUN_00425D60` (the task `FUN_00425CD0` installs). Its stage draws and
+explosion bundles therefore fall inside that body's `FUN_00412DA0` visit
+(lab: Intro2 tick 303, 19 draws inside body `04D80001`'s visit). The
+port's native owners do the same: every authored
+Main Base and Working Factory in worlds 13 to 48 has a Main Base or
+Working Factory owner in the walk, whose visit advances the clock, draws and
+requests the stage-32 flash; Playing now honours that request as Intro2
+does. The unclaimed legacy pass above therefore only reaches a body with no
+walk owner (a parked or dropped one), and found none in a 3,000-frame run
+of each world 13 to 50.
 
 The native Working Factory owner (Type66, Type82, Type125) runs the
 understaffed death in place: when `+0x6C` reaches the limit `+0x14`,
@@ -601,7 +617,7 @@ the shared `FUN_00401350 -> FUN_004012E0` initializer used by Wander Near,
 allocating a 0x24-byte private record with the controlled entity's current
 position, the selected target handle, direction 1, and timer 0. A failed
 selection is not an absent install: `FUN_004235F0` returns the zero-filled
-`DAT_004DCA00` sentinel, retail still attempts the slot-0 install, and the
+`0x004DCA00` sentinel, retail still attempts the slot-0 install, and the
 first callback returns the invalid-target singleton.
 
 The successful constructor suffix is now statically closed for both selected
@@ -739,7 +755,7 @@ exhausted** (not the factory pickup):
 | 6 | 0x07 (7) | Native four-choice diver worker |
 
 `FUN_0042EB70` calls `FUN_00450C90` for the current logical world/resource slot,
-then reads `(*(DAT_004FE654 - 4 + slot*4)) + 0x48`: the current Section-13
+then reads `(*(0x004FE654 - 4 + slot*4)) + 0x48`: the current Section-13
 `world_style`, not a player-craft field. It performs this lookup on each
 phase-2 ejection attempt; the result is not selected or cached at factory
 initialization. `FUN_004258A0` uses the same selector for Main Base conversion.
@@ -771,7 +787,7 @@ inventing conversion attempts merely because a worker profile exists.
 Output conversion separately queues deduplicated HUD resource event `0x16`
 through `FUN_004568B0`. It is the beam/vaporise text resource, not a world
 sound. Phase 1 also conditionally dispatches `FUN_004147A0` while
-`DAT_004F741C` is nonzero; that branch clears the caller's status-publication
+`0x004F741C` is nonzero; that branch clears the caller's status-publication
 suppression before the common channel publication/dirty-bit tail.
 
 ## Scientist Indicator / Lifter Model Callback
@@ -934,7 +950,7 @@ deferred relative to the actor-task sweep. Main Base stage 32 enters
 `FUN_00456960`. Its generic-death suffix reaches
 `FUN_00456DB0 -> FUN_0042F160` and only raises controller flag `+0x1F8`.
 Gameplay frame `FUN_0044FFA0` first calls `FUN_00413500`; later in the same
-function it invokes campaign selector zero through `DAT_004FECDC`. The bound
+function it invokes campaign selector zero through `0x004FECDC`. The bound
 `FUN_0042DD10` selector clears `+0x1F8` and then calls
 `FUN_00456960 -> FUN_0042F1A0 -> FUN_004170A0`. There is no later
 `FUN_00413500` before the frame function returns. Exact-matched German-demo
@@ -1297,7 +1313,7 @@ matching model. A factory's later death does not invalidate its already-born
 proxy's allocation proof.
 
 The destruction path is independent of the child's normal release behavior:
-`FUN_00408F00` installs `FUN_00409030` for release and `LAB_004090B0` for abnormal
+`FUN_00408F00` installs `FUN_00409030` for release and `0x004090B0` for abnormal
 teardown for every child. Class2 clears the proxy task and stages the proxy
 while retaining Sub-J. Later component teardown clears the row and `090B0`
 calls only `10B70(child)`; the deferred sweep rescans to remove a child which

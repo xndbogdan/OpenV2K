@@ -789,3 +789,161 @@ fn type14_flocking_search_joins_a_nearby_type14() {
         })
     );
 }
+
+/// G146: a flocking Type14 in B640's 4C7DF8 or AF50's route 4C7E40 that
+/// meets the ground runs 40D7F0 with a null style +10, so 141D0's solid
+/// response alone, as the other null-hook flyer styles do.
+#[v2k_test_support::retail_test]
+fn type14_flocking_styles_meet_the_ground_with_the_null_hook_solid_response() {
+    use crate::flying_surface_contact::FlyingSurfaceContactOutcome;
+    use crate::intro2_flyer_contacts::resolve_intro2_flyer_surface_contact;
+    for style_address in [0x004c_7df8, 0x004c_7e40] {
+        let (mut session, mut manager, mut world_fx) =
+            crate::native_type122::construction_tests::native_fixture_with_player(20);
+        let ids: Vec<_> = manager
+            .iter_all()
+            .filter(|entity| entity.entity_type == TYPE14_ENTITY_TYPE)
+            .map(|entity| entity.id)
+            .collect();
+        let (id, other) = (ids[0], ids[1]);
+        let mut position = manager
+            .iter_all()
+            .find(|e| e.id == other)
+            .unwrap()
+            .position_raw();
+        position[0] = position[0].wrapping_add(512);
+        manager.entity_mut(id).unwrap().set_position_raw(position);
+        reselect_type14_with(&mut manager, id, 0xFFFF);
+        make_detailed(&mut manager, id);
+        let mut owner = Intro2FlyerSchedulerOwner::adopt_published(
+            manager.iter_all().find(|e| e.id == id).unwrap(),
+        )
+        .unwrap();
+        // The route style follows B640's search joining the nearby Type14.
+        for tick in 1..=200 {
+            if style_address == 0x004c_7df8
+                || super::type14::route_graph_authenticates(
+                    manager.iter_all().find(|e| e.id == id).unwrap(),
+                )
+            {
+                break;
+            }
+            owner = tick_intro2_flyer_scheduler_owner(
+                &mut manager,
+                owner,
+                Intro2FlyerFrame {
+                    resources: &session.cache,
+                    elapsed_micros: 20_000,
+                    global_elapsed_micros: tick * 20_000,
+                    retail_tick: tick,
+                },
+                &mut world_fx,
+            )
+            .retained_owner
+            .unwrap();
+        }
+        let RetailRuntimeValue::Known(Some(context)) = manager
+            .iter_all()
+            .find(|e| e.id == id)
+            .unwrap()
+            .current_behavior_context
+        else {
+            unreachable!()
+        };
+        assert_eq!(context.active_style().style_address(), style_address);
+        let mut tasks =
+            crate::specialized_actor_task_production::SpecializedActorTaskScheduler::default();
+        tasks.register_intro2_flyer(owner);
+
+        // Inside a static model: A8B0 runs the Primary's 02CA0 hook and D920
+        // uses the default policy (both styles' +34/+38 are zero).
+        let home = manager
+            .iter_all()
+            .find(|e| e.id == id)
+            .unwrap()
+            .position_raw();
+        let terrain = session.cache.terrain().unwrap();
+        let centers: Vec<[i16; 3]> = terrain
+            .cells
+            .iter()
+            .enumerate()
+            .filter(|(_, cell)| cell.attribute != 0)
+            .map(|(index, _)| {
+                let x = ((index / 256) as u16 * 256 + 127) as i16;
+                let z = ((index % 256) as u16 * 256 + 127) as i16;
+                [x, terrain.bilinear_height_raw(x, z), z]
+            })
+            .collect();
+        let mut static_damage = crate::static_damage::StaticDamageScheduler::new();
+        let mut notifications = crate::gameplay_notifications::GameplayNotifications::new();
+        let mut applied = false;
+        for center in centers {
+            manager.entity_mut(id).unwrap().set_position_raw(center);
+            let outcome = crate::native_ground_actor::contact::resolve_flying_static_contact(
+                &mut crate::intro2_contacts::Intro2ContactFrame {
+                    entities: &mut manager,
+                    resources: &mut session.cache,
+                    world_fx: &mut world_fx,
+                    static_damage: &mut static_damage,
+                    notifications: &mut notifications,
+                    retail_tick: 201,
+                    actor_tasks: &mut tasks,
+                },
+                id,
+            );
+            match outcome {
+                crate::native_ground_actor::contact::NativeGroundContactOutcome::Miss => {}
+                crate::native_ground_actor::contact::NativeGroundContactOutcome::Applied(_) => {
+                    applied = true;
+                    break;
+                }
+                other => panic!("{style_address:#x} {center:?}: {other:?}"),
+            }
+        }
+        assert!(
+            applied,
+            "{style_address:#x}: world 20 authors static models"
+        );
+        manager.entity_mut(id).unwrap().set_position_raw(home);
+
+        // Flat ground at 0 under a body sinking into it.
+        for cell in &mut session.cache.level_terrain_mut().unwrap().cells {
+            cell.height = 0;
+        }
+        let entity = manager.entity_mut(id).unwrap();
+        let [x, _, z] = entity.position_raw();
+        entity.set_position_raw([x, -50, z]);
+        entity.set_velocity_raw([0, -200, 0]);
+        let result = resolve_intro2_flyer_surface_contact(
+            &mut crate::intro2_contacts::Intro2ContactFrame {
+                entities: &mut manager,
+                resources: &mut session.cache,
+                world_fx: &mut world_fx,
+                static_damage: &mut crate::static_damage::StaticDamageScheduler::new(),
+                notifications: &mut crate::gameplay_notifications::GameplayNotifications::new(),
+                retail_tick: 201,
+                actor_tasks: &mut tasks,
+            },
+            id,
+        );
+        assert!(
+            matches!(
+                result,
+                FlyingSurfaceContactOutcome::Applied {
+                    solid_contact: true,
+                    water_entry: false,
+                    ..
+                }
+            ),
+            "{style_address:#x}: {result:?}"
+        );
+        assert!(
+            manager
+                .iter_all()
+                .find(|e| e.id == id)
+                .unwrap()
+                .position_raw()[1]
+                > -50
+        );
+    }
+}

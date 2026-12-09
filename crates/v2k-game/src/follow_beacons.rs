@@ -773,6 +773,8 @@ fn wrapped_absolute_delta(first: i16, second: i16) -> i32 {
 pub enum FollowBeaconsFollowingTransitionReason {
     TaggedCallbackResult(FollowBeaconsFollowingTaggedSingleton),
     LifetimeExpired,
+    /// Both axes within 0x300: the style's `+04` ran inside the callback.
+    ReachedStyleCallback,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

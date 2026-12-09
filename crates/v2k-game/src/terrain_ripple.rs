@@ -158,6 +158,7 @@ pub fn advance_terrain_ripples(
     static_damage: &mut StaticDamageScheduler,
     flash: &mut FullFrameSpriteSequence,
     radial: &mut TerrainRippleRadial<'_>,
+    retail_tick: u32,
 ) -> Vec<TerrainRippleStop> {
     let mut stops = Vec::new();
     for mut ripple in world_fx.take_terrain_ripples() {
@@ -170,6 +171,7 @@ pub fn advance_terrain_ripples(
             static_damage,
             flash,
             radial,
+            retail_tick,
         ) {
             Ok(true) => {}
             Ok(false) => world_fx.queue_terrain_ripple(ripple),
@@ -189,6 +191,7 @@ fn advance_one(
     static_damage: &mut StaticDamageScheduler,
     flash: &mut FullFrameSpriteSequence,
     radial: &mut TerrainRippleRadial<'_>,
+    retail_tick: u32,
 ) -> Result<bool, TerrainRippleStop> {
     let stop = |phase, terrain_changed| TerrainRippleStop {
         phase,
@@ -200,8 +203,15 @@ fn advance_one(
     let fallen = ripple.advance(terrain, elapsed_us);
     resources.mark_level_terrain_presentation_dirty();
     for cell in fallen {
-        crater_hit(cell, resources, manager, world_fx, static_damage)
-            .map_err(|phase| stop(phase, true))?;
+        crater_hit(
+            cell,
+            resources,
+            manager,
+            world_fx,
+            static_damage,
+            retail_tick,
+        )
+        .map_err(|phase| stop(phase, true))?;
     }
     if !ripple.finished() {
         return Ok(false);
@@ -249,6 +259,7 @@ fn advance_one(
                 depth_height_units: ripple.template.crater_depth,
                 replacement_material: crater_material_for_world_style(world_style),
             },
+            retail_tick,
         )
         .map_err(|failure| stop(failure.phase, true))?;
     }
@@ -263,6 +274,7 @@ fn crater_hit(
     manager: &mut EntityManager,
     world_fx: &mut WorldFx,
     static_damage: &mut StaticDamageScheduler,
+    retail_tick: u32,
 ) -> Result<(), &'static str> {
     let attribute = resources
         .level_terrain()
@@ -285,6 +297,7 @@ fn crater_hit(
                 manager,
                 world_fx,
                 static_damage,
+                retail_tick,
             )
             .map_err(|failure| failure.phase)?;
         }

@@ -154,6 +154,43 @@ fn actual_child(manager: &EntityManager, id: u32) -> Result<MainBaseAbortActorLe
         .ok_or(blocked("capture child lease"))
 }
 
+/// Retail's carrying styles. Their +08 attach hook is null (style words at
+/// 0x4C7A08, 0x4C76A8, 0x4C8740, 0x4C87D0), so 16700's 40DBF0 does nothing.
+const CARRYING_STYLES: [u32; 4] = [0x004C_7A08, 0x004C_76A8, 0x004C_8740, 0x004C_87D0];
+
+/// A child another captor carries. One contact scan reaches it again: 11AD0
+/// tests the walking body's attached bit once, before its candidates, and C910
+/// has no attached or parent test. Like the first attach, only local bodies.
+fn carried_by_a_captor(manager: &EntityManager, id: u32, captor: u32) -> bool {
+    let local = |id: u32| {
+        manager.iter_all().any(|entity| {
+            entity.id == id
+                && entity
+                    .collision
+                    .state_flags_at_0x08
+                    .masked(crate::entity_collision_state::REMOTE_OWNED_STATE_BIT)
+                    == RetailRuntimeValue::Known(0)
+        })
+    };
+    local(id) && local(captor) && manager.iter_all().any(|entity| {
+        entity.id == id
+            && entity.attached_to.is_some()
+            && matches!(entity.current_behavior_context, RetailRuntimeValue::Known(Some(context))
+                    if CARRYING_STYLES.contains(&context.active_style().style_address()))
+    })
+}
+
+/// 16700 on a carried child: the attached bit and the parent word change and
+/// the null +08 hook leaves its style, tasks and Sub-I as they are.
+fn regrab(manager: &mut EntityManager, id: u32, captor: u32) {
+    let entity = manager.entity_mut(id).unwrap();
+    entity
+        .collision
+        .state_flags_at_0x08
+        .overwrite(0x1000, 0x1000);
+    entity.attached_to = Some(captor);
+}
+
 fn mutate(
     owners: &mut Vec<SpecializedActorTaskOwner>,
     manager: &mut EntityManager,
@@ -201,6 +238,12 @@ fn mutate(
             return Err(blocked("capture worker pending callback"));
         }
         match operation {
+            CaptureChildOperation::Attach { captor }
+                if carried_by_a_captor(manager, id, captor) =>
+            {
+                prefix(manager)?;
+                regrab(manager, id, captor);
+            }
             CaptureChildOperation::Attach { captor } => {
                 let plan = crate::intro2_type8::cargo::prepare_attach(manager, id, captor)
                     .map_err(|_| blocked("capture worker attach"))?;
@@ -386,6 +429,12 @@ fn mutate(
             return Err(blocked("capture four-choice actor pending callback"));
         }
         match operation {
+            CaptureChildOperation::Attach { captor }
+                if carried_by_a_captor(manager, id, captor) =>
+            {
+                prefix(manager)?;
+                regrab(manager, id, captor);
+            }
             CaptureChildOperation::Attach { captor } => {
                 let plan = crate::native_type86::cargo::prepare_attach(manager, id, captor)
                     .map_err(|_| blocked("capture four-choice actor attach"))?;
@@ -481,10 +530,27 @@ fn mutate(
         }
         return Ok(());
     }
-    if begin_native_type9_external_mutation(owners, manager, id).is_none() {
+    let Some(custody) = begin_native_type9_external_mutation(owners, manager, id) else {
         return Err(blocked("capture peasant pending callback"));
-    }
+    };
     match operation {
+        // A second captor grabs a peasant already carried: 16700's 40DBF0
+        // finds the carrying style's +08 attach hook null, so only the
+        // attached bit and the parent word change; the carried task runs on.
+        CaptureChildOperation::Attach { captor } if custody == NativeType9HitCustody::Carried => {
+            prefix(manager)?;
+            let entity = manager.entity_mut(id).unwrap();
+            entity
+                .collision
+                .state_flags_at_0x08
+                .overwrite(0x1000, 0x1000);
+            entity.attached_to = Some(captor);
+            let SpecializedActorTaskOwner::OrdinaryType9Carried(carried) = &mut owners[index]
+            else {
+                unreachable!("Carried custody is an OrdinaryType9Carried owner")
+            };
+            carried.linked_owner = captor;
+        }
         CaptureChildOperation::Attach { captor } => {
             if !matches!(
                 &owners[index],
@@ -522,44 +588,39 @@ fn mutate(
             if let Some((sound, position)) = plan.sound() {
                 world_fx.queue_networked_positional_sound_raw(sound, position);
             }
-            let owner = ordinary_type9_cargo::commit_attach(entity, actor, plan).map_err(|_| {
-                CaptureBlock {
-                    reason: "capture peasant attach publication",
-                    committed_prefix: true,
-                }
+            let owner = ordinary_type9_cargo::commit_attach(entity, actor, plan, || {
+                u32::from(world_fx.next_shared_retail_random_u16())
+            })
+            .map_err(|_| CaptureBlock {
+                reason: "capture peasant attach publication",
+                committed_prefix: true,
             })?;
             owners[index] = SpecializedActorTaskOwner::OrdinaryType9Carried(owner);
         }
-        CaptureChildOperation::Release {
-            captor,
-            defer_destroy,
-        } => {
+        CaptureChildOperation::Release { defer_destroy, .. } => {
             let entity = manager.iter_all().find(|entity| entity.id == id).unwrap();
-            let corpse = matches!(
+            // 16750 has no parent test: a captor drops a child a second
+            // captor regrabbed as it drops its own. A child no longer carried
+            // (a corpse, or one another captor's drop already freed) is in a
+            // style whose +0C is null, so only 16750's writes run.
+            if !matches!(
                 &owners[index],
-                SpecializedActorTaskOwner::Intro2Type9Class14(_)
-                    | SpecializedActorTaskOwner::OrdinaryType9Class14(_)
-            );
-            if entity.attached_to != Some(captor)
-                && !(corpse && crate::native_actor_capture::self_released_corpse(entity))
-            {
-                return Err(blocked("capture peasant parent changed"));
-            }
-            if corpse {
+                SpecializedActorTaskOwner::OrdinaryType9Carried(_)
+            ) {
                 let RetailRuntimeValue::Known(Some(context)) = entity.current_behavior_context
                 else {
-                    return Err(blocked("capture corpse context"));
+                    return Err(blocked("capture child context"));
                 };
                 if context.active_style().release_callback_policy()
                     != crate::entity_behavior::ReleaseCallbackPolicy::None
                 {
-                    return Err(blocked("capture corpse release hook"));
+                    return Err(blocked("capture child release hook"));
                 }
                 let metadata = manager
                     .type_runtime_metadata(9)
-                    .ok_or(blocked("capture corpse metadata"))?;
+                    .ok_or(blocked("capture child metadata"))?;
                 if !crate::main_base_type9_abort::exact_level_one_type9_metadata(metadata) {
-                    return Err(blocked("capture corpse metadata"));
+                    return Err(blocked("capture child metadata"));
                 }
                 prefix(manager)?;
                 let entity = manager.entity_mut(id).unwrap();
@@ -567,7 +628,7 @@ fn mutate(
                     relation_release_state_word_after(entity.collision.state_flags_at_0x08, 0x2f);
                 entity.collision.default_state_flags_at_0xc8 = RetailRuntimeValue::Known(0x2f);
                 entity.attached_to = None;
-                // Null DC50 style callback preserves the exact corpse wrapper,
+                // Null DC50 style callback preserves the exact task graph,
                 // elapsed clocks and Sub-I state. It does not reselect CE90.
             } else {
                 let SpecializedActorTaskOwner::OrdinaryType9Carried(carried) = &owners[index]

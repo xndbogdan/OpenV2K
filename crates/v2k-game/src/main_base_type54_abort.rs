@@ -819,6 +819,7 @@ mod tests {
             LEVEL_ONE_TYPE54_ENTITY_TYPE,
         );
         entity.collision.state_flags_at_0x08 = RetailStateWord::exact(0);
+        entity.collision.zero_scheduler_words_in_view();
         let task_id = entity.actor_tasks.replace_prepared(
             ActorTaskSlot::Primary,
             PreparedActorTask::new(ActorTaskRuntime::ChangeSeaLevel(

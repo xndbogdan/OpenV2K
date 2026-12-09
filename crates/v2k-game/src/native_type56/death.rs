@@ -48,6 +48,60 @@ pub fn finished_terminal_authenticates(manager: &EntityManager, id: u32) -> bool
             })
 }
 
+/// `FUN_0040AC60`'s class2 alternate for an already dying body: the release of
+/// a possessed one (`FUN_00446D70`).
+pub(crate) fn publish_quiet_dying_alternate(
+    manager: &mut EntityManager,
+    id: u32,
+) -> Result<(), Type56DeathBlock> {
+    use Type56DeathBlock as Block;
+    if !manager_allocation_authenticates(manager, id) {
+        return Err(Block::Allocation);
+    }
+    let entity = manager
+        .iter_all()
+        .find(|entity| entity.id == id)
+        .ok_or(Block::Allocation)?;
+    if entity.collision.state_flags_at_0x08.masked(DYING_STATE_BIT)
+        != RetailRuntimeValue::Known(DYING_STATE_BIT)
+    {
+        return Err(Block::Runtime("dying alternate entry"));
+    }
+    let RetailRuntimeValue::Known(Some(context)) = entity.current_behavior_context else {
+        return Err(Block::Graph);
+    };
+    let terminal = quiet_context(context)?;
+    install_quiet_terminal(manager, id, terminal);
+    Ok(())
+}
+
+fn quiet_context(
+    context: BehaviorContextRuntime,
+) -> Result<BehaviorContextRuntime, Type56DeathBlock> {
+    context
+        .reselect_audited_type_default(
+            &QUIET_DEATH_BEHAVIOR_PROGRAM,
+            QUIET_DEATH_BEHAVIOR_PROGRAM.initial_style_table_index_raw,
+            QUIET_DEATH_BEHAVIOR_PROGRAM.initial_style,
+        )
+        .ok_or(Type56DeathBlock::Graph)
+}
+
+fn install_quiet_terminal(manager: &mut EntityManager, id: u32, terminal: BehaviorContextRuntime) {
+    let entity = manager.entity_mut(id).expect("checked by the caller");
+    entity.current_behavior_context = RetailRuntimeValue::Known(Some(terminal));
+    for slot in ActorTaskSlot::IN_RETAIL_TICK_ORDER {
+        entity.actor_tasks.clear_slot(slot);
+    }
+    entity.mark_actor_deferred_destroy_pending();
+    entity
+        .native_type56_runtime
+        .as_mut()
+        .expect("checked by the caller")
+        .quiet_death_context = Some(terminal);
+    manager.queue_actor_deferred_destroy(id);
+}
+
 pub fn begin_type56_standard_death(
     manager: &mut EntityManager,
     id: u32,
@@ -113,13 +167,7 @@ pub fn begin_type56_standard_death(
     {
         return Err(Block::Graph);
     }
-    let terminal = context
-        .reselect_audited_type_default(
-            &QUIET_DEATH_BEHAVIOR_PROGRAM,
-            QUIET_DEATH_BEHAVIOR_PROGRAM.initial_style_table_index_raw,
-            QUIET_DEATH_BEHAVIOR_PROGRAM.initial_style,
-        )
-        .ok_or(Block::Graph)?;
+    let terminal = quiet_context(context)?;
     let position = entity.position_raw();
     let allocation = entity.native_type56_runtime.unwrap().allocation;
     let entity = manager.entity_mut(id).unwrap();
@@ -132,17 +180,7 @@ pub fn begin_type56_standard_death(
         fx.emit_networked_positional_sound_raw(sound, position);
     }
     //Alternate rule1/class2 is selected directly after dying; no 425680 draw.
-    entity.current_behavior_context = RetailRuntimeValue::Known(Some(terminal));
-    for slot in ActorTaskSlot::IN_RETAIL_TICK_ORDER {
-        entity.actor_tasks.clear_slot(slot);
-    }
-    entity.mark_actor_deferred_destroy_pending();
-    entity
-        .native_type56_runtime
-        .as_mut()
-        .unwrap()
-        .quiet_death_context = Some(terminal);
-    manager.queue_actor_deferred_destroy(id);
+    install_quiet_terminal(manager, id, terminal);
     Ok(LiveActorDeathResult {
         returned_nonzero: true,
         publication: Some(NativeGroundTerminalPublication::Deferred(
